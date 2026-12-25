@@ -51,3 +51,8 @@ test('a spec timeout yields only to a measured shard timeout', async () => {
   assert.equal(performanceTestTimeout(900000, { PLAYWRIGHT_PERFORMANCE_MEASURED_TIMEOUT_MS: '120000' }), 120000);
   assert.equal(performanceTestTimeout(900000, { PLAYWRIGHT_PERFORMANCE_MEASURED_TIMEOUT_MS: 'x' }), 900000);
 });
+
+test('a piece of a split target runs under its target\'s measured timeout', () => {
+  const piece = _private.resolvePerformanceTarget('artist-tree-scroll-navigation#back-and-scroll');
+  assert.equal(_private.resolveMeasuredTestTimeoutMs([piece]), table.targets['artist-tree-scroll-navigation'].timeoutMs);
+});

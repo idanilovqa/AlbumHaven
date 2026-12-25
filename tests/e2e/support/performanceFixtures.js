@@ -647,6 +647,16 @@ function buildProblematicFilesFocusedLocalSummaryCards(_checkpoints, metricsPayl
   ];
 }
 
+function buildProblematicFilesSearchLocalSummaryCards(_checkpoints, metricsPayload) {
+  const card = (label, valueMs, note) => ({
+    label, note, value: Number.isFinite(valueMs) ? `${Math.round(valueMs)} ms` : 'Not recorded',
+  });
+  return [
+    card('Slowest Search', metricsPayload?.slowestSearchMs, 'Of the searches the case ran'),
+    card('Slowest Return From Rules', metricsPayload?.slowestReenterMs, 'Of its rounds from Rules to Problematic Files'),
+  ];
+}
+
 function buildScanColdSummaryCards(checkpoints, metricsPayload) {
   const peakMemoryBytes = checkpoints.reduce(
     (maxValue, checkpoint) => Math.max(maxValue, Number(checkpoint.memoryBytes || 0)),
@@ -848,6 +858,8 @@ export const test = base.extend({
     async ({}, use) => use(null),
     { scope: 'worker', auto: true },
   ],
+  // No long-task observer in a measured page: it would be a changed measurement.
+  longTaskEvidence: [false, { option: true }],
 
   gaplessPlaybackFixture: async ({}, use) => {
     const tempRoot = String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();
@@ -1412,7 +1424,14 @@ export const test = base.extend({
       title: 'Visible Search Browse Benchmark',
       intro: 'This synthetic performance report captures the visible search UI flow through the selected library_browse repository after choosing a query from the root sidebar. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildSearchBrowseFocusedLocalSummaryCards,
-      expectedTimingMetricIds: ['search-browse.searchBrowseReadyMs', 'search-browse.searchPopulatedReadyMs'],
+      expectedTimingMetricIds: [
+        'search-browse.searchBrowseReadyMs',
+        'search-browse.searchPopulatedReadyMs',
+        'search-browse.firstUseSearchAutoSelectionMs',
+        'search-browse.firstUseSearchGalleryReadyMs',
+        'search-browse.repeatedSearchAutoSelectionMs',
+        'search-browse.repeatedSearchGalleryReadyMs',
+      ],
     });
   },
 
@@ -1459,6 +1478,18 @@ export const test = base.extend({
       title: 'Problematic Files UI Benchmark',
       intro: 'This local-only performance report captures the visible Settings > Problematic Files UI load path through isolated normal Postgres product tables so the benchmark stays non-empty and repeatable.',
       buildSummaryCards: buildProblematicFilesFocusedLocalSummaryCards,
+    });
+  },
+
+  problematicFilesSearchLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'problematic-files-search-local',
+      reportId: 'problematicFilesSearchLocal',
+      caseId: 'FTC-UTIL-PROBLEMS-016',
+      title: 'Problematic Files Search And Re-entry Benchmark',
+      intro: 'This synthetic performance report holds the slowest search and the slowest return from Rules that the Problematic Files search case measured against isolated normal Postgres product tables.',
+      buildSummaryCards: buildProblematicFilesSearchLocalSummaryCards,
+      expectedTimingMetricIds: ['problematic-files-focused.searchReadyMs', 'problematic-files-focused.cachedReenterMs'],
     });
   },
 

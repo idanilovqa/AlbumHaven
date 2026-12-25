@@ -35,8 +35,9 @@ def test_a_slow_test_report_inside_the_counting_window_is_not_counted(monkeypatc
         # Make the running test overdue now, and wait for the real watchdog to report it.
         monkeypatch.setitem(slow_test_report._current, "started", time.monotonic() - slow_test_report.REPORT_AFTER_SECONDS - 1)
         deadline = time.monotonic() + 10 * slow_test_report._POLL_SECONDS
-        while not slow_test_report._current["reported"] and time.monotonic() < deadline:
+        first_report = slow_test_report.REPORT_AFTER_SECONDS
+        while slow_test_report._current["next_report"] == first_report and time.monotonic() < deadline:
             time.sleep(0.05)
 
-    assert slow_test_report._current["reported"]
+    assert slow_test_report._current["next_report"] == slow_test_report.REPEAT_EVERY_SECONDS
     assert counts.stat_calls == 0, counts.__dict__.get("by_thread")

@@ -4,8 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import threading
+import time
 
 import pytest
+
+
+def child_threads_left(before: set[threading.Thread], seconds: float) -> list[threading.Thread]:
+    """The pipe and wait threads started since `before` that are still alive after up to `seconds`.
+
+    enumerate() is read again every round: it also lists a thread whose start() has not finished, which is
+    not alive yet and cannot be joined. Threads an earlier test left behind are that test's leak."""
+    deadline = time.monotonic() + seconds
+    while True:
+        alive = [
+            thread for thread in threading.enumerate()
+            if thread.name in ("child-process-wait", "child-process-pipe") and thread not in before
+        ]
+        if not alive or time.monotonic() >= deadline:
+            return alive
+        time.sleep(0.02)
 
 
 def on_selector_loop(scenario):

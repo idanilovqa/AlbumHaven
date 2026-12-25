@@ -61,6 +61,9 @@ async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
   await session.context.close();
 }
 
+// A measured page carries no long-task observer.
+test.use({ longTaskEvidence: false });
+
 // Opt-in 400x2 diagnostic: set ALBUM_HAVEN_GALLERY_ARTWORK_SOAK=1 for a local/release run.
 
 // PR mode gates memory bounds; the opt-in soak also gates decoded-cover timings.

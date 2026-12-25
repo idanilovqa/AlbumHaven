@@ -784,3 +784,29 @@ test('pressing Play on another song drops the previous Play request before it is
   assert.deepEqual(requests.map(({ url }) => new URL(url, 'http://test').searchParams.get('path')), ['C:/Music/Album/02.flac']);
   assert.equal(requests[0].options.signal.aborted, false);
 });
+
+// The server's two answers for a song no waveform can be drawn for (a VBR MP3 without a Xing header, whose
+// decoder output passes its bound): 422, or once a stream has begun a last line with neither peaks nor `error`.
+test('a song the server can draw no waveform for is asked once and shows no peaks', async () => {
+  const unavailable = [
+    () => ({ ok: false, status: 422, json: async () => ({ error: 'Waveform unavailable' }) }),
+    () => streamedResponse([{ ...peakPayload(0.25, 720), complete: false }, { unavailable: true }]),
+  ];
+  for (const answer of unavailable) {
+    let attempts = 0;
+    const context = loadPeaksRuntime(async () => {
+      attempts += 1;
+      return answer();
+    }, {
+      setTimeout(callback) {
+        callback();
+        return 1;
+      },
+    });
+    context.state.player.current = { path: 'C:/Music/headerless-vbr.mp3' };
+    context.updateWaveformAppearance = async () => {};
+
+    assert.equal(await context.loadWaveformPeaks('C:/Music/headerless-vbr.mp3', 720, 7, { current: true }), null);
+    assert.equal(attempts, 1, 'no waveform is an answer, not a busy server: it is not asked again');
+  }
+});

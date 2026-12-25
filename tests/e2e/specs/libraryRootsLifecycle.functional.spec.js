@@ -221,6 +221,8 @@ test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watche
       await trackModalActions.waitForReady();
       await expect(trackModalActions.trackModal.trackRows).toHaveCount(2);
       await trackModalActions.close();
+      // The Full Rescan's cover run may still be ending: the status page is opened from an idle library.
+      await expect(appBarActions.appBar.scanIndicator).not.toHaveClass(/(?:^|\s)is-busy(?:\s|$)/u, { timeout: 120000 });
       await appBarActions.openStatusMenu();
       await scanPageActions.openStatusPageFromMenu();
       await expect(scanPageActions.scanPage.healthWarning).toBeHidden();

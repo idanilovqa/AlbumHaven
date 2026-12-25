@@ -2,6 +2,7 @@
 // The classifier records the class and its selected jobs; Cloud Verification Gate accepts a skipped
 // test job only when this table lets the recorded class skip it.
 const path = require('node:path');
+const ciWaves = require('./ci-waves.cjs');
 const { matchesPattern } = require('./performance-change-impact.cjs');
 
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
@@ -200,7 +201,8 @@ function selectCiJobs({ changedPaths, workflowDiff, headWorkflow, repo }) {
     const edited = changedWorkflowJobs(workflowDiff, headWorkflow);
     if (edited.outside || edited.jobs.has('review_scope')) return null;
     for (const job of edited.jobs) {
-      const owner = PREPARATION_JOBS[job] || job;
+      // A copy (tests/ci/ci-waves.json) runs its original's tests: a change to it selects the original.
+      const owner = PREPARATION_JOBS[job] || ciWaves.originalOf(job);
       if (TEST_JOBS.includes(owner)) changed.add(owner);
     }
   }
@@ -259,12 +261,12 @@ function selectPipelineTier({ eventName, action, isDraft, labels }) {
 
 /**
  * The intermediate tier keeps the class's Tier 1, Android, Python, Components and JS Windows jobs,
- * and its E2E only where the impact map names performance targets or the PR body names areas.
+ * and its E2E only where the impact map names performance targets or the PR body names areas or cases.
  */
-function selectIntermediateJobs(classJobs, { impactTargets, areas }) {
+function selectIntermediateJobs(classJobs, { impactTargets, areas, cases = [] }) {
   return classJobs.filter((job) => INTERMEDIATE_JOBS.includes(job)
     && (job !== 'e2e_performance_ci' || impactTargets.length > 0)
-    && (job !== 'e2e_functional' || areas.length > 0));
+    && (job !== 'e2e_functional' || areas.length + cases.length > 0));
 }
 
 /**

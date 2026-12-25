@@ -109,3 +109,56 @@ test('an exported helper that asserts time or loads the machine must be listed',
 test('every timing or load helper in this checkout is listed', () => {
   assert.deepEqual(helperInventoryErrors({ repoRoot }), []);
 });
+
+// A budget reaches the comparison through a name (saveCards.spec.js, FTC-TAGS-036 to 041): a parameter whose default
+// is a budget constant, a budget passed as an argument at the call, a second helper that passes it on, or a local set
+// from one. Each untagged case of these shapes fails; a comparison with a name that no budget reaches does not.
+test('a budget that reaches a comparison through a parameter, an argument, a second helper or a local still counts', () => {
+  const source = [
+    'const BUDGET_MS = 150 + 200;',
+    'async function expectFromTheClick(frames, { within = BUDGET_MS } = {}) {',
+    '  expect(frames.at, "late").toBeLessThanOrEqual(within);',
+    '}',
+    'async function expectKept(frames, options) {',
+    '  await expectFromTheClick(frames, options);',
+    '}',
+    'function expectBefore(at, limit) {',
+    '  expect(at).toBeLessThan(limit);',
+    '}',
+    'function expectBeforeVia(at, limit) {',
+    '  expectBefore(at, limit);',
+    '}',
+    "test('FTC-X-030 default budget', { tag: '@area:tag-edit' }, async () => {",
+    '  await expectFromTheClick(frames);',
+    '});',
+    "test('FTC-X-031 second helper', { tag: '@area:tag-edit' }, async () => {",
+    '  await expectKept(frames, { within: decidedAt + BUDGET_MS });',
+    '});',
+    "test('FTC-X-032 budget at the call', { tag: '@area:tag-edit' }, async () => {",
+    '  expectBefore(at, savedAt + SAVE_CEILING);',
+    '});',
+    "test('FTC-X-033 budget at the call through a second helper', { tag: '@area:tag-edit' }, async () => {",
+    '  expectBeforeVia(at, OPEN_WITHIN_MS);',
+    '});',
+    "test('FTC-X-034 local budget', { tag: '@area:tag-edit' }, async () => {",
+    '  const deadline = startedAt + BUDGET_MS;',
+    '  expect(shownAt).toBeLessThanOrEqual(deadline);',
+    '});',
+    "test('FTC-X-035 counts, not time', { tag: '@area:tag-edit' }, async () => {",
+    '  const expected = rows.length;',
+    '  expect(seen).toBeLessThanOrEqual(expected);',
+    '  expectBefore(rows.length, total);',
+    '});',
+  ].join('\n');
+  const errors = scan(source, ['030', '031', '032', '033', '034', '035'].map((id) => ({ case: `FTC-X-${id} ${{
+    '030': 'default budget', '031': 'second helper', '032': 'budget at the call',
+    '033': 'budget at the call through a second helper', '034': 'local budget', '035': 'counts, not time' }[id]}` })));
+  assert.deepEqual(errors.map((error) => error.split('): ')[1].slice(0, 9)), ['FTC-X-030', 'FTC-X-031', 'FTC-X-032', 'FTC-X-033', 'FTC-X-034']);
+  assert.match(errors[0], /expectFromTheClick -> budget BUDGET_MS in parameter within/);
+  assert.match(errors[1], /expectKept -> expectFromTheClick/);
+  assert.match(errors[2], /expectBefore with budget SAVE_CEILING/);
+  assert.match(errors[3], /expectBeforeVia with budget OPEN_WITHIN_MS/);
+  assert.match(errors[4], /budget BUDGET_MS in deadline/);
+  // Tagged, the same cases pass.
+  assert.deepEqual(scan(source, ['030 default budget', '034 local budget'].map((rest) => ({ case: `FTC-X-${rest}`, runnerExclusive: true }))), []);
+});

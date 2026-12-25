@@ -1,0 +1,8 @@
+{
+  "name": "album-haven-mutation-testing",
+  "private": true,
+  "description": "The pinned mutation-testing tool of the manual Mutation Testing workflow; nothing else installs it.",
+  "dependencies": {
+    "@stryker-mutator/core": "10.2.0"
+  }
+}

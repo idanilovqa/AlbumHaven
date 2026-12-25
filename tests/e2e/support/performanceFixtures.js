@@ -505,6 +505,15 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildPressesDuringScanWorkerSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Trivial Read, 95th Percentile', 'pressP95Ms', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Trivial Read, Slowest', 'pressMaxMs', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+    ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
+  ]);
+}
+
 function buildAlbumTitleSearchSummaryCards(_checkpoints, metricsPayload) {
   return [{
     label: 'Album Visible',
@@ -1405,6 +1414,23 @@ export const test = base.extend({
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
         'search-during-scan.scanArtistSearchMs',
+      ],
+    });
+  },
+
+  pressesDuringScanWorkerLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'presses-during-scan-worker-local',
+      reportId: 'pressesDuringScanWorkerLocal',
+      caseId: 'FTC-SCAN-PRESSES-001P',
+      title: 'Presses During A Full Rescan In The Worker Process Benchmark',
+      intro: 'This synthetic performance report records a trivial signed-in read sampled at a fixed interval, and the same album and exact-artist searches, while the worker process runs a full rescan.',
+      buildSummaryCards: buildPressesDuringScanWorkerSummaryCards,
+      expectedTimingMetricIds: [
+        'presses-during-scan-worker.scanSearchMs',
+        'presses-during-scan-worker.scanArtistSearchMs',
+        'presses-during-scan-worker.pressP95Ms',
+        'presses-during-scan-worker.pressMaxMs',
       ],
     });
   },

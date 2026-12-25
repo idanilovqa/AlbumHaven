@@ -19,7 +19,11 @@ def worker_scan(watcher_repair_inventory, monkeypatch):
     from music_app.services import library_scan_job, state as state_service, worker_library
     from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY, WorkerScanControl
 
+    from music_app.services.app_logging import ensure_verbose_logging_level
+
     monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    # The worker process sets this up when it starts; the cover planning a scan ends with logs at this level.
+    ensure_verbose_logging_level()
     fixture = watcher_repair_inventory
     fixture.config["CACHE_MAX_AGE_SECONDS"] = 0
     fixture.config.setdefault("MUSICBRAINZ_USER_AGENT", "album-haven-tests")  # a cover batch's context reads it
@@ -35,8 +39,9 @@ def worker_scan(watcher_repair_inventory, monkeypatch):
     worker_library.stop_worker_library()  # the cover announcer this test's scan started
 
 
-def _walk(monkeypatch, fixture, scanned, *, hold=None):
-    """The scanner's walk, reporting `scanned` (all changed); with `hold`, it waits after its first folder until
+def _walk(monkeypatch, fixture, scanned, *, hold=None, changed=True):
+    """The scanner's walk, reporting `scanned` (all changed, or with `changed=False` none, so that no folder is
+    published before the scan's final publication); with `hold`, it waits after its first folder until
     the scan is cancelled (as the real walk checks its generation between folders)."""
     from music_app.services import state as state_service
     from music_app.services.library_indexing import ScanCancelled
@@ -48,7 +53,7 @@ def _walk(monkeypatch, fixture, scanned, *, hold=None):
         for path, entry in scanned.items():
             library_state["scan_processed"] += 1  # the real walk's progress counters
             on_entries_ready(entry["library_root_id"], {str(Path(path).parent): {path: entry}}, False,
-                             frozenset({path}))
+                             frozenset({path} if changed else ()))
             if hold is not None:
                 hold.set()
                 deadline = time.monotonic() + 60
@@ -162,6 +167,52 @@ def test_live_in_worker_mode_cancel_in_web_stops_the_worker_scan_before_it_publi
         worker.stop(timeout_seconds=30)
         web.stop(timeout_seconds=30)
     assert _titles(fixture)[added["path"]] == "01"
+
+
+def test_live_a_worker_stopped_during_the_scans_publication_hands_its_job_back_without_waiting_for_it(
+        worker_scan, monkeypatch):
+    """The publication's work is thrown away once the scan is stopped (its commit guard); a stop must not wait
+    for it. Here the publication cannot even proceed: the test holds the relation lock it needs. Bound: the
+    scan job's 1 s look for a stop, one cancelled statement, and the job's release."""
+    from music_app.services import library_scan_job, state as state_service
+    from music_app.services.relation_projection_postgres import relation_projection_advisory_lock_sql
+    from music_app.worker import job_store
+    from tests.e2e.support import isolatedPostgres
+
+    fixture, web_state, kept = worker_scan
+    added = {**fixture.entry("Newcomer/Arrival/01.flac", artist="Newcomer", album="Arrival"), "album_artist": "Newcomer"}
+    # No folder publishes during the walk: the only publication is the scan's final one.
+    _walk(monkeypatch, fixture, {kept["path"]: kept, added["path"]: added}, changed=False)
+    store = job_store(fixture.config)
+
+    def waiting_for_the_lock():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return connection.execute(
+                "select 1 from pg_locks where locktype = 'advisory' and not granted").fetchone() is not None
+
+    web, worker, _heard = _web_and_worker(fixture.config, web_state)
+    stopped_in = None
+    with isolatedPostgres._connect(fixture.runtime_url) as holder:
+        holder.execute(relation_projection_advisory_lock_sql())
+        try:
+            assert state_service.start_background_refresh_for_state(
+                web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
+            assert _wait(waiting_for_the_lock, 60), "the scan's publication waits for the relation lock"
+            [job] = [row for row in store.live_jobs() if row["kind"] == library_scan_job.SCAN_JOB_KIND]
+            assert store.job_state(job["id"])["attempts"] == 1
+
+            started = time.monotonic()
+            worker.stop(timeout_seconds=30)
+            stopped_in = time.monotonic() - started
+            released = store.job_state(job["id"])
+        finally:
+            worker.stop(timeout_seconds=30)
+            web.stop(timeout_seconds=30)
+
+    assert stopped_in < 5, f"the worker's stop waited {stopped_in:.1f} s for a publication it throws away"
+    assert (released["state"], released["attempts"]) == ("queued", 0), "handed back, no attempt spent"
+    assert worker_library._STATE["scan_outcome"] == "cancelled"
+    assert added["path"] not in _titles(fixture), "nothing of the stopped publication was committed"
 
 
 def _fetch_covers_from_web(fixture, web_state):

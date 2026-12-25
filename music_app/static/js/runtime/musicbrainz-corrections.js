@@ -726,13 +726,10 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
-  // A clicked heading stays where it is: rows arriving above it wait, and closing its kind at the page's end leaves
-  // the kind's room.
+  // Closing a kind never moves its heading, also at the page's end.
   tables.addEventListener?.('click', (event) => {
     const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
-    if (!heading) return;
-    editsQueue.lists.forEach((list) => list.holdEnd());
-    if (heading.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+    if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
@@ -781,7 +778,8 @@ function mountEditsQueueList(key) {
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
-      if (body.getBoundingClientRect().top > window.innerHeight) return;
+      const host = body.closest?.('[data-problematic-virtual-host]');
+      if (body.getBoundingClientRect().top > (host ? api.visibleBottom(host) : window.innerHeight)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])

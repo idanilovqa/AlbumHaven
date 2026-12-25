@@ -1024,13 +1024,24 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
   const nextTop = (await next.boundingBox()).y;
   const caseHeight = () => page.locator('#edits-queue-case').evaluate((table) => table.getBoundingClientRect().height);
   const height = await caseHeight();
+  expect(await rowStrayed(page, row, nextPageArrives), 'a page arriving before the click: the rows on screen').toBeLessThanOrEqual(1);
+  expect(Math.abs((await next.boundingBox()).y - nextTop), 'and the next kind\'s heading, about to be clicked').toBeLessThanOrEqual(1);
+  await expect.poll(waiting, 'it still reads ahead').toBe(1);
   for (const step of ['closed', 'opened']) {
     expect(await rowStrayed(page, row, async () => { await next.click(); if (step === 'closed') await nextPageArrives(); }),
       `the next kind ${step}: the rows above it`).toBeLessThanOrEqual(1);
     expect(Math.abs((await next.boundingBox()).y - nextTop), `the next kind ${step}: its heading`).toBeLessThanOrEqual(1);
   }
   expect(await caseHeight(), 'the arrived rows wait').toBe(height);
-  expect(await waiting(), 'and no further page is asked meanwhile').toBe(0);
+  // With its end on screen it reads ahead what the next screens need, no more.
+  const readSoFar = await rowsRead();
+  for (let page = 0; page < 6 && await waiting(); page += 1) {
+    await nextPageArrives();
+    await settled();
+  }
+  expect(await waiting(), 'the reading ahead ends by itself').toBe(0);
+  expect(await rowsRead() - readSoFar).toBeLessThanOrEqual(200);
+  expect(await caseHeight(), 'and its rows still wait').toBe(height);
   await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop -= window.innerHeight; });
   await expect.poll(caseHeight, 'its end off the screen, they are listed').toBeGreaterThan(height + 1000);
 

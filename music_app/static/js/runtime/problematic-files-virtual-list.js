@@ -41,6 +41,11 @@
     return scroller;
   }
 
+  // Where what `scroller` shows ends: at its own bottom, or the screen's.
+  function visibleBottom(scroller) {
+    return Math.min(Number(global.innerHeight), scroller.getBoundingClientRect().bottom);
+  }
+
   // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
   // `node` grew or shrank.
   function keepPlaceBelow(node, change, options) {
@@ -111,11 +116,9 @@
 
     let items = [];
     let selectedKey = '';
-    // Whether the list's end stays as it is while it is on screen (see holdEnd), and the rows that wait for that.
-    let endHeld = false;
+    // Rows read ahead that arrived while the list's end was on screen: they wait until it has left it (see render).
     let heldItems = null;
-    const releaseEnd = () => {
-      endHeld = false;
+    const releaseHeld = () => {
       if (heldItems) items = heldItems;
       heldItems = null;
     };
@@ -187,15 +190,16 @@
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
     // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
     const endInView = () => {
-      if (scrollsItself || !scrolledDown(list)) return false;
+      const scroller = scrollsItself ? null : scrolledDown(list);
+      if (!scroller) return false;
       const { bottom } = list.getBoundingClientRect();
-      return bottom > 0 && bottom < Number(global.innerHeight);
+      return bottom > 0 && bottom < visibleBottom(scroller);
     };
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
     const renderNow = () => {
       trimKeptRoom();
-      if (endHeld && !endInView()) releaseEnd();
+      if (heldItems && !endInView()) releaseHeld();
       if (scrollsItself || forcedOffset !== null) renderPass(2, false);
       else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
     };
@@ -282,7 +286,8 @@
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (!past && !heldItems && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      const loaded = (heldItems || items).length;
+      if (!past && loaded && loaded <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -299,7 +304,7 @@
     resizeObserver?.observe(list);
 
     const reveal = (key) => {
-      releaseEnd();
+      releaseHeld();
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
       const stride = getStride();
@@ -326,17 +331,16 @@
       schedule();
     };
 
-    // The user clicked something below the list: it may not move because rows arrive. Rows read ahead wait until
-    // the list's end has left the screen.
-    const holdEnd = () => { if (endInView()) endHeld = true; };
-
-    // `ahead`: only rows read ahead at the list's end, which nobody asked for.
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While that end is on screen they
+    // wait, so a heading below never moves away from under the pointer; once it has left the screen they are listed.
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
-      if (ahead && endHeld && endInView()) {
+      if (ahead && endInView()) {
         heldItems = nextItems;
+        // The list still reads ahead as far as it would with them listed.
+        schedule();
         return;
       }
-      releaseEnd();
+      heldItems = null;
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
@@ -391,8 +395,8 @@
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();
 
-    return { render, reveal, sync, holdEnd, dispose };
+    return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
 }(window));

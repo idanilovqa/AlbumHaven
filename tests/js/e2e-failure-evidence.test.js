@@ -321,7 +321,7 @@ test('a request path keeps its route words and never a name, an id or a query', 
   const { stateChangePath } = loadTestArtifacts();
   const hashed = /^~[0-9a-f]{8}$/;
   assert.equal(stateChangePath(`${ORIGIN}/utilities/cover-lookup/start?q=Private`), '/utilities/cover-lookup/start');
-  const album = stateChangePath(`${ORIGIN}/api/library/albums/nirvana/nevermind/rescan`).split('/');
+  const album = stateChangePath(`${ORIGIN}/api/library/albums/someband/somealbum/rescan`).split('/');
   // A lower-case name inside an album key looks like a route word: everything between the prefix and the action is cut.
   assert.deepEqual([album.slice(0, 4).join('/'), album.at(-1)], ['/api/library/albums', 'rescan']);
   assert.ok(album.slice(4, -1).length === 2 && album.slice(4, -1).every((segment) => hashed.test(segment)));

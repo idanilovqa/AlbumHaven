@@ -283,6 +283,7 @@ def save_cache_to_disk_for_config(
     cover_inventory_checked_at: dict[str, float] | None = None,
     completes_root_change: bool = False,
     after_missing_marks: Callable[[int, object], object] | None = None,
+    cancellation: object | None = None,
 ) -> dict[str, object] | None:
     snapshot_options: dict[str, object] = {
         "relation_views": relation_views,
@@ -302,6 +303,8 @@ def save_cache_to_disk_for_config(
         )
     if publication_commit_guard is not None:
         snapshot_options["publication_commit_guard"] = publication_commit_guard
+    if cancellation is not None:
+        snapshot_options["cancellation"] = cancellation
     if before_commit is not None:
         snapshot_options["before_commit"] = before_commit
     if rebuild_relation_projection:

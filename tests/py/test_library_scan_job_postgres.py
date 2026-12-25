@@ -19,7 +19,11 @@ def worker_scan(watcher_repair_inventory, monkeypatch):
     from music_app.services import library_scan_job, state as state_service, worker_library
     from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY, WorkerScanControl
 
+    from music_app.services.app_logging import ensure_verbose_logging_level
+
     monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    # The worker process sets this up when it starts; the cover planning a scan ends with logs at this level.
+    ensure_verbose_logging_level()
     fixture = watcher_repair_inventory
     fixture.config["CACHE_MAX_AGE_SECONDS"] = 0
     fixture.config.setdefault("MUSICBRAINZ_USER_AGENT", "album-haven-tests")  # a cover batch's context reads it

@@ -689,6 +689,43 @@ def test_an_undo_reads_no_root_row_with_two_roots_stored_and_with_five(library):
     assert read[1][0] == read[0][0] + 3 and read[1][1] <= read[0][1], read
 
 
+@pytest.mark.parametrize("case", ["root removed", "root's path changed"])
+def test_an_undo_under_a_root_the_library_no_longer_has_leaves_the_sheet_and_the_index_alone(library, case):
+    """The sheet's root was removed from the library, or moved to another folder, after the sheet was written: the
+    server no longer holds it and the configured roots hold none around the sheet. The Undo answers that the sheet
+    could not be removed; the sheet, its record and the index stay as they were."""
+    from music_app.services.library_roots import save_library_root_settings
+
+    library.grow(SMALL)
+    _written_cue(library)
+    sheet = Path(library.one_file).with_suffix(".cue")
+    main, hoard = library.fixture.roots[0], library.fixture.roots[1]
+    assert str(sheet).startswith(main["path"])
+    elsewhere = Path(main["path"]).parent / "Elsewhere"
+    elsewhere.mkdir()
+    replacement = ({"id": "repair-other", "path": str(elsewhere), "layout_mode": "artist"} if case == "root removed"
+                   else {**{key: value for key, value in main.items() if key != "category"}, "path": str(elsewhere)})
+    save_library_root_settings(library.app.state.config, {
+        "main_library_roots": [replacement],
+        "hoarding_library_roots": [{key: value for key, value in hoard.items() if key != "category"}],
+        "new_arrivals_roots": []})
+
+    def stored():
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            return connection.execute(
+                "select (select count(*) from library.musicbrainz_written_cue_sheets where album_key = %(key)s) as sheets,"
+                " (select count(*) from library.local_album_musicbrainz_correction_decisions"
+                "  where album_key = %(key)s and decision = 'undone') as undone,"
+                " (select count(*) from library.cue_programs) as programs", {"key": library.one_file_key}).fetchone()
+
+    before = stored()
+    _status, _headers, body = library.request(
+        "POST", "/api/musicbrainz/corrections/written-cue/undo", expect=(409,),
+        json_body={"album_key": library.one_file_key, "part": 0, "file": Path(library.one_file).name})
+    assert "The CUE sheet could not be removed." in body.decode("utf-8")
+    assert sheet.exists() and stored() == before and before["sheets"] == 1 and before["undone"] == 0
+
+
 def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):
     """The labels every gallery response carries: the same rows are read whatever else the library holds."""
     from music_app.services.artist_labels import attach_artist_labels

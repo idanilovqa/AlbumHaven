@@ -42800,6 +42800,22 @@ function mountAlertsAppearanceEditor(detail) {
     const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
     const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
+    // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
+    // screen when rows arrive at the list's end.
+    const scrollHost = (() => {
+      if (scrollsItself) return null;
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+      }
+      return list.ownerDocument?.scrollingElement || null;
+    })();
+    const markScrollHost = () => {
+      if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
+        scrollHost.setAttribute('data-problematic-virtual-host', '');
+      }
+    };
+    markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
     const getStride = () => (
@@ -42888,6 +42904,7 @@ function mountAlertsAppearanceEditor(detail) {
         problematicVirtualEnd: String(range.end),
         problematicVirtualAxis: horizontal ? 'horizontal' : 'vertical',
       };
+      markScrollHost();
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
@@ -42987,6 +43004,10 @@ function mountAlertsAppearanceEditor(detail) {
       delete list.dataset.problematicVirtualStart;
       delete list.dataset.problematicVirtualEnd;
       delete list.dataset.problematicVirtualAxis;
+      // The scroller keeps its mark while another list in it is mounted.
+      if (scrollHost && !scrollHost.querySelector('[data-problematic-virtual-axis]')) {
+        scrollHost.removeAttribute('data-problematic-virtual-host');
+      }
     };
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
@@ -59982,12 +60003,15 @@ function mountEditsQueueList(key) {
   const items = editsQueueListRows(key);
   // A row and its "Move to" line are one item of the list.
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
-  // The list's stride is its first item's height in this layout, so its spacers hold the unmounted rows' place.
+  // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place. The item
+  // is measured after another one, as every row but a list's first is: a row after a row has a rule above it.
   const before = body.children?.length || 0;
-  body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
-  const measured = [...(body.children || [])].slice(before);
-  const rowStride = measured.reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
-  measured.forEach((node) => node.remove());
+  const itemHtml = items.length ? renderRow(items[0]) : '';
+  body.insertAdjacentHTML('beforeend', itemHtml + itemHtml);
+  const probes = [...(body.children || [])].slice(before);
+  const rowStride = probes.slice(probes.length / 2)
+    .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  probes.forEach((node) => node.remove());
   const list = api.create({
     list: body,
     rowStride,

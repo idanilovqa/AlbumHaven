@@ -753,12 +753,15 @@ function mountEditsQueueList(key) {
   const items = editsQueueListRows(key);
   // A row and its "Move to" line are one item of the list.
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
-  // The list's stride is its first item's height in this layout, so its spacers hold the unmounted rows' place.
+  // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place. The item
+  // is measured after another one, as every row but a list's first is: a row after a row has a rule above it.
   const before = body.children?.length || 0;
-  body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
-  const measured = [...(body.children || [])].slice(before);
-  const rowStride = measured.reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
-  measured.forEach((node) => node.remove());
+  const itemHtml = items.length ? renderRow(items[0]) : '';
+  body.insertAdjacentHTML('beforeend', itemHtml + itemHtml);
+  const probes = [...(body.children || [])].slice(before);
+  const rowStride = probes.slice(probes.length / 2)
+    .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  probes.forEach((node) => node.remove());
   const list = api.create({
     list: body,
     rowStride,

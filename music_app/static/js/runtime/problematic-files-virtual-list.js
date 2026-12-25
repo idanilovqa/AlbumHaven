@@ -76,6 +76,22 @@
     const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
     const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
+    // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
+    // screen when rows arrive at the list's end.
+    const scrollHost = (() => {
+      if (scrollsItself) return null;
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+      }
+      return list.ownerDocument?.scrollingElement || null;
+    })();
+    const markScrollHost = () => {
+      if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
+        scrollHost.setAttribute('data-problematic-virtual-host', '');
+      }
+    };
+    markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
     const getStride = () => (
@@ -164,6 +180,7 @@
         problematicVirtualEnd: String(range.end),
         problematicVirtualAxis: horizontal ? 'horizontal' : 'vertical',
       };
+      markScrollHost();
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
@@ -263,6 +280,10 @@
       delete list.dataset.problematicVirtualStart;
       delete list.dataset.problematicVirtualEnd;
       delete list.dataset.problematicVirtualAxis;
+      // The scroller keeps its mark while another list in it is mounted.
+      if (scrollHost && !scrollHost.querySelector('[data-problematic-virtual-axis]')) {
+        scrollHost.removeAttribute('data-problematic-virtual-host');
+      }
     };
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);

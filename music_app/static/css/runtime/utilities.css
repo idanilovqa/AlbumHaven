@@ -304,8 +304,10 @@
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:is(:hover, .is-selected) { border-color: var(--border); background: var(--appearance-item-hover, var(--panel-2)); }
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide.is-selected { background: var(--selection-body-background, var(--panel-2)); }
 :is(#utility-modal, #app-form-modal, #musicbrainz-lookup-results-modal) .navigation-tree-item--wide:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
-/* A virtualized list's rows come and go as it scrolls: none may anchor the scroll, or each mount moves it. */
-[data-problematic-virtual-axis] { overflow-anchor: none; }
+/* A virtualized list's rows come and go as it scrolls: none may anchor the scroll, or each mount moves it. What
+   scrolls a list that does not scroll itself anchors on nothing at all: anchored on content beside the list, it
+   moves the rows on screen when rows arrive at the list's end. */
+[data-problematic-virtual-axis], [data-problematic-virtual-host] { overflow-anchor: none; }
 .problematic-virtual-spacer {
   flex: 0 0 auto;
   min-width: 0;

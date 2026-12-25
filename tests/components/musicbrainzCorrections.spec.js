@@ -714,13 +714,14 @@ for (const phone of [false, true]) {
       return parent;
     });
 
-    // The list's spacers hold each unmounted row's place at the mounted rows' height.
+    // The list's spacers hold each unmounted row's place at the mounted rows' height: that of a row after a row
+    // (the first mounted row has no rule above it, so it is 1 px shorter than every row an unmounted one stands for).
     const strideOf = (kind) => page.evaluate((name) => {
       const body = document.querySelector(`#edits-queue-${name} .compact-data-table-body`);
       const rows = [...body.querySelectorAll('[data-edits-queue-row]')];
       const after = body.querySelector('[data-problematic-virtual-spacer="after"]').getBoundingClientRect().height;
       const count = editsQueue.pages[`applied:${name}`].rows.length - Number(body.dataset.problematicVirtualEnd);
-      return { stride: rows[0].getBoundingClientRect().height, spacer: after / count };
+      return { stride: rows[1].getBoundingClientRect().height, spacer: after / count };
     }, kind);
     const { stride, spacer } = await strideOf('case');
     expect(Math.abs(spacer - stride)).toBeLessThan(0.5);
@@ -808,7 +809,8 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
       artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
         current_value: `song ${index}`, proposed_value: `Song ${index}`, kind, state: 'applied' }] });
     const longPage = (offset) => Array.from({ length: 50 }, (_, index) => album('case', offset + index));
-    const short = (kind) => ({ albums: [0, 1, 2].map((index) => album(kind, index)), next_after: null });
+    const short = (kind, count) => ({ albums: Array.from({ length: count }, (_, index) => album(kind, index)),
+      next_after: null });
     // Each next page of the long kind waits until the test lets it through.
     window.pageGates = [];
     let pagesRead = 0;
@@ -819,9 +821,9 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
       const body = paged ? { albums: longPage(50 * pagesRead), next_after: pagesRead < 17 ? '["x","y"]' : null }
         : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
           kinds: [{ kind: 'case', albums: 900, rows: 900 }, { kind: 'punctuation', albums: 3, rows: 3 },
-            { kind: 'spacing', albums: 3, rows: 3 }],
-          pages: { case: { albums: longPage(0), next_after: '["x","49"]' }, punctuation: short('punctuation'),
-            spacing: short('spacing') } } } };
+            { kind: 'spacing', albums: 8, rows: 8 }],
+          pages: { case: { albums: longPage(0), next_after: '["x","49"]' }, punctuation: short('punctuation', 3),
+            spacing: short('spacing', 8) } } } };
       return { ok: true, status: 200, json: async () => body };
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
@@ -833,16 +835,22 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
     while (!/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
     return parent;
   });
-  const summary = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+  // The kind that closes and opens has another kind below it, so the list is not at its end when it closes.
+  const summary = page.locator('[data-edits-queue-kind-group="punctuation"] > summary');
   const rowsRead = () => page.evaluate(() => editsQueue.pages['applied:case'].rows.length);
   const waiting = () => page.evaluate(() => window.pageGates.length);
   const release = () => page.evaluate(() => window.pageGates.shift()());
-  // The lowest kind's heading brought into the lower part of the list; then the first row below the controls.
-  const place = async () => {
-    await scroller.evaluate((node, heading) => {
-      node.scrollTop += heading.getBoundingClientRect().top - (node.getBoundingClientRect().top + node.clientHeight * 0.7);
-    }, await summary.elementHandle());
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settled = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // That kind's heading brought into the lower part of the list (or the list scrolled to its end); then the first
+  // row below the controls.
+  const place = async ({ atEnd = false } = {}) => {
+    const offBy = await scroller.evaluate((node, [heading, end]) => {
+      const wanted = node.getBoundingClientRect().top + node.clientHeight * 0.7;
+      node.scrollTop = end ? node.scrollHeight : node.scrollTop + heading.getBoundingClientRect().top - wanted;
+      return end ? 0 : heading.getBoundingClientRect().top - wanted;
+    }, [await summary.elementHandle(), atEnd]);
+    expect(Math.abs(offBy), 'the heading reaches its place: the list is not at its end').toBeLessThanOrEqual(1);
+    await settled();
     await expect(summary).toBeInViewport();
     return page.evaluate(() => {
       const below = document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom + 4;
@@ -877,17 +885,38 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
 
   await expect.poll(waiting, 'the long kind, its end near the screen, asks for its next page').toBeGreaterThan(0);
   expect(await rowsRead(), 'and holds its first page until that one arrives').toBe(50);
-  let row = await place();
+  let row = await place({ atEnd: true });
   expect(row.id, 'the row at the top is one of the long kind').toContain('case');
+  expect(await strayed(row, nextPageArrives), 'a page arriving, the list at its end').toBeLessThanOrEqual(1);
+
+  await expect.poll(waiting, 'the long kind asks for the page after it').toBeGreaterThan(0);
+  row = await place();
   expect(await strayed(row, nextPageArrives), 'a page arriving, the kinds below on screen').toBeLessThanOrEqual(1);
 
   await expect.poll(waiting, 'the long kind asks for the page after it').toBeGreaterThan(0);
   row = await place();
   expect(await strayed(row, () => summary.click()), 'the kind below closed').toBeLessThanOrEqual(1);
-  await expect(page.locator('[data-edits-queue-kind-group="spacing"]')).not.toHaveAttribute('open', /.*/);
+  await expect(page.locator('[data-edits-queue-kind-group="punctuation"]')).not.toHaveAttribute('open', /.*/);
   expect(await strayed(row, () => summary.click()), 'the kind below opened').toBeLessThanOrEqual(1);
   expect(await strayed(row, async () => { await summary.click(); await nextPageArrives(); }),
     'the kind below closed as a page arrives').toBeLessThanOrEqual(1);
+
+  // The last kind closing with the list at its end: the list cannot keep its rows in place, as nothing is left
+  // below to scroll into. It stays at its end, so the rows above come down by exactly the height the kind lost.
+  const last = page.locator('[data-edits-queue-kind-group="spacing"]');
+  const fromEnd = () => scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  const height = () => last.evaluate((node) => node.getBoundingClientRect().height);
+  row = await place({ atEnd: true });
+  const open = await height();
+  const moved = await strayed(row, () => last.locator('> summary').click());
+  await expect(last).not.toHaveAttribute('open', /.*/);
+  const lost = open - await height();
+  expect(lost, 'the last kind closed').toBeGreaterThan(100);
+  expect(Math.abs(await fromEnd()), 'the last kind closed at the list\'s end: the list is still at its end').toBeLessThanOrEqual(1);
+  expect(Math.abs(moved - lost), 'and the rows above came down by the height it lost, no more').toBeLessThanOrEqual(1);
+  const rowTop = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)
+    .getBoundingClientRect().top, row.id);
+  expect(Math.abs(rowTop - (row.top + lost)), 'and stay there').toBeLessThanOrEqual(1);
 });
 
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off

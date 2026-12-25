@@ -31,6 +31,17 @@ _STAYS = re.compile(r"\b(?:part|pt|vol|volume|dis[ck]|cd|feat|ft|featuring|sound
                     re.IGNORECASE)
 
 
+# One thing said two ways: "2011 Remaster" and "Remastered 2011", "Deluxe" and "Deluxe Edition".
+_SAME_WORDS = ((re.compile(r"^(?:re-?master|ремастер)\w*$"), "remaster"), (re.compile(r"^re-?issue"), "reissue"),
+               (re.compile(r"^(?:editions?|version|digital(?:ly)?|and|the|(?:пере)?издани\w*)$"), ""))
+
+
+def names_edition(title: object) -> bool:
+    """Whether a title holds a word an edition is named by, wherever it stands ("Happy Anniversary" too): a reason to
+    look, where ``split_edition`` decides."""
+    return bool(_IS_NAMED.search(str(title or "")) or _IS_WORD.search(str(title or "")))
+
+
 def _names_edition(phrase: str) -> bool:
     return bool(_IS_NAMED.search(phrase) or _IS_WORD.search(phrase) and _ONLY_WORDS.fullmatch(phrase))
 
@@ -51,18 +62,19 @@ def split_edition(title: object, *, known: object = "") -> tuple[str, str]:
         inner = part[part.lastgroup]
         if part.lastgroup == "rest" and inner.strip().casefold() == "anniversary":
             return part.group()  # "Harbour - Anniversary": a name.
+        phrases = list(filter(None, re.split(r"\s*[,;/]\s*", inner.strip())))
         kept, found = [], []
-        for phrase in filter(None, re.split(r"\s*[,;/]\s*", inner.strip())):
+        for phrase in phrases:
             ending = _ENDING.search(phrase)
             if not _keeps(phrase):
-                (found if _names_edition(phrase) else kept).append(phrase)
+                found.append(phrase)  # An edition, or what stands beside one ("1995 Limited, Japan").
             elif ending and _names_edition(ending["edition"]) and not _names_edition(phrase[:ending.start()]) \
                     and not _IS_WORD.search(phrase[:ending.start()]):
                 kept.append(phrase[:ending.start()])
                 found.append(ending["edition"])
             else:
                 kept.append(phrase)
-        if not found:
+        if not any(map(_names_edition, found)):
             return part.group()
         editions.extend(found)
         return part.group().replace(inner, ", ".join(kept)) if kept else ""
@@ -77,11 +89,36 @@ def split_edition(title: object, *, known: object = "") -> tuple[str, str]:
 
 
 def with_edition(tag: object, edition: str) -> str:
-    """The edition tag with ``edition`` added after what it holds, unless it says so already."""
+    """The edition tag with ``edition`` added after what it holds, without what it says already, in the same or other
+    words: a tag "2011 Remaster" takes nothing from "Remastered" and "Deluxe" from "Remastered, Deluxe"."""
     tag = str(tag or "").strip()
-    if f" {_words(edition)} " in f" {_words(tag)} ":
-        return tag
-    return f"{tag}, {edition}" if tag else edition
+    held = [_meaning(phrase) for phrase in tag.split(",")]
+    new = [phrase for phrase in map(str.strip, edition.split(","))
+           if phrase and not any(_meaning(phrase) <= said for said in held)]
+    return ", ".join(filter(None, (tag, *new)))
+
+
+def dropped_edition(current: object, proposed: object) -> str:
+    """The edition the title ``current`` names and ``proposed`` does not; "" for none. A phrase naming a version with it
+    ("Deluxe Live Edition") counts whole."""
+    plain, edition = split_edition(current, known=proposed)
+    edition = edition or ", ".join(part[part.lastgroup] for part in _BESIDE.finditer(plain)
+                                   if names_edition(part[part.lastgroup]))
+    return "" if _words(edition) in _words(proposed) else edition
+
+
+def title_with_edition(title: object, tag: object) -> str:
+    """The title naming the editions of its edition tag, as it did before they moved there: what a search for the
+    album's release compares, so it finds the same one after the move. Other words of the tag are left out."""
+    title = str(title or "").strip()
+    named = ", ".join(phrase for phrase in map(str.strip, str(tag or "").split(",")) if _names_edition(phrase))
+    return f"{title} ({named})" if title and named and not split_edition(title)[1] else title
+
+
+def _meaning(phrase: str) -> set[str]:
+    words = set(_words(phrase).split())
+    said = {next((same for pattern, same in _SAME_WORDS if pattern.match(word)), word) for word in words} - {""}
+    return said or words
 
 
 def _words(text: object) -> str:

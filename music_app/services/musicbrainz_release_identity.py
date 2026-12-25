@@ -30,6 +30,7 @@ from music_app.services.album_bonus_discs import find_bonus_disc
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.album_one_copy import COPY_SECONDS, fold_copies, is_whole_album, one_copy
+from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
@@ -222,6 +223,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
     # of its own: Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
+    # Compared under the title and the edition of its tags, whichever of the two names the edition.
+    albums = [{**album, "title": title_with_edition(album["title"], album.get("edition"))} for album in albums]
     albums = [{**album, "tracks": marked_files(matchable_tracks(album.get("tracks") or []), album.get("title"))}
               for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
@@ -1138,14 +1141,11 @@ _DISC_NUMBER = re.compile(r"\b(?:disc|disk|cd)\s*(\d{1,2})\b", re.IGNORECASE)
 
 def named_edition_disc(album: dict[str, object],
                        editions: list[dict[str, object]]) -> tuple[dict[str, object], int] | None:
-    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)", or "X (Disc 2)" with that edition
-    tag), from the group's browse: an
-    edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
+    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)"), from the group's browse: an edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
     lengths). Named exactly first, then the earliest. A specific edition is the album's, not the group's
     original (matcher 12); None when the title names none or no such disc fits."""
     title = str(album.get("title") or "")
-    named = [*_BRACKETED.findall(title), *str(album.get("edition") or "").split(",")]
-    names = {fold(inner) for inner in named if _EDITION_WORDS.search(inner)}
+    names = {fold(inner) for inner in _BRACKETED.findall(title) if _EDITION_WORDS.search(inner)}
     disc = _DISC_NUMBER.search(title)
     if not names or not disc:
         return None

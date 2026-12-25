@@ -6,7 +6,10 @@ from music_app.services.edition_title_normalization import (
     match_official_edition_title,
     parse_edition_title,
     reviewable_edition_title,
+    dropped_edition,
+    names_edition,
     split_edition,
+    title_with_edition,
     with_edition,
 )
 
@@ -139,6 +142,31 @@ def test_a_title_that_names_no_edition_apart_is_whole(title):
     assert split_edition(title) == (title or "", "")
 
 
+@pytest.mark.parametrize("title, plain, edition", [
+    ("Harbour (Expanded Edition) [Disc 2]", "Harbour [Disc 2]", "Expanded Edition"),
+    ("Harbour (1995 Limited, Japan)", "Harbour", "1995 Limited, Japan"),
+    ("Harbour (Part 2, Deluxe)", "Harbour (Part 2)", "Deluxe"), ("Harbour (Live Deluxe Edition)", "Harbour (Live)", "Deluxe Edition"),
+    ("Harbour (Night Ferry, Amber)", "Harbour (Night Ferry, Amber)", ""), ("(Deluxe)", "(Deluxe)", "")])
+def test_what_stands_beside_an_edition_goes_with_it_but_a_part_a_disc_or_a_version(title, plain, edition):
+    assert split_edition(title) == (plain, edition)
+
+
+def test_a_dropped_edition_is_the_one_only_the_first_title_names():
+    assert dropped_edition("Harbour (Deluxe Edition)", "Harbour") == "Deluxe Edition"
+    assert dropped_edition("Harbour (Deluxe Edition)", "Harbour: Deluxe Edition") == ""
+    assert dropped_edition("Harbour 2011 Remaster", "Harbour") == "2011 Remaster"
+    assert dropped_edition("Harbour (Deluxe Live Edition)", "Harbour") == "Deluxe Live Edition"
+    assert dropped_edition("Happy Anniversary", "Harbour") == dropped_edition("Harbour (Live)", "Harbour") == ""
+    assert names_edition("Harbour (Deluxe)") and names_edition("Happy Anniversary") and not names_edition("Harbour (Live)")
+
+
+def test_a_title_names_the_editions_of_its_tag_again_and_no_other_word():
+    assert title_with_edition("Harbour", "Japan, 2011 Remaster") == "Harbour (2011 Remaster)"
+    assert title_with_edition("Harbour (Deluxe)", "Deluxe") == "Harbour (Deluxe)"
+    assert title_with_edition("Harbour", "Japan") == title_with_edition("Harbour", None) == "Harbour"
+    assert title_with_edition(None, "Deluxe") == ""
+
+
 def test_an_edition_written_bare_leaves_only_a_title_known_without_it():
     assert split_edition("Quiet Harbour 2011 Remaster", known="Quiet Harbour") == ("Quiet Harbour", "2011 Remaster")
     assert split_edition("Quiet Harbour Super Deluxe Edition", known="quiet harbour") == ("Quiet Harbour", "Super Deluxe Edition")
@@ -149,5 +177,10 @@ def test_an_edition_tag_is_added_to_and_never_replaced():
     assert with_edition("", "Deluxe Edition") == with_edition(None, "Deluxe Edition") == "Deluxe Edition"
     assert with_edition("deluxe edition", "Deluxe Edition") == "deluxe edition"
     assert with_edition("2011 Remaster", "Deluxe Edition") == "2011 Remaster, Deluxe Edition"
+    # What the tag says already, in other words, is not added again; what it does not say is.
+    for tag, edition in (("2011 Remaster", "Remastered"), ("Deluxe", "Deluxe Edition"), ("Remastered 2011", "2011 Remaster")):
+        assert with_edition(tag, edition) == tag
+    assert with_edition("2011 Remaster", "Remastered, Deluxe") == "2011 Remaster, Deluxe"
+    assert with_edition("Remastered", "2011 Remaster") == "Remastered, 2011 Remaster"
     # A shorter word inside a longer one is no word of its own.
     assert with_edition("Unlimited", "Limited") == "Unlimited, Limited"

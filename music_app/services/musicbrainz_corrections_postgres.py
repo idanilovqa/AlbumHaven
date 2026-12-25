@@ -26,6 +26,7 @@ from music_app.services import foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
+from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -648,12 +649,13 @@ _STORE_SQL = f"""
 _STORE_ROWS_SQL = """
     insert into library.local_album_musicbrainz_correction_rows (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      local_track_id)
+      shown_only, local_track_id)
     select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode,
-           coalesce(extra, false), local_track_id
+           coalesce(extra, false), coalesce(shown_only, false), local_track_id
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
-      current_value text, proposed_value text, kind text, mode text, extra boolean, local_track_id bigint);
+      current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
+      local_track_id bigint);
 """
 
 # The given albums, each once. A read of their rows looks each album up by its key in a lateral of its own (offset 0
@@ -836,14 +838,14 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
              left(lower(coalesce(local.title, '')), 256), count(*)::integer
       from listed
       join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-      where listed.state in ('applied', 'approved')
+      where listed.state in ('applied', 'approved') and not listed.shown_only
       group by listed.library_id, listed.album_key, local.title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_CHOSEN_GROUP}',
              left(lower(coalesce(local.title, '')), 256), count(*)::integer
       from listed
       join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-      where listed.state in ('applied', 'approved') and listed.chosen
+      where listed.state in ('applied', 'approved') and listed.chosen and not listed.shown_only
       group by listed.library_id, listed.album_key, local.title
       union all
       select stored.library_id, stored.album_key, '{NEEDED_SECTION}', '{NEEDED_GROUP}',
@@ -981,6 +983,7 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
            -- A CUE sheet is written without a click once its songs can be placed (the writer picks its row).
            or (%(picked)s and listed.kind = '{CUE_KIND}' and listed.state = 'pending'))
       and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
+      and not listed.shown_only
     order by listed.disc_number, listed.track_number, listed.field;
 """
 # The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
@@ -1104,7 +1107,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       from keys
       cross join lateral (
         select id, library_id, album_key, artist_id, title, release_year, cover_path, corrected_title,
-               corrected_album_artist, corrected_release_year
+               corrected_album_artist, corrected_release_year, corrected_edition, metadata
         from library.local_albums where library_id = keys.library_id and album_key = keys.album_key offset 0
       ) albums
       left join lateral (
@@ -1133,6 +1136,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            coalesce(local.corrected_release_year, local.release_year) as folder_year,
            coalesce(local.corrected_album_artist, local.artist_name) as folder_artist,
            coalesce(local.corrected_title, local.title) as folder_album,
+           coalesce(local.corrected_edition, local.metadata ->> 'edition') as folder_edition,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
@@ -1167,7 +1171,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[]) and not listed.cleared
     group by listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
              local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
-             local.corrected_album_artist, local.corrected_title;
+             local.corrected_album_artist, local.corrected_title, local.corrected_edition, local.metadata;
 """
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
@@ -1776,7 +1780,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 rows = _json(album["rows"])
                 # A found track's album folder: the name the app gives it, unless the user named it.
                 named = release_folder_name(album.pop("folder_year"), album.pop("folder_artist") or "",
-                                            album.pop("folder_album") or "")
+                                            title_with_edition(album.pop("folder_album"), album.pop("folder_edition")))
                 page["albums"].append({**album, "rows": rows, "sort_title": entry["sort_title"],
                                        **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})})
         for page in pages.values():

@@ -9,6 +9,8 @@ import pytest
 
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_cue_scan_publication_live import _image_with_sheet, _publish_scan
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_musicbrainz_corrections_postgres import (
     BOX, _corrections, _credit, _decide, _medium, _rows, _store_release)
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
@@ -73,7 +75,7 @@ def test_a_title_and_its_edition_wait_together_and_approving_either_approves_bot
 def test_an_edition_tag_is_read_and_added_to(monkeypatch):
     setup_url, repository, _service = _titled(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set metadata = %s, title = title || ' ' where album_key = 'rel-harbor'",
+        connection.execute("update library.local_albums set metadata = %s, updated_at = now() where album_key = 'rel-harbor'",
                            (json.dumps({"edition": "2011 Remaster"}),))
     repository.refresh(observed_at=NOW)
     assert _own(repository)["edition"] == ("2011 Remaster", "2011 Remaster, Deluxe Edition", "applied")
@@ -105,8 +107,101 @@ def test_0760_marks_only_the_albums_that_may_name_an_edition(monkeypatch):
                  / "0760_move_album_title_editions_to_the_edition_tag.sql").read_text(encoding="utf-8")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        # On a schema that has all of it (another branch allows the field too), it changes the marks alone.
         connection.execute(migration)
         marked = {row["album_key"] for row in connection.execute(
             "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
             " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
     assert marked == {"rel-harbor"}
+
+
+def test_a_plain_title_that_once_took_an_edition_gives_it_to_the_tag_at_its_next_comparison(monkeypatch):
+    setup_url, repository, _service = _titled(monkeypatch, title="Harbor Field")
+    assert _own(repository) == {}
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As the rules before 14 left it: the release's edition in the title, applied and shown.
+        connection.execute("update integration.musicbrainz_releases set title = %s where mbid = %s", (TITLE, BOX))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, 'album', 0, 0, title, %s, 'edition_suffix', 'auto' from library.local_albums"
+            " where album_key = 'rel-harbor'", (TITLE,))
+        connection.execute("update library.local_albums set corrected_title = %s where album_key = 'rel-harbor'", (TITLE,))
+    repository.refresh(observed_at=NOW)
+    assert _own(repository) == {"edition": ("", "Deluxe Edition", "applied")}
+    assert _shown(setup_url) == (None, "Deluxe Edition")
+
+
+def _matched(fixture, releases):
+    """The fixture's albums, by title, each matched to a release of its own; the corrections compared and stored."""
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        keys = {row["title"]: row["album_key"] for row in connection.execute(
+            "select title, album_key from library.local_albums").fetchall()}
+        for title, (mbid, *songs) in releases.items():
+            _store_release(connection, mbid, "Quiet Harbour", _credit("Owner"), [_medium(1, *((song, "Owner") for song in songs))])
+            _decide(connection, keys[title], release=mbid)
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        fixture.config, connect=lambda _url: isolatedPostgres._connect(fixture.setup_url))
+    repository.refresh(observed_at=NOW)
+    return repository, keys
+
+
+@pytest.mark.parametrize("with_tag", [True, False], ids=["title and edition", "title alone"])
+def test_two_editions_saved_one_after_the_other_stay_two_albums(watcher_repair_inventory, with_tag):
+    from music_app.services.musicbrainz_corrections_write import AlbumNotWritable, album_updates, written_identity
+
+    fixture = watcher_repair_inventory
+    titles = {"Quiet Harbour (Deluxe Edition)": "deluxe", "Quiet Harbour [2011 Remaster]": "remaster"}
+    entries = {title: fixture.entry(f"Owner/{folder}/one.flac", album=title) for title, folder in titles.items()}
+    fixture.seed(*entries.values())
+    repository, keys = _matched(fixture, {title: (mbid, "one") for title, mbid in zip(titles, (BOX, PLAIN))})
+
+    for title, entry in entries.items():
+        album = repository.album_write(album_key=keys[title], picked=True)
+        if not with_tag:  # What the guard refuses: without the tag, equal titles are one album.
+            album = {**album, "rows": [row for row in album["rows"] if row["field"] != "edition"]}
+            with pytest.raises(AlbumNotWritable, match="lose its edition"):
+                written_identity(album)
+        else:
+            assert not repository.other_edition_holds(album_key=keys[title], **written_identity(album))
+        [(path, changes)] = album_updates(album)[0].items()
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={path}, previous_file_entries={path: entry}, updated_file_entries={path: {**entry, **changes}},
+            changed_field_names=set(changes), commit_guard=lambda commit: commit())
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        albums = sorted((row["title"], row["edition"] or "") for row in connection.execute(
+            "select distinct albums.title, albums.metadata ->> 'edition' as edition, albums.id from library.local_albums albums"
+            " join library.local_tracks tracks on tracks.album_id = albums.id").fetchall())
+    assert albums == ([("Quiet Harbour", "2011 Remaster"), ("Quiet Harbour", "Deluxe Edition")] if with_tag
+                      else [("Quiet Harbour", "")])
+
+
+def test_a_cue_sheets_album_is_shown_without_its_edition_through_a_rescan_and_never_written(
+        watcher_repair_inventory, monkeypatch):
+    fixture = watcher_repair_inventory
+    title = "Quiet Harbour (Deluxe Edition)"
+    image = _image_with_sheet(fixture, title, album=title)
+    fixture.seed(image)
+    _publish_scan(fixture, [image], monkeypatch)
+    repository, keys = _matched(fixture, {title: (BOX, "First", "Second")})
+
+    def shown():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select title, corrected_title, corrected_edition from library.local_albums where album_key = %s",
+                (keys[title],)).fetchall()]
+
+    assert shown() == [(title, "Quiet Harbour", "Deluxe Edition")]
+    sheet = Path(image["path"]).with_name("image.cue")
+    kept = sheet.read_bytes()
+    assert repository.album_write(album_key=keys[title], picked=True)["rows"] == [], "nothing to write into the sheet"
+    assert repository.write_albums(after=None, limit=10) == []
+
+    sheet.touch()
+    _publish_scan(fixture, [{**image, "mtime": image["mtime"] + 5}], monkeypatch)
+    assert shown() == [(title, "Quiet Harbour", "Deluxe Edition")], "a rescan brings no word back"
+    repository.refresh(observed_at=NOW)
+    assert shown() == [(title, "Quiet Harbour", "Deluxe Edition")] and sheet.read_bytes() == kept

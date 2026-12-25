@@ -1744,8 +1744,34 @@ def test_a_title_and_its_edition_are_one_change():
         assert _edited(title, exceptions={change: "confirmed_edit"}) == [], "the user's own title or tag stays, whole"
 
 
-def test_an_album_a_cue_sheet_plays_keeps_the_edition_in_its_title():
+def test_a_cue_sheets_album_loses_the_edition_from_its_shown_title_only():
+    title = "Quiet Harbour (Deluxe Edition)"
     tracks = [{"disc_number": 1, "track_number": number, "title": name, "artist": "Band", "cue": True}
               for number, name in enumerate(("Amber", "Cedar"), 1)]
-    assert _edited("Quiet Harbour (Deluxe Edition)", tracks=tracks) == []
-    assert _edited("Quiet Harbour", "Quiet Harbour (Deluxe Edition)", tracks=tracks) == []
+    assert _edited(title, tracks=tracks) == _moved(title, "Deluxe Edition")
+
+    def shown_only(**extra):
+        album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=True, title=title,
+                       release_title="Quiet Harbour", release_group_title="Quiet Harbour", artist_name="Someone") | extra
+        return {row["field"]: row.get("shown_only", False) for row in compare_album(album)["rows"]
+                if row["field"] in ("album", "edition", "album_artist")}
+    assert {field: only for field, only in shown_only(tracks=tracks).items() if field != "album_artist"} == {
+        "album": True, "edition": True}
+    assert shown_only(tracks=tracks).get("album_artist", False) is False
+    assert not any(shown_only().values())
+    assert shown_only(tracks=tracks, edition="Deluxe")["album"] is True, "the sheet keeps its title with the tag there too"
+    assert shown_only(tracks=tracks, title="Quiet Harbor").get("album") is False, "another correction is still written"
+
+
+def test_any_source_moves_an_edition_through_the_same_row():
+    from music_app.services.musicbrainz_correction_kinds import edition_rows
+
+    title = {"field": "album", "kept": False}
+    row = edition_rows([title], title="Quiet Harbour (Deluxe Edition)", proposed="Quiet Harbour", edition="2011 Remaster",
+                       source="discogs")[1]
+    assert (row["field"], row["current_value"], row["proposed_value"], row["source"]) == (
+        "edition", "2011 Remaster", "2011 Remaster, Deluxe Edition", "discogs")
+    assert [row["proposed_value"] for row in edition_rows(
+        [], title="Quiet Harbour", proposed="Quiet Harbour (Deluxe)", edition=None, source="discogs")] == ["Deluxe"]
+    assert _edited("Quiet Harbour (Deluxe Edition)", source="discogs") == _moved(
+        "Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), "a Discogs album is compared the same way"

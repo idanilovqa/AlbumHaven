@@ -112,3 +112,56 @@ test('arrow, digit and delete keys choose a rating and other keys do not', () =>
   assert.equal(pick('ArrowLeft', 0), 0);
   assert.deepEqual([' ', '7', 'Enter', 'a'].map((key) => pick(key)), [null, null, null, null]);
 });
+
+function loadListens({ answer = {}, shown = true } = {}) {
+  const loaded = load({ respond: async () => ({ ok: true, payload: { ok: true, available: true, albums: {}, artists: {}, ...answer } }) });
+  const timers = [];
+  Object.assign(loaded.context, {
+    getLocalStorageItem: () => (shown ? null : 'off'),
+    setTimeout: (run) => timers.push(run),
+  });
+  return { ...loaded, timers };
+}
+
+test('request capture: the cards and headers drawn together ask for their listens once, whatever the page already knows', async () => {
+  const counts = [];
+  for (const known of [20, 5000]) {
+    const { context, requests, timers } = loadListens({ answer: { albums: { 900000: { plays: 1250000, estimated: true } } } });
+    vm.runInContext(`for (let i = 1; i <= ${known}; i += 1) galleryListens.known.set('album:' + i, { plays: i });`, context);
+    for (let id = 1; id <= 20; id += 1) assert.notEqual(context.galleryListensText('album', String(id)), '');
+    for (let id = 900000; id < 900040; id += 1) assert.equal(context.galleryListensText('album', String(id)), '');
+    context.galleryListensText('artist', 'AC/DC: Live & Loud');
+    assert.equal(timers.length, 1);
+    await timers[0]();
+    const query = new URL(requests[0][0], 'http://localhost').searchParams;
+    assert.equal(query.getAll('album').length, 40);
+    assert.deepEqual(query.getAll('artist'), ['AC/DC: Live & Loud']);
+    // Answered, with a number or without one: never asked for again.
+    assert.match(context.galleryListensText('album', '900000'), />~1\.25M<span class="gallery-listens__word"> listens</);
+    assert.equal(context.galleryListensText('album', '900001'), '');
+    assert.equal(timers.length, 1);
+    counts.push(requests.length);
+  }
+  assert.deepEqual(counts, [1, 1]);
+});
+
+test('more places than one request may name are asked for in parts', async () => {
+  const { context, requests, timers } = loadListens();
+  for (let id = 1; id <= 130; id += 1) context.galleryListensText('album', String(id));
+  await timers[0]();
+  await timers[1]();
+  assert.deepEqual(requests.map(([url]) => url.match(/album=/g).length), [100, 30]);
+  assert.equal(timers.length, 2);
+});
+
+test('listens switched off on the device, or a server without Last.fm, ask for nothing', async () => {
+  const off = loadListens({ shown: false });
+  assert.equal(off.context.galleryListensText('album', '1'), '');
+  assert.equal(off.timers.length, 0);
+
+  const without = loadListens({ answer: { available: false } });
+  without.context.galleryListensText('album', '1');
+  await without.timers[0]();
+  without.context.galleryListensText('album', '2');
+  assert.equal(without.timers.length, 1);
+});

@@ -286,10 +286,13 @@ def read_loves(connection: Any, account_id: int, artist_keys: Sequence[str] | No
         (account_id,) if artist_keys is None else (account_id, list(artist_keys))).fetchall()
 
 
-def add_love_tracks(connection: Any, pairs: Iterable[tuple[int, int]]) -> None:
-    """Ties loves to the songs they mark. A tie that exists keeps what the user did with it."""
-    love_ids, track_ids = zip(*pairs) if pairs else ((), ())
+def add_love_tracks(connection: Any, ties: Sequence[tuple[int, int, bool]]) -> None:
+    """Ties loves to the songs they mark: (love, song, whether it marks several recordings). A tie that exists
+    keeps what the user did with it."""
+    love_ids, track_ids, shared = zip(*ties) if ties else ((), (), ())
     connection.execute(
-        """insert into integration.lastfm_love_tracks (love_id, track_id)
-           select * from unnest(%s::bigint[], %s::bigint[]) on conflict do nothing""",
-        (list(love_ids), list(track_ids)))
+        """insert into integration.lastfm_love_tracks as ties (love_id, track_id, shared)
+           select * from unnest(%s::bigint[], %s::bigint[], %s::boolean[])
+           on conflict (love_id, track_id) do update set shared = excluded.shared
+             where ties.shared is distinct from excluded.shared""",
+        (list(love_ids), list(track_ids), list(shared)))

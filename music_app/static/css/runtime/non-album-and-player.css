@@ -467,6 +467,8 @@ button.love-button::after { content: ""; position: absolute; inset: -6px -8px; }
 .love-difference[hidden] { display: none; }
 .love-difference__note { margin: 0 0 8px; }
 .love-difference__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.love-difference__note:has(+ .love-difference__actions[hidden]) { margin-bottom: 0; }
+.love-difference__actions[hidden] { display: none; }
 @media (hover: hover) { button.love-button[data-love-tier="off"]:hover { color: #f15d75; } }
 .player-love { flex: 0 0 auto; color: var(--appearance-player-ink, var(--text)); }
 .player-love .love-icon { width: 21px; height: 21px; }

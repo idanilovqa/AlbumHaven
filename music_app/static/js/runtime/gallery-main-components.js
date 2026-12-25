@@ -67,15 +67,23 @@ function buildGalleryArtistInfoMetadataHtml(artistMusicBrainz = null) {
     + galleryArtistGenrePillsHtml(artistMusicBrainz).slice(0, 3).join('');
 }
 
-function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
+// The place of everyone's Last.fm listens of an album (its number) or an artist (its name); ratings-and-love.js
+// fills it, now or when the number arrives.
+function buildGalleryListensHtml(kind, key) {
+  const value = String(key || '').trim();
+  if (!value || typeof galleryListensText !== 'function') return '';
+  return `<span class="gallery-listens" data-gallery-listens="${kind}" data-listens-key="${escapeHtml(value)}">${galleryListensText(kind, value)}</span>`;
+}
+
+function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null, artist = '') {
   const genreHtml = buildGalleryArtistGenresHtml(artistMusicBrainz);
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${genreHtml}</span>`;
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span>${buildGalleryListensHtml('artist', artist)}<span class="gallery-bar__artist-genres">${genreHtml}</span>`;
 }
 
 // The phone header's second line: the count and only the top genre (the country sits on the name's line).
-function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null) {
+function buildGalleryArtistMobileSummaryHtml(albumCount, artistMusicBrainz = null, artist = '') {
   const [topGenre = ''] = galleryArtistGenrePillsHtml(artistMusicBrainz);
-  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
+  return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span>${buildGalleryListensHtml('artist', artist)}<span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
@@ -349,9 +357,9 @@ function buildGalleryBarHtml(config = {}) {
     : `${galleryMainPlural(config.artistCount, 'artist')} · ${galleryMainPlural(config.albumCount, 'album')}`;
   const info = isArtist ? `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.artist || '')}" aria-label="Information about ${escapeHtml(config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>` : '';
   const pills = isArtist ? buildGalleryArtistMetadataHtml(config.artist_musicbrainz) : '';
-  const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz) : escapeHtml(summary);
+  const summaryHtml = isArtist ? buildGalleryArtistSummaryHtml(config.albumCount, config.artist_musicbrainz, config.artist) : escapeHtml(summary);
   const mobileSummaryHtml = isArtist
-    ? buildGalleryArtistMobileSummaryHtml(config.albumCount, config.artist_musicbrainz)
+    ? buildGalleryArtistMobileSummaryHtml(config.albumCount, config.artist_musicbrainz, config.artist)
     : '';
   const actionsHtml = `
       <button class="gallery-action-button" type="button" data-gallery-bar-action="artist-family" aria-label="Artist Family" aria-controls="artist-family-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 19c.5-3.5 2.2-5.2 5-5.2s4.5 1.7 5 5.2M14 14.5c3.5-.8 5.8.8 6.5 4.5"/></svg></button>
@@ -400,7 +408,7 @@ function buildGalleryDividerHtml(config = {}) {
 function buildFamilyArtistHeaderHtml(config = {}) {
   const status = buildGalleryArtistStatusHtml(config);
   const info = `<button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="${escapeHtml(config.infoArtist || config.artist || '')}" aria-label="Information about ${escapeHtml(config.infoArtist || config.artist || '')}" aria-expanded="false">${buildGalleryInfoGlyphHtml()}</button>`;
-  return `<div class="family-artist-header" data-scroll-artist="${escapeHtml(config.artist || '')}" data-gallery-album-count="${Math.max(0, Number(config.albumCount || 0))}"><h2 class="artist-name">${escapeHtml(config.artist || '')}</h2>${info}<span class="artist-musicbrainz-status">${status}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
+  return `<div class="family-artist-header" data-scroll-artist="${escapeHtml(config.artist || '')}" data-gallery-album-count="${Math.max(0, Number(config.albumCount || 0))}"><h2 class="artist-name">${escapeHtml(config.artist || '')}</h2>${info}<span class="artist-musicbrainz-status">${status}</span><span class="gallery-divider__line"></span>${buildGalleryListensHtml('artist', config.infoArtist || config.artist)}<span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
 }
 
 function buildGalleryRatingHtml(config = {}) {
@@ -437,5 +445,5 @@ function buildGalleryCardInfoHtml(config = {}) {
   const title = config.openAttributes
     ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}</span></button>`
     : escapeHtml(config.title || '');
-  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
+  return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row"><div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count-group"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${buildGalleryListensHtml('album', config.albumId)}</span><span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }

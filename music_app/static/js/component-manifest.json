@@ -832,6 +832,7 @@
         "js/runtime/mobile-navigation.js",
         "js/runtime/offline-notice.js",
         "js/runtime/pending-projection-fetch.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/virtual-artist-grid.js"
       ],

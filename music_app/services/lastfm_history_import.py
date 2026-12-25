@@ -282,6 +282,8 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     # A love set in Album Haven marks the song it was set on, also when Last.fm lists it under another spelling.
     loved_here = {track_id for love in loves if love["loved_here"] for track_id in love["track_ids"]}
     store.add_love_tracks(connection, sorted({
-        (love["id"], song_id) for love in loves if not love["loved_here"]
+        # Copies of one recording are one song: only other recordings of the title share the love.
+        (love["id"], song_id, len({matcher.recording(marked) for marked in song_ids}) > 1)
+        for love in loves if not love["loved_here"]
         for song_ids in [matcher.loved_songs(love["artist"], love["title"])] if loved_here.isdisjoint(song_ids)
         for song_id in song_ids}))

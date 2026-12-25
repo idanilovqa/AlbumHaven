@@ -119348,6 +119348,62 @@
       "an-album-opened-from-its-gallery-card-gets-its-plays-listens-and-album-listens-when-its-details-answer"
     ],
     "ownerApproval": "approved"
+  },  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a love Last.fm shares between recordings of one title says so and is removed here for that song only",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-love-last-fm-shares-between-recordings-of-one-title-says-so-and-is-removed-here-for-that-song-only"
+    ],
+    "ownerApproval": "approved"
+  },  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the popularity score can be picked for the track table and goes with the listens switch",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-popularity-score-can-be-picked-for-the-track-table-and-goes-with-the-listens-switch"
+    ],
+    "ownerApproval": "approved"
+  },  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "album cards and artist headers fill in everyone's listens at 1280px without moving",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-1280px-without-moving"
+    ],
+    "ownerApproval": "approved"
+  },  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "album cards and artist headers fill in everyone's listens at 390px without moving",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-cards-and-artist-headers-fill-in-everyone-s-listens-at-390px-without-moving"
+    ],
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

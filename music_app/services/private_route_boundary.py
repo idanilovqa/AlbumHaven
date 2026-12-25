@@ -83,6 +83,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
+    ("GET", "/lastfm-listens"): "library.browse.read",
     ("GET", "/utilities/problematic-files"): "library.problems.read",
     ("GET", "/utilities/problematic-files/detail"): "library.problems.read",
     ("GET", "/utilities/problematic-files/{album_key:path}"): "library.problems.read",

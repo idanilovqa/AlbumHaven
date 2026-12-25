@@ -20,7 +20,8 @@ const helperSources = [
   { path: galleryMainStatePath, source: fs.readFileSync(galleryMainStatePath, 'utf8') },
   { path: galleryMainInteractionsPath, source: fs.readFileSync(galleryMainInteractionsPath, 'utf8') },
   { path: galleryMainComponentsPath, source: fs.readFileSync(galleryMainComponentsPath, 'utf8') },
-  { path: ratingsAndLovePath, source: fs.readFileSync(ratingsAndLovePath, 'utf8') },
+  { path: ratingsAndLovePath, source: `${fs.readFileSync(ratingsAndLovePath, 'utf8')}
+globalThis.getLocalStorageItem ??= () => 'off';` },
   { path: virtualGridHelperPath, source: fs.readFileSync(virtualGridHelperPath, 'utf8') },
 ];
 

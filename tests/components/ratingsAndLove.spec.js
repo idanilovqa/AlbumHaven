@@ -15,7 +15,7 @@ function albumFixture() {
     track_rows: TITLES.map((title, index) => ({
       path: `Artist/Album/0${index + 1}.flac`, title,
       track_preference: { rating: index ? null : 4, love_tier: index ? 'off' : 'loved' },
-      track_stats: [{ scrobble_count: 1234, estimated: true, listens: 2500000, listens_estimated: true },
+      track_stats: [{ scrobble_count: 1234, estimated: true, listens: 2500000, listens_estimated: true, popularity: 83 },
         { scrobble_count: 12, listens: 98765 }, { scrobble_count: 0 }][index],
     })),
   };
@@ -142,7 +142,7 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
     await expect(plays(2)).toHaveCount(0);
     await show.click();
     await expect(sheet.locator('[aria-pressed="true"]')).toHaveText('\u2713 My plays');
-    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Last.fm listens', 'Rating', 'Nothing extra']);
+    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Last.fm listens', 'Popularity', 'Rating', 'Nothing extra']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });
@@ -382,5 +382,87 @@ for (const mode of ['dark', 'light']) {
     expect(outlined.edge).not.toContain('rgba(0, 0, 0, 0)');
     expect(open.kept).toEqual(outlined.kept);
     expect(outlined.kept[1][0]).not.toBe('none');
+  });
+}
+
+test('a love Last.fm shares between recordings of one title says so and is removed here for that song only', async ({ page }) => {
+  const errors = await mountPageRuntime(page, () => null);
+  await page.evaluate((album) => {
+    window.AlbumHavenCapabilities = { allows: () => true, isCurrentLibraryOwner: () => true };
+    initRatingsAndLove();
+    openTrackModal(album);
+  }, { ...albumFixture(), track_rows: albumFixture().track_rows.map((row, index) => (index ? row : { ...row, lastfm_love_shared: true })) });
+  const heart = rowOf(page, 0).locator('.love-button');
+  const popup = page.locator('#love-difference');
+  const note = 'Loved on Last.fm, which counts all songs with this title as one. Remove it here for this song only.';
+
+  await heart.hover();
+  await expect(popup).toBeVisible();
+  await expect(popup.locator('.love-difference__note')).toHaveText(note);
+  await expect(popup.getByRole('button')).toHaveCount(0);
+  await expect(heart).toHaveAttribute('aria-label', new RegExp(`^${note.replace(/\./g, '\\.')}`));
+  await expect(heart.locator('.love-icon__half')).toBeHidden();
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'obsessed');
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'off');
+  await expect(heart).not.toHaveAttribute('data-love-shared');
+  await expect(popup).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('the popularity score can be picked for the track table and goes with the listens switch', async ({ page }) => {
+  await openAlbum(page, { width: 390 });
+  const show = page.locator('#track-modal-list [data-open-track-field-sheet]');
+  await show.click();
+  await page.locator('[data-track-field-choice="popularity"]').click();
+  await expect(show).toHaveText('Show: Popularity');
+  const score = rowOf(page, 0).locator('.album-track-table__popularity');
+  await expect(score).toBeVisible();
+  await expect(score).toHaveText('83');
+  await expect(rowOf(page, 1).locator('.album-track-table__popularity')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.evaluate(() => setTrackListensShown(false));
+  await expect(score).toBeHidden();
+  await expect(show).toHaveText('Show: My plays');
+});
+
+for (const width of [1280, 390]) {
+  test(`album cards and artist headers fill in everyone's listens at ${width}px without moving`, async ({ page }) => {
+    const asked = [];
+    const errors = await mountPageRuntime(page, ({ path, query }) => {
+      if (path !== '/lastfm-listens') return null;
+      asked.push([query.getAll('album'), query.getAll('artist')]);
+      return { ok: true, available: true, albums: { 41: { plays: 278664803, estimated: true } }, artists: { 'Test Artist': { plays: 1234567, estimated: false } } };
+    });
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate(() => {
+      const card = (albumId) => buildGalleryCardHtml({ identity: `a${albumId}`, title: 'Test Album', albumId, artist: 'Test Artist', year: '1999', trackCount: 12, lengthDisplay: '1:02:09', displayMode: 'cards' });
+      document.body.insertAdjacentHTML('beforeend', `<div id="listens-probe" style="position:fixed;inset:0;z-index:9999;background:#111"><div class="artist-section">${buildFamilyArtistHeaderHtml({ artist: 'Test Artist', albumCount: 2 })}<div class="album-row" style="display:grid;grid-template-columns:repeat(2,170px);gap:8px">${card(41)}${card(42)}</div></div></div>`);
+    });
+    const probe = page.locator('#listens-probe');
+    const cards = probe.locator('.album-card');
+    const before = await cards.evaluateAll((all) => all.map((card) => card.getBoundingClientRect().height));
+    await page.clock.runFor(200);
+    const card = cards.nth(0).locator('.gallery-listens');
+    await expect(card).toHaveText('~279M listens');
+    await expect(card.locator('[title]')).toHaveAttribute('title', '~278,664,803 listens by everyone on Last.fm (estimated from its songs)');
+    await expect(cards.nth(0).locator('.track-count')).toHaveText('12 tracks');
+    await expect(cards.nth(1).locator('.gallery-listens')).toBeHidden();
+    const header = probe.locator('.family-artist-header');
+    await expect(header.locator('.gallery-listens')).toHaveText('1.23M listens');
+    await expect(header.locator(':scope > span:last-child')).toHaveText('2 albums');
+    const [number, total, name] = await Promise.all([header.locator('.gallery-listens').boundingBox(), header.locator(':scope > span:last-child').boundingBox(), header.locator('h2').boundingBox()]);
+    expect(number.x + number.width).toBeLessThanOrEqual(total.x);
+    expect(Math.abs((number.y + number.height / 2) - (name.y + name.height / 2))).toBeLessThan(6);
+    expect(await cards.evaluateAll((all) => all.map((element) => element.getBoundingClientRect().height))).toEqual(before);
+    const [count, length] = await Promise.all([card.boundingBox(), cards.nth(0).locator('.album-length').boundingBox()]);
+    expect(count.x + count.width <= length.x || count.y + count.height <= length.y + 1).toBe(true);
+    expect(await cards.nth(0).locator('.track-count-group').evaluate((group) => group.scrollWidth - group.clientWidth)).toBeLessThanOrEqual(0);
+    expect(asked).toEqual([[['41', '42'], ['Test Artist']]]);
+    await page.evaluate(() => setTrackListensShown(false));
+    await expect(probe.locator('.gallery-listens').filter({ hasText: 'listens' })).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 }

@@ -8342,6 +8342,46 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/ratings-and-love.js#loadGalleryListens",
+      "action": "Read everyone's listens of the album cards and artist headers just drawn: keys asked for within a moment go out as one request of at most 100",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#galleryListensText:timer:setTimeout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:request:fetch",
+        "js:music_app/static/js/runtime/ratings-and-love.js#loadGalleryListens:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "requests": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/ratings-and-love.test.js",
+      "testIdentity": "request capture: the cards and headers drawn together ask for their listens once, whatever the page already knows",
+      "performanceTargets": [],
+      "rollback": "Remove the listens places from the album cards and artist headers with this request.",
+      "requestOwnership": {
+        "allowed": [
+          "/lastfm-listens"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/ratings-and-love.js#loadTrackPreference",
       "action": "Read the stars and love of the one song the player shows, when no table has listed it",
       "entrypoints": [
@@ -14166,6 +14206,36 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:routes/api_wave_b_asgi_routes.py#lastfm_listens_read",
+      "action": "Serve GET /lastfm-listens",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#lastfm_listens_read:route:GET /lastfm-listens"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "command": "python -m pytest tests/py/test_route_library_sql_scans_more_postgres.py::test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 8
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "testIdentity": "test_more_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the route with its contract."
+    },    {
       "id": "py:routes/api_wave_b_asgi_routes.py#track_preference_read",
       "action": "Serve GET /track-preferences",
       "entrypoints": [

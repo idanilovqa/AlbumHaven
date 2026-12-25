@@ -2,8 +2,6 @@ import { expect } from '@playwright/test';
 import { MobilePolishPage } from './mobilePolishPage.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
-const HIDDEN_GALLERY_RESTORES_KEY = 'album-haven-e2e.hidden-gallery-restores';
-
 /** Trusted input plus read-only geometry; never substitutes an application response. */
 export class MobileTouchFeedbackPage extends MobilePolishPage {
   constructor(page) {
@@ -65,43 +63,56 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     }, albumKey);
   }
 
-  async recordHiddenGalleryRestores() {
-    // parity-check: allow-read-only-measurement-evaluate -- observe, with stacks, restores that reach the gallery while a phone page hides it; app behavior is unchanged
-    await this.galleryScroll.evaluate((scroll, recordsKey) => {
+  // Listens, and nothing else, for a visual phase (a translate on the grid container) that changes while a phone
+  // page hides the gallery. The records and the observer live on the handle the case holds: the page gains no
+  // property and keeps every function of its own.
+  async watchHiddenGalleryPhase() {
+    // parity-check: allow-read-only-measurement-evaluate -- observe style changes of the hidden gallery; application and window state are unchanged
+    return this.galleryScroll.evaluateHandle((scroll) => {
       const records = [];
       const startedAt = performance.now();
-      const frames = () => (new Error().stack || '').split('\n').slice(3, 15).map((line) => line.trim()).join(' | ');
-      const isHidden = (rect) => rect.width === 0 && rect.height === 0;
-      const measure = scroll.getBoundingClientRect;
-      // The restore guard measures the scroller on entry, so a hidden-box measurement from a restore marks the call.
-      Object.defineProperty(scroll, 'getBoundingClientRect', {
-        configurable: true,
-        value: function measureAndRecord() {
-          const rect = measure.call(this);
-          const stack = isHidden(rect) ? frames() : '';
-          if (stack.includes('restoreScrollAnchorPosition')) {
-            records.push({ call: 'restoreScrollAnchorPosition', atMs: Math.round(performance.now() - startedAt), stack });
-          }
-          return rect;
-        },
-      });
-      // A visual phase is a translate on the grid container; record any that changes while the gallery is hidden.
       const translateOf = (styleText) => /(?:^|;)\s*translate\s*:\s*([^;]*)/.exec(styleText || '')?.[1]?.trim() || '';
-      new MutationObserver((mutations) => {
-        if (!isHidden(measure.call(scroll))) return;
+      const observer = new MutationObserver((mutations) => {
+        const box = scroll.getBoundingClientRect();
+        if (box.width !== 0 || box.height !== 0) return;
         for (const mutation of mutations) {
           const from = translateOf(mutation.oldValue);
           const to = translateOf(mutation.target.getAttribute('style'));
           if (from !== to) records.push({ call: 'applyScrollAnchorVisualPhase', atMs: Math.round(performance.now() - startedAt), from, to });
         }
-      }).observe(scroll, { subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true });
-      Object.defineProperty(scroll, Symbol.for(recordsKey), { value: records });
-    }, HIDDEN_GALLERY_RESTORES_KEY);
+      });
+      observer.observe(scroll, { subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true });
+      return { records, observer };
+    });
   }
 
-  async readHiddenGalleryRestores() {
-    // parity-check: allow-read-only-measurement-evaluate -- read the restores recorded while the gallery was hidden
-    return this.galleryScroll.evaluate((scroll, recordsKey) => [...(scroll[Symbol.for(recordsKey)] || [])], HIDDEN_GALLERY_RESTORES_KEY);
+  async readHiddenGalleryPhase(watch) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the phase changes recorded while the gallery was hidden
+    return watch.evaluate((held) => [...held.records]);
+  }
+
+  // The app's own record of restores that moved the gallery (virtual-artist-grid.js restoreScrollAnchor): where
+  // from, the phase before and after, and the caller. The last one is kept even after the event ring drops it.
+  async readGalleryAnchorRestores() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery's own diagnostic record of anchor restores
+    return this.page.evaluate(() => {
+      const diagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+      const restores = (diagnostics?.events || []).filter((event) => event.type === 'scroll-anchor-restored');
+      const last = diagnostics?.lastByType?.['scroll-anchor-restored'];
+      if (last && !restores.some((event) => event.sequence === last.sequence)) restores.unshift(last);
+      return restores.map((event) => ({
+        sequence: event.sequence,
+        from: event.from,
+        scrollTop: event.scrollTop,
+        offsetTop: event.offsetTop,
+        capturedScrollTop: event.capturedScrollTop,
+        phaseBefore: event.phaseBefore,
+        phaseAfter: event.phaseAfter,
+        sectionTop: event.sectionTop,
+        caller: event.caller,
+        epoch: event.epoch,
+      }));
+    });
   }
 
   async readGalleryLeadingEdge() {

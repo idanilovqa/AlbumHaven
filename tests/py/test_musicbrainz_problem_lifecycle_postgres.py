@@ -1265,3 +1265,55 @@ def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monke
     split([], polish_area="Warsaw")
     assert marked() == {album}, "the album is undecided again: back under the plain name"
     assert generation() == before, "a split label change rebuilt the whole gallery"
+
+
+def test_only_an_artists_own_lookup_lists_it_as_pending(monkeypatch: pytest.MonkeyPatch):
+    from pathlib import Path
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select libraries.id, 'own-lookup', 'Rowan Vale', '{}'::jsonb from app.bootstrap_owners"
+            " join library.libraries on libraries.owner_account_id = bootstrap_owners.account_id"
+            " where bootstrap_owners.owner_key = 'local-bootstrap-owner' returning id").fetchone()["id"]
+        connection.execute(
+            "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, id, 'own-lookup-album', 'Copper Lantern', '{}'::jsonb from library.local_artists"
+            " where id = %s returning *) insert into library.local_tracks (library_id, album_id, artist_id, track_key,"
+            " title, metadata) select library_id, id, artist_id, 'own-lookup-track', 'Song', '{}'::jsonb from album",
+            (artist_id,))
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def run(statement, *params):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(statement, params or None)
+
+    def queue(kind):
+        run("insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,"
+            " state, next_attempt_at, created_at, updated_at) select library_id, id, 'artist', %s, 'test', 'queued',"
+            " now(), now(), now() from library.local_artists where id = %s", kind, artist_id)
+
+    def listed():
+        return [row["match_state"] for row in repository.list_artist_attention()]
+
+    others = ("musicbrainz_album_releases", "discogs_fallback", "discogs_artist_identity")
+    for kind in others:
+        queue(kind)
+        assert listed() == [], kind
+        run("update ops.metadata_enrichment_jobs set state = 'leased', lease_owner = 'worker',"
+            " lease_expires_at = now() where job_kind = %s", kind)
+        assert listed() == [], kind
+    queue("musicbrainz_artist_enrichment")
+    assert listed() == ["pending"]
+    run("delete from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_artist_enrichment'")
+    assert listed() == []
+
+    # An artist another job had left pending is counted again once, by the migration.
+    run("update library.musicbrainz_artist_attention set pending = true where local_artist_id = %s", artist_id)
+    assert listed() == ["pending"]
+    [migration] = Path("migrations/postgres").glob("0498_*.sql")
+    run(migration.read_text(encoding="utf-8"))
+    assert listed() == []

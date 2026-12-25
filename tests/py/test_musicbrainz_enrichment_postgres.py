@@ -10,6 +10,7 @@ from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
 from music_app.services.musicbrainz_enrichment_postgres import (
     MATCHER_VERSION,
     MusicBrainzEnrichmentPostgresRepository,
+    _JOB_KIND,
     _artist_attention_sql,
 )
 
@@ -21,12 +22,13 @@ OTHER_MBID = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d"
 
 
 def test_artist_attention_keeps_matched_artists_visible_while_enrichment_job_is_active():
-    # Migration 0369 stores "pending" per artist; its keyed refresh owns the active job states.
+    # Migration 0369 stores "pending" per artist; its keyed refresh, last replaced by 0498, owns the active job states.
     sql = " ".join(_artist_attention_sql().lower().split())
     migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-                 / "0369_count_musicbrainz_artist_present_albums.sql").read_text(encoding="utf-8")
+                 / "0498_count_only_an_artists_own_lookup_as_pending.sql").read_text(encoding="utf-8")
 
     assert "jobs.state in ('queued', 'leased', 'retry_wait')" in " ".join(migration.lower().split())
+    assert f"jobs.job_kind = '{_JOB_KIND}'" in migration
     assert "attention.pending" in sql
     assert "matches.id is null" not in sql
 

@@ -70,3 +70,23 @@ test('every test job samples its machine at its start, before any setup', () => 
     else assert.equal(at, 1, job);
   }
 });
+
+test('a heavy gate samples its machine before any measured work and keeps the sample beside its values', () => {
+  const workflow = expandAliases(fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'heavy-gates.yml'), 'utf8').replace(/\r\n/g, '\n'));
+  const block = workflow.split(/\n(?=  [a-z_0-9-]+:\n)/).find((part) => part.startsWith('  gate:'));
+  const steps = block.slice(block.indexOf('\n    steps:\n')).split(/\n(?=      - )/).slice(1);
+  const step = (name) => {
+    const at = steps.findIndex((text) => text.includes(`name: ${name}\n`));
+    assert.ok(at >= 0, name);
+    return { at, text: `${steps[at]}\n` };
+  };
+  // The trusted copy, straight after its checkout: before any tested code runs, and for a tested ref without the script.
+  const trusted = step('Checkout trusted fixture scripts');
+  const taken = step("Sample this machine's CPU speed");
+  assert.match(trusted.text, /\n +scripts\/ci\/cpu-sample\.cjs\n/);
+  assert.equal(taken.at, trusted.at + 1);
+  assert.match(taken.text, /node \.trusted-ci\/scripts\/ci\/cpu-sample\.cjs\n/);
+  assert.match(taken.text, /Out-File -FilePath test-results\/cpu-sample\.json /);
+  assert.ok(taken.at < step('Run ${{ matrix.gate }} gate').at);
+  assert.match(step('Upload gate results').text, /\n +test-results\/cpu-sample\.json\n/);
+});

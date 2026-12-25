@@ -4736,3 +4736,125 @@ def test_a_waveform_request_finds_ffmpeg_off_the_event_loop(playback_app, media_
         playback_app, "GET", "/playback/waveform", query={"path": str(media_path)}, stays_connected=True)
 
     assert status == (429 if finder == "build" else 200), body
+
+
+def _unavailable_waveform_registry(progress_first=False):
+    from music_app.services.waveform_peaks import WaveformPeaks, WaveformUnavailableError
+
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            if progress_first:
+                on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.25,) * bins, sample_count=bins))
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+            raise WaveformUnavailableError("ffmpeg waveform aggregate output exceeded its bound")
+
+    return RegistryDouble()
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_waveform_route_answers_a_song_whose_decoder_output_passed_its_bound_as_no_waveform(
+    playback_app, media_path, caplog, playing,
+):
+    """Playback-media, 2026-12-24: the build's RuntimeError left the route unhandled (500 and a traceback). The
+    player treats any answer that is not OK, 429 or 503 as "no peaks" and asks no more: the answer is now a
+    plain 422, with one warning that names the track by its reference and never by its file."""
+    from tests.py.asgi_testing import name_track_file
+
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry()
+    reference = name_track_file(playback_app, media_path)
+    query = {"track": reference, "bins": "720"}
+    if playing:
+        query.update({"priority": "current", "progressive": "1"})
+
+    with caplog.at_level(logging.WARNING):
+        status, headers, body = run_asgi_request(playback_app, "GET", "/playback/waveform", query=query)
+
+    assert status == 422
+    assert headers["content-type"] == "application/json"
+    assert decode_json(body) == {"error": "Waveform unavailable"}
+    warnings = [record.getMessage() for record in caplog.records if "aveform unavailable" in record.getMessage()]
+    assert len(warnings) == 1
+    assert reference in warnings[0]
+    assert media_path.name not in warnings[0] and str(media_path.parent) not in warnings[0]
+
+
+def test_waveform_route_names_no_file_when_the_request_named_the_song_by_its_path(playback_app, media_path, caplog):
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry()
+
+    with caplog.at_level(logging.WARNING):
+        status, _headers, body = run_asgi_request(
+            playback_app, "GET", "/playback/waveform", query={"path": str(media_path)},
+        )
+
+    assert status == 422 and decode_json(body) == {"error": "Waveform unavailable"}
+    warnings = [record.getMessage() for record in caplog.records if "aveform unavailable" in record.getMessage()]
+    assert len(warnings) == 1
+    assert media_path.name not in warnings[0] and media_path.stem not in warnings[0]
+    assert str(media_path.parent) not in warnings[0]
+
+
+def test_waveform_stream_ends_a_build_whose_decoder_output_passed_its_bound_with_a_line_without_peaks(
+    playback_app, media_path, caplog,
+):
+    """The stream had begun, so its status is sent: it ends with a line holding neither peaks nor `error`, which
+    the player reads as "no peaks" and does not ask again (`error` means busy and is asked again)."""
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry(progress_first=True)
+
+    with caplog.at_level(logging.WARNING):
+        status, headers, body = run_asgi_request(
+            playback_app, "GET", "/playback/waveform",
+            query={"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1"},
+        )
+
+    assert status == 200
+    assert headers["content-type"] == "application/x-ndjson"
+    lines = [json.loads(line) for line in body.decode("utf-8").splitlines()]
+    assert lines[-1] == {"unavailable": True}
+    assert all(line["complete"] is False for line in lines[:-1]) and lines[:-1]
+    assert len([record for record in caplog.records if "aveform unavailable" in record.getMessage()]) == 1
+
+
+def test_waveform_route_still_fails_on_any_other_build_error(playback_app, media_path):
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False):
+            raise RuntimeError("ffmpeg exited with code 1")
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+
+    with pytest.raises(RuntimeError, match="ffmpeg exited with code 1"):
+        run_asgi_request(playback_app, "GET", "/playback/waveform", query={"path": str(media_path)})
+
+
+@pytest.mark.parametrize("close_error, reported", [
+    ("disconnect", False),
+    ("runtime", True),
+])
+def test_closing_a_socket_the_client_already_dropped_is_not_a_cleanup_failure(playback_app, close_error, reported):
+    """Playback-media, 2026-12-24: rejecting a stream on a socket the client had dropped raised
+    `_PlaybackCleanupError ... WebSocketDisconnect` from the close itself. There is nothing left to close;
+    any other failure of the close is still reported."""
+    class DroppedWebSocketDouble:
+        query_params: dict[str, str] = {}
+
+        def __init__(self) -> None:
+            self.app = playback_app
+            configure_authenticated_request_double(self)
+
+        async def close(self, *, code: int) -> None:
+            if close_error == "disconnect":
+                raise playback_stream_asgi.WebSocketDisconnect(code=1006)
+            raise RuntimeError("Unexpected ASGI message")
+
+    async def scenario() -> None:
+        registry = playback_stream_asgi.PlaybackPcmRegistry()
+        connection = await registry.acquire_connection(DroppedWebSocketDouble())
+        assert connection is not None
+        if reported:
+            with pytest.raises(playback_stream_asgi._PlaybackCleanupError, match="RuntimeError"):
+                await connection.reject(1008)
+        else:
+            await connection.reject(1008)
+        assert connection._finalized is True
+
+    asyncio.run(scenario())

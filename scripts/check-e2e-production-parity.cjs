@@ -572,13 +572,28 @@ function scanSource({ filePath, source }) {
     const factoryCall = /(?:^|[=;]\s*)create_asgi_app\s*\(\s*\)/m.exec(text);
     if (factoryCall) {
       const scanOffset = factoryCall.index;
-      const augmentation = /\.include_router\s*\(|\.add_middleware\s*\(|@app\.(?:get|post|put|patch|delete)\s*\(\s*["']\/__e2e|@app\.middleware\s*\(|app\.state\.[A-Za-z_][A-Za-z0-9_]*\s*=|hydrate_library_state_for_config\s*\(|start_runtime_workers\s*\(|state_service\.init_state\s*\(|start_background_refresh_for_state\s*\(|(?:install|start|attach|register)_[A-Za-z0-9_]*(?:control|sampler|hook|worker)[A-Za-z0-9_]*\s*\(/i.exec(text.slice(scanOffset));
+      // One exact call is not an augmentation, and it is the call that is exempt, not the name: the production
+      // launcher function (music_app/worker/supervisor.py) with the app's own config, a source and at most a
+      // log file for the worker's stderr. It starts the unchanged worker entrypoint as a separate process
+      // beside a server in worker mode. Any other argument (a command, an environment, a python) and every
+      // other start_*worker* call stays rejected, and so does a file that binds the name to anything else.
+      const augmentation = /\.include_router\s*\(|\.add_middleware\s*\(|@app\.(?:get|post|put|patch|delete)\s*\(\s*["']\/__e2e|@app\.middleware\s*\(|app\.state\.[A-Za-z_][A-Za-z0-9_]*\s*=|hydrate_library_state_for_config\s*\(|start_runtime_workers\s*\(|state_service\.init_state\s*\(|start_background_refresh_for_state\s*\(|(?!start_worker_supervisor\s*\(\s*app\.state\.config\s*,\s*source\s*=\s*[A-Za-z_][A-Za-z0-9_.]*\s*(?:,\s*stderr_path\s*=\s*[A-Za-z_][A-Za-z0-9_.]*\s*)?\))(?:install|start|attach|register)_[A-Za-z0-9_]*(?:control|sampler|hook|worker)[A-Za-z0-9_]*\s*\(/i.exec(text.slice(scanOffset));
       if (augmentation) {
         augmentation.index += scanOffset;
         add(
           'production-app-augmentation',
           augmentation,
           'E2E support must start the production app without augmenting or internally hydrating it.',
+        );
+      }
+      const supervisorName = /\bstart_worker_supervisor\b/.exec(text);
+      const supervisorRebound = /\bdef\s+start_worker_supervisor\b|\bstart_worker_supervisor\s*=(?!=)|\bas\s+start_worker_supervisor\b|\bfrom\s+(?!music_app\.worker\.supervisor\s+import\b)\S+\s+import\b[^\n]*\bstart_worker_supervisor\b/.exec(text);
+      const supervisorImported = /^[ \t]*from\s+music_app\.worker\.supervisor\s+import\s+start_worker_supervisor[ \t]*\r?$/m.test(text);
+      if (supervisorName && (supervisorRebound || !supervisorImported)) {
+        add(
+          'production-app-augmentation',
+          supervisorRebound || supervisorName,
+          'E2E support may start a worker only through music_app.worker.supervisor.start_worker_supervisor itself.',
         );
       }
     }

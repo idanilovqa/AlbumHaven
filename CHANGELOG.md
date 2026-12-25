@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.219 - 2026-12-24
+
+- No change to the app. Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the existing search-during-scan case now also records how long a simple request takes during the scan.
+
 ## 0.12.216 - 2026-12-24
 
 - No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).

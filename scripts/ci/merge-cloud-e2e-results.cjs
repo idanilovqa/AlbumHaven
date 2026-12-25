@@ -47,8 +47,8 @@ function buildExpectedCloudE2EInventory({
   if (coverageOnlyTargets.length !== 3 || coverageOnlyTargets[0] !== 'scan-page' || coverageOnlyTargets[1] !== 'scan-health' || coverageOnlyTargets[2] !== 'scan-error') {
     throw new Error('cloud E2E inventory must declare only scan-page, scan-health, and scan-error as coverage-only');
   }
-  if (new Set(functional.map((row) => row.shard)).size !== functional.length || performance.length !== 34) {
-    throw new Error(`cloud E2E inventory mismatch: expected distinct functional lanes and 34 performance, got ${functional.length} and ${performance.length}`);
+  if (new Set(functional.map((row) => row.shard)).size !== functional.length || performance.length !== 35) {
+    throw new Error(`cloud E2E inventory mismatch: expected distinct functional lanes and 35 performance, got ${functional.length} and ${performance.length}`);
   }
   const ids = [...functional, ...performance].map((entry) => entry.childId);
   const names = [...functional, ...performance].map((entry) => entry.artifactName);

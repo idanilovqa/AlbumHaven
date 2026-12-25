@@ -567,6 +567,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
 
 // Long lists mount only the rows near the screen (the shared virtualized list); without it every row is written.
 const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
+// The controls stay pinned over the top of the list: the rows come into view below them.
+const editsQueueVisibleTop = () => getUtilityModalElements().detail?.querySelector?.('.edits-queue-controls')
+  ?.getBoundingClientRect().bottom || 0;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
@@ -766,6 +769,7 @@ function mountEditsQueueList(key) {
     list: body,
     rowStride,
     renderRow,
+    visibleTop: editsQueueVisibleTop,
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
@@ -807,8 +811,13 @@ function renderEditsQueueKind(kind) {
     renderUtilityEditsQueue();
     return;
   }
-  slot.outerHTML = buildEditsQueueKindTableHtml(group);
-  mountEditsQueueList(kind);
+  // A kind opened, then scrolled past before its first page arrived.
+  const section = slot.closest('[data-edits-queue-kind-group]');
+  const api = editsQueueVirtualList();
+  api.keepPlaceBelow(section, api.scrollHostOf(section), () => {
+    slot.outerHTML = buildEditsQueueKindTableHtml(group);
+    mountEditsQueueList(kind);
+  }, { visibleTop: editsQueueVisibleTop() });
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }

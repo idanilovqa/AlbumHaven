@@ -17,7 +17,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { analyzeJavaScriptRepository, normalizeEndpoint } = require('./bounded-interaction-discovery.cjs');
 const { syncRegistry } = require('./bounded-interaction-registry-sync.cjs');
@@ -363,6 +363,34 @@ function interactionsForPaths(registry, changedPaths, discovery = { hazards: [] 
     .map(entry => entry.id);
 }
 
+// The paths a --changed-paths file lists, one per line. A line git does not know (tracked, new, or deleted on this
+// branch or in the worktree) refuses the file: read as paths, a source file selects nothing and proves nothing.
+function readChangedPaths(file, root = REPO_ROOT) {
+  if (!file) throw new Error('--changed-paths needs a file listing the changed paths, one per line');
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).split('\0');
+  let base = 'HEAD';
+  // A clone without main's history (a shallow checkout) knows only the worktree's own deletions.
+  try { base = git('merge-base', 'HEAD', 'origin/main')[0].trim(); } catch { /* base stays HEAD */ }
+  const known = new Set([
+    ...git('ls-files', '-z', '--cached', '--others', '--exclude-standard'),
+    ...git('diff', '-z', '--name-only', '--no-renames', '--diff-filter=D', base),
+  ]);
+  const paths = [];
+  fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, index) => {
+    const changed = normalizePath(line.trim());
+    if (!changed) return;
+    if (!known.has(changed)) {
+      throw new Error(`${file} must list the changed paths, one per line: line ${index + 1} is not a path git knows: ${changed.slice(0, 120)}`);
+    }
+    paths.push(changed);
+  });
+  if (!paths.length) throw new Error(`${file} names no path: it must list the changed paths, one per line`);
+  return paths;
+}
+
+const describeSelection = (changedPaths, ids) => (
+  [`changed paths read: ${changedPaths.length}; contracts selected: ${ids.length}`, ...ids, ''].join('\n'));
+
 async function main(argv = process.argv.slice(2)) {
   const registry = loadRegistry();
   if (argv.includes('--sync')) {
@@ -375,10 +403,9 @@ async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (argv.includes('--changed-paths')) {
-    const file = argv[argv.indexOf('--changed-paths') + 1];
-    const changed = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    const changed = readChangedPaths(argv[argv.indexOf('--changed-paths') + 1]);
     const discovery = await discoverRepository({ registry });
-    process.stdout.write(`${interactionsForPaths(registry, changed, discovery).join('\n')}\n`);
+    process.stdout.write(describeSelection(changed, interactionsForPaths(registry, changed, discovery)));
     return 0;
   }
   const { errors, discovery } = await validateRepository({ registry });
@@ -403,12 +430,14 @@ if (require.main === module) {
 
 module.exports = {
   WORK_CLASSES,
+  describeSelection,
   discoverRepository,
   endpointMatches,
   interactionsForPaths,
   isBareWildcard,
   loadRegistry,
   normalizeEndpoint,
+  readChangedPaths,
   validateInventory,
   validateRepository,
   validateSchema,

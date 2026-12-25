@@ -20,6 +20,7 @@ import posixpath
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
+from time import sleep
 from typing import Any
 
 from music_app.services import foreground_requests
@@ -2088,6 +2089,9 @@ class MusicBrainzCorrectionsPostgresRepository:
 
 _logger = logging.getLogger(__name__)
 _REFRESH_LOCK = threading.Lock()
+# A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
+# database with the save's last steps. The requests made meanwhile share its run.
+AFTER_SAVE_SECONDS = 1.0
 # Databases whose corrections refresh in the background, and whether a refresh is due again.
 _REFRESH_ENABLED: set[str] = set()
 _REFRESH_RUNNING: dict[str, bool] = {}
@@ -2136,9 +2140,9 @@ def enable_background_correction_refresh(database_url: object,
         schedule_correction_refresh(url)
 
 
-def schedule_correction_refresh(database_url: object) -> None:
-    """Refresh stored corrections once, in the background; requests during a refresh fold
-    into one more run. Never raises."""
+def schedule_correction_refresh(database_url: object, *, after_seconds: float = 0) -> None:
+    """Refresh stored corrections once, in the background, ``after_seconds`` from now; requests
+    during a refresh fold into one more run. Never raises."""
     url = str(database_url or "").strip()
     with _REFRESH_LOCK:
         if url not in _REFRESH_ENABLED:
@@ -2147,12 +2151,16 @@ def schedule_correction_refresh(database_url: object) -> None:
             _REFRESH_RUNNING[url] = True
             return
         _REFRESH_RUNNING[url] = False
-    threading.Thread(target=_refresh_until_settled, args=(url,), daemon=True,
+    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds), daemon=True,
                      name="albumhaven-musicbrainz-corrections").start()
 
 
-def _refresh_until_settled(url: str) -> None:
+def _refresh_until_settled(url: str, after_seconds: float = 0) -> None:
     while True:
+        if after_seconds:
+            sleep(after_seconds)
+            with _REFRESH_LOCK:
+                _REFRESH_RUNNING[url] = False  # this run takes every request made until now
         try:
             MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": url}).refresh()
         except Exception as exc:

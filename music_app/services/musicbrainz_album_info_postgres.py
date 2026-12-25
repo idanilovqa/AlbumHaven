@@ -2,8 +2,9 @@
 a user's release choice or clear, written in one transaction.
 
 A save writes only that album's release decision and artist identity (both manual, with who and when),
-the catalogue rows they name, and an audit row. The album's journal marks follow from the identity
-triggers (0424), as for Assign artist; nothing here touches the gallery generation, a tag or a file.
+the artist it is listed under (``musicbrainz_album_filing``), the catalogue rows they name, and an audit
+row. The album's journal marks follow from the identity and credit triggers (0424, 0108), as for Assign
+artist; nothing here touches the gallery generation, a tag or a file.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from typing import Any
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
+from music_app.services.musicbrainz_album_filing import file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_enrichment_postgres import (
     _ARTIST_ENRICHMENT_LOCK_SQL,
@@ -144,6 +146,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     }
     connection.execute(_UPSERT_RELEASE_DECISION_SQL, write)
     connection.execute(_UPSERT_IDENTITY_SQL, write)
+    # Only a release that is these files' album moves it; one that differs is stored and leaves it where its tags say.
+    file_album(connection, album, first["artist_mbid"], first.get("artist_name") or first.get("name") or "",
+               another_band=write["tag_differs"] and verified["check"]["outcome"] == "match")
     end_suggestions_only(connection, album["library_id"], params["album_key"])
     connection.execute(_DELETE_SUGGESTIONS_SQL, write)
     connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_saved", "metadata": json.dumps({

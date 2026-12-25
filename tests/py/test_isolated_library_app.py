@@ -6706,6 +6706,7 @@ def test_provider_fixture_answers_a_pasted_musicbrainz_info_release_or_group_as_
                 (isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)]
             count = len(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS)
             assert answer["tracklist"] == {"local_count": count, "remote_count": count, "agrees": True}
+            assert answer["check"]["outcome"] == "match", "saving it moves the album to its band"
             assert (answer["decision"]["state"], answer["decision"]["release_group_mbid"],
                     answer["decision"]["release_mbid"]) == (
                 "release", isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID,

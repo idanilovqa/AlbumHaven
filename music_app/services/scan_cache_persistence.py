@@ -29,6 +29,7 @@ from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
+from music_app.services.musicbrainz_album_filing import FILED, not_filed_sql
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -8495,6 +8496,8 @@ def _reconcile_semantic_local_albums_sql(
         join library.local_album_featured_artists
           on library.local_album_featured_artists.album_id =
              semantic_album_candidates.redundant_album_id
+         -- A saved choice files its own album only.
+         and not library.local_album_featured_artists.metadata ? 'filed_by_choice'
         order by
           library.local_album_featured_artists.library_id,
           semantic_album_candidates.canonical_album_id,
@@ -9884,9 +9887,11 @@ def _persist_structural_album_tag_edit_sql(
             on validated_source_album.id =
                library.local_album_featured_artists.album_id
           cross join destination_album
-          where not exists (select 1 from inserted_destination_album)
-             or library.local_album_featured_artists.metadata ->> 'source'
-                  is distinct from %(source)s
+          where (not exists (select 1 from inserted_destination_album)
+                 or library.local_album_featured_artists.metadata ->> 'source'
+                      is distinct from %(source)s)
+            -- A saved choice files its own album only.
+            and not library.local_album_featured_artists.metadata ? 'filed_by_choice'
           on conflict (library_id, album_id, artist_id, featured_kind) do nothing
           returning library.local_album_featured_artists.id
         ),
@@ -11739,7 +11744,7 @@ def _load_targeted_subtree_track_paths_sql() -> str:
 
 
 def _upsert_local_album_featured_artist_sql() -> str:
-    return """
+    return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -11776,6 +11781,8 @@ def _upsert_local_album_featured_artist_sql() -> str:
         from bootstrap_context
         where exists (select 1 from album_match)
           and exists (select 1 from artist_match)
+          -- An album a saved release files under its band keeps that owner.
+          and (%(featured_kind)s <> 'owner' or {not_filed_sql("(select id from album_match)")})
         on conflict (library_id, album_id, artist_id, featured_kind) do update
           set last_seen_at = now(),
               metadata = library.local_album_featured_artists.metadata
@@ -11814,7 +11821,8 @@ _CURRENT_FEATURED_ROWS_CTE = """
           where incoming.featured_kind is not null
         )
 """
-_FEATURED_ROW_NOT_CURRENT = """
+_FEATURED_ROW_NOT_CURRENT = f"""
+          and not library.local_album_featured_artists.metadata ? '{FILED}'
           and (
             library.local_album_featured_artists.album_id,
             library.local_album_featured_artists.artist_id,

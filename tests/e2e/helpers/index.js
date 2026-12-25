@@ -13,9 +13,11 @@ export {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
   selectedPerformanceContractName,
+  slowestTimingOutcome,
 } from './timingBudget.js';
 export {
   controlLastfmProvider,
+  disconnectLastfmAfterTest,
   LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
   LASTFM_PLAYBACK_TARGET,
   LASTFM_SCROBBLE_TRACK,
@@ -54,6 +56,7 @@ export {
   sampleMemoryPoint,
   samplePeakMemory,
   summarizePeakMemory,
+  watchImageRequests,
 } from './performanceHelpers.js';
 export {
   observeProductionAppLiveness,

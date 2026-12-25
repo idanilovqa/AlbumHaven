@@ -1663,3 +1663,53 @@ def route(request):
         "library-sql:local_artists",
         "library-sql:local_tracks",
     ]
+
+
+_FENCED_SET = "select t.id from library.local_tracks t where t.album_id = any(%(ids)s) offset 0"
+
+
+@pytest.mark.parametrize("sql", [
+    # Keyed by the outer row.
+    "select 1 from songs cross join lateral (select t.id from library.local_tracks t where t.id = songs.id offset 0) t",
+    # Members of a union inside a lateral.
+    f"select 1 from songs cross join lateral (({_FENCED_SET}) union ({_FENCED_SET})) t",
+    # The only item of its FROM, and a member of a union that is.
+    f"select t.id from ({_FENCED_SET}) t where t.id > 0",
+    f"select c.id from (({_FENCED_SET}) union ({_FENCED_SET})) c order by c.id limit 1",
+    # Not a FROM item.
+    f"select 1 from songs where exists ({_FENCED_SET})",
+    # Every join partner is a lateral.
+    f"select 1 from ({_FENCED_SET}) t cross join lateral (select 1 from library.local_track_files f"
+    " where f.track_id = t.id offset 0) f where true",
+    # Only in a comment.
+    f"select 1 from songs -- join ({_FENCED_SET}) t on true\n where true",
+])
+def test_a_fenced_subquery_that_is_keyed_or_alone_is_not_a_fenced_set_join(sql):
+    assert discovery._fenced_set_joins(sql) == []
+
+
+@pytest.mark.parametrize("sql", [
+    f"select 1 from songs join ({_FENCED_SET}) t on t.id = songs.id",
+    f"select 1 from songs left join ({_FENCED_SET}) t on t.id = songs.id",
+    f"select 1 from songs, ({_FENCED_SET}) t where t.id = songs.id",
+    f"select 1 from ({_FENCED_SET}) t join songs on t.id = songs.id",
+    f"select 1 from ({_FENCED_SET}) t cross join lateral (select 1) one join songs on t.id = songs.id",
+])
+def test_a_fenced_subquery_joined_as_a_set_is_a_fenced_set_join(sql):
+    assert discovery._fenced_set_joins(sql) == [sql.index("offset 0")]
+
+
+def test_a_fenced_set_join_is_rejected_in_any_runtime_module_at_its_own_line(tmp_path: Path):
+    _write(tmp_path, "music_app/services/example.py", '''
+_TRACKS = "select t.id from library.local_tracks t where t.album_id = any(%(ids)s)"
+
+
+def held_sql():
+    return f"""
+      select other.id from songs
+      join ({_TRACKS} offset 0) other on other.id = songs.id"""
+''')
+    hazards = discovery._fenced_set_join_hazards(tmp_path, None)
+    assert [(hazard["rule"], hazard["path"], hazard["function"], hazard["line"], hazard["reject"])
+            for hazard in hazards] == [("BI-21", "music_app/services/example.py", "held_sql", 8, True)]
+    assert "lateral" in hazards[0]["witness"] and "materialized CTE" in hazards[0]["witness"]

@@ -393,7 +393,7 @@ def test_a_move_off_a_custom_folder_takes_the_previews_still_queued_when_it_star
 
 
 def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_production_inventory(
-    tmp_path, preview_database,
+    tmp_path, preview_database, record_property,
 ):
     # Real Postgres. The worker counted the whole inventory every 5 seconds while idle and after each batch.
     from contextlib import contextmanager
@@ -458,6 +458,8 @@ def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_p
 
         with psycopg.connect(setup_url, autocommit=True) as connection:
             connection.execute("analyze app.generated_preview_inventory")
+            # The contract measures the batch's reads, not the table's history: no dead rows of earlier tests.
+            connection.execute("vacuum app.generated_preview_inventory")
         idle = measured()
         operation_id = str(uuid4())
         with psycopg.connect(setup_url) as connection:
@@ -476,6 +478,9 @@ def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_p
                 "select source_path from app.generated_preview_relocation_items").fetchall():
                 Path(path).write_bytes(payload)
         moved = measured()
+        # The inventory rows each connection of the batch read, with the statement it began with.
+        record_property(f"inventory_rows_read_by_connection_at_{inventory_size}",
+                        str([(rows, sql[:60]) for sql, rows in reads if rows]))
         assert repository.load_state()["operation_state"] == "completed"
         assert len(list(target_root.rglob("*.jpg"))) == batch
         return {"idle": idle, "batch": moved}

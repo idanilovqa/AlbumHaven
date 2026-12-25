@@ -1087,9 +1087,11 @@ function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
+  // A series gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
-    && !String(view?.selected_artist || '').trim();
+    && !String(view?.selected_artist || '').trim()
+    && !String(view?.selected_series || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {
@@ -4354,7 +4356,8 @@ function ensureStatusContextMenu() {
   // An existing unsigned menu already holds the base actions; only a
   // capability change that adds or removes MusicBrainz sync re-renders it.
   const renderedSignature = menu.dataset.statusActionSignature ?? 'full-rescan|fetch-covers|go-to-scan-page';
-  if (renderedSignature !== actionSignature) {
+  // An open menu keeps its rows (see syncStatusContextMenu); the next opening renders the change.
+  if (renderedSignature !== actionSignature && menu.hidden !== false) {
     menu.innerHTML = actions.map(([role, action, label]) => ButtonComponent.renderButton({
       label, className: 'gallery-menu-action',
       attributes: { 'data-status-role': role, 'data-status-action': action },
@@ -4465,6 +4468,13 @@ function syncStatusContextMenu() {
       disabled: Boolean(state.status?.musicbrainz_sync_in_progress),
     });
   }
+  // An open menu keeps the rows it opened with until it closes, so nothing
+  // changes under the pointer: which rows are shown, each row's label and action, and whether it is enabled.
+  // A status update once turned "Go to Library Status Page" into Full Rescan under a click (FTC-LIBROOTS-023).
+  // Only the MusicBrainz row above still follows its own run: the click that starts it leaves the menu open.
+  // A row that is out of date is answered where it acts (triggerLibraryRefresh refuses a second scan; the
+  // server refuses one too). Every opening passes through here while the menu is still hidden.
+  if (menu.hidden === false) return menu;
   if (primaryButton) {
     const scanPageVisible = Boolean(state.ui?.scanPageReturnContext);
     const primaryAction = resolvePrimaryStatusContextAction(state.status || {}, { scanPageVisible });
@@ -6762,9 +6772,51 @@ function toggleMetadataPillPopover(button) {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
 }
 
+function openMetadataPillList(root) {
+  return root.querySelector?.('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement || null;
+}
+
+// Replaces a header's markup. A list the user opened goes on in the new header while its genres are the same, with
+// its focus and scroll; with other genres it closes.
+function replaceHtmlKeepingOpenMetadataPillList(root, html) {
+  const open = openMetadataPillList(root);
+  const popover = open?.lastElementChild;
+  const scrollTop = popover?.scrollTop;
+  const focused = open?.contains(document.activeElement) ? document.activeElement : null;
+  root.innerHTML = html;
+  if (!open) return;
+  const redrawn = root.querySelector('[data-metadata-pill-list]');
+  if (redrawn?.dataset.metadataPillValues !== open.dataset.metadataPillValues) {
+    closeMetadataPillPopover(open);
+    return;
+  }
+  redrawn.replaceWith(open);
+  popover.scrollTop = scrollTop;
+  focused?.focus({ preventScroll: true });
+}
+
+// A header as written, in two pieces: before and after its genre list, which changes in place as it is fitted and
+// opened. Its own state then never reads as an edit of the header, and checking reads the header once.
+function htmlAroundMetadataPillList(root) {
+  const html = root.innerHTML;
+  const list = root.querySelector?.('[data-metadata-pill-list]');
+  if (!list) return [html];
+  const own = list.outerHTML;
+  const at = html.indexOf(own);
+  return [html.slice(0, at), html.slice(at + own.length)];
+}
+
+function isHtmlAroundMetadataPillList(root, [before, after]) {
+  const html = root.innerHTML;
+  const list = root.querySelector?.('[data-metadata-pill-list]');
+  if (!list || after === undefined) return !list && after === undefined && html === before;
+  return html.length === before.length + list.outerHTML.length + after.length
+    && html.startsWith(before) && html.endsWith(after);
+}
+
 // Escape closes an open "…" list and returns focus to its "…"; true when one was open.
 function closeOpenMetadataPillPopover() {
-  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  const list = openMetadataPillList(document);
   if (!list) return false;
   closeMetadataPillPopover(list);
   list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
@@ -6790,6 +6842,7 @@ function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
   return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
+const GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS = 5000;
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
 const GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS = 300000;
 // RFC 3229: with its held revision the poll asks for only the artists whose status changed (226).
@@ -6843,10 +6896,13 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
     return Promise.resolve(false);
   }
   if (galleryArtistMusicBrainzStatus.promise) return galleryArtistMusicBrainzStatus.promise;
-  // Poll quickly only while a first lookup is pending; otherwise back off.
-  const interval = galleryArtistMusicBrainzStatus.pending
-    ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
-    : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
+  // Poll quickly only while a lookup is pending, fastest for the artist whose gallery is open; otherwise back off.
+  const selectedPending = galleryArtistMusicBrainzStatus.pending
+    && getGalleryArtistMusicBrainzStatus({ artist: state.view?.selected_artist }).state === 'pending';
+  const interval = selectedPending ? GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS
+    : galleryArtistMusicBrainzStatus.pending
+      ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
+      : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
   if (!force && Date.now() - galleryArtistMusicBrainzStatus.loadedAt < interval) {
     return Promise.resolve(false);
   }
@@ -6893,26 +6949,7 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       const shown = typeof getGalleryMainGroups === 'function' ? getGalleryMainGroups() : [];
       if (changed.size && typeof refreshCurrentViewAfterBackgroundCompletion === 'function'
           && shown.some((group) => changed.has(galleryArtistMusicBrainzStatusKey(group?.artist)))) {
-        const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function'
-          ? captureOpenGalleryArtistInfo()
-          : null;
-        void refreshCurrentViewAfterBackgroundCompletion()
-          .then((applied) => {
-            if (!applied) return;
-            const restoreArtistInfo = () => {
-              if (openArtistInfo && typeof restoreOpenGalleryArtistInfo === 'function') {
-                restoreOpenGalleryArtistInfo(openArtistInfo);
-              } else if (typeof refreshOpenGalleryArtistInfo === 'function') {
-                refreshOpenGalleryArtistInfo();
-              }
-            };
-            if (typeof scheduleBrowserAnimationFrame === 'function') {
-              scheduleBrowserAnimationFrame(restoreArtistInfo);
-            } else {
-              restoreArtistInfo();
-            }
-          })
-          .catch(() => {});
+        void refreshCurrentViewAfterBackgroundCompletion().catch(() => {});
       }
       return true;
     })
@@ -6980,8 +7017,9 @@ function buildLibrarySourceGlyphHtml(category) {
 }
 
 function buildAlbumSourceMarkerItemsHtml(categories = []) {
-  // INT-040: on mobile the sources are colorful icon badges on the album art, never printed names.
-  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  // INT-040: on mobile the sources are icons on the album art, never printed names: the phone card's bare glyph
+  // (D2 rows 38/39), which a tap still widens to its name.
+  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   return normalizeLibrarySourceCategories(categories)
     .filter((category) => LIBRARY_SOURCE_MARKERS[category])
     .map((category) => {
@@ -22810,15 +22848,28 @@ const POINTER_MENU_EDGE_MARGIN_PX = 8;
 // A menu opened at the pointer shows whole inside the area above the persistent player: near the
 // bottom (or right) edge it opens above (or left of) the pointer instead, and is clamped on screen.
 // Call it once the menu is shown with its final items, so its own size is measured.
+// The lowest a pointer menu may reach: the player bar's top, or the window's bottom without one.
+function pointerMenuBottomLimit(rect) {
+  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
+  const viewportBottom = Number(window.innerHeight) || rect.bottom;
+  return Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
+    - POINTER_MENU_EDGE_MARGIN_PX;
+}
+
+// Entries added to an open menu make it taller: it moves up by what no longer fits, and stays where it is otherwise.
+function refitPointerMenu(menu) {
+  const rect = menu.getBoundingClientRect?.();
+  if (!rect || typeof window === 'undefined') return;
+  const overflow = rect.bottom - pointerMenuBottomLimit(rect);
+  if (overflow > 0) menu.style.top = `${Math.max(POINTER_MENU_EDGE_MARGIN_PX, rect.top - overflow)}px`;
+}
+
 function placePointerMenu(menu, x, y) {
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
   const rect = menu.getBoundingClientRect?.();
   if (!rect || typeof window === 'undefined') return;
-  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
-  const viewportBottom = Number(window.innerHeight) || rect.bottom;
-  const bottomLimit = Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
-    - POINTER_MENU_EDGE_MARGIN_PX;
+  const bottomLimit = pointerMenuBottomLimit(rect);
   const rightLimit = (Number(window.innerWidth) || rect.right) - POINTER_MENU_EDGE_MARGIN_PX;
   const clamp = (value, max) => Math.max(POINTER_MENU_EDGE_MARGIN_PX, Math.min(value, max));
   const left = x + rect.width > rightLimit ? x - rect.width : x;
@@ -24791,7 +24842,11 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const flashing = flashAlbumTrackTableFoundRow(looseTracksRowFor(found.path), found.until, () => {
+  const row = looseTracksRowFor(found.path);
+  const left = found.until - Date.now();
+  // Rows above it drawn after its reveal change the list's height: it stays in view while it flashes.
+  if (row && left > 0) keepAlbumTrackTableRowRevealed(row, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  const flashing = flashAlbumTrackTableFoundRow(row, found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
   });
   if (!flashing) state.ui.looseTracksFoundRow = null;
@@ -27305,6 +27360,13 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     )
   ) return false;
   if (loadError?.status === 404) {
+    // A card clicked after the change is still loading its details: that open gives way to the refreshed
+    // gallery when its own request is answered. Only Album Details that had opened is followed or asked.
+    if (String(state.ui?.pendingTrackModalLoadAlbumKey || '').trim() === albumKey) return false;
+    if (trackModalOpenedOutOfContactAlbumKey === albumKey) {
+      giveWayToRefreshedGallery();
+      return false;
+    }
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
     if (release) {
@@ -27318,6 +27380,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     return true;
   }
   if (loadError) throw loadError;
+  trackModalOpenedOutOfContactAlbumKey = '';
   refreshOpenTrackModalVersionState(albumKey, refreshedAlbum);
   return true;
 }
@@ -27704,9 +27767,26 @@ function markAlbumOpenPhase(phase) {
   performance.mark(`album-haven:album-open:${phase}`);
 }
 
+// The album a card opened at once, from details in memory, while the status connection was lost: the page had
+// not heard of a change made meanwhile, so that open is a card opened after the change. Emptied when the server
+// answers for the album or Album Details closes.
+let trackModalOpenedOutOfContactAlbumKey = '';
+
+// A card opened after its album changed gives way to the refreshed gallery.
+function giveWayToRefreshedGallery() {
+  closeTrackModal();
+  if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+    refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
+      console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
+    });
+  }
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  const opensFromGallery = els.overlay.hidden;
+  if (opensFromGallery) trackModalOpenedOutOfContactAlbumKey = '';
   // The gallery card Album Details was opened from keeps its hover frame until it closes; an
   // edition switch or a refresh of the open Album Details keeps it.
   if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
@@ -27779,12 +27859,7 @@ function openTrackModal(album, options = {}) {
         }
         // Owner (2026-11-21): "This album changed" belongs only to a modal that was already open on
         // the old identity. A card opened after the change just gives way to the refreshed gallery.
-        closeTrackModal();
-        if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
-          refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
-            console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
-          });
-        }
+        giveWayToRefreshedGallery();
         return;
       }
       if (error?.serverUnreachable) {
@@ -27799,6 +27874,9 @@ function openTrackModal(album, options = {}) {
     return;
   }
   invalidatePendingTrackModalLoad();
+  if (opensFromGallery && state.status?.status_connection_lost === true) {
+    trackModalOpenedOutOfContactAlbumKey = String(getAlbumRequestKey(albumWithPlaybackContext) || '').trim();
+  }
   // Edition hydration must not rebuild the tabs around a different base name.
   const preserved = options.releaseSet;
   const preservedAlbum = preserved?.releases?.[preserved.selectedIndex];
@@ -28216,6 +28294,7 @@ function closeTrackModal() {
   els.overlay.hidden = true;
   els.overlay.classList.remove('is-above-settings');
   invalidatePendingTrackModalLoad();
+  trackModalOpenedOutOfContactAlbumKey = '';
   state.modalReleases = [];
   state.modalReleaseIndex = 0;
   // A copy chosen in Album Details lasts while it is open; the next open follows its card.
@@ -30502,7 +30581,6 @@ const COVER_COMPLETION_VIEW_REFRESH_RETRY_DELAYS_MS = Object.freeze([1000, 3000]
 const BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT = 2;
 const STATUS_POLL_FOREGROUND_IDLE_RETRY_DELAY_MS = 25;
 const STATUS_POLL_FOREGROUND_IDLE_MAX_WAIT_MS = 1200;
-const STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS = 100;
 let pendingSidebarRenderFrameId = 0;
 let libraryStatusAction = null;
 let statusReadRevision = 0;
@@ -30583,10 +30661,8 @@ function settleLibraryStatusAction(action) {
 function currentStatusPollDelay() {
   const status = state.status || {};
   const busy = status.scan_in_progress || status.relations_in_progress || status.covers_in_progress;
-  const statusMenu = document.getElementById('status-context-menu');
-  return busy && statusMenu && !statusMenu.hidden
-    ? STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS
-    : (busy ? 1000 : 3000);
+  // The same pace with the Library menu open: an open menu keeps its rows, so a faster read has no reader.
+  return busy ? 1000 : 3000;
 }
 
 function readViewStateRevision() {
@@ -30927,6 +31003,15 @@ function pageOwnsViewRequestInFlight() {
     && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
 }
 
+// An open artist information panel shows the view it was opened over: every applied background refresh redraws it,
+// also one opened while the refresh ran, once the refresh's own layout movement has settled.
+function redrawArtistInfoAfterRefresh(openArtistInfo) {
+  scheduleBrowserAnimationFrame(() => {
+    if (openArtistInfo) restoreOpenGalleryArtistInfo(openArtistInfo);
+    else if (typeof refreshOpenGalleryArtistInfo === 'function') refreshOpenGalleryArtistInfo();
+  });
+}
+
 // replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
 // copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
 // A request the user started is never replaced.
@@ -30945,13 +31030,17 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       return false;
     }
     const originatingRevision = readViewStateRevision();
+    const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function' ? captureOpenGalleryArtistInfo() : null;
     const refreshApplied = await fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view), { rootFullPayload: true }), false, {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
     });
-    if (refreshApplied) return true;
+    if (refreshApplied) {
+      redrawArtistInfoAfterRefresh(openArtistInfo);
+      return true;
+    }
     if (
       readViewStateRevision() === originatingRevision
       || state.busy
@@ -31452,8 +31541,11 @@ function buildSidebarArtistWindowUrl(view, params) {
 
 // Ranks [from, to), or with ``artist`` the window around that artist (a selection to reveal). The latest
 // request wins: a window that arrives after a newer one was asked for is dropped. A scope not yet published
-// waits for its publication (fetchArtistTree) and then asks for the same window again.
-async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
+// waits for its publication (fetchArtistTree) and then asks for the same window again. A caller that wants
+// the window only while something still holds (``wanted``: the exact search's field) gets no request and no
+// window once it does not; ``shown`` runs after the window is in the sidebar.
+async function loadSidebarArtistWindow(from, to, { artist = '', wanted = null, shown = null } = {}) {
+  if (wanted && !wanted()) return;
   const view = state.view;
   const count = Number(view?.artist_count);
   if (!view || String(view.query || '').trim() || !Number.isSafeInteger(view.artists_sidebar_start)
@@ -31478,7 +31570,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   try {
     const response = await fetchArtistTree('window', url, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
+    }, () => { loadSidebarArtistWindow(from, to, { artist, wanted, shown }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
     if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
@@ -31494,7 +31586,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   // render the sidebar again to ask for it (FTC-GALLERY-NAV-032).
   const current = state.view;
   if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
-    || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+    || !Number.isSafeInteger(current.artists_sidebar_start) || (wanted && !wanted())) return;
   if (artist && data.artist_found === false) {
     // The tree keeps the rows it holds and the selection shows without a row: the first window is not this
     // artist's, and replacing the held rows with it would move the tree away from where it is.
@@ -31508,6 +31600,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   }));
   state.ui.sidebarArtistWindowAnswered = { url, count: current.artist_count, rows: current.artists_sidebar };
   renderSidebar();
+  shown?.();
 }
 
 // The OfflineNotice line at the end of the gallery: [message] shows it, '' hides it.
@@ -35079,6 +35172,35 @@ function revealAlbumTrackTableRow(row) {
   }
 }
 
+// Keeps a revealed row where its reveal put it while the list's layout settles. Rows not drawn yet take an
+// estimated height; the ones near the list's earlier scroll position are drawn only after the reveal, the list
+// above the row gets shorter, and the row would end above the list's top edge. Each change of the list's height
+// reveals the row again, for `duration` ms or until the user scrolls, presses a key or touches the list.
+let releaseAlbumTrackTableRowHold = () => {};
+
+function keepAlbumTrackTableRowRevealed(row, duration) {
+  releaseAlbumTrackTableRowHold();
+  const scroller = findAlbumTrackTableScroller(row);
+  if (!scroller || typeof ResizeObserver !== 'function') return;
+  const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+  let timer = 0;
+  const release = () => {
+    observer.disconnect();
+    clearBrowserTimeout(timer);
+    userEvents.forEach((type) => scroller.removeEventListener(type, release, { capture: true }));
+    if (releaseAlbumTrackTableRowHold === release) releaseAlbumTrackTableRowHold = () => {};
+  };
+  const observer = new ResizeObserver(() => {
+    if (row.isConnected) revealAlbumTrackTableRow(row);
+    else release();
+  });
+  // The scroller's own box keeps its size; its children carry the list's height.
+  Array.from(scroller.children).forEach((child) => observer.observe(child));
+  userEvents.forEach((type) => scroller.addEventListener(type, release, { capture: true, passive: true }));
+  timer = scheduleBrowserTimeout(release, duration);
+  releaseAlbumTrackTableRowHold = release;
+}
+
 // A found row (a cleared search's track in Loose Tracks, the Edits Queue opened at a change) comes into view and
 // blinks exactly twice, slowly, then goes plain: .album-track-table__row--found, two 1.2 s blinks
 // (LOOSE-SEARCH-CLEAR-01). Called again on each redraw while the flash lasts (until), it keeps the row in view and
@@ -38582,6 +38704,26 @@ async function watchSaveTask(taskId, context = {}) {
           structuralTagEditRequiresMountedGalleryChildReplacement
           && !finalizedAlbumsCoverOriginalMembership
         );
+        // A save that left a chosen file unsaved is drawn from the server's answer alone. The save's revision is
+        // committed before the gallery lists a new album, so an answer that shows one of the save's albums must
+        // show each of them the page showed; until then the page keeps what it drew and asks again.
+        const namesSameAlbum = (left, right) => {
+          const rightAliases = getAlbumRuntimeIdentityAliases(right);
+          return Array.from(getAlbumRuntimeIdentityAliases(left)).some((alias) => rightAliases.has(alias))
+            || albumsShareLogicalReleaseIdentity(left, right);
+        };
+        const savedAlbumsShown = finalizedAlbums.filter((saved) => (
+          preRefreshVisibleAlbums.some((visible) => namesSameAlbum(visible, saved))
+        ));
+        const answerListsTheSavedAlbumsItShows = (responseData) => {
+          if (!structuralPartialMembershipRequiresCanonicalRefresh) return true;
+          const answered = [
+            responseData?.primary_artist_groups, responseData?.family_artist_groups, responseData?.artist_groups,
+          ].flatMap((groups) => (Array.isArray(groups) ? groups : []))
+            .flatMap((group) => (Array.isArray(group?.albums) ? group.albums : []));
+          const listed = savedAlbumsShown.filter((saved) => answered.some((entry) => namesSameAlbum(entry, saved)));
+          return !listed.length || listed.length === savedAlbumsShown.length;
+        };
         let modalUpdatedAlbums = finalizedAlbums;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
@@ -38668,6 +38810,7 @@ async function watchSaveTask(taskId, context = {}) {
                   shouldApplyResponse: responseData => (
                     !mutationWasSuperseded()
                     && responseContainsCommittedInventoryMutation(responseData)
+                    && answerListsTheSavedAlbumsItShows(responseData)
                   ),
                 },
               ));
@@ -42653,6 +42796,8 @@ function mountAlertsAppearanceEditor(detail) {
     renderRow,
     // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
     onRowMounted,
+    // Called when a pass leaves the list within its read-ahead of the last row, with { scrolled }: whether the
+    // list was scrolled since the pass before, so the caller can tell a scroll to the end from a render there.
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -42666,6 +42811,7 @@ function mountAlertsAppearanceEditor(detail) {
     let items = [];
     let selectedKey = '';
     let frame = 0;
+    let scrolledSincePass = false;
     let disposed = false;
     let spacerGeometry = '';
     let footerText = '';
@@ -42696,6 +42842,22 @@ function mountAlertsAppearanceEditor(detail) {
     const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
     const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
+    // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
+    // screen when rows arrive at the list's end.
+    const scrollHost = (() => {
+      if (scrollsItself) return null;
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+      }
+      return list.ownerDocument?.scrollingElement || null;
+    })();
+    const markScrollHost = () => {
+      if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
+        scrollHost.setAttribute('data-problematic-virtual-host', '');
+      }
+    };
+    markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
     const getStride = () => (
@@ -42784,6 +42946,7 @@ function mountAlertsAppearanceEditor(detail) {
         problematicVirtualEnd: String(range.end),
         problematicVirtualAxis: horizontal ? 'horizontal' : 'vertical',
       };
+      markScrollHost();
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
@@ -42795,10 +42958,14 @@ function mountAlertsAppearanceEditor(detail) {
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
+      const scrolled = scrolledSincePass;
+      scrolledSincePass = false;
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
-    const schedule = () => {
+    // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
+    const schedule = (event) => {
+      if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
       frame = global.requestAnimationFrame(renderNow);
     };
@@ -42879,6 +43046,10 @@ function mountAlertsAppearanceEditor(detail) {
       delete list.dataset.problematicVirtualStart;
       delete list.dataset.problematicVirtualEnd;
       delete list.dataset.problematicVirtualAxis;
+      // The scroller keeps its mark while another list in it is mounted.
+      if (scrollHost && !scrollHost.querySelector('[data-problematic-virtual-axis]')) {
+        scrollHost.removeAttribute('data-problematic-virtual-host');
+      }
     };
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
@@ -43179,8 +43350,24 @@ const problematicDuplicateReviewContent = new WeakMap();
 const renderedProblematicDetails = new WeakMap();
 // Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
 const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
+const PROBLEMATIC_LOAD_FAILED_TEXT = 'Unable to load problematic albums.';
 
 let problematicFilesVirtualList = null;
+
+function isProblematicDetailShown(pane, key, html) {
+  const shown = renderedProblematicDetails.get(pane);
+  return Boolean(shown) && shown.key === key && shown.html === html && shown.node === pane.firstElementChild;
+}
+
+// Shows an entry's detail. A render that would rebuild the same detail (a later page or Artist page arriving)
+// leaves it in place: replacing it restarted its cover, looked like the entry loading a second time, and took the
+// table out from under a click. Another entry is always rebuilt, even when its detail reads the same, so no open
+// copy carries over to it.
+function showProblematicDetail(pane, key, html) {
+  if (isProblematicDetailShown(pane, key, html)) return;
+  pane.innerHTML = html;
+  renderedProblematicDetails.set(pane, { key, html, node: pane.firstElementChild });
+}
 
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
@@ -43232,8 +43419,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         onRowMounted: (row, album, selected) => {
           problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
         },
-        onNearEnd: () => {
+        onNearEnd: ({ scrolled = false } = {}) => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          // After a failed list page only a scroll to the list's end asks again: a render there (the failure's
+          // own render included) would ask a failing server without end.
+          if (state.utility.problematicPageLoadFailed === true && !scrolled) return;
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
@@ -43243,12 +43433,12 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
+      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
-        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
+        + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
       // Without virtualization every row is rendered: the next page follows.
       if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(items.length, items.length);
     }
@@ -43324,13 +43514,16 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
-  if (!items.length && state.utility.problematicLoadError) {
-    replaceListContents('<div class="utility-empty-state compact">Unable to load problematic albums.</div>');
+  const showListUnavailable = () => {
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOAD_FAILED_TEXT}</div>`);
     els.detail.innerHTML = buildOnPageAlertHtml({
       severity: 'error',
       title: 'Problematic Files unavailable',
       message: 'Unable to load problematic albums. Try again.',
     });
+  };
+  if (!items.length && state.utility.problematicLoadError) {
+    showListUnavailable();
     return;
   }
 
@@ -43340,9 +43533,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const moreToLoad = serverQuery.key
     ? state.utility.problematicServerSearchHasMore === true
     : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  // A later page of the list that failed (noteProblematicPageLoadFailed): rows are missing and none is loading.
+  const pageLoadFailed = !serverQuery.key && state.utility.problematicPageLoadFailed === true;
+  const listFooter = !moreToLoad ? '' : pageLoadFailed ? PROBLEMATIC_LOAD_FAILED_TEXT : PROBLEMATIC_LOADING_MORE_TEXT;
   if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
     replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
+    return;
+  }
+  // No render asks for a failed page again: a failing server would be asked on every render.
+  if (!items.length && moreToLoad && pageLoadFailed) {
+    showListUnavailable();
     return;
   }
   if (!items.length && moreToLoad) {
@@ -43422,25 +43623,25 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const selectedEntityKind = selectedAlbum?.entity_kind;
   const entryKind = { entity_kind: selectedEntityKind };
   if (selectedEntityKind === 'artist') {
-    els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzArtistProblemDetail(selectedAlbum));
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
     return;
   }
   if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
-    els.detail.innerHTML = buildMusicBrainzAlbumProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
     return;
   }
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
-    els.detail.innerHTML = buildMusicBrainzCorrectionProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzCorrectionProblemDetail(selectedAlbum));
     if (!selectedAlbum.musicbrainz_correction?.corrections && !selectedAlbum.musicbrainz_correction_failed) {
       void loadMusicBrainzCorrectionDetail(selectedAlbum);
     }
     return;
   }
   if (selectedEntityKind === 'cue_sheet') {
-    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
@@ -43456,12 +43657,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   initializeRepairSelections(selectedAlbum);
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
-  const shownDetail = renderedProblematicDetails.get(els.detail);
-  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time. Another album is
-  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
-  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
-      || shownDetail.node !== els.detail.firstElementChild) {
+  if (!isProblematicDetailShown(els.detail, selectedAlbum.key, detailHtml)) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
     const priorReviewForAlbum = priorReview
@@ -43482,10 +43678,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
-    els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, {
-      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
-    });
+    showProblematicDetail(els.detail, selectedAlbum.key, detailHtml);
     let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
     if (retainReview && reviewElement) {
       reviewElement.replaceWith(priorReview.element);
@@ -45785,6 +45978,8 @@ async function loadProblematicFiles(force = false, options = {}) {
   }
   state.utility.problematicArtistHasMore = !refreshesShownList;
   state.utility.problematicArtistNextCursor = '';
+  state.utility.problematicPageLoadFailed = false;
+  state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
@@ -46056,6 +46251,38 @@ async function loadProblematicFiles(force = false, options = {}) {
 
 let problematicServerSearchTimer = 0;
 
+function renderProblematicFilesTabIfOpen() {
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+// A later page of the list (albums or Artist rows) that could not be read. Its rows are missing and nothing is
+// loading, so the list's end says so in the words a failed first page uses, with that failure's toast, where it
+// said "Loading more results…". Nothing asks again by itself: the next scroll to the list's end does. The text
+// is the standing signal, so an owner ('albums' or 'artists') toasts for the first failure of a streak only; a
+// page of its own that arrives (endProblematicPageFailureStreak) or reading the list again ends the streak.
+function noteProblematicPageLoadFailed(owner) {
+  state.utility.problematicPageLoadFailed = true;
+  const toasted = state.utility.problematicPageFailureToasted || {};
+  if (!toasted[owner]) {
+    state.utility.problematicPageFailureToasted = { ...toasted, [owner]: true };
+    showToast('Unable to load problematic files.', 'error', 3200);
+  }
+  renderProblematicFilesTabIfOpen();
+}
+
+function endProblematicPageFailureStreak(owner) {
+  if (state.utility.problematicPageFailureToasted?.[owner]) {
+    state.utility.problematicPageFailureToasted = { ...state.utility.problematicPageFailureToasted, [owner]: false };
+  }
+}
+
+// A page request starting after such a failure: the list's end says "Loading more results…" again.
+function clearProblematicPageLoadFailure() {
+  if (!state.utility.problematicPageLoadFailed) return false;
+  state.utility.problematicPageLoadFailed = false;
+  return true;
+}
+
 async function loadNextProblematicArtistPage() {
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const activeRequest = state.utility.problematicArtistLoadPromise;
@@ -46065,15 +46292,21 @@ async function loadNextProblematicArtistPage() {
   ) return activeRequest;
   if (state.utility.problematicArtistHasMore === false) return null;
   const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const asksAgain = clearProblematicPageLoadFailure();
+  let failed = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
       const { summaryItems } = validateProblematicSummaryPayload(data);
+      endProblematicPageFailureStreak('artists');
       const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       const changed = additions.length > 0 || data.cursor_restarted === true;
@@ -46094,13 +46327,17 @@ async function loadNextProblematicArtistPage() {
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+      // A list read again since owns its own pages; this page's failure is not its failure.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === summaryToken) noteProblematicPageLoadFailed('artists');
     }
   })();
   request.problematicSummaryRequestToken = summaryToken;
   state.utility.problematicArtistLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -46121,12 +46358,17 @@ async function loadNextProblematicFilesPage() {
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
   let dropped = false;
+  let failed = false;
+  const asksAgain = clearProblematicPageLoadFailure();
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
       // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
@@ -46153,18 +46395,24 @@ async function loadNextProblematicFilesPage() {
         ]));
       }
       answered = true;
+      endProblematicPageFailureStreak('albums');
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // As for a dropped answer: a list read again since, or already past this cursor, owns its own pages.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === requestToken
+          && String(state.utility.problematicNextCursor || '') === cursor) noteProblematicPageLoadFailed('albums');
       // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
       // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
       if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -46965,6 +47213,11 @@ async function performAlbumMove(album, action, options = {}) {
 }
 
 async function fetchUnsuccessfulAlbumCovers() {
+  // An open Library menu keeps its rows, so this row can outlive the idle library it was shown for.
+  if (state.status?.covers_in_progress) {
+    showToast('Album cover scan is already running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(true);
   statusAction.coverPreparation = true;
@@ -47060,6 +47313,11 @@ async function fetchUnsuccessfulAlbumCovers() {
 }
 
 async function cancelAlbumCoverScan() {
+  // An open Library menu keeps its rows, so this row can outlive the cover scan it was shown for.
+  if (!state.status?.covers_in_progress) {
+    showToast('No album cover scan is running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(false);
   let cancellationStatus = null;
@@ -49099,11 +49357,22 @@ function joinCompleteDestinationAlbum(bucket, sourceTrackPaths) {
 function buildOptimisticCreditTrackRow(sourceTrackRow, track, albumArtist) {
   const artist = String(track?.artist || '').trim();
   const ownsAlbum = artist.toLocaleLowerCase() === String(albumArtist || '').trim().toLocaleLowerCase();
+  // The server's credit parts, which the table draws in place of the text, name the credit before the edit.
+  const { secondary_credit: _staleParts, ...row } = deepCloneJson(sourceTrackRow);
   return {
-    ...deepCloneJson(sourceTrackRow),
+    ...row,
     title: String(track?.title || '').trim() || sourceTrackRow.title,
     secondary_artist: artist && !ownsAlbum ? artist : null,
   };
+}
+
+// A credit's parts without the album's own artist; its featured artists, from the "feat. " lead on, all stay.
+function creditPartsWithoutAlbumArtist(parts, albumArtistKey) {
+  const featuredFrom = parts.findIndex((part) => part?.lead);
+  const kept = parts.filter((part, index) => (
+    (featuredFrom >= 0 && index >= featuredFrom) || String(part?.name || '').trim().toLocaleLowerCase() !== albumArtistKey
+  ));
+  return kept.map((part, index) => (index === kept.length - 1 ? { ...part, join: '' } : part));
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -49337,6 +49606,8 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
           return {
             ...row,
             secondary_artist: secondaryCredits.join(' / ') || null,
+            ...(Array.isArray(row?.secondary_credit)
+              ? { secondary_credit: creditPartsWithoutAlbumArtist(row.secondary_credit, promotedAlbumArtistKey) } : {}),
           };
         })
         : null;
@@ -56119,19 +56390,21 @@ async function chooseCurrentAlbumRelease(releases, {
 
 // As for the navigation drawer: a keyboard open moves focus to the panel's first enabled
 // control, and closing it while focus is inside (or on its trigger) returns it to the trigger.
+// Resolves once an opened drawer has loaded its first page; null when this closed the drawer.
 function toggleCoverLookupDrawer({ fromKeyboard = false } = {}) {
   if (state.coverLookup.drawerOpen) {
     closeCoverLookupDrawer();
-    return;
+    return null;
   }
   state.coverLookup.drawerOpen = true;
   ensureCoverLookupPolling();
-  loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
+  const firstPage = loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
   renderCoverLookupDrawer();
-  if (!fromKeyboard) return;
+  if (!fromKeyboard) return firstPage;
   Array.from(document.querySelectorAll('#cover-lookup-drawer :is(button, [href], input, select, textarea, [tabindex])'))
     .find(control => !control.disabled && control.tabIndex >= 0 && !control.closest('[hidden], [inert]'))
     ?.focus({ preventScroll: true });
+  return firstPage;
 }
 
 function closeCoverLookupDrawer() {
@@ -58461,7 +58734,7 @@ function settleArtistTreeEdit(id, { failed = false, committedRevision = null } =
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
-const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
+const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000, drawer: 60000 };
 const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
 
 function mayRequestMusicBrainzLookups() {
@@ -58478,10 +58751,12 @@ function getMusicBrainzLookupBatches() {
 }
 
 // Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
-function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
+function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = false } = {}) {
   if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
-  const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
+  const interval = drawerOpened
+    ? MUSICBRAINZ_LOOKUP_REFRESH_MS.drawer
+    : musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
     : musicBrainzLookups.queuedCount ? MUSICBRAINZ_LOOKUP_REFRESH_MS.queued : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
   if (!force && Date.now() - musicBrainzLookups.loadedAt < interval) return Promise.resolve(false);
@@ -58561,7 +58836,9 @@ async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
       target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
         target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
-    if (items) menu.insertAdjacentHTML('beforeend', items);
+    if (!items) return;
+    menu.insertAdjacentHTML('beforeend', items);
+    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
     // Without the status the menu keeps its queue items.
   }
@@ -59791,12 +60068,15 @@ function mountEditsQueueList(key) {
   const items = editsQueueListRows(key);
   // A row and its "Move to" line are one item of the list.
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
-  // The list's stride is its first item's height in this layout, so its spacers hold the unmounted rows' place.
+  // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place. The item
+  // is measured after another one, as every row but a list's first is: a row after a row has a rule above it.
   const before = body.children?.length || 0;
-  body.insertAdjacentHTML('beforeend', items.length ? renderRow(items[0]) : '');
-  const measured = [...(body.children || [])].slice(before);
-  const rowStride = measured.reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
-  measured.forEach((node) => node.remove());
+  const itemHtml = items.length ? renderRow(items[0]) : '';
+  body.insertAdjacentHTML('beforeend', itemHtml + itemHtml);
+  const probes = [...(body.children || [])].slice(before);
+  const rowStride = probes.slice(probes.length / 2)
+    .reduce((height, node) => height + node.getBoundingClientRect().height, 0) || undefined;
+  probes.forEach((node) => node.remove());
   const list = api.create({
     list: body,
     rowStride,
@@ -60336,18 +60616,27 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// A row of an album's track order stands for the whole order: its listed rows go and update together.
-function editsQueueWithWholeOrders(rows) {
-  const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
-  if (!orders.size) return rows;
+// An album's own fields (title, year, album artist) are applied together and undone together.
+const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
+const editsQueueAlbumSetRow = (row) => row.mode === 'auto' && row.state === 'applied'
+  && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+
+// A row of an album's track order stands for the whole order: its listed rows go and update together. So do, on
+// Undo, the applied automatic rows of an album's own fields.
+function editsQueueWithWholeSets(rows, action) {
+  const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
+  const orders = keys((row) => row.kind === 'track_order');
+  const albums = action === 'undo' ? keys(editsQueueAlbumSetRow) : new Set();
+  if (!orders.size && !albums.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
-  return [...rows, ...editsQueueListedRows().filter((row) => row.kind === 'track_order'
-    && orders.has(row.album_key) && !ids.has(row.id))];
+  return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
+    && ((row.kind === 'track_order' && orders.has(row.album_key))
+      || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
 }
 
 // `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
 async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
-  const rows = picked && editsQueueWithWholeOrders(picked);
+  const rows = picked && editsQueueWithWholeSets(picked, action);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
     .filter((row) => row.save_id).map((row) => row.save_id))];
@@ -63949,6 +64238,7 @@ function renderTrackModalRelease(album) {
   );
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
+  let writtenHeaderHtml = '';
   if (!coverOnly && els.header) {
     const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
     // The summary render and the hydrated details usually build the same header;
@@ -63957,9 +64247,9 @@ function renderTrackModalRelease(album) {
     // the header in place (closing clears the title), so the live DOM must
     // still be exactly what this render wrote.
     const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
+    if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
+      replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml);
+      writtenHeaderHtml = headerHtml;
       els = getTrackModalElements();
     }
   }
@@ -63970,6 +64260,12 @@ function renderTrackModalRelease(album) {
   if (!coverOnly && els.editTags) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = resolvedAlbumKey;
+  }
+  // Recorded with the keys just set on its buttons, which are part of what this render wrote.
+  if (writtenHeaderHtml) {
+    renderedTrackModalHeaderHtml.set(els.header, {
+      built: writtenHeaderHtml, around: htmlAroundMetadataPillList(els.header),
+    });
   }
   if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);
@@ -75904,10 +76200,13 @@ async function handleUtilityBootstrapClick(event) {
   const toggleCoverLookupDrawerButton = event.target.closest('[data-toggle-cover-lookup-drawer="1"]');
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
-    toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
-    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
-    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
-      void refreshMusicBrainzLookupNotifications({ force: true });
+    const firstPage = toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards. The look ups
+    // are asked for once the drawer shows its first page, so they never delay its opening.
+    if (firstPage && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void firstPage.then(() => {
+        if (state.coverLookup.drawerOpen) void refreshMusicBrainzLookupNotifications({ drawerOpened: true });
+      });
     }
     return;
   }
@@ -77860,7 +78159,24 @@ function applyImmediateSidebarArtistSelection(sidebarArtistLink, artist) {
   return true;
 }
 
-function applyImmediateExactSearchArtistSelection(query) {
+// The root tree is held a window at a time, so the typed artist may be outside the rows the page holds. The
+// window around that exact name is then read once (loadSidebarArtistWindow, which never repeats a read on its
+// way) and the same check runs again over every row it returned. The route matches the name as typed: another
+// letter case finds nothing there and is selected when the search answer arrives. A window that arrives after
+// the search field changed, or after the search answer, is dropped.
+function loadExactSearchArtistWindow(query, sidebarList) {
+  const artist = String(query || '').trim();
+  if (typeof loadSidebarArtistWindow !== 'function' || !Array.isArray(state.view?.artists_sidebar)
+    || sidebarList?.albumHavenSidebarArtistsSource !== state.view.artists_sidebar) return;
+  const input = document.getElementById('search-input');
+  loadSidebarArtistWindow(0, 0, {
+    artist,
+    wanted: () => String(input?.value || '').trim() === artist,
+    shown: () => { applyImmediateExactSearchArtistSelection(artist, { loadWindow: false }); },
+  }).catch(() => {});
+}
+
+function applyImmediateExactSearchArtistSelection(query, { loadWindow = true } = {}) {
   const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
   if (!normalizedQuery) return false;
   const mountedMatches = Array.from(
@@ -77878,6 +78194,7 @@ function applyImmediateExactSearchArtistSelection(query) {
   const sourceMatches = sidebarArtists.filter((entry) => (
     String(entry?.artist || '').trim().toLocaleLowerCase() === normalizedQuery
   ));
+  if (!sourceMatches.length && loadWindow) loadExactSearchArtistWindow(query, sidebarList);
   if (sourceMatches.length !== 1) return false;
   const artist = String(sourceMatches[0]?.artist || '').trim();
   if (!artist) return false;
@@ -78221,7 +78538,9 @@ function clearAlbumCardLongPressGesture() {
 }
 
 function beginAlbumCardLongPress(event) {
-  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || event?.isPrimary === false) return false;
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch') return false;
+  // A second finger makes the touch a pinch, never a long press: the waiting menu is dropped.
+  if (event?.isPrimary === false) { clearAlbumCardLongPressGesture(); return false; }
   const target = getAlbumCardLongPressTarget(event.target);
   if (!target) return false;
   clearAlbumCardLongPressGesture();
@@ -81283,6 +81602,8 @@ function initMobileGalleryPinch() {
       identifiers: Array.from(event.touches, touch => touch.identifier), partiallyReleased: false,
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true };
     if (event.cancelable) event.preventDefault();
+    // A held pinch is no long press: the album menu must not open under the fingers.
+    if (typeof clearAlbumCardLongPressGesture === 'function') clearAlbumCardLongPressGesture();
     closeGalleryMainSurface(false);
   }, { passive: false });
   gallery.addEventListener('touchmove', event => {

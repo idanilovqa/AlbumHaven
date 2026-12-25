@@ -30,6 +30,8 @@
     renderRow,
     // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
     onRowMounted,
+    // Called when a pass leaves the list within its read-ahead of the last row, with { scrolled }: whether the
+    // list was scrolled since the pass before, so the caller can tell a scroll to the end from a render there.
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -43,6 +45,7 @@
     let items = [];
     let selectedKey = '';
     let frame = 0;
+    let scrolledSincePass = false;
     let disposed = false;
     let spacerGeometry = '';
     let footerText = '';
@@ -73,6 +76,22 @@
     const horizontal = Boolean(listStyle && /flex/.test(listStyle.display) && listStyle.flexDirection.startsWith('row'));
     const scrollsItself = !listStyle || /auto|scroll/.test(horizontal ? listStyle.overflowX : listStyle.overflowY);
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
+    // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
+    // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
+    // screen when rows arrive at the list's end.
+    const scrollHost = (() => {
+      if (scrollsItself) return null;
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+      }
+      return list.ownerDocument?.scrollingElement || null;
+    })();
+    const markScrollHost = () => {
+      if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
+        scrollHost.setAttribute('data-problematic-virtual-host', '');
+      }
+    };
+    markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
     const getStride = () => (
@@ -161,6 +180,7 @@
         problematicVirtualEnd: String(range.end),
         problematicVirtualAxis: horizontal ? 'horizontal' : 'vertical',
       };
+      markScrollHost();
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
@@ -172,10 +192,14 @@
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
+      const scrolled = scrolledSincePass;
+      scrolledSincePass = false;
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
-    const schedule = () => {
+    // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
+    const schedule = (event) => {
+      if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
       frame = global.requestAnimationFrame(renderNow);
     };
@@ -256,6 +280,10 @@
       delete list.dataset.problematicVirtualStart;
       delete list.dataset.problematicVirtualEnd;
       delete list.dataset.problematicVirtualAxis;
+      // The scroller keeps its mark while another list in it is mounted.
+      if (scrollHost && !scrollHost.querySelector('[data-problematic-virtual-axis]')) {
+        scrollHost.removeAttribute('data-problematic-virtual-host');
+      }
     };
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);

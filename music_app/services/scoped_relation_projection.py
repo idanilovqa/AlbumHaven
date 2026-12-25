@@ -127,17 +127,27 @@ def _entry_table(compatibility):
             else 'library.local_relation_projection_entries')
 
 
+def _holding_sql(columns, table, column, values, library_id, conditions=''):
+    """Rows of ``table`` in library ``library_id`` whose array ``column`` holds any of ``values``, one GIN lookup
+    per value. The lookup is a lateral the planner cannot flatten (``offset 0``) and tests the library without
+    its btree (``library_id + 0``): a single ``&&`` test became a pass over every row of the library whenever
+    the table had no statistics yet or the value list was long. A row holding two values comes back twice."""
+    return f"""select held.* from unnest({values}) as wanted(value) cross join lateral (
+          select {columns} from {table}
+          where library_id + 0 = {library_id}{conditions} and {column} @> array[wanted.value] offset 0) held"""
+
+
 def _entries_naming_sql(columns, table, sections=''):
-    """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each branch
-    read through its own GIN index. One OR of the two `&&` tests costs the planner more than a sequential scan
-    up to thousands of entries, so a scoped publication read every entry of the library (audit 2026-12-09)."""
-    scope = f"library_id = (select library_id from searched){sections}"
+    """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each once
+    (``_holding_sql``)."""
+    searched = '(select {} from searched)'.format
     return f"""with searched as materialized (
           select %s::bigint as library_id, %s::text[] as names, %s::text[] as connections)
-        select {columns} from {table} where {scope} and artist_names && (select names from searched)
-        union all
-        select {columns} from {table} where {scope} and connection_keys && (select connections from searched)
-          and not artist_names && (select names from searched)"""
+        select distinct on (section, entry_key) {columns} from (
+          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'), sections)}
+          union all
+          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'), sections)}
+        ) entry"""
 
 
 def _upsert_entries(connection, library_id, entries, *, compatibility=False):
@@ -325,8 +335,13 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
         if not batch:
             break
         searched.update(batch)
-        related = connection.execute("""select * from library.local_relation_album_facts
-            where library_id=%s and connection_keys && %s::text[]""", (library_id, sorted(batch))).fetchall()
+        holding = _holding_sql('album_id', 'library.local_relation_album_facts', 'connection_keys',
+                               '(select keys from searched)', '(select library_id from searched)')
+        related = connection.execute(f"""with searched as materialized (
+              select %s::bigint as library_id, %s::text[] as keys)
+            select * from library.local_relation_album_facts
+            where library_id = (select library_id from searched) and album_id = any(array({holding}))""",
+            (library_id, sorted(batch))).fetchall()
         component.update((row['album_id'], row) for row in related)
         views = build_component_relation_views(
             [source for record in component.values() for source in record['source_rows']],
@@ -684,6 +699,24 @@ def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
     return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({separation_tracks_sql(batch_ids)}) tracks)"
 
 
+# The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
+# key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
+_NAMED_ALBUMS = """with path_tracks as materialized (
+          select track.library_id, track.album_id from library.local_track_files files
+          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=files.track_id offset 0) track
+          where files.private_path=any(%(paths)s::text[]))
+        select id,album_key from library.local_albums
+        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
+        union select id,album_key from library.local_albums
+        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
+        union select albums.id,albums.album_key from path_tracks
+          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
+            where keyed.id=path_tracks.album_id offset 0) albums
+          where path_tracks.library_id=%(library_id)s"""
+
+
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
     """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
@@ -777,22 +810,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             ids.add(row['album_id'])
             keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    # The paths' tracks are read by key (a path names one file) and their library checked on those rows:
-    # a tracks.library_id predicate let the planner, without statistics, AND in the library_id-prefixed
-    # index and walk the library even with no path given.
-    current_albums =connection.execute("""with path_tracks as materialized (
-          select track.library_id, track.album_id from library.local_track_files files
-          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
-            where keyed.id=files.track_id offset 0) track
-          where files.private_path=any(%(paths)s::text[]))
-        select id,album_key from library.local_albums
-        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
-        union select id,album_key from library.local_albums
-        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from path_tracks
-          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
-            where keyed.id=path_tracks.album_id offset 0) albums
-          where path_tracks.library_id=%(library_id)s
+    current_albums =connection.execute(_NAMED_ALBUMS + """
         union all select 0 as id, null as album_key where exists (
           select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
@@ -975,16 +993,10 @@ def _publish_own_gallery_membership(connection, options):
             if context is None:
                 return
             library_id = context['library_id']
-            rows = connection.execute(
-                '''select albums.id, albums.album_key from library.local_albums albums
-                   where albums.library_id=%(library_id)s
-                     and (albums.id=any(%(ids)s::bigint[]) or albums.album_key=any(%(keys)s::text[])
-                          or albums.id in (select tracks.album_id from library.local_track_files files
-                                           join library.local_tracks tracks on tracks.id=files.track_id
-                                           where tracks.library_id=%(library_id)s
-                                             and files.private_path=any(%(paths)s::text[])))''',
-                {'library_id': library_id, 'ids': sorted(album_ids), 'keys': sorted(album_keys),
-                 'paths': track_paths}).fetchall()
+            # By key: one condition over all three made the planner read every album of the library.
+            rows = connection.execute(_NAMED_ALBUMS, {
+                'library_id': library_id, 'album_ids': sorted(album_ids), 'album_keys': sorted(album_keys),
+                'paths': track_paths}).fetchall()
             album_ids.update(int(row['id']) for row in rows)
             album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
             # The keys these albums had before the write (a vacated album is gone from local_albums): its
@@ -1023,14 +1035,17 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
         where library_id=%s and low_value_keys && %s::text[]""", (library_id, changed_low_keys)).fetchall() if changed_low_keys else []
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
-    # One delete whose rows each GIN index finds on its own branch, for the reason _entries_naming_sql gives.
     table = _entry_table(compatibility)
-    connection.execute(f"""with doomed as (
-          select section,entry_key from {table} where library_id=%(library_id)s and artist_names && %(names)s::text[]
+    # Each found key is matched as a one-value list, which only a primary-key lookup per found entry can
+    # serve: as plain equalities under a library test, the delete hashed every entry of the library whenever
+    # the planner took the table for nearly empty. A concurrently changed entry is still rechecked by key.
+    columns = 'library_id,section,entry_key'
+    connection.execute(f"""delete from {table} entry using (
+          {_holding_sql(columns, table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
           union
-          select section,entry_key from {table} where library_id=%(library_id)s and connection_keys && %(connections)s::text[])
-        delete from {table} entry using doomed where entry.library_id=%(library_id)s
-          and entry.section=doomed.section and entry.entry_key=doomed.entry_key""",
+          {_holding_sql(columns, table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')}) doomed
+        where entry.library_id=any(array[doomed.library_id]) and entry.section=any(array[doomed.section])
+          and entry.entry_key=any(array[doomed.entry_key])""",
         {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))

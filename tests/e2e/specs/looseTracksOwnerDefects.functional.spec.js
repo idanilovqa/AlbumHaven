@@ -544,20 +544,24 @@ test.describe('Loose Tracks owner defects on the web', () => {
     });
 
     await stepLogger.step('Clearing it reloads the full list on the found track, whole, selected, highlighted and then not', async () => {
-      const readBlinks = await artistPageSettingsActions.startFoundRowBlinkCount();
-      await searchToolbarActions.clearSearchWithEnter();
-      await expect(pageTitle).toBeVisible();
-      await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
       const row = artistPageSettings.nonAlbumTrackRowByTitle(FOUND);
-      await expect(row).toHaveClass(/album-track-table__row--found/u);
-      await expectWholeInView(FOUND);
-      // The list moved to it: the first loose track is out of view above.
-      await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).not.toBeInViewport();
-      await expect(row).toHaveClass(/album-track-table__row--selected/u);
-      await expect(artistPageSettings.nonAlbumSelectionCount).toHaveText('1 selected');
-      // LOOSE-SEARCH-CLEAR-01 (owner: "slower, and only 2 times"): two 1.6 s blinks, then no highlight at all.
-      await expect(row).not.toHaveClass(/album-track-table__row--found/u, { timeout: 6000 });
-      expect(await readBlinks(), 'exactly two blinks: one repeat and one end').toEqual({ iterations: 1, ends: 1 });
+      const readBlinks = await artistPageSettingsActions.startFoundRowBlinkCount();
+      try {
+        await searchToolbarActions.clearSearchWithEnter();
+        await expect(pageTitle).toBeVisible();
+        await artistPageSettingsActions.expectLooseTracksPage(LIBRARY_WIDE);
+        await expect(row).toHaveClass(/album-track-table__row--found/u);
+        await expectWholeInView(FOUND);
+        // The list moved to it: the first loose track is out of view above.
+        await expect(artistPageSettings.nonAlbumTrackRowByTitle(RARITY_TRACK)).not.toBeInViewport();
+        await expect(row).toHaveClass(/album-track-table__row--selected/u);
+        await expect(artistPageSettings.nonAlbumSelectionCount).toHaveText('1 selected');
+        // LOOSE-SEARCH-CLEAR-01: two 1.6 s blinks, then no highlight at all.
+        await expect(row).not.toHaveClass(/album-track-table__row--found/u, { timeout: 6000 });
+        expect(await readBlinks(), 'exactly two blinks: one repeat and one end').toEqual({ iterations: 1, ends: 1 });
+      } finally {
+        await readBlinks.stop();
+      }
       await expect(row).toHaveCSS('animation-name', 'none');
       // Settled: the found track stays whole in view and selected after the highlight fades.
       await expectWholeInView(FOUND);

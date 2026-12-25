@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
 const { unitsOf } = require('./ci-waves.cjs');
+const { ARTWORK_DIVERSITY_CACHE_FILES } = require('./resolve-ci-shard.cjs');
 
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -30,6 +31,8 @@ const SELECTION_FIELDS = Object.freeze([
 // The instrumentation legs' names, from the one list of them (tests/ci/ci-waves.json unitsOf): the job and its copy
 // for wave two carry the same names, and the copy whose list is empty, skipped with a placeholder leg, carries none.
 const INSTRUMENTATION_NAMES = new Set(unitsOf('test_android_instrumentation').map(({ title }) => `Android Instrumentation (${title})`));
+// The Android unit legs' names the same way: a pattern would also take the empty copy's placeholder ("Android ").
+const ANDROID_UNIT_NAMES = new Set(unitsOf('test_android').map(({ title }) => `Android ${title}`));
 
 // Workflow jobs main may reuse, each with the names its jobs carry. Matrix jobs are reused whole, except the
 // functional and performance matrices, which scope can cut to the legs that still have to run. A split job
@@ -43,7 +46,7 @@ const REUSABLE_JOBS = Object.freeze({
   e2e_phase7: (name) => name === 'E2E: Phase 7 Auth and Admin',
   e2e_phase7_boundary: (name) => name === 'E2E: Phase 7 Admin Capability Boundary',
   e2e_mobile: (name) => /^E2E: Phone Layout and Feedback: shard \d+$/.test(name),
-  test_android: (name) => /^Android (?!Instrumentation )/.test(name),
+  test_android: (name) => ANDROID_UNIT_NAMES.has(name),
   test_android_instrumentation: (name) => INSTRUMENTATION_NAMES.has(name),
 });
 const LEG_JOBS = Object.freeze({
@@ -60,7 +63,7 @@ const SELECTION_KEYS = Object.freeze({
 const CACHE_OWNERS = Object.freeze([
   { paths: /^package-lock\.json$/, jobs: ['test_js', 'test_node_windows'] },
   { paths: /^apps\/android-shell\/(.*\.gradle(\.kts)?|gradle\/.*|gradle\.properties)$/, jobs: ['test_android', 'test_android_instrumentation'] },
-  { paths: /^(scripts\/ci\/prepare-artwork-diversity-fixture\.ps1|requirements[^/]*\.txt)$/, legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
+  { paths: new RegExp(`^(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => file.replace(/[.\\/-]/g, '\\$&')).join('|')})$`), legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
 ]);
 
 function selectionDigest(selection) {
@@ -244,13 +247,25 @@ function gitContains(cwd) {
   };
 }
 
-function githubApi({ token, repository, fetchFn = fetch }) {
-  const get = async (path) => {
+const READ_ATTEMPTS = 3;
+const RETRY_WAIT_MS = 2000;
+
+function githubApi({ token, repository, fetchFn = fetch, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+  const ask = async (path) => {
     const response = await fetchFn(`https://api.github.com/repos/${repository}${path}`, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
     });
-    if (!response.ok) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
-    return response.json();
+    return response;
+  };
+  // GitHub answers a read with a 5xx now and then; the same read a few seconds later is answered. Any other
+  // refusal, or a 5xx on the last try, ends the read (and main then runs everything).
+  const get = async (path) => {
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await ask(path);
+      if (response.ok) return response.json();
+      if (response.status < 500 || attempt === READ_ATTEMPTS) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
+      await wait(RETRY_WAIT_MS * attempt);
+    }
   };
   const pages = async (path, key) => {
     const items = [];

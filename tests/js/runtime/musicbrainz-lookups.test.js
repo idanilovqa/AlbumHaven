@@ -101,8 +101,13 @@ test('search items appear only for what has no MBID, and only on the menu still 
     status: 200, body: { target: { artist_has_mbid: artist, album_has_mbid: album } } } });
 
   let open = menu();
-  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
+  const loaded = loadContext({ responses: target(false, false) });
+  // The entries make the open menu taller: it is fitted again once they are in.
+  const refitted = [];
+  loaded.context.refitPointerMenu = (shown) => refitted.push([shown === open, shown.inserted.length]);
+  await loaded.context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
   assert.match(open.inserted[0], />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
+  assert.deepEqual(refitted, [[true, 1]]);
 
   open = menu();
   await loadContext({ responses: target(true, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
@@ -238,6 +243,22 @@ test('notifications load only for the library owner and are throttled between st
   const stranger = loadContext({ allowed: false, responses: listed });
   assert.equal(await stranger.context.refreshMusicBrainzLookupNotifications({ force: true }), false);
   assert.deepEqual(stranger.requests, []);
+});
+
+test('an opened drawer asks for the lookups only when the last answer is over a minute old', async () => {
+  const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
+    queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
+  const { context, requests } = loadContext({ responses: listed });
+  let now = 1_000_000;
+  context.Date = { now: () => now };
+
+  assert.equal(await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true }), true, 'never asked before');
+  now += 59_999;
+  assert.equal(await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true }), false);
+  assert.equal(requests.length, 1);
+  now += 1;
+  await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true });
+  assert.equal(requests.length, 2);
 });
 
 test('Problematic Files offers the same lookups for an artist, Search only while it has no MBID', () => {

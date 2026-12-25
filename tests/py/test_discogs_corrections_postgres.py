@@ -61,10 +61,11 @@ def test_an_album_only_discogs_knows_proposes_its_fixes_from_discogs(monkeypatch
 
     assert dict(_stored(setup_url, "rel-none")) == {"source": "discogs", "discogs_release_id": DISCOGS,
                                                      "release_mbid": None}
-    # A Discogs release applies by the same correction rules as a MusicBrainz one: on a perfect match (every
-    # track pairs, and every pair agrees on title and length) its artists apply at once, with Undo.
+    # A Discogs release stores no certainty of its own: it is certain on a perfect match (every track pairs, and
+    # every pair agrees on title and length). The album's title and artist then apply together, with Undo, and the
+    # songs' artist with them.
     assert _changes(repository, "rel-none") == {
-        ("album", "Nothing At All", "review", "discogs"), ("album_artist", "Nobody Else", "auto", "discogs"),
+        ("album", "Nothing At All", "auto", "discogs"), ("album_artist", "Nobody Else", "auto", "discogs"),
         ("artist", "Nobody Else", "auto", "discogs")}
 
 
@@ -76,7 +77,7 @@ def test_an_album_discogs_found_for_it_alone_is_compared_the_same_way(monkeypatc
 
     repository.refresh(observed_at=NOW)
 
-    assert _changes(repository, "rel-none") == {("album", "Nothing At All", "review", "discogs")}
+    assert _changes(repository, "rel-none") == {("album", "Nothing At All", "auto", "discogs")}
 
 
 def test_musicbrainz_wins_where_both_have_a_release(monkeypatch):
@@ -109,7 +110,7 @@ def test_a_changed_discogs_release_is_compared_again(monkeypatch):
 
     repository.refresh(observed_at=NOW)
 
-    assert _changes(repository, "rel-none") == {("album", "Nothing Whatsoever", "review", "discogs")}
+    assert _changes(repository, "rel-none") == {("album", "Nothing Whatsoever", "auto", "discogs")}
     # Losing its Discogs release leaves the album with nothing to compare.
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.local_album_discogs_releases where album_key = 'rel-none'")

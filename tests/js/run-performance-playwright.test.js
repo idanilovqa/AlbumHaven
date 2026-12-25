@@ -2061,17 +2061,21 @@ test('formatSuiteTerminalSummary prints overall pass counts and a flat failed-te
   assert.match(plainText, /- Utilities > Rules UI reports library_browse telemetry and timing/);
 });
 
+// A result row with its metric's checked-in budget: one over the hard ceiling unless the caller says otherwise.
 function validTimingValidation(overrides = {}) {
+  const metricId = overrides.metricId || 'artist-family.treeNealSelectionMs';
+  const contractName = overrides.contractName || 'ci';
+  const budget = require('../../scripts/performance-times-contract.cjs').resolveTimingBudget(metricId, contractName);
   return {
     key: 'treeNealSelectionMs',
-    metricId: 'artist-family.treeNealSelectionMs',
-    contractName: 'ci',
+    metricId,
+    contractName,
     units: 'ms',
-    actual: 301,
-    targetMaximum: 100,
-    graceMs: 200,
-    hardCeiling: 300,
-    allowedMaximum: 300,
+    actual: budget.hardCeiling + 1,
+    targetMaximum: budget.targetMaximum,
+    graceMs: budget.graceMs,
+    hardCeiling: budget.hardCeiling,
+    allowedMaximum: budget.hardCeiling,
     passed: false,
     performanceStatus: 'hard-fail',
     ...overrides,
@@ -2105,10 +2109,6 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
       validTimingValidation({
         key: 'treeCosmicSelectionMs',
         metricId: 'artist-family.treeCosmicSelectionMs',
-        actual: 301,
-        targetMaximum: 100,
-        hardCeiling: 300,
-        allowedMaximum: 300,
       }),
     ],
   }, 'ci'), {
@@ -2121,7 +2121,7 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
 test('classifyPerformanceAttempt treats target-met and grace-used as terminal passes', () => {
   for (const timing of [
     validTimingValidation({ actual: 90, passed: true, performanceStatus: 'target-met' }),
-    validTimingValidation({ actual: 250, passed: true, performanceStatus: 'grace-used' }),
+    validTimingValidation({ actual: validTimingValidation().hardCeiling, passed: true, performanceStatus: 'grace-used' }),
   ]) {
     assert.deepEqual(_private.classifyPerformanceAttempt({
       status: 0,
@@ -2194,7 +2194,7 @@ test('local timing hard failures remain single-attempt failures', () => {
     functionalChecksComplete: true,
     nonTimingChecksComplete: true,
     validationResults: [validTimingValidation({
-      contractName: 'local', actual: 301, targetMaximum: 100, hardCeiling: 300,
+      contractName: 'local',
     })],
   }, 'local'), {
     outcome: 'hard-fail',
@@ -3332,7 +3332,7 @@ function useJobSummary(t) {
   return () => (fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '');
 }
 
-for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose recovered pass the job summary names' : ''}`, (t) => {
+for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose later pass the job summary names while the target stays failed' : ''}`, (t) => {
   usePreloadedFixtureEnv(t, 'artist-family');
   const readSummary = useJobSummary(t);
   const originalSpawnSync = childProcess.spawnSync;
@@ -3400,7 +3400,7 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
     targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
   });
 
-  assert.equal(exitCode, recoversOnAttempt ? 0 : 1);
+  assert.equal(exitCode, 1, 'the member failed on its first attempt, whatever its later attempts did');
   const [batchArgs, ...recoveryRuns] = spawns;
   assert.deepEqual(batchArgs.slice(0, 3), [
     'test',
@@ -3419,13 +3419,14 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
   assert.deepEqual(
     [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
     [{ finalStatus: 'passed', attemptCount: 1 }, recoversOnAttempt
-      ? { finalStatus: 'passed', attemptCount: 2 }
+      ? { finalStatus: 'failed', attemptCount: 2 }
       : { finalStatus: 'failed', attemptCount: 3 }],
   );
+  const { actual, hardCeiling } = validTimingValidation();
   assert.equal(readSummary(), recoversOnAttempt
-    ? '- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs 301 ms over its 300 ms hard ceiling); '
-      + 'passed on recovery attempt 2\n'
-    : '', 'only a recovered pass is announced');
+    ? `- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs ${actual} ms over its ${hardCeiling} ms hard ceiling); `
+      + 'attempt 2 passed, which is diagnosis only: the first attempt decides, and the target failed\n'
+    : '', 'only a failure that a later attempt did not repeat is announced');
   assert.ok(fs.existsSync(path.join(
     _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
     'history', 'searchAllArtistsLocal', 'index.json',
@@ -3602,4 +3603,59 @@ test('a hard ceiling in a serial block keeps its name when the cases after it ha
   assert.deepEqual(_private.classifyPerformanceAttempt({ ...complete, unattributedTests: [{ file: 'x.spec.js', title: 'x', status: 'passed' }] }, 'ci'), {
     outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['unattributed-test'],
   });
+});
+
+const settledEnv = {
+  PLAYWRIGHT_PYTHON: 'python',
+  DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+};
+
+test('a measured attempt on the ready state asks whether any one-time pass is pending, before it starts', () => {
+  const calls = [];
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+  );
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0][0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py')));
+  assert.ok(calls[0].includes('--mode=one-time-passes'));
+  assert.ok(calls[0].includes(`--database-url=${settledEnv.DATABASE_MIGRATOR_URL}`));
+  assert.ok(!calls[0].some((arg) => arg.startsWith('--cloner-url')), 'the check never receives the cloner login');
+});
+
+test('a pending one-time pass fails the attempt before any measure and names the pass', () => {
+  const report = { golden_image: 'one-time-passes', pending_in_image: ['empty_album_retirement', 'grouping:carry'] };
+  const spawnSync = () => ({ status: 1, stdout: `noise\n${JSON.stringify(report)}\n`, stderr: '' });
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+    ),
+    /notification-history would run beside one-time passes still pending in its ready state: empty_album_retirement, grouping:carry/,
+  );
+});
+
+test('the pending-pass check needs its interpreter and database, and never passes without them', () => {
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['search-browse'] }, {}, () => assert.fail('no check without them'),
+    ),
+    /search-browse cannot check its one-time passes: PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required/,
+  );
+});
+
+test('the cold start and targets with a fixture of their own are not asked: their first start runs the passes', () => {
+  const spawnSync = () => assert.fail('no check');
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] }, settledEnv, spawnSync,
+  );
+  _private.assertOneTimePassesSettled({ aliasNames: ['own-fixture'] }, settledEnv, spawnSync);
+});
+
+test('every performance attempt checks its one-time passes after its state is restored and before it runs', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-performance-playwright.cjs'), 'utf8');
+  const attempt = source.slice(source.indexOf('function runPerformanceAttempt('));
+  const restored = attempt.indexOf('reloadPreloadedFixtureForAttempt(target, attemptEnv)');
+  const checked = attempt.indexOf('assertOneTimePassesSettled(target, attemptEnv)');
+  const started = attempt.indexOf('resolvePlaywrightLastRunPath(attemptRunnerArgs)');
+  assert.ok(restored > 0 && checked > restored && started > checked);
 });

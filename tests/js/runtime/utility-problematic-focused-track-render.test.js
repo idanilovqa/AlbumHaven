@@ -437,6 +437,62 @@ test('optimistic problematic detail shell defers the ordinary loader to its targ
   assert.match(elements.detail.innerHTML, /Loading selected problematic album/);
 });
 
+for (const [name, entityKind, builder] of [
+  ['artist', 'artist', 'buildMusicBrainzArtistProblemDetail'],
+  ['MusicBrainz album', 'musicbrainz_album', 'buildMusicBrainzAlbumProblemDetail'],
+  ['data correction', 'musicbrainz_correction', 'buildMusicBrainzCorrectionProblemDetail'],
+  ['CUE sheet', 'cue_sheet', 'buildCueSheetProblemDetail'],
+]) {
+  test(`a later page of the list leaves an open ${name} detail in place until it reads differently`, () => {
+    const entry = (key) => ({
+      key, entity_kind: entityKind, musicbrainz_detail: {}, musicbrainz_correction: { corrections: [] },
+    });
+    const entries = [entry('one')];
+    let selected = entries[0];
+    let shows = '<table>One identity</table>';
+    const nodes = [];
+    const detail = {
+      get innerHTML() { return nodes.at(-1)?.html || ''; },
+      set innerHTML(html) { nodes.push({ html }); },
+      get firstElementChild() { return nodes.at(-1) || null; },
+    };
+    const elements = {
+      overlay: {}, list: { innerHTML: '' }, detail, count: { textContent: '' }, tabs: [],
+      search: { disabled: false, placeholder: '', value: '' }, problemFilterButton: { disabled: false, hidden: false },
+    };
+    const context = vm.createContext({
+      state: { utility: { activeTab: 'problematic-files', loading: false, problematicFiles: entries, searchQuery: '',
+        selectedProblematicKey: 'one', selectedProblemFilters: [] } },
+      getUtilityModalElements: () => elements,
+      getFilteredProblematicAlbums: () => [...entries],
+      renderProblemFilterControls() {},
+      getSelectedProblematicAlbumFrom: () => selected,
+      buildProblematicAlbumListItem: (item) => `<button>${item.key}</button>`,
+      isMusicBrainzAlbumProblem: (item) => item.entity_kind === 'musicbrainz_album',
+      isMusicBrainzCorrectionProblem: (item) => item.entity_kind === 'musicbrainz_correction',
+      [builder]: () => shows,
+    });
+    runProblematicRenderer(context);
+    context.renderProblematicFiles();
+    const opened = detail.firstElementChild;
+    assert.match(opened.html, /One identity/);
+
+    entries.push(entry('two'));
+    context.renderProblematicFiles();
+    assert.match(elements.list.innerHTML, /two/, 'the list shows the page that arrived');
+    assert.equal(detail.firstElementChild, opened, 'the table in use is not replaced');
+
+    shows = '<table>Another identity</table>';
+    context.renderProblematicFiles();
+    assert.match(detail.innerHTML, /Another identity/);
+
+    const changed = detail.firstElementChild;
+    selected = entries[1];
+    context.renderProblematicFiles();
+    assert.notEqual(detail.firstElementChild, changed, 'another entry is always shown anew');
+  });
+}
+
 test('pending tag mutation preserves list and scroll while scrimming only the affected detail', () => {
   const selectedAlbum = {
     key: 'album-alpha',
@@ -1258,4 +1314,104 @@ test('a selected album that leaves the list leaves nothing selected and the list
   // Later renders keep nothing selected.
   context.renderProblematicFiles();
   assert.equal(context.state.utility.selectedProblematicKey, '');
+});
+
+// What the list shows after its last row, and what a draw asks for, for a given paging state.
+function renderPagedProblematicList(utility, { rows = 3 } = {}) {
+  const items = Array.from({ length: rows }, (_, index) => ({ key: `album-${index}`, name: `Album ${index}`, detail_loaded: true }));
+  const seen = { footers: [], nearEnd: null, pageRequests: [] };
+  const elements = {
+    overlay: {},
+    list: { innerHTML: '', querySelector() { return null; } },
+    detail: { innerHTML: '', removeAttribute() {}, querySelector() { return null; } },
+    count: { textContent: '' },
+    search: { disabled: false, placeholder: '', value: '' },
+    problemFilterButton: { disabled: false, hidden: false },
+    tabs: [],
+  };
+  const context = {
+    window: { ProblematicFilesVirtualList: { create({ onNearEnd }) {
+      seen.nearEnd = onNearEnd;
+      return { render(_items, _key, { footer }) { seen.footers.push(footer); }, reveal() {}, dispose() {} };
+    } } },
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        focusedTrackPath: '',
+        loading: false,
+        problemDropdownOpen: false,
+        problematicFiles: items,
+        searchQuery: '',
+        selectedProblematicKey: items[0]?.key || '',
+        selectedProblemFilters: [],
+        showRepairedDisplay: true,
+        ...utility,
+      },
+    },
+    getUtilityModalElements() { return elements; },
+    getFilteredProblematicAlbums() { return items; },
+    renderProblemFilterControls() {},
+    getSelectedProblematicAlbumFrom(list) { return list[0] || null; },
+    buildProblematicAlbumListItem(album) { return `<button>${album.name}</button>`; },
+    initializeRepairSelections() {},
+    buildProblematicAlbumDetail(album) { return `<h2>${album.name}</h2>`; },
+    buildOnPageAlertHtml({ title, message }) { return `<div role="alert">${title}: ${message}</div>`; },
+    cssEscape(value) { return value; },
+    async loadProblematicAlbumDetail() {},
+    loadNextProblematicFilesPage() { seen.pageRequests.push('albums'); },
+    loadNextProblematicArtistPage() { seen.pageRequests.push('artists'); },
+    loadNextProblematicServerSearchPage() { seen.pageRequests.push('search'); },
+  };
+  vm.createContext(context);
+  runProblematicRenderer(context);
+  context.renderProblematicFiles();
+  return { context, elements, seen };
+}
+
+test('the list says Loading more results under its last row while a page is still to come', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true });
+  assert.deepEqual(seen.footers, ['Loading more results…']);
+});
+
+test('after a failed page the list says so under its last row instead of Loading more results', () => {
+  for (const more of [{ problematicArtistHasMore: true }, { problematicHasMore: true }]) {
+    const { seen, elements } = renderPagedProblematicList({ ...more, problematicPageLoadFailed: true });
+    assert.deepEqual(seen.footers, ['Unable to load problematic albums.'], JSON.stringify(more));
+    assert.doesNotMatch(elements.detail.innerHTML, /Problematic Files unavailable/, 'the open album stays shown');
+  }
+});
+
+test('after a failed page a draw at the end of the list asks for nothing; a scroll there asks once', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true, problematicHasMore: true, problematicPageLoadFailed: true });
+
+  seen.nearEnd({ scrolled: false });
+  seen.nearEnd();
+  assert.deepEqual(seen.pageRequests, [], 'a render at the end of the list does not ask a failed page again');
+
+  seen.nearEnd({ scrolled: true });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists'], 'the scroll asks each owner once');
+});
+
+test('without a failed page the end of the list asks for the next pages however it was reached', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true, problematicHasMore: true });
+  seen.nearEnd({ scrolled: false });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists']);
+});
+
+test('a list with no rows whose page failed shows the first page\'s failure and asks for nothing on any draw', () => {
+  const { context, elements, seen } = renderPagedProblematicList(
+    { problematicHasMore: true, problematicPageLoadFailed: true, problematicFiles: [] }, { rows: 0 });
+  context.renderProblematicFiles();
+  context.renderProblematicFiles();
+
+  assert.deepEqual(seen.pageRequests, [], 'three draws, no request');
+  assert.match(elements.list.innerHTML, /Unable to load problematic albums\./);
+  assert.match(elements.detail.innerHTML, /Problematic Files unavailable/);
+  assert.doesNotMatch(elements.list.innerHTML, /Loading more results/);
+});
+
+test('a list with no rows and a page still to come asks for it and says Loading more results', () => {
+  const { elements, seen } = renderPagedProblematicList({ problematicHasMore: true, problematicFiles: [] }, { rows: 0 });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists']);
+  assert.match(elements.list.innerHTML, /Loading more results…/);
 });

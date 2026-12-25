@@ -132,6 +132,33 @@ test('the list of merged reports stays bounded', () => {
   assert.equal(store.merged.at(-1), `${times.MERGED_KEPT + 19}:performance:p:1`);
 });
 
+// Run 51474791425's download from the reused run saw 100 of 182 artifacts: a reused job whose report did not arrive is
+// named, so its missing sample is not read as a job that took no time.
+test('a reused job whose time report did not arrive is named in the summary and as a warning', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-missing-'));
+  try {
+    const folder = path.join(directory, 'theirs', 'ci-times-performance-playback-media-1');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'ci-times-report.json'),
+      JSON.stringify({ run: '1', attempt: '1', job: 'performance:playback-media', units: [{ unit: 'performance:playback-start', seconds: 120, passed: true }] }));
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', path.join(directory, 'store.json'), '--run', '2',
+      '--reports', path.join(directory, 'ours'), '--reused-reports', path.join(directory, 'theirs'), '--reused-run', '1',
+      '--reused-jobs', JSON.stringify(['performance:playback-media', 'functional:job-7', 'python:3']),
+      '--run-plan', path.join(directory, 'plan.json'), '--summary', summary], { warn: (text) => warnings.push(text) });
+    const why = "Reused jobs with no time report from run 1: functional:job-7 and python:3. Their samples are missing from the store, not zero";
+    assert.match(fs.readFileSync(summary, 'utf8'), new RegExp(`^${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.deepEqual(warnings, [`::warning::${why}\n`]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('the merge command takes this run\'s reports and, on main, the reused jobs\' reports from the pull request run', () => {
   const fs = require('node:fs');
   const os = require('node:os');
@@ -158,6 +185,30 @@ test('the merge command takes this run\'s reports and, on main, the reused jobs\
     assert.deepEqual(store.units['performance:playback-start'].slice(-1), [120]);
     assert.deepEqual(store.plan, { schemaVersion: 1, jobs: [] });
     assert.deepEqual(store.savedBy, { run: '2', reusedJobs: ['performance:playback-media'] });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a job list the GitHub API did not answer leaves the run against the model out and says so; the merge still succeeds', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-run-jobs-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    // What `gh api --paginate` left behind when GitHub answered 502 (run 51432945934, CI Times).
+    fs.writeFileSync(path.join(directory, 'run-jobs.jsonl'), '{\n');
+    const out = path.join(directory, 'store.json');
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    const status = times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '2',
+      '--reports', path.join(directory, 'none'), '--run-plan', path.join(directory, 'plan.json'), '--summary', summary,
+      '--run-jobs', path.join(directory, 'run-jobs.jsonl')], { warn: (text) => warnings.push(text) });
+    assert.equal(status, 0);
+    assert.ok(fs.existsSync(out));
+    const written = fs.readFileSync(summary, 'utf8');
+    assert.match(written, /The run against the model is left out: the run's job list from the GitHub API could not be read \(SyntaxError: /);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*?\)\. /, '(SyntaxError). ')),
+      ["::warning::The run against the model is left out: the run's job list from the GitHub API could not be read (SyntaxError). "
+        + 'Run 2\'s call GET actions/runs/2/attempts/<attempt>/jobs (step "List the run\'s jobs") got no readable answer, so the table is missing, not empty\n']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -276,4 +327,78 @@ test('the drift table sets a job against its prediction on its own machine', () 
   const plan = { schemaVersion: 1, jobs: [{ id: 'functional:functional-job-1', predicted: { usual: 800 } }] };
   const summary = times.formatDrift(plan, [{ job: 'functional:functional-job-1', attempt: '1', imageCase: 'usual', seconds: 640, cpu: EPYC_9V45 }]);
   assert.match(summary, /\| functional:functional-job-1 \| usual \| AMD EPYC 9V45 96-Core Processor \| 800 \| 598 \| 640 \| \+42 \(\+7%\) \|  \|/);
+});
+
+// The jobs outside the plan (tests/ci/ci-run-model.json unplannedJobs) are placed in their waves by how long they
+// really ran. The store keeps that from each run's job list, so no one types the minutes in.
+const jobLine = (name, minutes, conclusion = 'success') => ({
+  name, conclusion, created_at: '2026-12-24T05:00:00Z',
+  started_at: conclusion === 'skipped' ? null : '2026-12-24T05:01:00Z',
+  completed_at: conclusion === 'skipped' ? null : new Date(Date.parse('2026-12-24T05:01:00Z') + minutes * 60000).toISOString(),
+});
+
+test('the store keeps each unplanned job\'s minutes from the run\'s job list: passing runs only, one sample a run, the last five', () => {
+  const names = ['Python Tests: 1/8', 'JavaScript Tests (Portable)', 'CI Ownership Check'];
+  let current = times.mergeJobMinutes(times.emptyStore(), [{ run: '10', jobs: [
+    jobLine('Python Tests: 1/8', 15.2),
+    jobLine('JavaScript Tests (Portable)', 6.5, 'failure'),
+    jobLine('CI Ownership Check', 0, 'skipped'),
+    jobLine('E2E Functional (functional-job-1)', 16),
+  ] }], names);
+  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/8': [15.2] });
+  // The same run again (a re-run of its failed jobs): its sample is replaced, and the job that now passed arrives.
+  current = times.mergeJobMinutes(current, [{ run: '10', jobs: [jobLine('Python Tests: 1/8', 15.2), jobLine('JavaScript Tests (Portable)', 6.4)] }], names);
+  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/8': [15.2], 'JavaScript Tests (Portable)': [6.4] });
+  for (const [run, minutes] of [['11', 13.6], ['12', 18.52], ['13', 14], ['14', 14.1], ['15', 14.2]]) {
+    current = times.mergeJobMinutes(current, [{ run, jobs: [jobLine('Python Tests: 1/8', minutes)] }], names);
+  }
+  assert.deepEqual(times.jobMinutes(current)['Python Tests: 1/8'], [13.6, 18.52, 14, 14.1, 14.2]);
+  // The unit and setup samples and the merged list are untouched, and the store still validates and merges.
+  const merged = times.mergeMeasurements(current, { units: { 'performance:p': { seconds: 10, passed: true } } });
+  assert.deepEqual(times.jobMinutes(merged), times.jobMinutes(current));
+  assert.doesNotThrow(() => times.validateStore(JSON.parse(JSON.stringify(merged))));
+  assert.throws(() => times.validateStore({ ...merged, jobMinutes: { 'Python Tests: 1/8': [[-1, '10']] } }), /jobMinutes/);
+});
+
+test('a job main reused takes its minutes from the reused run\'s list; one that ran again takes main\'s own', () => {
+  const names = ['Python Tests: 1/8', 'Python Tests: 2/8'];
+  const current = times.mergeJobMinutes(times.emptyStore(), [
+    { run: '20', jobs: [jobLine('Python Tests: 1/8', 0, 'skipped'), jobLine('Python Tests: 2/8', 9.1)] },
+    { run: '19', jobs: [jobLine('Python Tests: 1/8', 15.5), jobLine('Python Tests: 2/8', 9.9)] },
+  ], names);
+  assert.deepEqual(current.jobMinutes, { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
+});
+
+test('the merge stores the job minutes from --run-jobs and --reused-run-jobs, with or without a summary', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-job-minutes-'));
+  try {
+    const write = (name, lines) => {
+      fs.writeFileSync(path.join(directory, name), lines.map((line) => JSON.stringify(line)).join('\n'));
+      return path.join(directory, name);
+    };
+    const out = path.join(directory, 'store.json');
+    assert.equal(times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '20',
+      '--reports', path.join(directory, 'none'), '--claimed-run', '19',
+      '--run-jobs', write('run.jsonl', [jobLine('Python Tests: 1/8', 0, 'skipped'), jobLine('Python Tests: 2/8', 9.1)]),
+      '--reused-run-jobs', write('reused.jsonl', [jobLine('Python Tests: 1/8', 15.5)])]), 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
+      { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
+    // An unreadable list costs only its samples: the store is written and keeps what it had.
+    fs.writeFileSync(path.join(directory, 'run.jsonl'), '{\n');
+    assert.equal(times.main(['merge', '--store', out, '--out', out, '--run', '21', '--reports', path.join(directory, 'none'),
+      '--run-jobs', path.join(directory, 'run.jsonl')], { warn: () => {} }), 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
+      { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
+    // The reused run's list too, and the run says which list it could not read.
+    const warnings = [];
+    assert.equal(times.main(['merge', '--store', out, '--out', out, '--run', '22', '--reports', path.join(directory, 'none'),
+      '--claimed-run', '19', '--reused-run-jobs', path.join(directory, 'run.jsonl')], { warn: (text) => warnings.push(text) }), 0);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*?\)\. /, '(SyntaxError). ')),
+      ["::warning::The reused jobs' minutes are left out: run 19's job list from the GitHub API could not be read (SyntaxError). "
+        + 'The store keeps the samples it had\n']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
+      { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });

@@ -710,9 +710,11 @@ function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
+  // A series gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
-    && !String(view?.selected_artist || '').trim();
+    && !String(view?.selected_artist || '').trim()
+    && !String(view?.selected_series || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {

@@ -55,6 +55,15 @@ def publisher_schema(retirement_database):
         handoffs = next(MIGRATIONS.glob("0468_*.sql")).read_text(encoding="utf-8")
         db.execute(re.search(r"create table if not exists library\.track_file_handoffs \(.*?\n\);", handoffs, re.S).group())
         db.execute("grant select, insert, update, delete on library.track_file_handoffs to album_haven_app")
+        # Every targeted publication asks whether its own writes queued albums for separation
+        # (album_separation_due), live as 0464 defines the queue; its triggers and the rest of 0464 belong to
+        # tables this bounded schema does not have, so nothing is ever queued here.
+        separation = next(MIGRATIONS.glob("0464_*.sql")).read_text(encoding="utf-8")
+        db.execute(re.search(r"create table if not exists library\.album_separation_due \(.*?\n\);", separation, re.S).group())
+        db.execute("grant select, insert, update, delete on library.album_separation_due to album_haven_app")
+        # Every targeted publication reads the titles a user set for the albums it builds (user_titled_albums),
+        # live as 0494 defines the table; nothing here saves a title, so it stays empty.
+        db.execute(next(MIGRATIONS.glob("0494_*.sql")).read_text(encoding="utf-8"))
     return retirement_database
 
 @pytest.fixture

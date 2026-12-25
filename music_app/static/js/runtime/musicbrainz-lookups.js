@@ -2,7 +2,7 @@
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
-const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
+const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000, drawer: 60000 };
 const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
 
 function mayRequestMusicBrainzLookups() {
@@ -19,10 +19,12 @@ function getMusicBrainzLookupBatches() {
 }
 
 // Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
-function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
+function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = false } = {}) {
   if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
-  const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
+  const interval = drawerOpened
+    ? MUSICBRAINZ_LOOKUP_REFRESH_MS.drawer
+    : musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
     : musicBrainzLookups.queuedCount ? MUSICBRAINZ_LOOKUP_REFRESH_MS.queued : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
   if (!force && Date.now() - musicBrainzLookups.loadedAt < interval) return Promise.resolve(false);
@@ -102,7 +104,9 @@ async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
       target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
         target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
-    if (items) menu.insertAdjacentHTML('beforeend', items);
+    if (!items) return;
+    menu.insertAdjacentHTML('beforeend', items);
+    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
     // Without the status the menu keeps its queue items.
   }

@@ -1973,10 +1973,15 @@ test('FTC-COVERS-046 a split notification asks during the running search and kee
       await coverLookupActions.openDrawer();
       // Owner (11-09): Cover Look Up must not show for a moment before the chooser.
       await lookup.startLookupBeforeChooserObservation();
-      await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
-      await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
-      await expect(lookup.splitReleaseChoices).toHaveCount(2);
-      const frames = await lookup.finishLookupBeforeChooserObservation();
+      let frames;
+      try {
+        await coverLookupActions.openTask(SPLIT_CHOOSER_TARGET.album);
+        await expect(lookup.splitReleaseChooser).toBeVisible({ timeout: 10_000 });
+        await expect(lookup.splitReleaseChoices).toHaveCount(2);
+        frames = await lookup.finishLookupBeforeChooserObservation();
+      } finally {
+        await lookup.stopLookupBeforeChooserObservation();
+      }
       expect(frames.filter((frame) => frame.lookup), JSON.stringify(frames.slice(-20))).toEqual([]);
       const evidence = await coverLookupActions.readProviderFixtureEvidence();
       expect(evidence.later_provider_completed, 'the chooser came before the search finished').toBe(0);

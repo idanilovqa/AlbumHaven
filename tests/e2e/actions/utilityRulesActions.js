@@ -232,6 +232,36 @@ export class UtilityRulesActions {
     }
   }
 
+  // The page's own note that this row left the rule's tables, taken from before the click that removes it. A
+  // refused revert puts the row back about three frames after its answer: a wait that first looks after the click
+  // can miss the whole absence and then sees the restored row until it times out (run 51583333124).
+  async observeRowRemoval(row, timeoutMs = 60000) {
+    // parity-check: allow-read-only-measurement-evaluate -- listens only; changes nothing on the page
+    return row.evaluateHandle((element, { rowsSelector, limitMs }) => {
+      const key = element.getAttribute('data-cdt-row-key');
+      const shown = () => Array.from(document.querySelectorAll(rowsSelector))
+        .some((candidate) => candidate.getAttribute('data-cdt-row-key') === key);
+      const removed = new Promise((resolve) => {
+        let timer = null;
+        const observer = new MutationObserver(() => {
+          if (shown()) return;
+          clearTimeout(timer);
+          observer.disconnect();
+          resolve(true);
+        });
+        timer = setTimeout(() => {
+          observer.disconnect();
+          resolve(false);
+        }, limitMs);
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+      return { removed };
+    }, {
+      rowsSelector: this.utilityRulesTab.exclusionRowsSelector,
+      limitMs: timeoutMs,
+    });
+  }
+
   async beginRevertRuleContaining(text) {
     const requestStarted = this.utilityRulesTab.page.waitForRequest((request) => (
       request.method() === 'POST'
@@ -251,8 +281,12 @@ export class UtilityRulesActions {
     if (!rowKey) throw new Error('Problem Exclusion row is missing its durable key.');
     const row = this.utilityRulesTab.exclusionRowByKey(rowKey);
     await this.utilityRulesTab.revertButtonForRow(row).click();
+    const removal = await this.observeRowRemoval(row);
     await this.utilityRulesTab.revertYes.click();
-    await row.waitFor({ state: 'detached', timeout: 60000 });
+    // parity-check: allow-read-only-measurement-evaluate -- waits for the removal the page noted; changes nothing
+    if (!await removal.evaluate(({ removed }) => removed)) {
+      throw new Error(`Problem Exclusion row ${rowKey} was never removed after the revert was confirmed.`);
+    }
     await requestStarted;
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,

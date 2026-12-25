@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { authenticatedPageGet } from './authenticatedPageRequest.js';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
 import { resolvePsqlCommands } from './postgresClientCommand.js';
 
@@ -127,6 +128,27 @@ export async function seriesTreeProjectionSettled() {
     select coalesce((select completed_at is not null from library.series_tree_backfill
                      where library_id = (${FIXTURE_LIBRARY_SQL})), false)
        and not exists (select 1 from library.series_tree_dirty_albums where library_id = (${FIXTURE_LIBRARY_SQL}))`)) === 't';
+}
+
+// The Series tree route answers OK within a minute, asked with the page's own session. A failure says what
+// the last request got: its status and the start of its body, or that it threw.
+export async function expectSeriesTreeAnswers(page, expect) {
+  let last = 'no request finished';
+  try {
+    await expect.poll(async () => {
+      try {
+        const response = await authenticatedPageGet(page, new URL('/series-tree', page.url()).href,
+          { headers: { Accept: 'application/json' } });
+        last = `status ${response.status()}, body: ${(await response.text()).slice(0, 300)}`;
+        return response.ok();
+      } catch (error) {
+        last = `the request threw: ${String(error?.message || error).slice(0, 300)}`;
+        throw error;
+      }
+    }, { timeout: 60000 }).toBe(true);
+  } catch (error) {
+    throw new Error(`/series-tree gave no OK answer; the last request: ${last}`, { cause: error });
+  }
 }
 
 // The local library's artists with albums, shortest and longest name first (for header layout cases).

@@ -1,3 +1,4 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
@@ -112,6 +113,10 @@ export class UtilityLoopEntryCard extends BasePage {
 
   repeatButtonForEntry(entry) {
     return entry.locator('[data-toggle-loop-repeat]');
+  }
+
+  async expectRepeatPressedForEntry(entry) {
+    await expect(this.repeatButtonForEntry(entry)).toHaveAttribute('aria-pressed', 'true');
   }
 
   async repeatPressedForEntry(entry) {

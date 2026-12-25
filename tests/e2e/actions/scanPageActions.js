@@ -52,6 +52,8 @@ export class ScanPageActions {
     await expect(this.scanPage.healthWarningToast).toBeHidden();
   }
 
+  // From the open Library menu, busy or idle: an open menu keeps its rows, so the row that offers the status
+  // page still does when the click lands (FTC-LIBROOTS-023 once started a Full Rescan from that click).
   async openStatusPageFromMenu() {
     await this.scanPage.openStatusPage.click();
     await this.waitForDedicatedPageVisible();

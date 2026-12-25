@@ -9,6 +9,7 @@ from functools import partial
 
 from music_app.services.musicbrainz_http import count_json_matches
 from music_app.services.musicbrainz_http import get_json as _shared_get_json
+from music_app.services.release_versions import marked_instrumental, names_instrumental
 
 # Identity enrichment never remembers failures: a direct-entity 404 after a
 # successful search is mirror catch-up and must be retried on the next run.
@@ -317,11 +318,23 @@ def _group_release(release: JsonDict) -> JsonDict:
             "disambiguation": _text(release.get("disambiguation")) or None,
             "artist_credit": [{key: part[key] for key in ("name", "artist_mbid", "join_phrase")}
                               for part in _artist_credit(release.get("artist-credit"))],
-            "media": [{"position": _integer(medium.get("position")), "tracks": [
+            "media": [{"position": _integer(medium.get("position")), "tracks": _marked_tracks([
                 {"position": index, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
                  "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
-                 if isinstance(track.get("recording"), dict) else None}
-                for index, track in enumerate(_audio_tracks(medium), start=1)]} for medium in media]}
+                 if isinstance(track.get("recording"), dict) else None, **_recording_mark(track)}
+                for index, track in enumerate(_audio_tracks(medium), start=1)], release, medium)} for medium in media]}
+
+
+def _recording_mark(track: JsonDict) -> JsonDict:
+    """A track whose recording's note names it instrumental ("instrumental version"), marked so."""
+    recording = track.get("recording")
+    return {"instrumental": True} if isinstance(recording, dict) \
+        and names_instrumental(recording.get("disambiguation")) else {}
+
+
+def _marked_tracks(tracks: list[JsonDict], release: JsonDict, medium: JsonDict) -> list[JsonDict]:
+    """A medium's tracks, marked instrumental where its title, the release's or the release's note says so."""
+    return marked_instrumental(tracks, medium.get("title"), release.get("title"), release.get("disambiguation"))
 
 
 def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
@@ -331,7 +344,7 @@ def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
     recording = track.get("recording") if isinstance(track.get("recording"), dict) else {}
     recording_credit = _artist_credit(recording.get("artist-credit"))
     return {"position": position, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
-            "artist_credit": credit,
+            "artist_credit": credit, **_recording_mark(track),
             **({"recording_artist_credit": recording_credit}
                if recording_credit and recording_credit != credit else {})}
 
@@ -728,9 +741,9 @@ class MusicBrainzClient:
         if not release_id:
             return {"classification": "invalid_response", "tracks": []}
         tracks = [
-            {"title": _text(track.get("title")), "length": _integer(track.get("length"))}
-            for medium in best.get("media") or [] if isinstance(medium, dict)
-            for track in _audio_tracks(medium)
+            track for medium in best.get("media") or [] if isinstance(medium, dict)
+            for track in _marked_tracks([{"title": _text(track.get("title")), "length": _integer(track.get("length")),
+                                          **_recording_mark(track)} for track in _audio_tracks(medium)], best, medium)
         ]
         return {"classification": "complete", "tracks": tracks, "release_id": release_id, "other_releases": others}
 
@@ -966,7 +979,8 @@ class MusicBrainzClient:
             if not isinstance(medium, dict):
                 continue
             # Positions count audio tracks only, as a local rip numbers them.
-            tracks = [_tracklist_track(index, track) for index, track in enumerate(_audio_tracks(medium), start=1)]
+            tracks = _marked_tracks([_tracklist_track(index, track) for index, track in
+                                     enumerate(_audio_tracks(medium), start=1)], payload, medium)
             media.append({
                 "position": _integer(medium.get("position")), "title": _text(medium.get("title")) or None,
                 "format": _text(medium.get("format")) or None, "track_count": len(tracks), "tracks": tracks,

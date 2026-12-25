@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-300:] == [
+    assert migration_names[-312:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -777,7 +777,19 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0479_name_the_songs_each_file_of_an_album_holds.sql",
         "0480_find_discogs_answers_of_an_earlier_search.sql",
         "0481_mark_release_group_title_changes.sql",
+        "0482_read_cover_task_album_after_its_key_matches.sql",
         "0483_journal_no_retired_artist.sql",
+        "0486_analyze_tables_during_bulk_scan_saves.sql",
+        "0487_record_discogs_lookup_step_and_requests.sql",
+        "0489_mark_compared_albums_for_rules_version_12.sql",
+        "0490_index_album_titles_by_artist.sql",
+        "0491_keep_relation_indexes_without_pending_lists.sql",
+        "0492_index_artist_retirement_references.sql",
+        "0493_recheck_albums_for_version_part_and_capital_rules.sql",
+        "0494_record_user_titled_albums.sql",
+        "0495_mark_series_only_for_albums_that_can_have_one.sql",
+        "0496_keep_musicbrainz_written_cue_sheet_root.sql",
+        "0498_count_only_an_artists_own_lookup_as_pending.sql",
     ]
 
 
@@ -837,6 +849,42 @@ def test_discogs_header_migration_keeps_country_genres_and_change_events_and_mar
     marks = sql.split("insert into library.musicbrainz_correction_refresh_marks", 1)[1]
     assert "library.local_album_discogs_releases" in marks and "lookup.state = 'found'" in marks
     assert "correction_decisions" not in marks and "tag_exceptions" not in marks
+
+
+def test_relation_index_migration_only_drops_eight_pending_lists():
+    """0491: a publication looks each name and connection key up in these GIN indexes of the tables it rewrites;
+    with pending lists every lookup read all that was written since the last vacuum. The trigram index of the
+    entries table is not one of them and keeps its pending list."""
+    sql = " ".join(_normalized_sql((MIGRATIONS_DIR / "0491_keep_relation_indexes_without_pending_lists.sql").read_text(
+        encoding="utf-8")).split()).strip()
+    indexes = (
+        "local_relation_connections_idx",
+        "local_relation_low_value_idx",
+        "local_relation_entry_artists_idx",
+        "local_relation_entry_connections_idx",
+        "local_relation_entry_low_values_idx",
+        "local_relation_compatibility_entries_artist_names_idx",
+        "local_relation_compatibility_entries_connection_keys_idx",
+        "local_relation_compatibility_entries_low_value_keys_idx",
+    )
+    assert sql == " ".join(
+        [f"alter index library.{index} set (fastupdate = off);" for index in indexes]
+        + [f"select gin_clean_pending_list('library.{index}'::regclass);" for index in indexes])
+
+
+def test_bulk_scan_save_statistics_function_only_analyzes_seven_tables_for_the_app_role():
+    """0486: no argument, no other table, no other right."""
+    sql = " ".join(_normalized_sql((MIGRATIONS_DIR / "0486_analyze_tables_during_bulk_scan_saves.sql").read_text(
+        encoding="utf-8")).split()).strip()
+    tables = ("local_artists", "local_albums", "local_album_featured_artists", "local_tracks", "local_track_files",
+              "local_relation_dirty_albums", "musicbrainz_artist_attention")
+    assert sql == (
+        "create or replace function library.analyze_bulk_scan_save_tables() returns void "
+        "language plpgsql security definer set search_path = pg_catalog, pg_temp as $$ begin analyze (skip_locked) "
+        + ", ".join(f"library.{table}" for table in tables) + "; end $$; "
+        "revoke all on function library.analyze_bulk_scan_save_tables() from public; "
+        "do $grant$ begin if exists (select 1 from pg_roles where rolname = 'album_haven_app') then "
+        "grant execute on function library.analyze_bulk_scan_save_tables() to album_haven_app; end if; end $grant$;")
 
 
 def test_casefold_sensitive_index_predicate_is_the_pg17_duplicate_read_filter():

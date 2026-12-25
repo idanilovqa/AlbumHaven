@@ -10,10 +10,11 @@ const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
-// MusicBrainz Delivery 2, S4, at large-library scale (about 10,800 albums and 64,000
-// stored correction rows). Synthetic only: listed fixture albums and synthetic albums get certain release
-// decisions whose release titles differ from their tags, then the application's own refresh
-// stores each album's correction count. Idempotent for a reused prepared fixture.
+// MusicBrainz Delivery 2, S4, at large-library scale (about 14,500 albums with corrections, 3,900 of them
+// waiting for review, and 91,000 stored correction rows, as measured on a full library under compare rules
+// version 12). Synthetic only: listed fixture albums and synthetic albums get release decisions (held back for
+// the listed albums and about 1 in 38 synthetic ones, certain for the rest), then the application's own refresh compares them and stores each album's counts and groups.
+// Idempotent for a reused prepared fixture.
 const SEED = String.raw`
 import json, sys, uuid
 import psycopg
@@ -22,7 +23,6 @@ from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorre
 
 database_url, listed_count, synthetic_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 namespace = uuid.UUID("5d1e4c0a-0000-4000-8000-00000000c0de")
-group = str(uuid.uuid5(namespace, "group"))
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     library_id = connection.execute(
         "select library.libraries.id from app.bootstrap_owners join library.libraries"
@@ -47,35 +47,82 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " union all (select album_key, title from library.local_albums where library_id = %(library)s"
         "  and album_key like 's4-correction::%%' order by album_key limit %(count)s)",
         {"library": library_id, "listed": listed_count, "count": synthetic_count}).fetchall()
-    connection.execute(
-        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Fixture', now())"
-        " on conflict (mbid) do nothing", (group,))
+    # The measured shape of a full library's stored corrections, by a synthetic album's number:
+    #   1 .. applied_end        a certain match whose title differs: the title applies by itself, with song rows
+    #   .. held_end             a match held back on (about 1 in 38 matches): its title waits for review
+    #   .. synthetic_count      a certain match with the same title: only song rows wait
+    applied_end = round(synthetic_count * 11030 / 14200)
+    held_end = round(synthetic_count * 11400 / 14200)
+    both_end = round(synthetic_count * 700 / 14200)        # applied albums that also have song rows waiting
+    more_applied_end = round(synthetic_count * 8700 / 14200)  # applied albums with one more applied song row
+    fifth_end = held_end + round(synthetic_count * 600 / 14200)  # waiting albums with a fifth waiting song row
+
+    def number(album_key):
+        return int(album_key.rsplit("::", 1)[1]) if album_key.startswith("s4-correction::") else 0
+
+    # Each album has a release group of its own, as albums do: the database marks a group's other albums on every
+    # match stored, so one group shared by every album would cost a pass over all of them per album.
     rows = [{"album_key": row["album_key"], "release": str(uuid.uuid5(namespace, row["album_key"])),
-             "title": f"{row['title']} (Remastered)"} for row in albums]
+             "release_group": str(uuid.uuid5(namespace, "group::" + row["album_key"])),
+             "title": row["title"] if number(row["album_key"]) > held_end else f"{row['title']} (Remastered)",
+             # A listed fixture album (number 0) is held back too: its title waits for review, so a Problematic
+             # Files album carries the corrections label.
+             "tier": "cautious" if number(row["album_key"]) == 0 or applied_end < number(row["album_key"]) <= held_end
+             else None} for row in albums]
+    connection.execute(
+        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+        " select rows.release_group, 'Fixture', now()"
+        " from jsonb_to_recordset(%s::jsonb) as rows(release_group uuid) on conflict (mbid) do nothing",
+        (json.dumps(rows),))
     connection.execute(
         "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
-        " select rows.release, %s, rows.title, now()"
-        " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, title text) on conflict (mbid) do nothing",
-        (group, json.dumps(rows)))
+        " select rows.release, rows.release_group, rows.title, now()"
+        " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, release_group uuid, title text)"
+        " on conflict (mbid) do nothing", (json.dumps(rows),))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, matcher_version, observed_at)"
-        " select %s, rows.album_key, 'release', %s, rows.release, 2, now()"
-        " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release uuid)"
-        " on conflict (library_id, album_key) do nothing", (library_id, group, json.dumps(rows)))
+        " release_mbid, matcher_version, observed_at, certainty_tier, uncertain_evidence)"
+        " select %s, rows.album_key, 'release', rows.release_group, rows.release, 2, now(), rows.tier,"
+        "        case when rows.tier is not null then array['closest_edition'] end"
+        " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release_group uuid, release uuid, tier text)"
+        " on conflict (library_id, album_key) do nothing", (library_id, json.dumps(rows)))
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))
-repository.refresh()
+# The application's own compare, 500 albums a call: left to its marks it takes ten albums a transaction, 1,450
+# of them. The marks of the albums compared here are then spent.
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
-    # About 64,000 stored rows: give each synthetic album five automatic track-title
-    # case changes beside its compared album-title row (idempotent; no tracks or files added).
+    matched_ids = [row["id"] for row in connection.execute(
+        "select id from library.local_albums where library_id = %s and album_key = any(%s) order by id",
+        (library_id, [row["album_key"] for row in rows])).fetchall()]
+for start in range(0, len(matched_ids), 500):
+    repository.refresh(album_ids=matched_ids[start:start + 500])
+with psycopg.connect(database_url, row_factory=dict_row) as connection:
     connection.execute(
+        "delete from library.musicbrainz_correction_refresh_marks where album_id = any(%s)", (matched_ids,))
+with psycopg.connect(database_url, row_factory=dict_row) as connection:
+    # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (anew on a
+    # reused fixture; no tracks or files added): an applied album gets five automatic track-title case changes (one more for most),
+    # a waiting album four track titles to review (a fifth for some).
+    song_rows = (
         "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
         " track_number, current_value, proposed_value, kind, mode)"
-        " select stored.library_id, stored.album_key, 'title', 1, n, 'track ' || n, 'Track ' || n, 'case', 'auto'"
-        " from library.local_album_musicbrainz_corrections stored cross join generate_series(1, 5) n"
-        " where stored.album_key like 's4-correction::%%' and stored.auto_count = 0")
+        " select stored.library_id, stored.album_key, 'title', 1, n, %(current)s::text || n, %(proposed)s::text || n,"
+        "        %(kind)s::text, %(mode)s::text"
+        " from library.local_album_musicbrainz_corrections stored cross join generate_series(%(first)s::int, %(last)s::int) n"
+        " where stored.album_key like 's4-correction::%%'"
+        "   and substr(stored.album_key, 16)::int between %(from)s::int and %(to)s::int")
+    # Idempotent: the synthetic albums' song rows are written anew.
+    connection.execute(
+        "delete from library.local_album_musicbrainz_correction_rows"
+        " where album_key like 's4-correction::%%' and track_number > 0")
+    applied = {"current": "track ", "proposed": "Track ", "kind": "case", "mode": "auto"}
+    waiting = {"current": "Trakc ", "proposed": "Track ", "kind": "track_title", "mode": "review"}
+    connection.execute(song_rows, {**applied, "first": 1, "last": 5, "from": 1, "to": applied_end})
+    connection.execute(song_rows, {**applied, "first": 8, "last": 8, "from": 1, "to": more_applied_end})
+    connection.execute(song_rows, {**waiting, "first": 11, "last": 14, "from": 1, "to": both_end})
+    connection.execute(song_rows, {**waiting, "first": 11, "last": 14, "from": applied_end + 1, "to": synthetic_count})
+    connection.execute(song_rows, {**waiting, "first": 15, "last": 15, "from": held_end + 1, "to": fifth_end})
     # Two short applied kinds listed after the long one ("case"): the first three synthetic albums get one
     # punctuation and one spacing change each, so a kind's heading can be reached below the long kind.
     connection.execute(
@@ -86,16 +133,23 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " from library.local_album_musicbrainz_corrections stored cross join (values"
         "   (6, 'Track 6 - Coda', 'Track 6: Coda', 'punctuation'), (7, 'Track  7', 'Track 7', 'spacing'))"
         "   as short(n, current, proposed, kind)"
-        " where stored.album_key in ('s4-correction::00001', 's4-correction::00002', 's4-correction::00003')"
-        "   and stored.auto_count = 0")
+        " where stored.album_key in ('s4-correction::00001', 's4-correction::00002', 's4-correction::00003')")
+    # Each album's totals, counted from its rows.
     connection.execute(
-        "update library.local_album_musicbrainz_corrections set"
-        "   auto_count = 5 + case when album_key <= 's4-correction::00003' then 2 else 0 end,"
-        "   correction_count = correction_count + 5 + case when album_key <= 's4-correction::00003' then 2 else 0 end"
-        " where album_key like 's4-correction::%%' and auto_count = 0")
+        "update library.local_album_musicbrainz_corrections stored"
+        " set auto_count = counted.applied, review_count = counted.waiting, correction_count = counted.every"
+        " from (select library_id, album_key, count(*) filter (where mode = 'auto') as applied,"
+        "              count(*) filter (where mode = 'review') as waiting, count(*) as every"
+        "       from library.local_album_musicbrainz_correction_rows where album_key like 's4-correction::%%'"
+        "       group by library_id, album_key) counted"
+        " where stored.library_id = counted.library_id and stored.album_key = counted.album_key")
     synthetic_ids = [row["id"] for row in connection.execute(
         "select id from library.local_albums where album_key like 's4-correction::%%'").fetchall()]
-# Rows written directly: store those albums' Edits Queue groups and totals (0260).
+# Rows written directly: store those albums' Edits Queue groups and totals (0260). This one call covers every
+# synthetic album, far more than the application ever refreshes at once (a job's albums, or 200 marks), so the rows
+# just written are analysed first: unanalysed, the groups statement rescans its whole list once per album.
+with psycopg.connect(database_url, autocommit=True) as connection:
+    connection.execute("analyze")
 repository.refresh(album_ids=synthetic_ids)
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     connection.execute("analyze")
@@ -103,13 +157,18 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         "select count(*) filter (where review_count > 0 or review_whole) as needing,"
         " count(*) filter (where (review_count > 0 or review_whole) and album_key not like 's4-correction::%%')"
         " as listed,"
-        " (select count(*) from library.local_album_musicbrainz_correction_rows) as rows"
+        " count(*) filter (where correction_count > 0) as corrected,"
+        " count(*) filter (where auto_count > 0) as applied,"
+        " (select count(*) from library.local_album_musicbrainz_correction_rows) as rows,"
+        " (select count(*) from library.local_album_musicbrainz_correction_rows where mode = 'review') as waiting_rows"
         " from library.local_album_musicbrainz_corrections").fetchone()
-print(json.dumps({"albums": stored["needing"], "fixtureAlbums": stored["listed"], "rows": stored["rows"]}))
+print(json.dumps({"albums": stored["needing"], "fixtureAlbums": stored["listed"], "rows": stored["rows"],
+                  "correctedAlbums": stored["corrected"], "appliedAlbums": stored["applied"],
+                  "waitingRows": stored["waiting_rows"]}))
 `;
 
-/** Store about 10,800 data corrections in the isolated performance database. */
-export async function seedMusicBrainzCorrections({ listedAlbums = 300, syntheticAlbums = 10500 } = {}) {
+/** Store a full library's data corrections in the isolated performance database; `albums` is those waiting. */
+export async function seedMusicBrainzCorrections({ listedAlbums = 300, syntheticAlbums = 14200 } = {}) {
   const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const { stdout } = await execFileAsync(

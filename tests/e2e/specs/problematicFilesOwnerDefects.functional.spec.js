@@ -58,50 +58,55 @@ test('FTC-UTIL-PROBLEMS-017 a fixed album leaves a filtered list that stays filt
 
     let filteredBefore = [];
     let mutationTarget;
-    await stepLogger.step('Filter Missing year, scroll to an album low in the list and select it', async () => {
-      await page.setViewportSize({ width: 1280, height: 720 });
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
-      await utilityProblematicFilesActions.applySingleProblemFilter(FILTER);
-      filteredBefore = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 });
-      expect(filteredBefore.filter((item) => ALBUMS.includes(item.title)).map((item) => item.title)).toEqual(ALBUMS);
-      await utilityProblematicFilesActions.selectAlbumByTitle(TARGET);
-      mutationTarget = await utilityProblematicFilesActions.prepareSelectedMutationContinuity();
-      expect(mutationTarget.scrollTop, 'the target sits below the first screen').toBeGreaterThan(0);
-    });
+    // The continuity observers start in the first of these two steps and end in the second.
+    try {
+      await stepLogger.step('Filter Missing year, scroll to an album low in the list and select it', async () => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('problematic-files');
+        await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+        await utilityProblematicFilesActions.applySingleProblemFilter(FILTER);
+        filteredBefore = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 });
+        expect(filteredBefore.filter((item) => ALBUMS.includes(item.title)).map((item) => item.title)).toEqual(ALBUMS);
+        await utilityProblematicFilesActions.selectAlbumByTitle(TARGET);
+        mutationTarget = await utilityProblematicFilesActions.prepareSelectedMutationContinuity();
+        expect(mutationTarget.scrollTop, 'the target sits below the first screen').toBeGreaterThan(0);
+      });
 
-    await stepLogger.step('Give it a year in Edit Tags: it leaves at once, the filter stays and nothing else is selected', async () => {
-      const filteredKeys = new Set(filteredBefore.map((item) => item.key));
-      const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
-      await utilityProblematicFilesActions.openTagEditor();
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
-      await tagEditorActions.setYear(2001);
-      const accepted = await tagEditorActions.applyAndReturnAcceptedEdit();
-      await accepted.waitForCompletion({ timeout: 90000 });
-      const afterRemoval = await utilityProblematicFilesActions.waitForMutationRemovalWithoutSelection(mutationTarget);
-      const recorded = await frames.finish();
-      expect(afterRemoval).toEqual({ activeCount: 0, detailText: SELECT_PROMPT });
-      expect(await utilityProblematicFilesActions.readSelectedProblemFilters()).toEqual([FILTER]);
-      expect(await utilityProblematicFilesActions.readFilterButtonLabel()).toBe('Filters (1)');
-      // Every frame: the filter applied and only rows the filtered list held, never the unfiltered list.
-      expect(framesWhere(recorded, (frame) => frame.filters.join() !== FILTER), 'the filter stays applied').toEqual([]);
-      expect(framesWhere(recorded, (frame) => frame.keys.some((key) => !filteredKeys.has(key))),
-        'never a row from outside the filter').toEqual([]);
-      expect(framesWhere(recorded, (frame) => frame.activeKey && frame.activeKey !== mutationTarget.removedKey),
-        'nothing else is selected').toEqual([]);
-      const removedAt = recorded.findIndex((frame) => frame.keys.length > 0 && !frame.keys.includes(mutationTarget.removedKey));
-      expect(removedAt).toBeGreaterThanOrEqual(0);
-      const settled = recorded.at(-1).keys.join('\n');
-      expect(framesWhere(recorded.slice(removedAt), (frame) => frame.keys.join('\n') !== settled),
-        'the rows left never change once the album has gone').toEqual([]);
-      const remaining = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 });
-      expect(remaining.map((item) => item.key)).toEqual(
-        filteredBefore.map((item) => item.key).filter((key) => key !== mutationTarget.removedKey),
-      );
-    });
+      await stepLogger.step('Give it a year in Edit Tags: it leaves at once, the filter stays and nothing else is selected', async () => {
+        const filteredKeys = new Set(filteredBefore.map((item) => item.key));
+        const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
+        await utilityProblematicFilesActions.openTagEditor();
+        await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+        await tagEditorActions.setYear(2001);
+        const accepted = await tagEditorActions.applyAndReturnAcceptedEdit();
+        await accepted.waitForCompletion({ timeout: 90000 });
+        const afterRemoval = await utilityProblematicFilesActions.waitForMutationRemovalWithoutSelection(mutationTarget);
+        const recorded = await frames.finish();
+        expect(afterRemoval).toEqual({ activeCount: 0, detailText: SELECT_PROMPT });
+        expect(await utilityProblematicFilesActions.readSelectedProblemFilters()).toEqual([FILTER]);
+        expect(await utilityProblematicFilesActions.readFilterButtonLabel()).toBe('Filters (1)');
+        // Every frame: the filter applied and only rows the filtered list held, never the unfiltered list.
+        expect(framesWhere(recorded, (frame) => frame.filters.join() !== FILTER), 'the filter stays applied').toEqual([]);
+        expect(framesWhere(recorded, (frame) => frame.keys.some((key) => !filteredKeys.has(key))),
+          'never a row from outside the filter').toEqual([]);
+        expect(framesWhere(recorded, (frame) => frame.activeKey && frame.activeKey !== mutationTarget.removedKey),
+          'nothing else is selected').toEqual([]);
+        const removedAt = recorded.findIndex((frame) => frame.keys.length > 0 && !frame.keys.includes(mutationTarget.removedKey));
+        expect(removedAt).toBeGreaterThanOrEqual(0);
+        const settled = recorded.at(-1).keys.join('\n');
+        expect(framesWhere(recorded.slice(removedAt), (frame) => frame.keys.join('\n') !== settled),
+          'the rows left never change once the album has gone').toEqual([]);
+        const remaining = await utilityProblematicFilesActions.readCompleteListItems({ timeout: 120000 });
+        expect(remaining.map((item) => item.key)).toEqual(
+          filteredBefore.map((item) => item.key).filter((key) => key !== mutationTarget.removedKey),
+        );
+      });
+    } finally {
+      await utilityProblematicFilesActions.stopMutationContinuityObservation();
+    }
   } catch (error) {
     originalFailure = error;
   } finally {

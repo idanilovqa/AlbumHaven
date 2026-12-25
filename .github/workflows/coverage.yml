@@ -1,14 +1,28 @@
 name: Test Coverage
 
-# Measures which application files the JavaScript unit and component tests never reach
-# (P9-TESTARCH-004). For information only: it has no threshold and gates nothing.
+# Measures which application files the JavaScript unit and component tests and the Python tests never
+# reach (P9-TESTARCH-004), and which Python tests run the same lines (P9-AUD-PYTEST-001). For
+# information only: it has no threshold, gates nothing and never runs for a pull request.
 on:
   workflow_dispatch:
+    inputs:
+      python:
+        description: Measure the Python tests too (eight Windows jobs, four at a time)
+        type: boolean
+        default: true
+      python_test_contexts:
+        description: Record which Python test ran each line (slower; needed for the per-test report)
+        type: boolean
+        default: true
   schedule:
     - cron: "0 5 * * 1"
 
 permissions:
   contents: read
+
+env:
+  # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
+  ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
 jobs:
   node:
@@ -69,9 +83,289 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The Python suite as PR Gates' test_python runs it (the same shards, pytest workers and Postgres
+  # servers; keep the provisioning steps in step with that job), measured by coverage.py through
+  # pytest-cov: each pytest worker writes its own data file and the controller combines them. Four
+  # jobs at a time, so a weekly run leaves the pull-request pipeline its runners. The runner is
+  # discarded after the job, so nothing is torn down.
+  python:
+    name: "Python tests: ${{ matrix.shard }}/${{ strategy.job-total }}"
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.python }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      PYTEST_WORKERS: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
+        with:
+          version: "0.13.13"
+          enable-cache: false
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Python dependencies
+        run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-coverage.txt
+
+      - name: Provision isolated PostgreSQL for Python tests
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-python-postgres.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad
+
+      - name: Capture destructive Python database contracts
+        run: |
+          "PYTEST_DESTRUCTIVE_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PYTEST_DESTRUCTIVE_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PYTEST_DESTRUCTIVE_PGPASSFILE=$env:PGPASSFILE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Provision pristine PostgreSQL for persistent Python contracts
+        run: |
+          .\scripts\ci\bootstrap-windows-postgres.ps1 `
+            -Mode Provision `
+            -ExpectedMajorVersion 17 `
+            -Pgbin $env:PGBIN `
+            -HostName 127.0.0.1 `
+            -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
+            -StatePath "${{ runner.temp }}\album-haven-python-contract-postgres.state.json" `
+            -AppPrivilegeMode Inherited `
+            -SkipFixtureLoad `
+            -TemplateDatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}"
+
+      - name: Export isolated Python database contracts
+        run: |
+          $combinedPgpass = "${{ runner.temp }}\album-haven-python-combined.pgpass"
+          $pgpassLines = @(
+            (Get-Content -LiteralPath $env:PYTEST_DESTRUCTIVE_PGPASSFILE)
+            (Get-Content -LiteralPath $env:PGPASSFILE)
+          )
+          [IO.File]::WriteAllLines($combinedPgpass, $pgpassLines, [Text.UTF8Encoding]::new($false))
+          "PGPASSFILE=$combinedPgpass" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL=$env:PYTEST_DESTRUCTIVE_SETUP_DATABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_FAKE_E2E_DATABASE_URL=$env:PYTEST_DESTRUCTIVE_DATABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL=$env:PYTEST_DESTRUCTIVE_SETUP_DATABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_SCAN_PERFORMANCE_DATABASE_URL=$env:PYTEST_DESTRUCTIVE_DATABASE_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_POSTGRES_CONTRACT_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # These modules own cluster-wide fixture roles (including album_haven_app),
+      # so they get a disposable loopback cluster instead of the shared one.
+      - name: Provision disposable PostgreSQL cluster for dedicated empty-database tests
+        run: |
+          $root = "${{ runner.temp }}\album-haven-dedicated-postgres"
+          # Below Windows' dynamic range (49152-65535), where Hyper-V/WinNAT exclusions land per boot (bind: Permission denied).
+          $port = 15433
+          $owner = 'pytest_dedicated_owner'
+          function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
+          $password = New-Hex 24
+          "::add-mask::$password"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $pwfile = Join-Path $root 'pwfile'
+          [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
+          try {
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
+          } finally {
+            Remove-Item -LiteralPath $pwfile -Force
+          }
+          & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
+          if ($LASTEXITCODE -ne 0) {
+            $startExitCode = $LASTEXITCODE
+            & netsh int ipv4 show excludedportrange protocol=tcp
+            throw "pg_ctl start on port $port failed with exit code $startExitCode."
+          }
+          $env:PGPASSWORD = $password
+          $targets = [ordered]@{
+            ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
+            ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+            ALBUM_HAVEN_RULE_STATE_TEST_DATABASE = "pytest_rule_state_$(New-Hex 8)"
+          }
+          foreach ($entry in $targets.GetEnumerator()) {
+            & "$env:PGBIN\psql.exe" -X -w -q -h 127.0.0.1 -p $port -U $owner -d postgres -v ON_ERROR_STOP=1 -c "create database $($entry.Value) owner $owner"
+            if ($LASTEXITCODE -ne 0) { throw "Creating the database for $($entry.Key) failed." }
+            $target = [ordered]@{ host = '127.0.0.1'; port = $port; dbname = $entry.Value; user = $owner; password = $password }
+            "$($entry.Key)=$($target | ConvertTo-Json -Compress)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      # Each pytest worker after the first gets a Postgres server of its own, as production has one Album
+      # Haven database per server: the lock table, the snapshot horizon, pg_locks and autovacuum are
+      # server-wide, so workers sharing one server would see each other. A base backup copies the service,
+      # with the migrated isolated and contract databases, once per worker; each copy starts on its own
+      # port. The worker's dedicated-test cluster (cluster-wide roles) is its own too. gw0 keeps the job's.
+      - name: Provision per-worker PostgreSQL servers for parallel Python tests
+        run: |
+          $workers = [int]$env:PYTEST_WORKERS
+          $directory = "${{ runner.temp }}\pytest-workers"
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          "ALBUM_HAVEN_PYTEST_WORKER_ENV_DIR=$directory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $servicePort = 5432
+          $serviceUrls = @(
+            'ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL', 'ALBUM_HAVEN_FAKE_E2E_DATABASE_URL',
+            'ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL', 'ALBUM_HAVEN_SCAN_PERFORMANCE_DATABASE_URL',
+            'ALBUM_HAVEN_POSTGRES_CONTRACT_DATABASE_URL', 'ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL',
+            'ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL', 'DATABASE_MIGRATOR_URL', 'DATABASE_APP_URL',
+            'DATABASE_READONLY_URL', 'DATABASE_IMAGE_CLONER_URL'
+          )
+          $servicePgpass = @(Get-Content -LiteralPath $env:PGPASSFILE | Where-Object { $_ -like "127.0.0.1:${servicePort}:*" })
+          $dedicatedOwner = 'pytest_dedicated_owner'
+          function New-Hex([int]$bytes) { -join ([Security.Cryptography.RandomNumberGenerator]::GetBytes($bytes) | ForEach-Object { $_.ToString('x2') }) }
+          $adminSecret = [string]$env:POSTGRESQL_ADMIN_PASSWORD
+          if ([string]::IsNullOrWhiteSpace($adminSecret)) { $adminSecret = 'root' }
+          for ($worker = 1; $worker -lt $workers; $worker++) {
+            $port = 15440 + $worker
+            $root = "${{ runner.temp }}\album-haven-worker-postgres-w$worker"
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $env:PGPASSWORD = $adminSecret
+            & "$env:PGBIN\pg_basebackup.exe" -h 127.0.0.1 -p $servicePort -U postgres -w -D "$root\data" -X stream -c fast
+            if ($LASTEXITCODE -ne 0) { throw "pg_basebackup for worker $worker failed with exit code $LASTEXITCODE." }
+            $env:PGPASSWORD = $null
+            # pg_ctl drops the Administrators group to start postgres; files this elevated shell wrote are the
+            # group's, so the runner's own account needs its own grant on the copy.
+            & icacls "$root" /grant "${env:USERNAME}:(OI)(CI)F" /T /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Granting the worker $worker data directory failed." }
+            & "$env:PGBIN\pg_ctl.exe" -D "$root\data" -l "$root\server.log" -o "-p $port -c listen_addresses=127.0.0.1" -w start
+            if ($LASTEXITCODE -ne 0) {
+              $startExitCode = $LASTEXITCODE
+              Get-ChildItem -Path "$root\server.log", "$root\data\log" -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 40 }
+              & netsh int ipv4 show excludedportrange protocol=tcp
+              throw "pg_ctl start for worker $worker on port $port failed with exit code $startExitCode."
+            }
+            [IO.File]::AppendAllLines($env:PGPASSFILE, [string[]]($servicePgpass | ForEach-Object { $_ -replace "^127\.0\.0\.1:${servicePort}:", "127.0.0.1:${port}:" }), [Text.UTF8Encoding]::new($false))
+            $values = [ordered]@{}
+            foreach ($name in $serviceUrls) {
+              $value = [Environment]::GetEnvironmentVariable($name)
+              if ($value) { $values[$name] = $value -replace "@127\.0\.0\.1:${servicePort}/", "@127.0.0.1:${port}/" }
+            }
+
+            $dedicatedRoot = "${{ runner.temp }}\album-haven-dedicated-postgres-w$worker"
+            $dedicatedPort = 15433 + $worker
+            $password = New-Hex 24
+            "::add-mask::$password"
+            New-Item -ItemType Directory -Path $dedicatedRoot | Out-Null
+            $pwfile = Join-Path $dedicatedRoot 'pwfile'
+            [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
+            try {
+              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
+            } finally {
+              Remove-Item -LiteralPath $pwfile -Force
+            }
+            & "$env:PGBIN\pg_ctl.exe" -D "$dedicatedRoot\data" -l "$dedicatedRoot\server.log" -o "-p $dedicatedPort -c listen_addresses=127.0.0.1" -w start
+            if ($LASTEXITCODE -ne 0) {
+              $startExitCode = $LASTEXITCODE
+              & netsh int ipv4 show excludedportrange protocol=tcp
+              throw "pg_ctl start for worker $worker on port $dedicatedPort failed with exit code $startExitCode."
+            }
+            $env:PGPASSWORD = $password
+            foreach ($entry in ([ordered]@{
+              ALBUM_HAVEN_DUPLICATE_RETIREMENT_TEST_DATABASE = "pytest_duplicate_retirement_$(New-Hex 8)"
+              ALBUM_HAVEN_ORDERED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+              ALBUM_HAVEN_SELECTED_COVER_TEST_DATABASE = "pytest_ordered_cover_$(New-Hex 8)"
+              ALBUM_HAVEN_RULE_STATE_TEST_DATABASE = "pytest_rule_state_$(New-Hex 8)"
+            }).GetEnumerator()) {
+              & "$env:PGBIN\psql.exe" -X -w -q -h 127.0.0.1 -p $dedicatedPort -U $dedicatedOwner -d postgres -v ON_ERROR_STOP=1 -c "create database $($entry.Value) owner $dedicatedOwner"
+              if ($LASTEXITCODE -ne 0) { throw "Creating the database for $($entry.Key) failed." }
+              $values[$entry.Key] = ([ordered]@{ host = '127.0.0.1'; port = $dedicatedPort; dbname = $entry.Value; user = $dedicatedOwner; password = $password } | ConvertTo-Json -Compress)
+            }
+            $env:PGPASSWORD = $null
+            [IO.File]::WriteAllText("$directory\gw$worker.json", ($values | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+          }
+
+      # A failed test still leaves the coverage of every other test; PR Gates judges the tests.
+      - name: Run Python tests with coverage
+        continue-on-error: true
+        env:
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          TEST_CONTEXTS: ${{ (github.event_name != 'workflow_dispatch' || inputs.python_test_contexts) && '--cov-context=test' || '' }}
+        run: |
+          $env:PGPASSWORD = $null
+          $contexts = @($env:TEST_CONTEXTS | Where-Object { $_ })
+          python -m pytest -q -n $env:PYTEST_WORKERS --dist worksteal --durations=20 --cov --cov-config=tests/ci/coverage.ini --cov-report= @contexts
+
+      - name: Name this shard's coverage data
+        run: |
+          New-Item -ItemType Directory -Path coverage-data\python | Out-Null
+          Move-Item -LiteralPath .coverage-data\python\.coverage -Destination "coverage-data\python\shard-${{ matrix.shard }}.coverage"
+
+      # The raw data only travels to the report job, which keeps the summaries.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage-data-${{ matrix.shard }}
+          path: coverage-data/python
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs where the data was recorded: its file names are Windows paths.
+  python_report:
+    name: Python coverage data
+    needs: [python]
+    if: ${{ !cancelled() && needs.python.result != 'skipped' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: python-coverage-data-*
+          path: coverage-data/python
+          merge-multiple: true
+      - name: Install coverage.py
+        run: python -m pip install (Select-String -Path requirements-coverage.txt -Pattern '^coverage==').Line
+      - name: Combine the shards and report
+        run: |
+          $shards = @(Get-ChildItem -Path coverage-data\python -Filter *.coverage)
+          "Shards with coverage data: $($shards.Count) of 8"
+          python -m coverage combine --rcfile=tests/ci/coverage.ini @($shards.FullName)
+          if ($LASTEXITCODE -ne 0) { throw "coverage combine failed with exit code $LASTEXITCODE." }
+          New-Item -ItemType Directory -Path coverage-python | Out-Null
+          python -m coverage json --rcfile=tests/ci/coverage.ini -o coverage-python\coverage.json
+          if ($LASTEXITCODE -ne 0) { throw "coverage json failed with exit code $LASTEXITCODE." }
+          python scripts/ci/python_test_contexts.py --data .coverage-data\python\.coverage --owners tests/ci/measurement-owners.json --output coverage-python --summary $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw "The per-test report failed with exit code $LASTEXITCODE." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-python
+          path: coverage-python
+          if-no-files-found: error
+          retention-days: 3
+
   report:
     name: Coverage report
-    needs: [node, components]
+    needs: [node, components, python_report]
+    # The JavaScript report does not wait on a Python measurement that failed or was left out.
+    if: ${{ !cancelled() && needs.node.result == 'success' && needs.components.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -83,7 +377,14 @@ jobs:
         with:
           pattern: coverage-*
           path: coverage-data
-      - run: node scripts/ci/coverage-report.cjs --node=coverage-data/coverage-node --components=coverage-data/coverage-components --output=coverage-report --summary="$GITHUB_STEP_SUMMARY"
+      - run: |
+          python=()
+          if [ -f coverage-data/coverage-python/coverage.json ]; then
+            python=(--python=coverage-data/coverage-python/coverage.json)
+            mkdir -p coverage-report
+            cp coverage-data/coverage-python/python-* coverage-report/
+          fi
+          node scripts/ci/coverage-report.cjs --node=coverage-data/coverage-node --components=coverage-data/coverage-components "${python[@]}" --output=coverage-report --summary="$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-report

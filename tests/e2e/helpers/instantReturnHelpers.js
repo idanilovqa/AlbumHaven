@@ -1,6 +1,7 @@
 // Shared steps of the instant-return browser specs (IAR-W cases): the copy is read from the
 // browser's own storage, never from an internal API.
 import { expect } from '../support/baseFixtures.js';
+import { addressWithoutQueryValues } from './pageTimings.js';
 
 // The library's address. Its old address, /?surface=albums, is redirected here by the server.
 export const LIBRARY_PATH = '/albums';
@@ -96,32 +97,62 @@ export async function primeCopy(page, galleryActions, origin = '') {
 // A slow but working connection for the page and the copy's worker: Chrome's own network
 // throttling, so every request still reaches the real server unchanged. Throttling the page alone
 // does not reach the worker's requests, so its target is throttled too. Returns the undo.
-export async function slowConnection(page, latency) {
+//
+// Each command to the worker or the page is answered within [replyMs] or the step fails naming it: FTC-IAR-W11 once waited 235 s
+// for a reply that never came and reported only the test's own timeout (PR Gates run 51662938559). A passing run
+// answers all of them in about 11 ms together (the same run's rerun), so this is a failure detector with wide
+// room, not a budget. A command is never sent again.
+export const WORKER_REPLY_MS = 10_000;
+
+export async function slowConnection(page, latency, { replyMs = WORKER_REPLY_MS } = {}) {
   const conditions = ms => ({ offline: false, latency: ms, downloadThroughput: -1, uploadThroughput: -1 });
   const pageSession = await page.context().newCDPSession(page);
   const browserSession = await page.context().browser().newBrowserCDPSession();
   const { targetInfos } = await browserSession.send('Target.getTargets');
   const worker = targetInfos.find(info => info.type === 'service_worker' && info.url.includes('/app-copy-worker.js'));
   expect(worker, 'the copy worker runs').toBeTruthy();
+  const workerTargets = infos => JSON.stringify(infos.filter(info => String(info.type).includes('worker'))
+    .map(({ type, url, attached }) => ({ type, url: addressWithoutQueryValues(url), attached })));
+  // What the browser lists now, if it still answers: a worker stopped or replaced since shows here.
+  const workerTargetsNow = () => Promise.race([
+    browserSession.send('Target.getTargets').then(({ targetInfos: now }) => workerTargets(now), error => `not listed: ${error?.message || error}`),
+    new Promise((resolve) => { setTimeout(() => resolve('not listed: the browser did not answer either'), Math.min(replyMs, 2000)); }),
+  ]);
+  const answered = (command, sent, who = 'The copy worker') => new Promise((resolve, reject) => {
+    const timer = setTimeout(async () => {
+      reject(new Error(
+        `${who} did not answer ${command} within ${replyMs} ms. `
+        + `Worker targets when the command was sent: ${workerTargets(targetInfos)}. Worker targets now: ${await workerTargetsNow()}.`,
+      ));
+    }, replyMs);
+    sent.then(
+      (reply) => { clearTimeout(timer); resolve(reply); },
+      (error) => { clearTimeout(timer); reject(new Error(`${who}'s ${command} could not be sent: ${error?.message || error}`)); },
+    );
+  });
   // Chrome answers commands for an attached target as events on the browser session.
   const replies = new Map();
   browserSession.on('Target.receivedMessageFromTarget', ({ message }) => {
     const reply = JSON.parse(message);
     replies.get(reply.id)?.(reply);
   });
-  const { sessionId } = await browserSession.send('Target.attachToTarget', { targetId: worker.targetId, flatten: false });
+  const { sessionId } = await answered(
+    'Target.attachToTarget',
+    browserSession.send('Target.attachToTarget', { targetId: worker.targetId, flatten: false }),
+  );
   let lastId = 0;
-  const sendToWorker = (method, params) => new Promise((resolve) => {
+  const sendToWorker = (method, params) => answered(method, new Promise((resolve, reject) => {
     lastId += 1;
     replies.set(lastId, resolve);
-    void browserSession.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: lastId, method, params }) });
-  });
+    browserSession.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: lastId, method, params }) })
+      .catch(reject);
+  }));
   const apply = async (ms) => {
-    await pageSession.send('Network.emulateNetworkConditions', conditions(ms));
+    await answered('Network.emulateNetworkConditions', pageSession.send('Network.emulateNetworkConditions', conditions(ms)), 'The page');
     const reply = await sendToWorker('Network.emulateNetworkConditions', conditions(ms));
     expect(reply.error, 'the worker accepts the throttling').toBeUndefined();
   };
-  await pageSession.send('Network.enable');
+  await answered('Network.enable', pageSession.send('Network.enable'), 'The page');
   await sendToWorker('Network.enable', {});
   await apply(latency);
   return async () => {
@@ -219,6 +250,38 @@ export async function albumNeverRequested(galleryActions, requested) {
 }
 
 // The library data kept on the device, by address, read from the browser's own storage.
+// What decided the view on screen, read once when an expected unreachable view is missing (FTC-IAR-W10): whether the
+// page came from the copy and carried its missing-view mark, whether the unreachable view is still applied, how many
+// views the app has applied since boot, and every view answer this document asked for. A failed read is the answer.
+export async function readAppliedViewEvidence(galleryPage) {
+  const readFailed = error => ({ readFailed: String(error?.message || error) });
+  // Neither read waits: evaluateAll answers with the tags there are, none included.
+  // parity-check: allow-read-only-measurement-evaluate: reads the copy marker's attributes.
+  const readMarker = galleryPage.appCopyMarker.evaluateAll(([marker]) => (marker ? {
+    content: marker.getAttribute('content'),
+    viewMissing: marker.getAttribute('data-view-missing'),
+    unanswered: marker.getAttribute('data-unanswered'),
+  } : null)).catch(readFailed);
+  // parity-check: allow-read-only-measurement-evaluate: reads the page's marks, a counter and its resource timings.
+  const readPage = galleryPage.page.evaluate(() => ({
+    address: window.location.href,
+    viewMissingAtBoot: window.AlbumHavenAppCopy?.viewMissing ?? null,
+    unreachableViewApplied: document.body.hasAttribute('data-gallery-view-unreachable'),
+    viewStateRevision: typeof state === 'object' ? Number(state.ui?.viewStateRevision || 0) : null,
+    viewAnswers: performance.getEntriesByType('resource')
+      .filter(entry => /\/(?:view|home)-data(?:\?|$)/.test(entry.name))
+      .map(entry => ({
+        url: entry.name,
+        startMs: Math.round(entry.startTime),
+        durationMs: Math.round(entry.duration),
+        status: entry.responseStatus ?? null,
+        transferSize: entry.transferSize,
+        throughWorker: entry.workerStart > 0,
+      })),
+  })).catch(readFailed);
+  return { appCopyMarker: await readMarker, ...await readPage };
+}
+
 export async function keptDataKeys(page) {
   // parity-check: allow-read-only-measurement-evaluate: lists the copy's data entries without changing the storage.
   return page.evaluate(async () => {

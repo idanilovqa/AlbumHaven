@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import invocationMarks from './ci/invocation-marks.cjs';
 import { authenticateProductionContext } from '../tests/e2e/support/performanceAuthentication.js';
 
 const SESSION_COOKIE_NAMES = [
@@ -27,6 +28,8 @@ export function createWorkerAuthentication({
   viewport,
   authenticate = authenticateProductionContext,
   sessionFile = process.env.ALBUM_HAVEN_E2E_WORKER_SESSION_FILE,
+  // Diagnostics only (scripts/ci/invocation-marks.cjs): what one browser sign-in costs an invocation.
+  mark = invocationMarks.markInvocation,
 }) {
   let storageStatePromise;
 
@@ -34,6 +37,7 @@ export function createWorkerAuthentication({
     // The managed start checked this session against the app moments ago (or signed in and wrote it).
     const stored = storedSessionState(sessionFile);
     if (stored) return stored;
+    mark('worker-login-begin');
     const context = await browser.newContext({
       baseURL,
       viewport: viewport || { width: 1440, height: 960 },
@@ -57,6 +61,7 @@ export function createWorkerAuthentication({
       return { cookies, origins: [] };
     } finally {
       await context.close();
+      mark('worker-login-end');
     }
   }
 

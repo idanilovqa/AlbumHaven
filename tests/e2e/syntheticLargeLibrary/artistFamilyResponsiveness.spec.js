@@ -7,6 +7,7 @@ import {
   measureActionTime,
   logBenchmarkTimingResults,
   observeInteractionBreakdown,
+  watchImageRequests,
 } from '../helpers/index.js';
 import {
   enterAndWaitForPostgresBrowseWarmRoot,
@@ -16,6 +17,20 @@ import {
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
+
+// A timed close of Album Details: the Close click, then the dialog gone.
+//
+// On unchanged code it had two speeds (37-83 ms and 103-183 ms over 23 timed closes). The page was never the slow
+// part: from the press to the hidden dialog took 6-9 ms at both speeds (run 51536841647). At the slow speed the
+// press reached the page 102-105 ms after the click was called instead of 17-48 ms, each time as the album's
+// full-size cover (downloaded ahead once the dialog is idle) arrived within 36 ms of the click being called. So
+// the dialog comes to rest first, outside the timing: no picture still downloading, and the Close button at rest
+// (trackModalActions.prepareTimedClose). The timed action and its ready check are the calls they always were.
+//
+// A close over its 100 ms target (tests/ci/performance-times.json) prints where its time went: the click and the
+// wait as the test saw them, the page's input events, the moment the dialog was hidden, what the Close button did
+// frame by frame, long tasks and long frames.
+const ALBUM_CLOSE_TARGET_MS = 100;
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
 const SEARCH_QUERY = 'Neal Morse';
 const RESONANCE_ALBUM = 'No Hill For A Climber';
@@ -666,6 +681,8 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     // Kept for an over-budget open only: its requests, long tasks and frames, and album-open marks.
     // It starts before the preparation, so nothing but the click stands between that and the timing.
     const firstAlbumOpenBreakdown = await observeInteractionBreakdown(page);
+    // Counts the pictures still downloading from here on, so each timed close starts with none.
+    const imageRequests = watchImageRequests(page);
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 0);
     const firstAlbumOpenMs = await stepLogger.step('Open the first visible Neal Morse album details', async () => (
       measureActionTime(
@@ -685,11 +702,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: firstAlbumOpenMs,
     });
 
+    const firstAlbumClose = await trackModalActions.prepareTimedClose(imageRequests, { targetMs: ALBUM_CLOSE_TARGET_MS });
     const firstAlbumCloseMs = await stepLogger.step('Close the first Neal Morse album details', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        firstAlbumClose.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -700,6 +716,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the first visible Neal Morse album details',
       timingMs: firstAlbumCloseMs,
     });
+    await firstAlbumClose.finish('nealFirstAlbumCloseMs', firstAlbumCloseMs);
 
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 6);
     const secondAlbumOpenMs = await stepLogger.step('Open the seventh Neal Morse album details view', async () => (
@@ -719,11 +736,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: secondAlbumOpenMs,
     });
 
+    const secondAlbumClose = await trackModalActions.prepareTimedClose(imageRequests, { targetMs: ALBUM_CLOSE_TARGET_MS });
     const secondAlbumCloseMs = await stepLogger.step('Close the second Neal Morse album details view', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        secondAlbumClose.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -734,6 +750,8 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the second visible Neal Morse album details view',
       timingMs: secondAlbumCloseMs,
     });
+    await secondAlbumClose.finish('nealSecondAlbumCloseMs', secondAlbumCloseMs);
+    imageRequests.stop();
 
     await stepLogger.step('Sample idle memory after the Neal Morse album-details cycle', async () => {
       await artistFamilyLocalReport.recordPeakMemoryCheckpoint({

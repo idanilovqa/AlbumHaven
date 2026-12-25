@@ -301,6 +301,38 @@ test('background refresh replays an automatic search without narrowing it to the
   assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
+// FTC-MBID-001 (MBD1-04): only the artist lookup poll redrew the open panel, so fresh data any other refresh
+// brought stayed unseen in it.
+test('every applied background refresh redraws the open artist panel after its layout settles', async () => {
+  const { context } = createContext();
+  const openArtistInfo = { key: 'artist:Selected Voice' };
+  const lifecycle = [];
+  let frame = null;
+  let applied = true;
+  context.captureOpenGalleryArtistInfo = () => { lifecycle.push('capture'); return openArtistInfo; };
+  context.fetchAndRender = async () => { lifecycle.push('reload'); return applied; };
+  context.scheduleBrowserAnimationFrame = (callback) => { lifecycle.push('schedule'); frame = callback; return 1; };
+  context.restoreOpenGalleryArtistInfo = (captured) => { assert.equal(captured, openArtistInfo); lifecycle.push('restore'); };
+
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule']);
+  frame();
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule', 'restore']);
+
+  // Opened while the refresh ran, it still shows the view before it.
+  context.captureOpenGalleryArtistInfo = () => null;
+  context.refreshOpenGalleryArtistInfo = () => { lifecycle.push('redraw'); };
+  lifecycle.length = 0;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  frame();
+  assert.deepEqual(lifecycle, ['reload', 'schedule', 'redraw']);
+
+  lifecycle.length = 0;
+  applied = false;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['reload'], 'a refresh that was not applied leaves the panel alone');
+});
+
 // FTC-TAGS-043: a refresh that does not preserve scroll swaps the gallery for the library loader until its
 // payload arrives; a pending tag edit settling in the background refreshes in place, so the gallery stays shown.
 test('an in-place background refresh keeps the gallery shown while it loads; a plain one shows the loader', async () => {
@@ -3923,7 +3955,8 @@ test('busy pollStatus is never delayed by foreground cover activity', async () =
   await statusPromise;
 });
 
-test('busy pollStatus samples quickly while the status context menu is visible', async () => {
+// An open menu keeps its rows until it closes, so a faster read would have no reader.
+test('busy pollStatus keeps the busy pace while the status context menu is visible', async () => {
   const { context, pendingRequests } = createContext();
   const scheduled = [];
   const originalGetElementById = context.document.getElementById.bind(context.document);
@@ -3948,7 +3981,7 @@ test('busy pollStatus samples quickly while the status context menu is visible',
   });
   await statusPromise;
 
-  assert.equal(scheduled.at(-1).delayMs, 100);
+  assert.equal(scheduled.at(-1).delayMs, 1000);
 });
 
 test('pollStatus does not refresh the populated root browse when cover work finishes', async () => {
@@ -8534,6 +8567,52 @@ test('BI an unchanged status poll does no presentation or library work at produc
   assert.deepEqual(large, small);
 });
 
+test('BI an applied refresh redraws the open artist panel with one frame and one pass over the loaded artists', async () => {
+  const redraw = async (artistCount) => {
+    const { context, counter } = timedGallery(artistCount, () => { counter.count('requests'); return jsonResponse({}); });
+    const button = path.join(path.dirname(helperPath), '..', 'button-component.js');
+    context.ButtonComponent = require(button);
+    for (const name of ['markup-format-helpers.js', 'gallery-main-state.js', 'gallery-main-interactions.js', 'gallery-main-components.js']) {
+      const sourcePath = path.join(path.dirname(helperPath), name);
+      vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+    }
+    const artist = viewportArtist(artistCount - 1);
+    let markup = '';
+    const overlay = {
+      setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+      set innerHTML(html) { counter.count('domMutations'); markup = html; },
+    };
+    context.document.querySelector = (selector) => (selector === '[data-artist-info-overlay]' ? overlay : null);
+    context.testPanel = { key: `artist:${artist}`, anchor: { dataset: { artist }, isConnected: true }, surface: overlay };
+    vm.runInContext(`galleryMainSurfaceController = createAnchoredSurfaceController();
+      galleryMainSurfaceController.activate(testPanel);`, context);
+    let frame = null;
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frame = callback; return 1; };
+    context.state.view.artist_groups[artistCount - 1].artist_musicbrainz = { country: 'FI', genres: ['art rock'] };
+
+    const counts = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.match(markup, /Finland/);
+    assert.match(markup, /art rock/);
+    const repeated = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.ok(repeated.itemsVisited <= 1, 'the same view is not walked again');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh',
+    small: 50,
+    large: 500,
+    run: redraw,
+    budgets: { itemsVisited: 502, animationFrames: 1, domMutations: 1, requests: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 450 },
+  });
+});
+
 // Startup hydration waits for a busy foreground view by retrying its follow-up.
 async function busyStartupFollowupTick(artistCount, { delayed }) {
   const { capture, context, counter, fireNext, scheduled } = timedGallery(artistCount, () => jsonResponse({ artist_groups: [], payload_tier: 'full' }));
@@ -9931,4 +10010,137 @@ test('pollStatus reads the artist tree once when the published headers catch up,
   for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
   assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
     ['/view-data?artist=&payload_tier=sidebar'], 'the caught-up tree reads once');
+});
+
+// An exact search for an artist outside the held window reads the window around that name once and selects
+// from its rows (bootstrap-gallery-event-handlers.js, loadExactSearchArtistWindow; FTC-SEARCH-NAV-003A).
+function exactSearchWindowContext() {
+  const created = createContext();
+  vm.runInContext(navigationTreeSource, created.context);
+  created.context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(created.context.state.view, {
+    query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  const search = { field: 'Artist 5000', shown: 0 };
+  const ask = () => created.context.loadSidebarArtistWindow(0, 0, {
+    artist: 'Artist 5000', wanted: () => search.field === 'Artist 5000', shown: () => { search.shown += 1; },
+  });
+  return { ...created, search, ask };
+}
+
+const EXACT_SEARCH_WINDOW_URL =
+  '/library/artist-tree?artist=Artist+5000&before=100&size=200&gallery_scope=all&category=main_library';
+
+test('an exact search reads the window around its artist once, also while it is on its way, then shows it', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+
+  const first = ask();
+  await ask();
+  assert.deepEqual(pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL],
+    'one request; a second submit while it is on its way asks nothing');
+  assert.equal(search.shown, 0);
+
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await first;
+  assert.equal(context.state.view.artists_sidebar_start, 4900);
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(search.shown, 1, 'the caller checks the returned rows once they are the sidebar\'s');
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'the window now held is not asked for again');
+});
+
+test('an exact search window that arrives after the search field changed is dropped', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  search.field = 'Artist 50';
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows, 'the tree stays where it was');
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0);
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a search field that no longer names the artist asks nothing');
+});
+
+test('an exact search whose name the tree does not list in that letter case shows nothing', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  pendingRequests[0].resolveWith({ artists: [], start: null, artist_count: 6344, artist_rank: null,
+    artist_found: false, tree_behind: false, artist_tree_revision: '41' });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows);
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0, 'nothing is selected early: the search answer selects');
+
+  // The same text submitted again (an album or track search names no artist either) asks nothing more while
+  // the tree is at the revision that answered.
+  await ask();
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a name the tree does not list is asked for once');
+});
+
+test('an exact search window that waited for a publication is asked again only while the field still names it', async () => {
+  const pending = { status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '4' };
+  const changed = exactSearchWindowContext();
+  let asked = changed.ask();
+  changed.pendingRequests[0].resolveWith(pending);
+  await asked;
+  changed.search.field = '';
+  changed.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.equal(changed.pendingRequests.length, 1, 'the changed field asks nothing at the publication');
+
+  const kept = exactSearchWindowContext();
+  asked = kept.ask();
+  kept.pendingRequests[0].resolveWith(pending);
+  await asked;
+  kept.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.deepEqual(kept.pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL, EXACT_SEARCH_WINDOW_URL]);
+  kept.pendingRequests[1].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344,
+    artist_rank: 5000, artist_found: true });
+  for (let attempt = 0; attempt < 5 && !kept.search.shown; attempt += 1) await flushMicrotasks();
+  assert.equal(kept.context.state.view.artists_sidebar_start, 4900);
+  assert.equal(kept.search.shown, 1);
+});
+
+test('request capture: an exact search outside the held window reads the window around its artist once, however often it is submitted', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(submits) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      const capture = createRequestCapture(() => jsonResponse({
+        artists: treeRows(4900, 200), start: 4900, artist_count: 20000, artist_rank: 5000, artist_found: true,
+      }));
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, submits, shown: 0 };
+    },
+    async act(run, pass) {
+      const { capture, context, submits } = run;
+      const before = capture.requests.length;
+      // Each submit asks, as the search form does, only when the rows held do not list the typed name.
+      const reads = Array.from({ length: submits }, () => (
+        context.state.view.artists_sidebar.some(item => item.artist === 'Artist 5000')
+          ? null
+          : context.loadSidebarArtistWindow(0, 0, {
+            artist: 'Artist 5000', wanted: () => true, shown: () => { run.shown += 1; },
+          })));
+      await Promise.all(reads);
+      const requests = capture.urls().slice(before);
+      assert.deepEqual(requests, pass === 1 ? ['/library/artist-tree?artist=Artist+5000&before=100&size=200'] : []);
+      assert.equal(run.shown, 1);
+      return { requests };
+    },
+  });
 });

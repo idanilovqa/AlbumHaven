@@ -13,6 +13,14 @@ param(
     # load, so a failure that needed the other lane's load may not repeat.
     [string]$Plan = '',
     [string]$PlanJob = '',
+    # Hosted runs only (heavy-gates.yml, scripts/ci/heavy-gate-parts.cjs): one part of a gate that has a functional
+    # stage. 'checks' runs every stage but the functional one; 'lane' runs the lane -Lane of the gate's functional plan
+    # -Plan, which must have the SHA-256 -PlanSha256, and copies the lane's blobs to -BlobsOut. Without -Part the gate
+    # runs every stage, as a local run always does.
+    [ValidateSet('', 'checks', 'lane')][string]$Part = '',
+    [string]$Lane = '',
+    [string]$PlanSha256 = '',
+    [string]$BlobsOut = '',
     [switch]$ListFixtureProfiles,
     [string]$FixtureDistribution = $env:ALBUM_HAVEN_FIXTURE_DISTRIBUTION,
     [string]$PythonPath = $env:PLAYWRIGHT_PYTHON,
@@ -33,7 +41,8 @@ if ([string]::IsNullOrWhiteSpace($Pgbin)) { $Pgbin = "C:\PostgreSQL\$PostgresMaj
 
 $gates = @{
     # synthetic-production-library is the synthetic-large-library profile at the owner's library size.
-    'search' = @{ FixtureProfiles = @('functional-core', 'synthetic-production-library') }
+    # The suite is run by scripts/run-search-regressions.ps1; it is named here for the hosted split's lanes.
+    'search' = @{ FixtureProfiles = @('functional-core', 'synthetic-production-library'); FunctionalSuite = 'gallery-search-visual' }
     'problematic-files' = @{
         FixtureProfiles = @('functional-core', 'utility-problematic-files')
         RequiredEnvironment = @('ALBUM_HAVEN_SCAN_PERFORMANCE_DATABASE_URL')
@@ -131,9 +140,34 @@ if ($Gate -eq 'focused') {
         Where-Object { $_ } | Select-Object -Unique)
 }
 
+if ($Part) {
+    if (-not ($definition.FunctionalSuite -or $definition.FunctionalArea)) {
+        throw "-Part goes with a gate that has a functional stage; the $Gate gate runs whole."
+    }
+    if ($Part -eq 'lane') {
+        # A listing of the part's fixtures reads no plan.
+        if (-not $ListFixtureProfiles -and -not ($Plan -and $Lane -and $PlanSha256)) { throw '-Part lane needs -Plan, -Lane and -PlanSha256.' }
+        # Every functional lane runs on functional-core (scripts/run-functional-e2e-local.ps1).
+        $definition.FixtureProfiles = @('functional-core')
+    } else {
+        $definition.FixtureProfiles = @($definition.FixtureProfiles | Where-Object { $_ -ne 'functional-core' })
+    }
+}
+
 if ($ListFixtureProfiles) {
     $definition.FixtureProfiles | ForEach-Object { Write-Output $_ }
     exit 0
+}
+
+if ($Part -eq 'lane') {
+    $fileSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Plan).Hash.ToLowerInvariant()
+    if ($fileSha256 -cne $PlanSha256.ToLowerInvariant()) {
+        $refusal = "The plan $Plan is not the run's plan: its SHA-256 is $fileSha256, the run's is $PlanSha256."
+        # Whole, on one plain line, before the shell's error view: that view wraps a long message or shortens it to
+        # this script's source line by the console's width, and the job log must show both hashes.
+        [Console]::Error.WriteLine($refusal)
+        throw $refusal
+    }
 }
 
 # Every stage runs even after an earlier failure so one run reports the complete failure set.
@@ -185,9 +219,25 @@ $env:PLAYWRIGHT_PYTHON = $PythonPath
 $env:PLAYWRIGHT_CHROME_EXECUTABLE = $ChromeExecutable
 $env:PGBIN = $Pgbin
 
+$functionalRunner = Join-Path $PSScriptRoot 'run-functional-e2e-local.ps1'
+$functionalCommon = @{
+    PythonPath = $PythonPath
+    FixtureDistribution = $FixtureDistribution
+    PostgresMajor = $PostgresMajor
+    Pgbin = $Pgbin
+}
+
+if ($Part -eq 'lane') {
+    Invoke-Checked {
+        & $functionalRunner -Plan $Plan -Lane $Lane -BlobsOut $BlobsOut @functionalCommon
+    } "Functional lane $Lane"
+    Complete-Gate
+}
+
 if ($Gate -eq 'search') {
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'run-search-regressions.ps1') `
+            -Part $Part `
             -PythonPath $PythonPath `
             -FixtureRoot (Get-ProfileRoot 'synthetic-production-library') `
             -SyntheticScalePreset production-calibration `
@@ -205,6 +255,8 @@ if ($Gate -eq 'bounded-interactions') {
     if (-not $packageScripts.'test:bounded-interactions') {
         throw 'This ref has no test:bounded-interactions script; the bounded-interaction gate is not available here.'
     }
+    # The stages' JUnit files, kept where the hosted run's results artifact picks them up.
+    $env:BOUNDED_INTERACTION_REPORTS = Join-Path $repositoryRoot 'test-results\regression-gates\bounded-interactions'
     Invoke-Checked { & npm run test:bounded-interactions } 'npm run test:bounded-interactions'
     Complete-Gate
 }
@@ -236,13 +288,6 @@ if ($definition.Components) {
     } 'Component stage'
 }
 
-$functionalRunner = Join-Path $PSScriptRoot 'run-functional-e2e-local.ps1'
-$functionalCommon = @{
-    PythonPath = $PythonPath
-    FixtureDistribution = $FixtureDistribution
-    PostgresMajor = $PostgresMajor
-    Pgbin = $Pgbin
-}
 function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [string]$ShardName, [string]$FixtureMode = 'preloaded-release', [string]$SeedProfile = '') {
     $performanceTemp = Join-Path ([IO.Path]::GetTempPath()) "album-haven-$ShardName-performance-$PID"
     New-Item -ItemType Directory -Force -Path $performanceTemp | Out-Null
@@ -346,10 +391,12 @@ if ($Gate -eq 'focused') {
 
 # A suite or an area: every case of the registry it names, planned into lanes by the runner, each lane with its own
 # isolated setup; the runner proves every one ran exactly once (plan-ci.cjs local-verify).
-if ($definition.FunctionalSuite) {
-    Invoke-Checked { & $functionalRunner -Suite $definition.FunctionalSuite @functionalCommon } "Functional suite $($definition.FunctionalSuite)"
-} elseif ($definition.FunctionalArea) {
-    Invoke-Checked { & $functionalRunner -Area $definition.FunctionalArea @functionalCommon } "Functional area $($definition.FunctionalArea)"
+if ($Part -ne 'checks') {
+    if ($definition.FunctionalSuite) {
+        Invoke-Checked { & $functionalRunner -Suite $definition.FunctionalSuite @functionalCommon } "Functional suite $($definition.FunctionalSuite)"
+    } elseif ($definition.FunctionalArea) {
+        Invoke-Checked { & $functionalRunner -Area $definition.FunctionalArea @functionalCommon } "Functional area $($definition.FunctionalArea)"
+    }
 }
 
 if ($definition.Performance) {

@@ -10,11 +10,10 @@ test('search auto-selection highlights within each checked-in target and ceiling
   ];
   for (const [benchmark, key, evaluate, [targetMs, graceMs, hardCeilingMs]] of cases) {
     const metricId = `${benchmark.id}.${key}`;
-    for (const environment of ['local', 'ci']) {
-      assert.deepEqual(contracts[metricId][environment], {
-        targetMs, graceMs, hardCeilingMs,
-      }, `${metricId} ${environment}`);
-    }
+    // The "ci" budget follows the recorded maximum (tests/js/performance-recorded-maxima.test.js): never more than local.
+    assert.deepEqual(contracts[metricId].local, { targetMs, graceMs, hardCeilingMs }, `${metricId} local`);
+    assert.ok(contracts[metricId].ci.targetMs <= targetMs, `${metricId} ci target`);
+    assert.ok(contracts[metricId].ci.hardCeilingMs <= hardCeilingMs, `${metricId} ci ceiling`);
     const expectation = benchmark.expectations.find((entry) => entry.key === key);
     assert.equal(expectation.targetMaximum, targetMs, metricId);
     assert.equal(expectation.graceMs, graceMs, metricId);
@@ -38,11 +37,10 @@ test('every selected-artist tree gallery uses its checked-in target and ceiling'
 
   for (const [benchmark, key, [targetMs, graceMs, hardCeilingMs]] of cases) {
     const metricId = `${benchmark.id}.${key}`;
-    for (const environment of ['local', 'ci']) {
-      assert.deepEqual(contracts[metricId][environment], {
-        targetMs, graceMs, hardCeilingMs,
-      }, `${metricId} ${environment}`);
-    }
+    // The "ci" budget follows the recorded maximum (tests/js/performance-recorded-maxima.test.js): never more than local.
+    assert.deepEqual(contracts[metricId].local, { targetMs, graceMs, hardCeilingMs }, `${metricId} local`);
+    assert.ok(contracts[metricId].ci.targetMs <= targetMs, `${metricId} ci target`);
+    assert.ok(contracts[metricId].ci.hardCeilingMs <= hardCeilingMs, `${metricId} ci ceiling`);
     const expectation = benchmark.expectations.find((entry) => entry.key === key);
     assert.equal(expectation.targetMaximum, targetMs, metricId);
     assert.equal(expectation.graceMs, graceMs, metricId);

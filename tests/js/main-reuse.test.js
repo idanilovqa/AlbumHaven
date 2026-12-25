@@ -165,9 +165,23 @@ test('a push that changes a main-only cache input runs the job that saves that c
   assert.ok(!lock.reuse.jobs.includes('test_js'));
   const gradle = await decideReuse(api(), input({ changedPaths: ['apps/android-shell/app/build.gradle.kts'] }));
   assert.ok(!gradle.reuse.jobs.includes('test_android'));
-  const artwork = await decideReuse(api(), input({ changedPaths: ['requirements.txt'] }));
-  assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library']);
-  assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'));
+  const { ARTWORK_DIVERSITY_CACHE_FILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.deepEqual(ARTWORK_DIVERSITY_CACHE_FILES, ['scripts/ci/prepare-artwork-diversity-fixture.ps1', 'requirements-runtime.txt']);
+  for (const file of ARTWORK_DIVERSITY_CACHE_FILES) {
+    const artwork = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library'], file);
+    assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'), file);
+  }
+});
+
+test('a requirements file the artwork-diversity generator never reads leaves its cached fixture and its leg alone', async () => {
+  const untouched = (await decideReuse(api(), input())).reuse;
+  // requirements.txt adds only the test runner to the runtime file; the performance job installs the runtime file.
+  for (const file of ['requirements.txt', 'requirements-coverage.txt', 'requirements-mutation.txt', 'requirements-new-tool.txt', 'docs/requirements-runtime.txt']) {
+    const { reuse } = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(reuse.performanceLegs, untouched.performanceLegs, file);
+    assert.deepEqual(reuse.jobs, untouched.jobs, file);
+  }
 });
 
 test('the gate re-reads the run and refuses a claim it no longer proves', async () => {
@@ -309,4 +323,69 @@ test('a split job is reused by its legs, and the skipped copy of an empty list d
   const options = { selectedJobs: ['test_android_instrumentation'], functionalLegs: [], performanceShards: [] };
   assert.deepEqual(provenSelection(run(), executions(), options).reuse.jobs, ['test_android_instrumentation']);
   assert.equal(provenSelection(run(), executions({ [legs[2]]: 'failure' }), options).reuse, null);
+});
+
+// The copies of 0.12.211: a Python shard, phone shard or Android unit leg moved to wave two keeps its name, so main
+// reuses the job by those names whichever definition ran it; the empty copy's skipped placeholder counts for nothing.
+test('the Python, phone and Android unit jobs are reused by their units\' names, not by an empty copy\'s placeholder', () => {
+  const { provenSelection } = require('../../scripts/ci/main-reuse.cjs');
+  const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
+  const cases = {
+    test_python: {
+      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/8`),
+      placeholders: ['Python Tests: none/8', 'Python Tests: ${{ matrix.shard }}/8'],
+    },
+    e2e_mobile: {
+      names: ['1', '2', '3'].map((shard) => `E2E: Phone Layout and Feedback: shard ${shard}`),
+      placeholders: ['E2E: Phone Layout and Feedback: shard none', 'E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}'],
+    },
+    test_android: {
+      names: unitsOf('test_android').map(({ title }) => `Android ${title}`),
+      placeholders: ['Android ', 'Android ${{ matrix.leg.title }}'],
+    },
+  };
+  for (const [job, { names, placeholders }] of Object.entries(cases)) {
+    const executions = (conclusions = {}) => [
+      ...names.map((name) => ({ name, status: 'completed', conclusion: conclusions[name] || 'success', run_attempt: 1 })),
+      ...placeholders.map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+    ];
+    const options = { selectedJobs: [job], functionalLegs: [], performanceShards: [] };
+    assert.deepEqual(provenSelection(run(), executions(), options).reuse?.jobs, [job], job);
+    assert.equal(provenSelection(run(), executions({ [names.at(-1)]: 'failure' }), options).reuse, null, job);
+  }
+  // A functional job moved to wave two keeps its leg; the copy's placeholder is no leg of the plan.
+  const legs = ['functional-job-1', 'functional-job-2'];
+  const executions = [
+    ...legs.map((leg) => ({ name: `E2E: ${leg}`, status: 'completed', conclusion: 'success', run_attempt: 1 })),
+    ...['E2E: ', 'E2E: ${{ matrix.job.name }}'].map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+  ];
+  const plan = { jobs: legs.map((name) => ({ id: `functional:${name}`, suite: 'functional', name, units: [`functional:${name}-case`] })) };
+  const functional = provenSelection(run(), executions, { selectedJobs: ['e2e_functional'], functionalLegs: legs, performanceShards: [], plan, reusedPlan: plan });
+  assert.deepEqual(functional.reuse?.functionalLegs, legs);
+});
+
+// GitHub answers a read with a 5xx now and then (main's run of 0.12.211 lost its whole reuse to one HTTP 502 on the
+// reused run's job list). The same read is asked again before the run gives up and runs everything.
+test('a read GitHub answers with a 5xx is asked again; any other refusal, or a third 5xx, ends it', async () => {
+  const { githubApi } = require('../../scripts/ci/main-reuse.cjs');
+  const answers = (statuses) => {
+    const calls = [];
+    const waits = [];
+    const fetchFn = async (url) => {
+      const status = statuses[calls.length] ?? 200;
+      calls.push(url);
+      return { ok: status === 200, status, json: async () => ({ jobs: [{ name: 'a' }] }) };
+    };
+    return { calls, waits, api: githubApi({ repository: 'o/r', fetchFn, wait: async (ms) => { waits.push(ms); } }) };
+  };
+  const twice = answers([502, 503]);
+  assert.deepEqual(await twice.api.listJobs(7), [{ name: 'a' }]);
+  assert.equal(twice.calls.length, 3);
+  assert.deepEqual(twice.waits, [2000, 4000]);
+  const always = answers([502, 502, 502]);
+  await assert.rejects(always.api.listJobs(7), /GitHub API \/actions\/runs\/7\/jobs: HTTP 502/);
+  assert.equal(always.calls.length, 3);
+  const refused = answers([404]);
+  await assert.rejects(refused.api.listJobs(7), /HTTP 404/);
+  assert.equal(refused.calls.length, 1);
 });

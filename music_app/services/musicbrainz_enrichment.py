@@ -234,7 +234,8 @@ class MusicBrainzArtistEnrichmentProcessor:
             raise RuntimeError("Claimed MusicBrainz job has no accessible artist context.")
         # A split name's folder fallback reads where each album's files sit, relative to its root.
         load_folders = getattr(self._repository, "load_album_folders", None)
-        if callable(load_folders) and context.get("albums"):
+        # The repository's own context brings them along; one that does not is asked for them.
+        if callable(load_folders) and any("folders" not in album for album in context.get("albums") or ()):
             folders = load_folders(job_id=job_id, worker_id=worker_id)
             context["albums"] = [{**album, "folders": folders.get(int(album.get("id") or 0), [])}
                                  for album in context["albums"]]
@@ -1313,8 +1314,7 @@ def _release_by_track_titles(album, evidence, artist_mbid, credit, names, mirror
         release = found.get("release") or {}
         media = release.get("media") or []
         trial = _release_evidence(album, {**release, "discs": media}, "tracks")
-        remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
-                                                for medium in media for track in medium.get("tracks") or []]}
+        remote = {**trial["remote"], "tracks": [track for medium in media for track in medium.get("tracks") or []]}
         signals = release_signals(album, remote)
         if credit_name and not _CONTAINED_NAME_SIGNALS <= signals:
             continue

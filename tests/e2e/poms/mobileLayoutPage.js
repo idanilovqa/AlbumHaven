@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
 import { readThemeColorChannels } from './settingsModalAppBar.js';
 
@@ -309,6 +310,7 @@ export class MobileLayoutPage {
    * selector and its controls while it loads. Read-only: it only observes the rendered nodes.
    */
   async startSettingsHeaderObservation(durationMs = 2500) {
+    // parity-check: allow-read-only-measurement-evaluate -- records each change of the Settings header (title, top, height) and of the Appearance device selector's look, for the given time; reads only
     this.settingsHeaderObservation = await this.page.evaluateHandle(({ selectors, durationMs }) => {
       const frames = [];
       const looks = [];
@@ -655,8 +657,9 @@ export class MobileLayoutPage {
     await expect(this.viewCluster).not.toHaveClass(/is-open/);
   }
 
+  // The tree row of exactly this artist, not one whose longer name contains it.
   artist(name) {
-    return this.page.locator('#sidebar-list [data-sidebar-artist]').filter({ hasText: name }).first();
+    return this.page.locator(`#sidebar-list [data-sidebar-artist=${JSON.stringify(name)}]`).first();
   }
 
   treeArtistNames() {
@@ -1067,19 +1070,25 @@ export class MobileLayoutPage {
     );
   }
 
-  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and release with dispose().
+  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and end with
+  // stopGalleryMutationCount in a finally.
   async startGalleryMutationCount() {
+// parity-check: allow-read-only-measurement-evaluate -- counts child-list mutation records under the gallery; listens only
     return this.page.evaluateHandle((gallerySelector) => {
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       observer.observe(document.querySelector(gallerySelector), { childList: true, subtree: true });
-      return { count: () => mutations };
+      return { count: () => mutations, stop: () => observer.disconnect() };
     }, '#artist-groups');
   }
 
   async readGalleryMutationCount(observation) {
     // parity-check: allow-read-only-measurement-evaluate -- read the read-only gallery MutationObserver count
     return observation.evaluate((handle) => handle.count());
+  }
+
+  async stopGalleryMutationCount(observation) {
+    await stopPageRecorder(observation);
   }
 
   // The shared GalleryBar slots: hamburger, its icon, Back, and the main text's start and baseline.
@@ -1168,7 +1177,8 @@ export class MobileLayoutPage {
         nameBox: box(name),
         nameLines: Math.round(name.getBoundingClientRect().height / lineHeight),
         nameCut: name.scrollWidth > name.clientWidth + 1,
-        subLine: subLine?.textContent.replace(/\s+/gu, ' ').trim() || '',
+        // Its parts as drawn, one after another: the dot between two parts is drawn by CSS, not text.
+        subLine: subLine ? [...subLine.childNodes].map((node) => node.textContent.replace(/\s+/gu, ' ').trim()).filter(Boolean).join(' ') : '',
         subLineBox: box(subLine),
         actionsBox: box(bar.querySelector('.gallery-bar__actions')),
         familyDrawn: shown(family),

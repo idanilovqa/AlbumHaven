@@ -26,6 +26,32 @@ function assertWorkflowDrift(validator, workflow, changedWorkflow, expectedError
   assert.match(validator.validateWorkflowContract(changedWorkflow).join('\n'), expectedError);
 }
 
+test('no job time report upload continues on error: the gate reads each one as its evidence', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const uploads = [...workflow.matchAll(/( +)- name: Upload the job's time report\r?\n/g)];
+  assert.equal(uploads.length, 6);
+  for (const upload of uploads) {
+    const at = upload.index + upload[0].length;
+    const changed = `${workflow.slice(0, at)}${upload[1]}  continue-on-error: true\n${workflow.slice(at)}`;
+    assert.match(validator.validateWorkflowContract(changed).join('\n'),
+      /^the ci-times-\S+ upload must not continue on error: the Cloud Verification Gate reads that report as its evidence that each planned unit ran, and a green job whose upload failed is never rerun by gh run rerun --failed$/m);
+  }
+});
+
+// download-artifact with a run-id lists only the run's first 100 artifacts (run 51474791425: 100 of 182, half the
+// Python shards). A download by name asks for that name and is complete.
+test('no download from another run selects artifacts by pattern with download-artifact', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const byName = /(\n +)name: ci-plan(\r?\n +run-id: \$\{\{ steps\.candidate\.outputs\.run_id \}\})/;
+  assert.match(workflow, byName);
+  assert.deepEqual(validator.validateWorkflowContract(workflow).filter((error) => /first 100/.test(error)), []);
+  const changed = workflow.replace(byName, '$1pattern: ci-plan*$2');
+  assert.match(validator.validateWorkflowContract(changed).join('\n'),
+    /^the download of ci-plan\* from another run must use gh run download: download-artifact with a run-id and a pattern lists only the run's first 100 artifacts$/m);
+});
+
 test('foundation workflow uses a published Chrome pin and matches component snapshots to Windows', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const jobName of ['test_js', 'test_components']) {
@@ -238,7 +264,7 @@ test('foundation validator enforces the approved portable and Windows gate contr
       /Windows Node.*windows-2025/i,
     ],
     [
-      replaceInJob(workflow, 'test_python', /runs-on:\s*windows-2025/, 'runs-on: ubuntu-latest'),
+      replaceInJob(workflow, 'test_python', /runs-on: &python-runs-on windows-2025/, 'runs-on: &python-runs-on ubuntu-latest'),
       /Windows Python.*windows-2025/i,
     ],
     [
@@ -359,8 +385,14 @@ test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jo
     replaceInJob(workflow, 'test_android_instrumentation_wave2', /      - start_wave_two\r?\n/, ''),
     /test_android_instrumentation_wave2 must start in wave 2: it needs start_wave_two alone/);
   assertWorkflowDrift(validator, workflow,
-    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
-    /test_python must start in wave 2/);
+    replaceInJob(workflow, 'test_python_wave2', /      - start_wave_two\r?\n/, ''),
+    /test_python_wave2 must start in wave 2/);
+  // Python, phone and Android unit jobs start in wave one, their copies in wave two.
+  for (const original of ['test_python', 'e2e_mobile', 'test_android']) {
+    assertWorkflowDrift(validator, workflow,
+      replaceInJob(workflow, original, /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
+      new RegExp(`${original} starts in wave one and must not wait for start_wave_two`));
+  }
   assertWorkflowDrift(validator, workflow,
     replaceInJob(workflow, 'test_js', /needs\.start_wave_three\.result == 'success' && /, ''),
     /test_js must start in wave 3/);
@@ -387,6 +419,22 @@ test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jo
   assertWorkflowDrift(validator, workflow,
     replaceInJob(workflow, 'e2e_production_parity', /  e2e_production_parity:/, '  e2e_production_parity_two:'),
     /names e2e_production_parity, which pr-gates.yml does not define\ne2e_production_parity_two runs with the tests but has no wave/);
+});
+
+// A Python shard's name and its pytest shard carry the total of tests/ci/ci-waves.json's units, since a copy's
+// strategy.job-total is only its own list's length: test_python_wave2 running shards 1 to 7 would otherwise name them n/7.
+test('the Python shards carry the total of their units, not the job-total of the definition that runs them', () => {
+  const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
+  const { jobSource } = require('../../scripts/ci/workflow-source.cjs');
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const total = unitsOf('test_python').length;
+  assert.equal(total, 8);
+  for (const definition of ['test_python', 'test_python_wave2']) {
+    const job = jobSource(workflow, definition);
+    assert.match(job, new RegExp(`name: "Python Tests: \\$\\{\\{ matrix\\.shard \\}\\}/${total}"`), definition);
+    assert.match(job, new RegExp(`ALBUM_HAVEN_PYTEST_SHARD: \\$\\{\\{ matrix\\.shard \\}\\}/${total}\\r?\\n`), definition);
+    assert.doesNotMatch(job, /strategy\.job-(total|index)/, definition);
+  }
 });
 
 // One source. A copy differs from its original only in its id,
@@ -434,6 +482,19 @@ test('a split job and its copy are one source but for id, needs, if and matrix l
   // A missing copy.
   drift('test_android_instrumentation_wave2', /  test_android_instrumentation_wave2:/, '  test_android_instrumentation_two:',
     /pr-gates.yml must define test_android_instrumentation and its copy test_android_instrumentation_wave2/);
+  // Every copy, the four of 0.12.211 too: missing, steps written out, the reuse key or empty-list guard changed.
+  const ciWaves = require('../../scripts/ci/ci-waves.cjs');
+  assert.equal(ciWaves.copies().length, 6);
+  for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+    drift(copy, new RegExp(`  ${copy}:`), `  ${copy}_other:`, new RegExp(`pr-gates.yml must define ${original} and its copy ${copy}`));
+    drift(copy, /    steps: \*[a-z-]+\n/, '    steps:\n      - run: echo one\n', new RegExp(`${copy} must keep ${original}'s steps`));
+    drift(copy, new RegExp(`'${original}'\\) \\}\\}`), `'${copy}') }}`,
+      new RegExp(`${copy}'s condition must be ${original}'s but for its start job and its list`));
+    drift(original, new RegExp(` && needs\\.review_scope\\.outputs\\.${ciWaves.listOutput(original)} != '\\[\\]' `), ' ',
+      new RegExp(`${original} must be skipped when its list is empty`));
+    drift(copy, new RegExp(` && needs\\.review_scope\\.outputs\\.${ciWaves.listOutput(copy)} != '\\[\\]' `), ' ',
+      new RegExp(`${copy} must be skipped when its list is empty`));
+  }
 });
 
 test('workflow rules find each job by name, so reordering jobs changes no result', () => {

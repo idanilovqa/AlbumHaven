@@ -831,7 +831,6 @@
       "requires": [
         "js/button-component.js",
         "js/runtime/alert-components.js",
-        "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-refresh-and-status.js",

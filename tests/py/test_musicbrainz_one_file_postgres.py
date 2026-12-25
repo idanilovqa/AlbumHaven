@@ -87,6 +87,20 @@ def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_
         "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"
 
 
+def test_the_songs_of_an_album_in_one_file_are_read_by_key_and_any_other_album_has_none(monkeypatch):
+    _setup_url, repository, _library_id = _one_file_album(monkeypatch)
+
+    songs = repository.album_songs(library_id=None, album_key="rel-cedar")
+
+    assert [(song["part"], song["track_number"], song["title"], song["artist"], song["length_ms"], song["start"],
+             song["best_guess"]) for song in songs] == [
+        (0, 1, "Harbor Gate", "Amberline", 200_000, 0, True), (0, 2, "Low Tide", "Amberline", 200_000, 15_000, True),
+        (0, 3, "Copper Morning", "Amberline", 200_000, 30_000, True)]
+    assert {song["path"] for song in songs} == {"/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"}
+    assert repository.album_songs(library_id=None, album_key="rel-harbor") == [], "an album of a file per song"
+    assert repository.album_songs(library_id=None, album_key="no-such-album") == []
+
+
 def test_the_split_plan_carries_the_librarys_convert_rare_lossless_formats_choice(monkeypatch):
     setup_url, repository, library_id = _one_file_album(monkeypatch)
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] is None, "nothing stored: FLAC"
@@ -353,7 +367,7 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
     folder = "/fixture-library/Amberline/Amber Cedar"
     content, previous = b"\xef\xbb\xbfFILE \"Amber Cedar.flac\" WAVE\r\n", b"FILE \"Other.wav\" WAVE\r\n"
     with isolatedPostgres._connect(setup_url) as connection:
-        written = connection.execute(steps._RECORD_CUE_SQL, {
+        written = connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
             "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": f"{folder}/Amber Cedar.cue",
             "audio_path": f"{folder}/{FLAC}", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
             "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
@@ -460,7 +474,7 @@ def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(
 
     with isolatedPostgres._connect(setup_url) as connection:
         assert written_by_app(connection, b"the user's own sheet") is False
-        connection.execute(steps._RECORD_CUE_SQL, {
+        connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
             "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": cue_path,
             "audio_path": f"{folder}/{FLAC}",
             "content": b"app sheet", "sha256": hashlib.sha256(b"app sheet").hexdigest(), "previous": None,
@@ -556,10 +570,16 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     assert (plan["path"], plan["part"], [track["title"] for track in plan["tracks"]]) == (
         f"{folder}/Side B.mp3", 2, ["Ferry Song 1", "Ferry Song 2"])
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=3) is None
+    # The album's songs for any reader: each file's run in the release's order, starts added up from its lengths.
+    heard = repository.album_songs(library_id=None, album_key="rel-cedar")
+    assert [(song["part"], song["path"].rsplit("/", 1)[1], song["title"], song["start"]) for song in heard] == [
+        *((1, "Side A.mp3", f"Lantern Suite {n}", (n - 1) * 21_075) for n in range(1, 6)),
+        (2, "Side B.mp3", "Ferry Song 1", 0), (2, "Side B.mp3", "Ferry Song 2", round(304_500 * 75 / 1000))]
+    assert all(song["best_guess"] for song in heard), "nothing approved, written or measured yet"
     with isolatedPostgres._connect(setup_url) as connection:
         for part, name in ((1, "Side A"), (2, "Side B")):
             content = f'FILE "{name}.mp3" MP3\r\n'.encode()
-            connection.execute(steps._RECORD_CUE_SQL, {
+            connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
                 "library_id": library_id, "album_key": "rel-cedar", "part": part, "cue_path": f"{folder}/{name}.cue",
                 "audio_path": f"{folder}/{name}.mp3", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
                 "previous": None, "inactive_path": None, "tracks": json.dumps([])})
@@ -623,7 +643,7 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
     with isolatedPostgres._connect(setup_url) as connection:
         for part, disc in ((1, "CD1"), (2, "CD2")):
             content = b'FILE "Image.flac" WAVE\r\n'
-            connection.execute(steps._RECORD_CUE_SQL, {
+            connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
                 "library_id": library_id, "album_key": "rel-cedar", "part": part,
                 "cue_path": f"{folder}/{disc}/Image.cue", "audio_path": f"{folder}/{disc}/Image.flac",
                 "content": content, "sha256": hashlib.sha256(content).hexdigest(), "previous": None,

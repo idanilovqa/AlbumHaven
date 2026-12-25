@@ -68,6 +68,7 @@ export class BasePage {
   }
 
   async waitForPageCondition(callback, options = {}, arg = null) {
+    // parity-check: allow-read-only-measurement-evaluate -- dynamic function: the caller's callback; every waitForPageCondition call is judged where it is written
     await this.page.waitForFunction(callback, arg, options);
   }
 

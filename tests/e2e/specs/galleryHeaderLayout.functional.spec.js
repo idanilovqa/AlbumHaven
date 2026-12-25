@@ -6,7 +6,9 @@
 // - A series header has no Artist Family button; an artist header keeps it.
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { localArtistNamesByLength, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
+import {
+  expectSeriesTreeAnswers, localArtistNamesByLength, removeSeriesTreeSeries, seedSeriesTreeSeries,
+} from '../helpers/seriesTreeFixture.js';
 
 const tag = { tag: '@area:series' };
 // The shape of a long list name, longer than any header line on a desktop.
@@ -59,8 +61,7 @@ async function runHeaderCases({ page, stepLogger }, phone) {
     const [shortArtist, longArtist] = [names[0], names.at(-1)];
     await stepLogger.step('Let the Series projection answer', async () => {
       await page.goto('/albums');
-      await expect.poll(async () => (await page.request.get(new URL('/series-tree', page.url()).href,
-        { headers: { Accept: 'application/json' } })).ok(), { timeout: 60000 }).toBe(true);
+      await expectSeriesTreeAnswers(page, expect);
     });
     await stepLogger.step(`A short artist name (${shortArtist}): one line, actions beside it, Artist Family there`, async () => {
       const layout = await openHeader(page, mobile, `/albums?artist=${encodeURIComponent(shortArtist)}`,

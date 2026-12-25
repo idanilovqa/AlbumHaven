@@ -76,23 +76,24 @@ const changeShown = (from, to) => new RegExp(`${escaped(from)}\\s*→\\s*${escap
 test('FTC-MBID-008 a Discogs release\'s changes apply or wait in the Edits Queue exactly as MusicBrainz ones', { tag: '@area:problematic-files' }, async ({
   galleryActions, settingsModalAppBarActions, stepLogger, utilityEditsQueueActions, utilityTabBarActions,
 }) => {
-  const { album, tracks } = DISCOGS_STAND_IN.corrections;
+  const { album, local, tracks } = DISCOGS_STAND_IN.corrections;
   await galleryActions.goto('/?surface=albums');
   await galleryActions.waitForGalleryReady();
   await settingsModalAppBarActions.openSettings();
   await utilityTabBarActions.openTab('edits-queue');
-  await stepLogger.step('A change in case alone is applied automatically', async () => {
+  // One row a kind: Discogs's own lower-case title for another track proposes nothing.
+  await stepLogger.step('Capitals the tag lacks are applied automatically, and Discogs\'s lower case never is', async () => {
     const rows = (await utilityEditsQueueActions.readKindRows('case', { timeout: 120000 }))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatch(changeShown('Sparse Title Track 1', tracks[0]));
+    expect(rows[0]).toMatch(changeShown(local[0], tracks[0]));
     await utilityEditsQueueActions.expectRowState('case', album, 'applied');
   });
   await stepLogger.step('A new track title waits for approval', async () => {
     const rows = (await utilityEditsQueueActions.readKindRows('track_title'))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatch(changeShown('Sparse Title Track 2', tracks[1]));
+    expect(rows[0]).toMatch(changeShown(local[1], tracks[1]));
     await utilityEditsQueueActions.expectRowState('track_title', album, 'waiting');
   });
 });

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import ChainMap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -17,6 +17,7 @@ from music_app.services.ordered_cover_references import OrderedCoverSelectionCon
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
+    StructuralTagEditTracksNotCurrent,
 )
 
 
@@ -175,6 +176,21 @@ def _album_log_context(album: JsonDict) -> dict[str, object]:
         "artist": str(album.get("album_artist") or ""),
         "album": str(album.get("name") or album.get("album") or ""),
     }
+
+
+def track_names_for_refusal(album: Mapping[str, object], paths: Iterable[str]) -> list[str]:
+    """Each path's track title from the request's album, or the album's name: never the path."""
+    titles = {
+        str(track.get("path") or "").strip(): str(track.get("title") or "").strip()
+        for track in album.get("tracks") or [] if isinstance(track, Mapping)
+    }
+    fallback = str(album.get("name") or album.get("title") or "").strip() or "this album"
+    return sorted({titles.get(path) or fallback for path in paths})
+
+
+def tracks_not_in_library_text(names: Iterable[str]) -> str:
+    """The refusal for tracks the library no longer holds. The failed-save alert shows this text."""
+    return "These tracks are no longer in the library: " + ", ".join(names) + ". Reload the album and try again."
 
 
 def _record_tag_edit_failure(
@@ -848,6 +864,18 @@ def _handle_edit_tags_request_after_reservation(
                 log_app_event=log_app_event,
             )
             return failure_payload, 409
+        except StructuralTagEditTracksNotCurrent as exc:
+            # The same refusal, in the same words, as the request's own check for tracks the library lost.
+            failure_payload = _record_tag_edit_failure(
+                album=album,
+                paths=prospective_changed_paths,
+                error_text=tracks_not_in_library_text(track_names_for_refusal(album, exc.paths)),
+                config=config,
+                logger=logger,
+                append_log_history=append_log_history,
+                log_app_event=log_app_event,
+            )
+            return {**failure_payload, "code": "tracks_not_in_library"}, 409
         except Exception as exc:
             failure_payload = _record_tag_edit_failure(
                 album=album,

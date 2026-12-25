@@ -708,6 +708,7 @@ PERFORMANCE_TARGETS['series-tree-navigation'] = {
   specPath: 'tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js',
   grep: 'FTC-SERIES-NAV-001P',
   aliasNames: ['series-tree-navigation', 'series-tree'],
+  reportId: 'seriesTreeNavigationLocal',
   casePattern: 'FTC-SERIES-NAV-001P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
@@ -1868,11 +1869,14 @@ function announceUnmeasuredTimeouts(targets) {
 }
 
 // Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
+// A hard-ceiling failure that a later attempt did not repeat: the target has failed, and the summary says which
+// attempt passed, so a reader can tell a value that comes and goes from one that stays.
 function announceHardCeilingRecovery(policyResult, attemptRecords) {
-  if (policyResult.finalStatus !== 'passed' || !policyResult.recoveryUsed) return;
-  announceInJobSummary(attemptRecords.slice(0, -1).map((record) => (
+  if (!policyResult.recoveryUsed || policyResult.primaryAttempt === null) return;
+  announceInJobSummary(attemptRecords.slice(0, policyResult.primaryAttempt - 1).map((record) => (
     `[performance-recovery] ${policyResult.target}: attempt ${record.attemptNumber} failed `
-    + `(${hardCeilingFailures(record.validationResults)}); passed on recovery attempt ${policyResult.attemptCount}`
+    + `(${hardCeilingFailures(record.validationResults)}); attempt ${policyResult.primaryAttempt} passed, `
+    + 'which is diagnosis only: the first attempt decides, and the target failed'
   )));
 }
 
@@ -2146,6 +2150,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const entry = resultMap.get(result.key) || {
         key: result.key,
         ...(result.metricId !== undefined ? { metricId: result.metricId } : {}),
+        ...(result.contractName !== undefined ? { contractName: result.contractName } : {}),
         checkpointKey: result.checkpointKey || '',
         description: result.description || '',
         units: result.units || '',
@@ -2169,6 +2174,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const effectiveCeiling = resolveEffectiveCeiling(result);
       entry.contractConsistent = entry.contractConsistent
         && entry.metricId === result.metricId
+        && entry.contractName === result.contractName
         && entry.units === (result.units || '')
         && entry.targetMaximum === resultTargetMaximum
         && entry.graceMs === resultGraceMs
@@ -2189,6 +2195,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       }
       const rawClassification = classifyPerformanceThreshold({
         metricId: result.metricId,
+        contractName: result.contractName,
         units: result.units,
         actual,
         targetMaximum: result.targetMaximum,
@@ -2222,6 +2229,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
     const meanActual = mean(entry.actuals);
     const medianClassification = classifyPerformanceThreshold({
       metricId: entry.metricId,
+      contractName: entry.contractName,
       units: entry.units,
       actual: medianActual,
       targetMaximum: entry.targetMaximum,
@@ -2469,6 +2477,42 @@ function reloadPreloadedFixtureForAttempt(
   }
 }
 
+// A measured attempt starts as a settled server does. A one-time pass still pending in its ready state would run,
+// on the whole library, beside the measures: the attempt fails before it starts and names the pass. The cold
+// start runs the passes at its first start, as a deploy does; a target with a fixture of its own is not asked.
+function assertOneTimePassesSettled(target, env, spawnSync = childProcess.spawnSync) {
+  if (target.fixtureMode !== PRELOADED_RELEASE_FIXTURE_MODE || target.fixtureState) return;
+  const label = target.aliasNames?.[0] || target.specPath;
+  const python = String(env.PLAYWRIGHT_PYTHON || '').trim();
+  const rawDatabaseUrl = String(env.DATABASE_MIGRATOR_URL || '').trim();
+  if (!python || !rawDatabaseUrl) {
+    throw new Error(
+      `Performance target ${label} cannot check its one-time passes: `
+      + 'PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required.',
+    );
+  }
+  const databaseUrl = assertFixtureDatabaseUrlSafe(rawDatabaseUrl);
+  const result = spawnSync(python, [
+    goldenImagePath, '--mode=one-time-passes', `--database-url=${databaseUrl}`,
+  ], { cwd: repoRoot, env, encoding: 'utf8', windowsHide: true });
+  if (result?.error) throw result.error;
+  if (result?.stdout) process.stdout.write(result.stdout);
+  if (result?.status === 0 && !result?.signal) return;
+  if (result?.stderr) process.stderr.write(result.stderr);
+  let pending = [];
+  for (const line of String(result?.stdout || '').split(/\r?\n/).reverse()) {
+    try {
+      const report = JSON.parse(line);
+      if (report?.golden_image === 'one-time-passes') { pending = report.pending_in_image || []; break; }
+    } catch { /* not the report line */ }
+  }
+  throw new Error(pending.length
+    ? `Performance target ${label} would run beside one-time passes still pending in its ready state: `
+      + `${pending.join(', ')}.`
+    : `Performance target ${label} could not check its one-time passes `
+      + `(status=${String(result?.status)}, signal=${String(result?.signal || 'none')}).`);
+}
+
 function runPerformanceAttempt(
   target,
   runnerArgs,
@@ -2499,6 +2543,7 @@ function runPerformanceAttempt(
   if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
   }
+  assertOneTimePassesSettled(target, attemptEnv);
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
@@ -3007,7 +3052,8 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       && shouldAutoRetryThresholdFailure(target, verificationGroup, attemptRecords.at(-1))
     ) {
       const attemptNumber = attemptRecords.length + 1;
-      console.log(`=== Performance recovery run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
+      // The target has already failed; this run only shows whether the failure repeats.
+      console.log(`=== Performance diagnosis run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
       attemptRecords.push(runSinglePerformanceAttempt(
         target, options, verificationGroup, attemptNumber, targetPorts,
       ));
@@ -3019,9 +3065,9 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
     classifyPerformanceAttempt(record, verificationGroup.selectedContract)
   ));
   const firstPassingIndex = classifications.findIndex((entry) => entry.outcome === 'passed');
-  const passed = forcedAttempts
-    ? classifications.every((entry) => entry.outcome === 'passed')
-    : classifications.at(-1).outcome === 'passed';
+  // The first attempt decides: a target passes only when every attempt passed. An attempt after a hard-ceiling
+  // failure is diagnosis, and its pass never turns the target green.
+  const passed = classifications.every((entry) => entry.outcome === 'passed');
   const policyResult = {
     schemaVersion: 1,
     target: targetName,
@@ -3313,6 +3359,7 @@ function printUsage() {
 module.exports = {
   _private: {
     reloadPreloadedFixtureForAttempt,
+    assertOneTimePassesSettled,
     applyTargetEnvOverrides,
     buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,

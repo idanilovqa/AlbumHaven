@@ -26,6 +26,7 @@ import {
   partitionProblematicFilesRuntimeLogs,
   performanceTimingBudget,
   readCompletedResponseDurationMs,
+  slowestTimingOutcome,
   summarizeProblematicFilesDiagnostics,
 } from '../helpers/index.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -44,16 +45,20 @@ const NOTHING_WORD = 'attt';
 const PAGE_SIZE = 50;
 const LIBRARY_ROWS = 706;
 const QUIET_MS = 2000;
-const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('utility-problematic-files-isolated-postgres.searchReadyMs'));
+const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.searchReadyMs'));
 const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
-  'utility-problematic-files-isolated-postgres.problematicCachedReenterMs',
+  'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
 const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
 const CORRECTION_PAGES_PATHNAME = '/api/musicbrainz/corrections/albums';
 const DATA_CORRECTION_LABEL = 'Data Correction Needed';
-// A full library's measured scale: about 10,800 albums need a MusicBrainz data correction.
-const CORRECTION_ALBUMS = 10800;
+// A full library's measured scale under compare rules version 12: about 14,500 albums hold stored MusicBrainz
+// data corrections, about 3,900 of them waiting for review (the albums the label lists), in about 91,000 rows.
+const CORRECTION_ALBUMS = 14500;
+// The synthetic albums waiting for review; each listed fixture album may wait too.
+const WAITING_SYNTHETIC_ALBUMS = 3870;
+const LISTED_FIXTURE_ALBUMS = 300;
 
 test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   // The fixture library has no missing album, so the Missing Albums step owns one.
@@ -538,6 +543,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   test('FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing', async ({
     galleryActions,
     page,
+    problematicFilesSearchLocalReport,
     settingsModalAppBarActions,
     stepLogger,
     utilityProblematicFilesActions,
@@ -776,6 +782,15 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     } finally {
       await setProblematicCompleteListHeld(testInfo, false);
     }
+    // One row a measure, its slowest value, retained before the verdicts so a hard failure keeps its evidence.
+    const slowestSearch = slowestTimingOutcome(timings, SEARCH_BUDGET);
+    const slowestReenter = slowestTimingOutcome(timings, REENTER_BUDGET);
+    problematicFilesSearchLocalReport.setMetricsPayload({
+      slowestSearchMs: slowestSearch.actualMs, slowestReenterMs: slowestReenter.actualMs,
+    });
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(SEARCH_BUDGET.metricId, 'searchReadyMs', slowestSearch);
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);
+    problematicFilesSearchLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
   });
 
@@ -796,11 +811,18 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     utilityTabBarActions,
   }) => {
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
-    const seeded = await stepLogger.step('Store about 10,800 synthetic data corrections in the isolated database', async () => (
-      seedMusicBrainzCorrections({ listedAlbums: 300, syntheticAlbums: CORRECTION_ALBUMS - 300 })
+    const seeded = await stepLogger.step('Store a full library\'s synthetic data corrections in the isolated database', async () => (
+      seedMusicBrainzCorrections({
+        listedAlbums: LISTED_FIXTURE_ALBUMS, syntheticAlbums: CORRECTION_ALBUMS - LISTED_FIXTURE_ALBUMS,
+      })
     ));
-    expect(seeded.albums).toBe(CORRECTION_ALBUMS);
-    expect(seeded.rows, 'about 64,000 stored rows, as in a full library').toBeGreaterThan(60000);
+    expect(seeded.albums, 'about 3,900 albums wait for review').toBeGreaterThanOrEqual(WAITING_SYNTHETIC_ALBUMS);
+    expect(seeded.albums).toBeLessThanOrEqual(WAITING_SYNTHETIC_ALBUMS + LISTED_FIXTURE_ALBUMS);
+    expect(seeded.fixtureAlbums, 'listed fixture albums wait for review too').toBeGreaterThan(0);
+    expect(seeded.correctedAlbums, 'about 14,500 albums hold corrections').toBeGreaterThan(14000);
+    expect(seeded.appliedAlbums, 'about 11,000 albums have applied rows').toBeGreaterThan(11000);
+    expect(seeded.rows, 'about 91,000 stored rows, as in a full library').toBeGreaterThan(88000);
+    expect(seeded.waitingRows, 'about 16,000 rows wait for review').toBeGreaterThan(15500);
 
     const open = async (label) => {
       await galleryActions.goto('/');
@@ -815,7 +837,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     const complete = await cold.summaryResponse.json();
     const completeBytes = (await cold.summaryResponse.body()).length;
     assertCompactProblematicSummary(complete);
-    expect(complete.musicbrainz_correction_album_count).toBe(CORRECTION_ALBUMS);
+    // The owner's first page counts the albums waiting for review, as stored.
+    expect(complete.musicbrainz_correction_album_count).toBe(seeded.albums);
     expect(complete.items.some((item) => item.entity_kind === 'musicbrainz_correction'),
       'correction-only albums never travel in the list response').toBe(false);
     expect(complete.items.some((item) => (item.problem_reasons || []).includes(DATA_CORRECTION_LABEL)),

@@ -50,9 +50,11 @@ def _add_albums(setup_url, first, last):
             " from generate_series(%(first)s::int, %(last)s::int) n", params)
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-            " release_mbid, matcher_version, observed_at, match_quality)"
+            " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
             " select albums.library_id, albums.album_key, 'release', %(group)s, md5('scale' || n)::uuid, 4, %(now)s,"
-            "        'order_exact'"
+            # The matcher holds back on the first three albums' releases: their album title waits for approval.
+            "        'order_exact', case when n <= 3 then 'cautious' end,"
+            "        case when n <= 3 then array['bonus_extras'] end"
             " from generate_series(%(first)s::int, %(last)s::int) n"
             " join library.local_albums albums on albums.album_key = 'scale::' || n", params)
     MusicBrainzCorrectionsPostgresRepository(

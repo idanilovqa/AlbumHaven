@@ -1,3 +1,4 @@
+import byteCeilings from '../../../scripts/performance-byte-ceilings.cjs';
 import thresholdClassification from '../../../scripts/performance-threshold-classification.cjs';
 import {
   evaluateTimingBudget,
@@ -20,6 +21,17 @@ function defineBenchmark(benchmark) {
   return {
     ...benchmark,
     expectations: benchmark.expectations.map((expectation) => {
+      if (expectation.units === 'bytes') {
+        // The ceiling written below is the "local" one; the "ci" contract has its own, never above it. The written
+        // one stays readable as approvedMaxAllowed, for a check that judges some other size by the approved budget.
+        return {
+          ...expectation,
+          approvedMaxAllowed: expectation.maxAllowed,
+          maxAllowed: byteCeilings.performanceByteCeiling(
+            `${benchmark.id}.${expectation.key}`, selectedPerformanceContractName(), expectation.maxAllowed,
+          ),
+        };
+      }
       if (expectation.units !== 'ms') {
         return expectation;
       }
@@ -871,7 +883,7 @@ export const APP_OPEN_ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'app-open-visible-ui-ready',
       metricPath: 'visibleUiReadyMs',
       units: 'ms',
-      description: 'Opening the app on the default route should reach the rendered Postgres sidebar preview, first gallery paint, and decoded same-origin covers within the 2100 ms target plus the owner-approved 400 ms grace.',
+      description: 'Opening the app on the default route should reach the rendered Postgres sidebar preview, first gallery paint, and decoded same-origin covers within its approved target and grace.',
       observedBaseline: 1500,
       observedRange: { min: 1505, max: 2038 },
       maxAllowed: 2100,
@@ -1011,7 +1023,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-enter',
       metricPath: 'problematicCachedEnterMs',
       units: 'ms',
-      description: 'Cached Rules to Problematic Files transition stays within the 175 ms target plus 200 ms grace.',
+      description: 'Cached Rules to Problematic Files transition stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,
@@ -1023,7 +1035,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-exit',
       metricPath: 'problematicCachedExitMs',
       units: 'ms',
-      description: 'Cached Problematic Files to Rules transition stays within the approved one-second target plus 200 ms grace.',
+      description: 'Cached Problematic Files to Rules transition stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,
@@ -1035,7 +1047,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-reenter',
       metricPath: 'problematicCachedReenterMs',
       units: 'ms',
-      description: 'Repeated cached entry to Problematic Files stays within the approved one-second target plus 200 ms grace.',
+      description: 'Repeated cached entry to Problematic Files stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,

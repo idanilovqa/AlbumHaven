@@ -277,13 +277,18 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
 
 
 @pytest.mark.parametrize("statistics", [False, True], ids=["no-statistics", "analyzed"])
-def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_repair_inventory, statistics):
+def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_repair_inventory, statistics,
+                                                                        monkeypatch):
     """Each statement of a one-file move finds its rows by key among 1,000 other albums, also right after a bulk add,
     when the tables have no statistics and the planner would rather read them whole. In a library of a few hundred
     albums it still may: its default guess finds the whole library as cheap as the album's key."""
-    from music_app.services import moved_track_files, scan_cache_persistence
+    from music_app.services import bulk_save_statistics, moved_track_files, scan_cache_persistence
 
     fixture = watcher_repair_inventory
+    if not statistics:
+        # A save this large refreshes the statistics itself where its role may (migration 0486). The state without
+        # them is the one of a role that may not, and of every add below that size: seed as such a save.
+        monkeypatch.setattr(bulk_save_statistics, "BULK_SAVE_TRACKS", 10**9)
     tables = ("local_albums", "local_artists", "local_tracks", "local_track_files")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test

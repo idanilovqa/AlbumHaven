@@ -490,6 +490,13 @@ function buildLooseTracksOpenSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildSeriesTreeNavigationSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Series Tree Open', 'treeOpenMs', 'View rail click to every tree row, the slower of cold and warm'],
+    ['Series Gallery', 'seriesGalleryMs', 'Tree row click to the series name and its first card, the slowest of three opens'],
+  ]);
+}
+
 function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
@@ -644,6 +651,16 @@ function buildProblematicFilesFocusedLocalSummaryCards(_checkpoints, metricsPayl
       value: String(metricsPayload?.viewDataSource || 'unknown'),
       note: String(metricsPayload?.persistenceBackend || 'unknown'),
     },
+  ];
+}
+
+function buildProblematicFilesSearchLocalSummaryCards(_checkpoints, metricsPayload) {
+  const card = (label, valueMs, note) => ({
+    label, note, value: Number.isFinite(valueMs) ? `${Math.round(valueMs)} ms` : 'Not recorded',
+  });
+  return [
+    card('Slowest Search', metricsPayload?.slowestSearchMs, 'Of the searches the case ran'),
+    card('Slowest Return From Rules', metricsPayload?.slowestReenterMs, 'Of its rounds from Rules to Problematic Files'),
   ];
 }
 
@@ -848,6 +865,8 @@ export const test = base.extend({
     async ({}, use) => use(null),
     { scope: 'worker', auto: true },
   ],
+  // No long-task observer in a measured page: it would be a changed measurement.
+  longTaskEvidence: [false, { option: true }],
 
   gaplessPlaybackFixture: async ({}, use) => {
     const tempRoot = String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();
@@ -1359,6 +1378,21 @@ export const test = base.extend({
     });
   },
 
+  seriesTreeNavigationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'series-tree-navigation-local',
+      reportId: 'seriesTreeNavigationLocal',
+      caseId: 'FTC-SERIES-NAV-001P',
+      title: 'Series Tree Navigation Benchmark',
+      intro: 'This synthetic performance report records opening the Series tree (cold and warm) and a series gallery from it (a list of 100 albums cold and warm, a series of five warm), over 3,000 decided albums in 410 series and lists.',
+      buildSummaryCards: buildSeriesTreeNavigationSummaryCards,
+      expectedTimingMetricIds: [
+        'series-tree-navigation.treeOpenMs',
+        'series-tree-navigation.seriesGalleryMs',
+      ],
+    });
+  },
+
   searchDuringScanLocalReport: async ({ page, performanceReport }, use) => {
     await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
       runLabel: 'search-during-scan-local',
@@ -1412,7 +1446,14 @@ export const test = base.extend({
       title: 'Visible Search Browse Benchmark',
       intro: 'This synthetic performance report captures the visible search UI flow through the selected library_browse repository after choosing a query from the root sidebar. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildSearchBrowseFocusedLocalSummaryCards,
-      expectedTimingMetricIds: ['search-browse.searchBrowseReadyMs', 'search-browse.searchPopulatedReadyMs'],
+      expectedTimingMetricIds: [
+        'search-browse.searchBrowseReadyMs',
+        'search-browse.searchPopulatedReadyMs',
+        'search-browse.firstUseSearchAutoSelectionMs',
+        'search-browse.firstUseSearchGalleryReadyMs',
+        'search-browse.repeatedSearchAutoSelectionMs',
+        'search-browse.repeatedSearchGalleryReadyMs',
+      ],
     });
   },
 
@@ -1459,6 +1500,18 @@ export const test = base.extend({
       title: 'Problematic Files UI Benchmark',
       intro: 'This local-only performance report captures the visible Settings > Problematic Files UI load path through isolated normal Postgres product tables so the benchmark stays non-empty and repeatable.',
       buildSummaryCards: buildProblematicFilesFocusedLocalSummaryCards,
+    });
+  },
+
+  problematicFilesSearchLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'problematic-files-search-local',
+      reportId: 'problematicFilesSearchLocal',
+      caseId: 'FTC-UTIL-PROBLEMS-016',
+      title: 'Problematic Files Search And Re-entry Benchmark',
+      intro: 'This synthetic performance report holds the slowest search and the slowest return from Rules that the Problematic Files search case measured against isolated normal Postgres product tables.',
+      buildSummaryCards: buildProblematicFilesSearchLocalSummaryCards,
+      expectedTimingMetricIds: ['problematic-files-focused.searchReadyMs', 'problematic-files-focused.cachedReenterMs'],
     });
   },
 

@@ -10,7 +10,7 @@
 //   collapsed rail: its trees live in the drawer.)
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
+import { expectSeriesTreeAnswers, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
 
 const tag = { tag: '@area:series' };
 
@@ -61,9 +61,9 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
   return {
     async start() {
       await page.goto('/albums');
-      await expect(mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
-      await expect.poll(async () => (await page.request.get(new URL('/series-tree', page.url()).href,
-        { headers: { Accept: 'application/json' } })).ok(), { timeout: 60000 }).toBe(true);
+      // A phone opens on Home, which draws no gallery card; a desktop opens on the gallery.
+      await expect(phone ? mobile.home : mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
+      await expectSeriesTreeAnswers(page, expect);
     },
     async openSeries() {
       await showTree('series', panel.seriesViewButton);

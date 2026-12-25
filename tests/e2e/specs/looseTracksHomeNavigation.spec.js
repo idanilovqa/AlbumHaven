@@ -1,5 +1,6 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { setNextLibraryLooseTracksAnswerDeferred } from '../helpers/coverLookupProviderHelpers.js';
+import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
   PERFORMANCE_AUTH_PASSWORD,
@@ -278,12 +279,15 @@ test.describe('desktop library navigation inactivity', () => {
     const fourth = await rows.nth(3).boundingBox();
     const table = await looseTracks.nonAlbumTrackTable.boundingBox();
 
-    await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+    // Off the text, between the titles and the paths: a drag that starts on text highlights it instead.
+    const ui = new GalleryRegressions(page);
+    const x = 24 + Math.max(await ui.titleTextRight(rows.nth(0)), await ui.titleTextRight(rows.nth(1)));
+    await page.mouse.move(x, first.y + first.height / 2);
     await page.mouse.down();
-    await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2);
+    await page.mouse.move(x, second.y + second.height / 2);
     await page.mouse.move(Math.max(1, table.x - 8), second.y + second.height / 2);
     await page.mouse.up();
-    await page.mouse.move(fourth.x + fourth.width / 2, fourth.y + fourth.height / 2);
+    await page.mouse.move(x, fourth.y + fourth.height / 2);
 
     await expect(looseTracks.selectedNonAlbumTrackRows).toHaveCount(2);
     await expect(rows.nth(3)).not.toHaveClass(/album-track-table__row--selected/);

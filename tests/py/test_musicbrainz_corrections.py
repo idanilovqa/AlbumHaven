@@ -301,10 +301,10 @@ class _DataError(Exception):
     sqlstate = "21000"
 
 
-def _marked_store(monkeypatch, fails):
+def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
     from music_app.services import musicbrainz_corrections_postgres as store
 
-    marks = {number: number for number in range(1, 6)}
+    marks = {number: number for number in range(1, count + 1)}
 
     class Connection:
         def __enter__(self):
@@ -317,11 +317,13 @@ def _marked_store(monkeypatch, fails):
             rows = []
             if sql is store._MARKS_SQL:
                 after = (params or {}).get("after", 0)
-                rows = [{"id": key, "album_id": value} for key, value in sorted(marks.items())
+                rows = [{"id": key, "album_id": value, "run_id": run_id} for key, value in sorted(marks.items())
                         if key > after][:params["limit"]]
             elif sql is store._CLEAR_MARKS_SQL:
                 for key in params["mark_ids"]:
                     marks.pop(key, None)
+            elif sql is store._CHECK_RUNS_SQL and counted is not None:
+                counted.append(params["run_ids"])
             return type("Result", (), {"fetchall": lambda _self: rows})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(
@@ -362,6 +364,71 @@ def test_a_database_outage_is_not_retried_album_by_album(monkeypatch):
     with pytest.raises(ConnectionError):
         repository.refresh()
     assert attempts == [1] and len(marks) == 5
+
+
+def test_a_run_s_progress_is_counted_with_every_batch(monkeypatch):
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    counted = []
+    repository, _marks = _marked_store(monkeypatch, lambda _album: None, count=25, run_id=7, counted=counted)
+
+    assert repository.refresh() == 25
+    assert [len(runs) for runs in counted] == [store.REFRESH_BATCH_MARKS, store.REFRESH_BATCH_MARKS, 5]
+    assert {run for runs in counted for run in runs} == {7}
+
+
+def test_a_request_waits_for_one_small_batch_of_a_refresh_and_no_other_batch_starts_beside_it(monkeypatch):
+    # 500 marked albums at the 22 ms a real comparison takes: whatever the request needs (the corrections lock, the
+    # interpreter) is free after the batch it arrived in, well inside the 1000 ms an interactive change may take.
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    seconds_an_album, compared, aside = 0.022, [], []
+    request = foreground_requests.foreground_request()
+
+    def album(album_id):
+        compared.append(album_id)
+        if album_id == 215:  # a request arrives in the middle of the work
+            request.__enter__()
+
+    def step_aside():
+        if foreground_requests.busy():
+            aside.append(len(compared))
+            request.__exit__(None, None, None)
+
+    monkeypatch.setattr(store.foreground_requests, "step_aside", step_aside)
+    repository, marks = _marked_store(monkeypatch, album, count=500)
+
+    assert repository.refresh() == 500 and not marks and compared == sorted(compared)
+    assert len(aside) == 1, "the refresh steps aside at the end of the batch the request arrived in"
+    assert (aside[0] - 215 + store.REFRESH_BATCH_MARKS) * seconds_an_album < 0.5
+
+
+def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):
+    # A request needing the corrections lock is never waited for while the refresh holds it, and steady traffic only
+    # slows the refresh.
+    from contextlib import contextmanager
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    held, seen = [], []
+
+    @contextmanager
+    def transaction(_connection):
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(store, "_transaction", transaction)
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", lambda seconds, stop=None: seen.append((seconds, len(held))))
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    repository, marks = _marked_store(monkeypatch, lambda _album: None, count=35)
+
+    assert repository.refresh() == 35 and not marks
+    assert seen and set(seen) == {(foreground_requests.STEP_ASIDE_MAX_SECONDS, 0)}
 
 
 def test_a_failed_background_refresh_logs_its_cause(monkeypatch, caplog):
@@ -579,6 +646,47 @@ def test_0407_only_marks_albums_with_rows_rules_version_8_may_change():
     assert COMPARE_RULES_VERSION >= 8
 
 
+def test_0489_marks_every_compared_album_once_for_rules_version_12_and_changes_nothing_else():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0489_mark_compared_albums_for_rules_version_12.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0456_add_musicbrainz_correction_refresh_runs.sql")
+    assert not any(word in code for word in ("delete ", "truncate", "alter ", "create ", "drop "))
+    assert code.count("insert into library.musicbrainz_correction_refresh_marks (album_id, run_id)") == 1
+    assert code.count("update ") == 1 and "update library.musicbrainz_correction_refresh_runs" in code
+    assert "'rules-12'" in code and COMPARE_RULES_VERSION >= 12
+
+
+def test_0493_only_inserts_jobs_marks_and_its_run_for_rules_version_13():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0493_recheck_albums_for_version_part_and_capital_rules.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0456_add_musicbrainz_correction_refresh_runs.sql")
+    assert not any(word in code for word in ("delete ", "truncate", "alter ", "drop table"))
+    assert code.count("create ") == 1 and "create temporary table rechecked_albums on commit drop" in code
+    assert code.count("update ") == 1 and "update library.musicbrainz_correction_refresh_runs" in code
+    assert "'rules-13'" in code and COMPARE_RULES_VERSION >= 13
+
+
+def test_the_original_year_applies_when_only_the_release_group_is_known():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    year = {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "2004", "proposed_value": "1998",
+            "kind": "original_year", "extra": False}
+    row = {"album_key": "ember", "title": "Ember", "artist_name": "Ada North", "proposals": [year], "tracks": []}
+    modes = lambda state, **more: [(item["field"], item["mode"]) for item in compare_stored_album(
+        {**row, "state": state, **more})["rows"]]
+    assert modes("release_group") == [("year", "auto")]
+    # A Discogs release found for it, uncertain itself, changes nothing about the group's year.
+    found = {"discogs_release_id": 7, "discogs_title": "Embers", "discogs_artists": [], "discogs_tracks": []}
+    assert dict(modes("release_group", **found)) == {"year": "auto", "album": "review"}
+    assert dict(modes(None, **found))["year"] == "review"
+
+
 def test_the_queue_says_how_far_a_refresh_of_every_compared_album_is_from_the_settings_read():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
@@ -605,3 +713,60 @@ def test_a_stored_album_without_a_release_holds_a_rename_row_for_each_track_unde
         # The rename alone: no broken-file or folder row for an album compared against no release.
         assert [(item["field"], item["disc_number"], item["track_number"], item["current_value"]) for item in rows] == [
             ("album_artist", 0, 0, "Old Name"), ("artist", 1, 1, "Old Name")], state
+
+
+class _CountedCard(dict):
+    """An album card that counts how often its fields are walked."""
+
+    walks = 0
+
+    def items(self):
+        _CountedCard.walks += 1
+        return super().items()
+
+    def values(self):
+        _CountedCard.walks += 1
+        return super().values()
+
+
+class _UnreadList(list):
+    def __iter__(self):
+        raise AssertionError("a list of songs or tree rows holds no album card and is not read")
+
+
+def test_a_gallery_response_reads_its_album_cards_alone_wherever_they_are(monkeypatch):
+    from music_app.services import musicbrainz_correction_display as display
+
+    def card(key):
+        return _CountedCard(key=key, name=key, album_artist="Band", cover={"key": "c", "sizes": [1, 2]})
+
+    primary, family, plain = card("a"), card("b"), card("c")
+    connection = _Connection([{"album_key": key, "corrected_title": f"New {key}"} for key in "abc"])
+    leases = []
+    monkeypatch.setattr(display, "pooled_connection", lambda *args, **kwargs: leases.append((args, kwargs)) or connection)
+    monkeypatch.setattr(display, "_connect", lambda _url: pytest.fail("background work's connections are not used"))
+    songs = _UnreadList([{"key": "t", "name": "Song", "album_artist": "Band"}])
+    payload = {
+        "artist_groups": [{"artist": "Band", "albums": [primary]}, {"artist": "Kin", "albums": [family]}],
+        "primary_artist_groups": [{"artist": "Band", "albums": [primary]}],
+        "family_artist_groups": [{"artist": "Kin", "albums": [family]}],
+        "albums": [plain], "query": "band",
+        "artists_sidebar": songs, "non_album_tracks": songs, "library_non_album_tracks": songs,
+    }
+    _CountedCard.walks = 0
+
+    display.project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, payload)
+
+    assert [entry["display_title"] for entry in (primary, family, plain)] == ["New a", "New b", "New c"]
+    assert connection.queries == [{"album_keys": ["a", "b", "c"]}], "one read per response"
+    assert leases == [(("postgresql://x",), {})], "the request pool, as every request repository"
+    assert _CountedCard.walks == 0, "a card's own fields are not walked"
+
+
+def test_a_list_of_albums_offered_as_choices_gets_its_display_fields():
+    from music_app.services.musicbrainz_correction_display import project_correction_display
+
+    choices = [{"key": "a", "name": "A", "album_artist": "Band"}, {"key": "b", "name": "B", "album_artist": "Band"}]
+    project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, choices,
+                               connect=lambda _url: _Connection([{"album_key": "b", "corrected_title": "Bee"}]))
+    assert "display_title" not in choices[0] and choices[1]["display_title"] == "Bee"

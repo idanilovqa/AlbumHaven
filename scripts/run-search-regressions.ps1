@@ -12,7 +12,10 @@ param(
         if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
         elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
     ),
-    [ValidateRange(1025, 65000)][int]$PerformanceBasePort = 4710
+    [ValidateRange(1025, 65000)][int]$PerformanceBasePort = 4710,
+    # Hosted runs only (scripts/run-regression-gate.ps1 -Part): 'checks' leaves the functional suite to the run's lane
+    # jobs. Without it the gate runs every stage.
+    [ValidateSet('', 'checks')][string]$Part = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -123,12 +126,14 @@ Invoke-Checked {
 
 # The gallery-search-visual suite: every case of the registry in it, planned into lanes by the runner, each lane with
 # its own isolated setup, exactly as in CI; the runner proves every one ran exactly once (plan-ci.cjs local-verify).
-Invoke-Checked {
-    & $functionalRunner `
-        -Suite gallery-search-visual -PythonPath $PythonPath `
-        -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
-        -PostgresMajor $PostgresMajor -Pgbin $Pgbin
-} 'Search functional E2E suite gallery-search-visual'
+if ($Part -ne 'checks') {
+    Invoke-Checked {
+        & $functionalRunner `
+            -Suite gallery-search-visual -PythonPath $PythonPath `
+            -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
+            -PostgresMajor $PostgresMajor -Pgbin $Pgbin
+    } 'Search functional E2E suite gallery-search-visual'
+}
 
 New-Item -ItemType Directory -Force -Path $performanceTemp | Out-Null
 try {

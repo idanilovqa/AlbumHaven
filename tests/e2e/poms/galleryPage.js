@@ -1118,6 +1118,7 @@ export class GalleryPage extends BasePage {
   }
 
   async startSearchFirstVisibleObservation(expectedQuery, options = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the first confirmed paint of each visible search card and samples of a pending search; reads only
     const observationHandle = await this.page.evaluateHandle((settings) => {
       const gallery = document.querySelector('#artist-groups');
       if (!(gallery instanceof HTMLElement)) {
@@ -2045,6 +2046,7 @@ export class GalleryPage extends BasePage {
   }
 
   async startAlbumCardMultiplicityObservation(expected) {
+    // parity-check: allow-read-only-measurement-evaluate -- records how many cards match the one named album, with the cards added and removed, at every gallery mutation and checkpoint; reads only
     const observationHandle = await this.page.evaluateHandle((options) => {
       const gallery = document.querySelector('#artist-groups');
       if (!(gallery instanceof HTMLElement)) {
@@ -2198,6 +2200,7 @@ export class GalleryPage extends BasePage {
     if (!identities.length) {
       throw new Error('Stable album-topology observation requires album identities.');
     }
+    // parity-check: allow-read-only-measurement-evaluate -- records every card of the artist's section (album, year, key, order, row top, track count) at every gallery mutation and checkpoint; reads only
     const observationHandle = await this.galleryScroll.evaluateHandle((gallery, options) => {
       const normalize = (value) => String(value || '').trim();
       const expectedIdentityKeys = options.identities.map(

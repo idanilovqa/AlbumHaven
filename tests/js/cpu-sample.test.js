@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { copies } = require('../../scripts/ci/ci-waves.cjs');
+const { copies, originalOf } = require('../../scripts/ci/ci-waves.cjs');
 const { expandAliases } = require('../../scripts/ci/workflow-source.cjs');
 const { sample } = require('../../scripts/ci/cpu-sample.cjs');
 
@@ -24,7 +24,7 @@ test('every test job samples its machine at its start, before any setup', () => 
   // The sample runs repository code, so it waits for the steps that must come first: the release classification
   // reads checkout's history untouched, the trusted base is read before any tested script runs, and the
   // performance jobs refuse an untrusted timing contract first.
-  const first = { e2e_performance_ci_wave3: 'Refuse an untrusted ci timing contract', test_js: 'Classify Android release', e2e_functional: 'Checkout trusted fixture downloader', e2e_performance_ci: 'Refuse an untrusted ci timing contract', e2e_performance_library_image: 'Refuse an untrusted ci timing contract' };
+  const first = { test_js: 'Classify Android release', e2e_functional: 'Checkout trusted fixture downloader', e2e_performance_ci: 'Refuse an untrusted ci timing contract', e2e_performance_library_image: 'Refuse an untrusted ci timing contract' };
   for (const job of ['test_android', 'test_android_instrumentation', 'test_js', 'test_components', 'test_node_windows', 'test_python',
     'e2e_production_parity', 'e2e_phase7', 'e2e_phase7_boundary', 'e2e_mobile', 'e2e_functional', 'e2e_performance_ci',
     'e2e_performance_library_image', 'ci_ownership', ...copies()]) {
@@ -33,7 +33,9 @@ test('every test job samples its machine at its start, before any setup', () => 
     const at = steps.findIndex((step) => /name: Sample this machine's CPU speed\n\s+run: node scripts\/ci\/cpu-sample\.cjs\n/.test(`${step}\n`));
     assert.ok(at > 0, job);
     assert.match(steps[0], /uses: actions\/checkout@/, job);
-    if (first[job]) assert.match(steps[at - 1], new RegExp(`name: ${first[job]}`), job);
+    // A copy runs its original's steps.
+    const before = first[originalOf(job)];
+    if (before) assert.match(steps[at - 1], new RegExp(`name: ${before}`), job);
     else assert.equal(at, 1, job);
   }
 });

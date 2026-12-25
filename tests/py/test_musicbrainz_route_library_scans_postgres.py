@@ -165,9 +165,12 @@ class _MusicBrainzLibrary(_Library):
             + albums + " on conflict (mbid) do nothing", params)
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-            " release_mbid, matcher_version, observed_at, match_quality)"
+            " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
             " select albums.library_id, albums.album_key, 'release', %(group)s,"
-            "        md5('scan' || albums.album_key)::uuid, 4, %(now)s, 'order_exact'"
+            "        md5('scan' || albums.album_key)::uuid, 4, %(now)s, 'order_exact',"
+            # The matcher holds back on every release but an "applied" album's: its album title waits for approval.
+            "        case when albums.title not like 'applied %%' then 'cautious' end,"
+            "        case when albums.title not like 'applied %%' then array['bonus_extras'] end"
             + albums + " on conflict (library_id, album_key) do nothing", params)
         if connection.execute("select 1 from integration.musicbrainz_releases where mbid = %s", (ONE_FILE,)).fetchone() is None:
             media = [_medium(1, *((f"Part {number}", "One File Artist") for number in (1, 2, 3)))]
@@ -485,17 +488,23 @@ def _written_cue(library) -> None:
     sheet.write_bytes(content)
     library.execute(
         "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
-        " content_sha256, tracks, written_at) values (%s, %s, %s, %s, %s, %s, %s, now())"
+        " content_sha256, tracks, root_id, root_path, written_at)"
+        " select %s, %s, %s, %s, %s, %s, %s, coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text),"
+        "        roots.root_path, now()"
+        " from library.local_track_files files join library.library_roots roots on roots.id = files.library_root_id"
+        " where files.private_path = %s"
         " on conflict (library_id, album_key, cue_path) do nothing",
         library.library_id, library.one_file_key, str(sheet), library.one_file, content,
         hashlib.sha256(content).hexdigest(), json.dumps([
             {"disc_number": 1, "track_number": number, "title": f"Part {number}", "artist": "", "length_ms": 200_000}
-            for number in (1, 2, 3)]))
+            for number in (1, 2, 3)]), library.one_file)
 
 
 def _undo_cue(library) -> None:
+    # As the Edits Queue page sends it: with the name of the file its row shows.
     assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
-                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+                        json_body={"album_key": library.one_file_key, "part": 0,
+                                   "file": Path(library.one_file).name}) == {"undone": True}
     assert not Path(library.one_file).with_suffix(".cue").exists()
 
 
@@ -648,6 +657,85 @@ def _split_every_artist(library) -> None:
             "update library.local_artists set name = '星門', artist_key = '星門'"
             " where library_id = %(library_id)s and name = 'Artist 0000'", params)
     isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def test_an_undo_sent_without_its_rows_file_name_works_the_name_out_and_removes_the_sheet(library):
+    """A page loaded before the file name was sent names the album alone: the sheet still goes, and its row is
+    recorded undone under the file's name, worked out from the album's files."""
+    library.grow(SMALL)
+    _written_cue(library)
+    assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
+                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+    assert not Path(library.one_file).with_suffix(".cue").exists()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        undone = connection.execute(
+            "select current_value from library.local_album_musicbrainz_correction_decisions"
+            " where album_key = %s and decision = 'undone'", (library.one_file_key,)).fetchall()
+    assert [row["current_value"] for row in undone] == [Path(library.one_file).name]
+
+
+def test_an_undo_reads_no_root_row_with_two_roots_stored_and_with_five(library):
+    """The sheet keeps the root it was written under (0496) and the server holds its configured roots: an Undo reads
+    no row of the roots table, whatever their number, and looks no root up among the configured ones."""
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+
+    library.grow(SMALL)
+    read, looked_up, lookup = [], [], FileStepsPostgres._root_of
+    library.monkeypatch.setattr(FileStepsPostgres, "_root_of",
+                                lambda self, path: looked_up.append(path) or lookup(self, path))
+    for more in (0, 3):
+        _written_cue(library)
+        library.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind)"
+            " select %s, 'Z:/another root ' || n, 'main' from generate_series(1, %s::int) n"
+            " on conflict (library_id, root_path) do nothing", library.library_id, more)
+        counts = OperationCounts()
+        with counting_postgres(library.monkeypatch, counts):
+            _undo_cue(library)
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            roots = connection.execute("select count(*) as roots from library.library_roots").fetchone()["roots"]
+        assert getattr(counts, "scanned_by_table", {}).get("library.library_roots", 0) == 0, largest_reads(counts)
+        assert looked_up == [], "the server holds the sheet's root"
+        read.append((roots, counts.scanned_rows))
+    print(f"written-sheet Undo, (roots stored, rows read): {read}")
+    assert read[1][0] == read[0][0] + 3 and read[1][1] <= read[0][1], read
+
+
+@pytest.mark.parametrize("case", ["root removed", "root's path changed"])
+def test_an_undo_under_a_root_the_library_no_longer_has_leaves_the_sheet_and_the_index_alone(library, case):
+    """The sheet's root was removed from the library, or moved to another folder, after the sheet was written: the
+    server no longer holds it and the configured roots hold none around the sheet. The Undo answers that the sheet
+    could not be removed; the sheet, its record and the index stay as they were."""
+    from music_app.services.library_roots import save_library_root_settings
+
+    library.grow(SMALL)
+    _written_cue(library)
+    sheet = Path(library.one_file).with_suffix(".cue")
+    main, hoard = library.fixture.roots[0], library.fixture.roots[1]
+    assert str(sheet).startswith(main["path"])
+    elsewhere = Path(main["path"]).parent / "Elsewhere"
+    elsewhere.mkdir()
+    replacement = ({"id": "repair-other", "path": str(elsewhere), "layout_mode": "artist"} if case == "root removed"
+                   else {**{key: value for key, value in main.items() if key != "category"}, "path": str(elsewhere)})
+    save_library_root_settings(library.app.state.config, {
+        "main_library_roots": [replacement],
+        "hoarding_library_roots": [{key: value for key, value in hoard.items() if key != "category"}],
+        "new_arrivals_roots": []})
+
+    def stored():
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            return connection.execute(
+                "select (select count(*) from library.musicbrainz_written_cue_sheets where album_key = %(key)s) as sheets,"
+                " (select count(*) from library.local_album_musicbrainz_correction_decisions"
+                "  where album_key = %(key)s and decision = 'undone') as undone,"
+                " (select count(*) from library.cue_programs) as programs", {"key": library.one_file_key}).fetchone()
+
+    before = stored()
+    _status, _headers, body = library.request(
+        "POST", "/api/musicbrainz/corrections/written-cue/undo", expect=(409,),
+        json_body={"album_key": library.one_file_key, "part": 0, "file": Path(library.one_file).name})
+    assert "The CUE sheet could not be removed." in body.decode("utf-8")
+    assert sheet.exists() and stored() == before and before["sheets"] == 1 and before["undone"] == 0
 
 
 def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):

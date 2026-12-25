@@ -7,8 +7,17 @@ const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 const root = path.resolve(__dirname, '..', '..');
 const validatorPath = path.join(root, 'scripts', 'ci', 'validate-focused-e2e-gate.cjs');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
-// A focused run without performance: the performance job's lists (tests/ci/ci-waves.json) are empty.
-const NO_PERFORMANCE = { e2e_performance_ci: [], e2e_performance_ci_wave3: [] };
+// The lists of the split jobs the gate reads (tests/ci/ci-waves.json) in a focused functional run without performance:
+// the functional jobs in the original's wave, the performance lists empty, Python and phone units as planned though
+// their jobs do not run here.
+const NO_PERFORMANCE = {
+  e2e_performance_ci: [], e2e_performance_ci_wave3: [],
+  e2e_functional: [{ name: 'functional-job-1', lanes: ['a'] }], e2e_functional_wave2: [],
+  test_python: [6], test_python_wave2: [1, 2, 3, 4, 5, 7, 8],
+  e2e_mobile: ['1', '2', '3'], e2e_mobile_wave2: [],
+};
+// Every copy of a job the focused gate requires skipped is skipped too.
+const SKIPPED_COPIES = { test_python_wave2: 'skipped', e2e_mobile_wave2: 'skipped', e2e_functional_wave2: 'skipped' };
 
 test('focused gate validator accepts only successful selected job families', () => {
   assert.equal(fs.existsSync(validatorPath), true, 'focused E2E gate validator must exist');
@@ -31,6 +40,7 @@ test('focused gate validator accepts only successful selected job families', () 
       e2e_phase7_admin: 'skipped',
       e2e_performance_ci: 'skipped',
       e2e_performance_ci_wave3: 'skipped',
+      ...SKIPPED_COPIES,
     },
     waveLists: NO_PERFORMANCE,
   }), {
@@ -61,6 +71,7 @@ test('focused gate fails closed for absent targets, failed targets, and unselect
       e2e_phase7_admin: 'skipped',
       e2e_performance_ci: 'skipped',
       e2e_performance_ci_wave3: 'skipped',
+      ...SKIPPED_COPIES,
     },
     waveLists: NO_PERFORMANCE,
   };
@@ -83,6 +94,19 @@ test('focused gate fails closed for absent targets, failed targets, and unselect
     ...valid,
     jobResults: { ...valid.jobResults, test_python: 'success' },
   }).conclusion, 'failure');
+  // A copy of a job the focused run skips that ran anyway is red, and so is a functional copy that ran without units.
+  for (const copy of ['test_python_wave2', 'e2e_mobile_wave2', 'e2e_functional_wave2']) {
+    assert.equal(validateFocusedE2eGate({ ...valid, jobResults: { ...valid.jobResults, [copy]: 'success' } }).conclusion, 'failure', copy);
+  }
+  // Functional units planned in the copy's wave need the copy to succeed too.
+  const split = { ...valid, waveLists: { ...NO_PERFORMANCE, e2e_functional_wave2: [{ name: 'functional-job-2', lanes: ['b'] }] } };
+  assert.equal(validateFocusedE2eGate({ ...split, jobResults: { ...split.jobResults, e2e_functional_wave2: 'success' } }).conclusion, 'success');
+  for (const result of ['skipped', 'cancelled', 'failure']) {
+    assert.equal(validateFocusedE2eGate({ ...split, jobResults: { ...split.jobResults, e2e_functional_wave2: result } }).conclusion, 'failure', result);
+  }
+  // Lists the gate was not handed are red.
+  const { e2e_mobile_wave2: _dropped, ...withoutMobileCopy } = NO_PERFORMANCE;
+  assert.equal(validateFocusedE2eGate({ ...valid, waveLists: withoutMobileCopy }).conclusion, 'failure');
 });
 
 // The performance job and its copy for wave three (tests/ci/ci-waves.json) are one family, joined by their lists.
@@ -90,8 +114,9 @@ test('the focused performance family passes when each of its definitions ran exa
   const { validateFocusedE2eGate } = require(validatorPath);
   const input = (performance, copy, waveLists) => ({
     selectedFamilies: ['e2e_performance_ci'],
-    waveLists,
+    waveLists: waveLists && { ...NO_PERFORMANCE, ...waveLists },
     jobResults: {
+      ...SKIPPED_COPIES,
       review_scope: 'success', review_prerequisites: 'success', pr_agent_review: 'skipped', codex_review: 'skipped',
       test_js: 'skipped', test_components: 'skipped', test_node_windows: 'skipped', test_python: 'skipped',
       e2e_production_parity: 'skipped', e2e_mobile: 'skipped', e2e_functional: 'skipped',
@@ -115,7 +140,13 @@ test('the focused performance family passes when each of its definitions ran exa
   const gate = workflow.slice(workflow.indexOf('  focused_e2e_gate:'), workflow.indexOf('  start_wave_two:'));
   assert.match(gate, /^      - e2e_performance_ci_wave3$/m);
   assert.match(gate, /e2e_performance_ci_wave3 = \$env:PERFORMANCE_WAVE3_RESULT/);
-  assert.match(gate, /"e2e_performance_ci_wave3": \$\{\{ needs\.review_scope\.outputs\.e2e_performance_ci_wave3_json \|\| 'null' \}\}/);
+  // The gate needs every definition whose lists it reads, takes each one's result, and is handed each one's list.
+  const ciWaves = require('../../scripts/ci/ci-waves.cjs');
+  for (const definition of Object.keys(NO_PERFORMANCE)) {
+    assert.match(gate, new RegExp(`^      - ${definition}\\r?$`, 'm'), definition);
+    assert.match(gate, new RegExp(`^ {14}${definition} = \\$env:\\w+_RESULT\\r?$`, 'm'), definition);
+    assert.ok(gate.includes(`"${definition}": \${{ needs.review_scope.outputs.${ciWaves.listOutput(definition)} || 'null' }}`), definition);
+  }
   assert.match(gate, /waveLists = \$env:WAVE_LISTS_JSON \| ConvertFrom-Json/);
 });
 

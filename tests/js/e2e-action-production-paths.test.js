@@ -22,6 +22,20 @@ test('notification history performance data preserves unowned tasks and uses the
   assert.match(spec, /const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/u);
 });
 
+// A wait inside a measurement that ended at the budget's ceiling reported a slow value as a Playwright timeout with
+// no number. The wait takes the ordinary deadline; expectTimingBudget judges the measured value.
+test('notification history performance waits inside a measurement do not end at the budget ceiling', () => {
+  const spec = read('tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js');
+  const ceilingWaits = spec.split(/\r?\n/u).filter((line) => /_BUDGET\.hardCeiling/u.test(line)).map((line) => line.trim());
+  // A budget's ceiling follows the recorded values, so no wait may take its deadline from one, measured or not.
+  assert.deepEqual(ceilingWaits, []);
+  assert.match(spec, /const MEASURED_WAIT_TIMEOUT_MS = 10_000;/u);
+  assert.equal(spec.split('MEASURED_WAIT_TIMEOUT_MS').length - 1, 11);
+  for (const budget of ['DRAWER_BUDGET', 'PAGE_BUDGET', 'COVER_LOOKUP_BUDGET', 'GALLERY_SCROLL_BUDGET']) {
+    assert.match(spec, new RegExp(`expectTimingBudget\\(expect, [A-Za-z.]+, ${budget}, '[^']+'\\);`, 'u'), `${budget} judges its measured value, by name`);
+  }
+});
+
 const IDLE_STATUS = {
   scan_in_progress: false,
   covers_in_progress: false,
@@ -2164,9 +2178,12 @@ test('fresh browser sessions retain independent ownership and clean up every con
         observePageRuntimeLogs: (page) => ({
           stop() { page.context.stopped = true; },
           snapshot() { return []; },
+          stateChanges() { return []; },
         }),
         didTestFail: () => true,
         formatRuntimeLogs: () => 'logs',
+        formatStateChanges: () => 'requests',
+        queueLongTasks: async (collector, _observer, name) => collector.queueTextAttachment(name),
       });
       const fixture = require('node:vm').runInNewContext(
         `({${fixtureSource}}).freshBrowserSession`, dependencies,
@@ -2220,9 +2237,13 @@ test('fresh browser sessions retain independent ownership and clean up every con
         if (failure !== 'initialize' || session.id !== 2) assert.equal(session.stopped, true);
       }
       if (!failure) {
-        assert.equal(new Set(attachments).size, 4, 'each session retains its own failure evidence');
+        assert.equal(new Set(attachments).size, 8, 'each session retains its own failure evidence');
+        assert.ok(attachments.includes('fresh-browser-session-long-tasks.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-2-long-tasks.txt'));
         assert.ok(attachments.includes('fresh-browser-session-runtime-log.txt'));
         assert.ok(attachments.includes('fresh-browser-session-2-runtime-log.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-requests.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-2-requests.txt'));
       }
     });
   }
@@ -2271,7 +2292,7 @@ test('all E2E specs inherit guarded fixtures and cannot create direct browser pa
       const freshBrowserSessionFixture = source.slice(fixtureStart, fixtureEnd);
       assert.match(
         freshBrowserSessionFixture,
-        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
+        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
       );
       assert.equal(
         (freshBrowserSessionFixture.match(/\.newContext\s*\(/g) || []).length,
@@ -3400,9 +3421,11 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
   assert.deepEqual(observedPaths, ['/status', '/status']);
 
   const actions = read('tests/e2e/actions/appBarActions.js');
+  // An open menu keeps its rows until it closes: the row is read from the menu as it stands, and a
+  // menu opened before the cover run began is reopened instead of waited on.
   assert.match(
     actions,
-    /expectActiveCoverScanAction[\s\S]*waitForPageCondition[\s\S]*coverActionButtonSelector[\s\S]*Cancel Album Cover Scan[\s\S]*cancel-cover-scan/,
+    /expectActiveCoverScanAction[\s\S]*coverActionButton[\s\S]*reopenStatusMenu[\s\S]*Cancel Album Cover Scan[\s\S]*cancel-cover-scan/,
   );
   assert.doesNotMatch(
     actions.match(/async expectActiveCoverScanAction[\s\S]*?\n  }/)?.[0] || '',
@@ -6166,6 +6189,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/utilityProblematicFilesActions.js')).href;
   const { UtilityProblematicFilesActions } = await import(moduleUrl);
     let disposed = false;
+    let stopped = false;
     let delegated = null;
     const actions = new UtilityProblematicFilesActions({
       activeListItem: { async count() { return 0; } },
@@ -6175,6 +6199,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
       },
     });
     actions.mutationObservation = {
+      async evaluate(stop) { stop({ stop() { stopped = true; } }); },
       async dispose() { disposed = true; },
     };
 
@@ -6184,6 +6209,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
       detailText: 'Select an entry from the list to see the details.',
     });
     assert.deepEqual(delegated, { expected, options: { timeout: 4321 } });
+    assert.equal(stopped, true, 'the observers are disconnected, not only released');
     assert.equal(disposed, true);
 
   const pom = read('tests/e2e/poms/utilityProblematicFilesTab.js');

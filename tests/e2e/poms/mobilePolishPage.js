@@ -3,6 +3,26 @@ import { MobileLayoutPage } from './mobileLayoutPage.js';
 import { UtilityAppearanceTab } from './utilityAppearanceTab.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
 
+// Runs in the page, on every gallery card at once (locator.evaluateAll finds the cards and calls this in the same
+// step): the first card with a numeric rating, and that rating's text, read together. A card drawn again between
+// two steps cannot leave the rating without its card (FTC-PHONE-FEEDBACK-037, PR Gates run 51674354272).
+export function readFirstRatedCardPaint(cards) {
+  for (const card of cards) {
+    for (const row of card.querySelectorAll('.rating-row')) {
+      const text = row.getAttribute('data-rating-value') === '0' ? null : row.querySelector('.rating-text');
+      if (!text) continue;
+      const style = getComputedStyle(text);
+      return {
+        ink: style.color,
+        background: style.backgroundColor,
+        width: text.getBoundingClientRect().width,
+        parent: card.getBoundingClientRect().width,
+      };
+    }
+  }
+  return null;
+}
+
 /** Native phone interactions and read-only visual measurements for the feedback batch. */
 export class MobilePolishPage extends MobileLayoutPage {
   constructor(page) {
@@ -181,7 +201,8 @@ export class MobilePolishPage extends MobileLayoutPage {
     await expect(rating.locator('.rating-text')).toHaveText(/^[1-9]0?\/10$/);
     await expect(rating.locator('.stars')).not.toBeVisible();
     // parity-check: allow-read-only-measurement-evaluate -- verify rendered rating colors and bounds.
-    const paint = await rating.locator('.rating-text').evaluate(node => ({ ink: getComputedStyle(node).color, background: getComputedStyle(node).backgroundColor, width: node.getBoundingClientRect().width, parent: node.closest('.album-card').getBoundingClientRect().width }));
+    const paint = await this.galleryCards.evaluateAll(readFirstRatedCardPaint);
+    expect(paint, 'a gallery card with a numeric rating').not.toBeNull();
     expect(paint.width).toBeLessThan(paint.parent);
     this.expectContrast([paint]);
   }

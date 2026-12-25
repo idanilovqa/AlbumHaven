@@ -1,8 +1,9 @@
 """A matching job whose album's copies are being told apart again waits for that, a few minutes at a time.
 
 Which files are copies of one album is stored (``library.album_duplicate_results``) and brought up to date by the
-Problematic Files pass. A job that reads an album before the pass has seen its change is put back
-(``wait_for_copies``) and no attempt is counted: it is neither a failure nor a provider's outage."""
+Problematic Files pass. A job that reads an album before the pass has seen its change asks for the pass
+(``mark_copies``), is put back (``wait_for_copies``) and no attempt is counted: it is neither a failure nor a
+provider's outage."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta

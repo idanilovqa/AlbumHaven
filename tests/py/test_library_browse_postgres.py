@@ -13355,7 +13355,7 @@ def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypa
         "statements": 1 + evaluated, "leases": int(evaluated), "connections": 0,
         "evaluations": int(evaluated), "queued": int(marks == "waiting" and scanning),
     }
-    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}] * (1 + evaluated)
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums), "album_ids": []}] * (1 + evaluated)
     assert all(album["has_duplicate_files"] is False for album in albums)
     assert all(bool(album.get("duplicate_state_pending")) is (marks == "waiting" and scanning) for album in albums)
 
@@ -19420,6 +19420,60 @@ def test_live_an_artist_deleted_with_albums_journals_those_albums_and_a_new_arti
         connection.rollback()
 
 
+@pytest.mark.parametrize('reference', ['album', 'track', 'credit'])
+def test_live_an_artist_deleted_while_referenced_journals_the_album_by_id_and_leaves_its_listings(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, reference,
+):
+    """0483's counterpart: the artist's own delete journals nothing, so each foreign key to it must journal the
+    album itself. An album's artist and a track's artist are set null (the row's update marks the album), a credit
+    row is deleted with the artist (its delete marks the album); after the journal is drained no artist listing
+    names the deleted artist."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+    from tests.e2e.support import isolatedPostgres
+
+    def publish():
+        drain_journaled_relations(fixture.config)
+        _run_queued_projection_refresh(fixture)
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("select id, library_id from library.local_albums").fetchone()
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'guestline', 'Guestline')"
+            " returning id", (album['library_id'],)).fetchone()['id']
+        if reference == 'album':
+            connection.execute("update library.local_albums set artist_id = %s where id = %s", (artist_id, album['id']))
+        elif reference == 'track':
+            connection.execute("update library.local_tracks set artist_id = %s where album_id = %s",
+                               (artist_id, album['id']))
+        else:
+            connection.execute(
+                "insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)"
+                " values (%s, %s, %s, 'featured_track_artist')", (album['library_id'], album['id'], artist_id))
+        connection.commit()
+    publish()
+
+    def listings(connection):
+        return {table: connection.execute(f"select count(*) as n from {table} listing"
+                                          f" where to_jsonb(listing)::text ~ '\\mGuestline\\M'").fetchone()['n']
+                for table in _ARTIST_LISTINGS}
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # A track's own artist is listed nowhere by itself; an album's artist and a credit are.
+        assert reference == 'track' or sum(listings(connection).values()), 'listed while referenced'
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("delete from library.local_artists where id = %s", (artist_id,))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [album['id']], 'the album, by its id'
+        connection.commit()
+    publish()
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert listings(connection) == dict.fromkeys(_ARTIST_LISTINGS, 0)
+
+
 def test_live_targeted_publication_keeps_another_writers_album_change_queued(
     watcher_repair_inventory, monkeypatch,
 ):
@@ -20823,3 +20877,38 @@ def test_loose_tracks_shown_for_some_sources_list_only_those_sources_tracks():
     assert shown(["main_library"]) == ["/m/main.flac"]
     assert shown(["hoard"]) == ["/m/hoard.flac"]
     assert shown([]) == ["/m/main.flac", "/m/hoard.flac"]
+
+
+def test_a_card_whose_album_waits_in_the_relation_journal_asks_again_and_no_other_card_does(monkeypatch):
+    """FTC-TAGS-033 (PR Gates run 51655659793): a save's relations are published by the journal's drain after
+    its response. A view read before that publication showed the old cards and nothing asked again. The cards'
+    one keyed statement now also names which of their albums wait in library.local_relation_dirty_albums (its
+    primary key, by the cards' album ids: an index-only probe per card, two to three buffers each on
+    PostgreSQL 17, one search for all of them on 18), and only those cards say their state is settling."""
+    import music_app.services.library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "journal-lag-test"})
+    reads = []
+
+    class Snapshot:
+        def execute(self, sql, params=None):
+            reads.append((sql, params))
+            return type("Row", (), {"fetchone": lambda _self: {
+                "results": {}, "marks_waiting": False, "journaled_album_ids": [12]}})()
+
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    albums = [
+        {"key": "edited", "album_id": 12, "tracks": []},
+        {"key": "untouched", "album_id": 11, "tracks": []},
+        {"key": "no id", "tracks": []},
+    ]
+
+    repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
+
+    [(statement, params)] = reads  # the journal rides in the cards' one statement
+    assert params == {"album_keys": ["edited", "no id", "untouched"], "album_ids": [11, 12]}
+    assert "library.local_relation_dirty_albums" in statement
+    assert "album_id = any(%(album_ids)s::bigint[])" in statement
+    assert [bool(album.get("duplicate_state_pending")) for album in albums] == [True, False, False]

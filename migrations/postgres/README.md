@@ -1056,3 +1056,28 @@ behind. The migration removes, once, the headers earlier bumps left (a library
 keeps the version of its most recently published header) and writes each
 remaining version's row. Rollback: drop the three triggers, the three functions,
 the table and the index.
+
+## 0462: Media write reservations are vacuumed after each release
+
+Migration `0462_vacuum_media_write_reservations_after_each_release.sql` sets
+`autovacuum_vacuum_threshold` and `autovacuum_vacuum_scale_factor` to 0 on
+`library.media_write_reservations`. A whole-root catch-up reserves one row
+holding every file's keys, and that row, once released, is one dead row whose
+index entries every later reservation's overlap check reads again. With the
+default settings autovacuum left the table alone until about 50 such rows had
+piled up; now one dead row is enough, so autovacuum cleans the table at its
+next visit (one minute by default), well inside the 15 minutes between two
+attempts at a failed root. Normal saves keep the table to a few small rows, so
+the visits are short, and vacuum never blocks a reservation. The migration
+changes settings only and no rows. Rollback: reset the two settings on the
+table.
+
+Migration `0491_keep_relation_indexes_without_pending_lists.sql` turns GIN fast update off for the eight array
+GIN indexes of `library.local_relation_album_facts`, `library.local_relation_projection_entries` and
+`library.local_relation_compatibility_entries` (0108, 0111) and flushes their pending lists once. The trigram
+index `local_relation_alias_names_folded_trgm_idx` (0341) keeps its pending list: a publication never looks
+values up through it, and its writes cost more without one. A
+relation publication looks each name and connection key up through these indexes and rewrites the rows of
+the albums it publishes; with fast update, every lookup also read all that was written since the last
+vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
+exclusively until the migration commits. For rollback, the setting can stay.

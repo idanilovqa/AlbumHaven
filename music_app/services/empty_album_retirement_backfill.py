@@ -21,7 +21,7 @@ import threading
 from typing import Any
 
 from music_app.services.empty_local_album_retirement import RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL
-from music_app.services.postgres_connections import pooled_connection
+from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, pooled_connection
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
 _LOGGER = logging.getLogger(__name__)
@@ -110,7 +110,9 @@ _ARTIST_BATCH_SQL = """
            (select count(*) from marked) as retired, (select count(*) from empty) as empty
 """
 # Last, automatic cover-provider outcomes whose album id (the task key's first part) no longer exists, and
-# cover-lookup notifications whose album key no longer does.
+# cover-lookup notifications whose album key no longer does and whose saved tracks are all gone too. A
+# notification that still names a file of the library stays: the drawer finds its album again through those
+# tracks after a rename or a split.
 _COVER_OUTCOME_BATCH_SQL = """
     with batch as materialized (
       select tasks.id from ops.cover_lookup_tasks as tasks
@@ -128,7 +130,20 @@ _COVER_OUTCOME_BATCH_SQL = """
                 'runtime_cover_lookup_notifications_adapter', 'obsolete_cover_lookup_notifications')
               and coalesce(tasks.album_key, '') <> ''
               and not exists (select 1 from library.local_albums as album
-                              where album.library_id = %(library_id)s and album.album_key = tasks.album_key)))
+                              where album.library_id = %(library_id)s and album.album_key = tasks.album_key)
+              and not exists (
+                select 1
+                from jsonb_array_elements_text(
+                       case when jsonb_typeof(tasks.metadata -> 'track_paths') = 'array'
+                                 and jsonb_array_length(tasks.metadata -> 'track_paths') > 0
+                            then tasks.metadata -> 'track_paths'
+                            when jsonb_typeof(tasks.metadata #> '{source_payload,track_paths}') = 'array'
+                            then tasks.metadata #> '{source_payload,track_paths}'
+                            else '[]'::jsonb end) as saved(private_path)
+                -- By the unique index on the path, then the track by its key: a path of another library keeps nothing.
+                join library.local_track_files as files on files.private_path = saved.private_path
+                join library.local_tracks as tracks on tracks.id = files.track_id
+                 and tracks.library_id = %(library_id)s)))
       returning tasks.id
     )
     select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,
@@ -236,7 +251,8 @@ class EmptyAlbumRetirementBackfill:
                  connect: Callable[..., Any] | None = None):
         self._config = config
         self._logger = logger or _LOGGER
-        self._connect = connect or pooled_connection
+        # One connection for the whole pass, from the maintenance pool.
+        self._connect = connect or (lambda url: pooled_connection(url, workload=MAINTENANCE_WORKLOAD))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 

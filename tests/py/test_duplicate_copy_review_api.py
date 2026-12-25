@@ -143,7 +143,7 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 owner.after_repository_read()
                 return payload
 
-            def build_problematic_file_detail_payload(self, album_key):
+            def build_problematic_file_detail_payload(self, album_key, *, answer=None):
                 owner.assertEqual(album_key, "artist::release")
                 owner.repository_calls.append("problem-detail")
                 return self.album()

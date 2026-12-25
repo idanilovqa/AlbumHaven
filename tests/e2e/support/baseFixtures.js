@@ -668,6 +668,7 @@ export const test = base.extend({
     storageState,
     initialArtistTreeFolded,
     longTaskEvidence,
+    coverImageEvidence,
   }, use, testInfo) => {
     const sessions = [];
     const fixtureBrowser = browser;
@@ -708,7 +709,7 @@ export const test = base.extend({
               restoreInterceptionGuard,
               galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
               artistPageSettingsActions: new ArtistPageSettingsActions(new ArtistPageSettings(page, testInfo)),
-              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo)),
+              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo), { imageEvidence: coverImageEvidence }),
               searchToolbarActions: new SearchToolbarActions(new SearchToolbar(page, testInfo)),
               tagEditorActions: new TagEditorActions(new TagEditor(page, testInfo)),
               trackModalActions: new TrackModalActions(new TrackModal(page, testInfo)),
@@ -950,8 +951,13 @@ export const test = base.extend({
     await use(new AppBarActions(new AppBar(page, testInfo)));
   },
 
-  coverLookupActions: async ({ page }, use, testInfo) => {
-    const actions = new CoverLookupActions(new CoverLookup(page, testInfo));
+  // When the cover-lookup actions read image bodies for displayed-cover evidence. Eager everywhere a case does not
+  // say otherwise: its assertions may ask about a cover the page was served before a reload, and only a body read
+  // as it arrived is certain to be there then.
+  coverImageEvidence: ['eager', { option: true }],
+
+  coverLookupActions: async ({ page, coverImageEvidence }, use, testInfo) => {
+    const actions = new CoverLookupActions(new CoverLookup(page, testInfo), { imageEvidence: coverImageEvidence });
     try {
       await use(actions);
     } finally {

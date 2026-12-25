@@ -119,7 +119,13 @@ export async function readDisplayedBlobBytes(element, expected) {
 export class CoverLookupActions {
   // [coverReferences] is the server's reference <-> fixture file mapping, read from the isolated
   // E2E database unless a unit test supplies its own.
-  constructor(coverLookup, { coverReferences = { coverPathForReference, coverReferenceForPath } } = {}) {
+  // [imageEvidence] says when the body of an image response is read for displayed-cover evidence: 'eager', as each
+  // response arrives, or 'on-demand', when an assertion first asks about that address. A performance case uses
+  // on-demand: an eager read is one protocol call a cover, inside whatever the case is timing at that moment.
+  constructor(coverLookup, { coverReferences = { coverPathForReference, coverReferenceForPath }, imageEvidence = 'eager' } = {}) {
+    if (!['eager', 'on-demand'].includes(imageEvidence)) {
+      throw new Error(`imageEvidence must be "eager" or "on-demand", not ${JSON.stringify(imageEvidence)}.`);
+    }
     this.coverLookup = coverLookup;
     this.coverReferences = coverReferences;
     this.laterProviderFixtureHeld = false;
@@ -127,6 +133,8 @@ export class CoverLookupActions {
     this.providerFixtureMode = 'no-results';
     this.providerFixtureLatencySeconds = 0;
     this.imageResponseEvidence = new Map();
+    // The latest response of each image address whose body has not been asked for (on-demand only).
+    this.imageResponsesUnread = new Map();
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -136,23 +144,43 @@ export class CoverLookupActions {
         && responseLocation.origin === pageLocation.origin
         && responseLocation.pathname.startsWith('/cover/');
       if (resourceType !== 'image' && !isSameOriginCoverFetch) return;
-      const evidence = (async () => {
-        const failure = await response.finished();
-        if (failure) throw failure;
-        if (!response.ok()) {
-          throw new Error(`Displayed cover image request failed with ${response.status()}: ${response.url()}`);
-        }
-        const body = await response.body();
-        return {
-          src: responseUrl,
-          sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),
-        };
-      })().then(
-        (value) => ({ value, error: null }),
-        (error) => ({ value: null, error }),
-      );
-      this.imageResponseEvidence.set(responseUrl, evidence);
+      if (imageEvidence === 'on-demand') {
+        this.imageResponsesUnread.set(responseUrl, response);
+        this.imageResponseEvidence.delete(responseUrl);
+        return;
+      }
+      this.imageResponseEvidence.set(responseUrl, this.readImageResponseEvidence(response, responseUrl));
     });
+  }
+
+  // Never rejects: { value: { src, sha256 }, error: null } or { value: null, error }.
+  readImageResponseEvidence(response, responseUrl) {
+    return (async () => {
+      const failure = await response.finished();
+      if (failure) throw failure;
+      if (!response.ok()) {
+        throw new Error(`Displayed cover image request failed with ${response.status()}: ${response.url()}`);
+      }
+      const body = await response.body();
+      return {
+        src: responseUrl,
+        sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),
+      };
+    })().then(
+      (value) => ({ value, error: null }),
+      (error) => ({ value: null, error }),
+    );
+  }
+
+  // The evidence of the latest response served for an image address, or null when none was seen. On-demand, the
+  // body is read here, once; a body the browser no longer holds is the error the asking assertion throws.
+  imageEvidenceFor(src) {
+    const unread = this.imageResponsesUnread.get(src);
+    if (unread) {
+      this.imageResponsesUnread.delete(src);
+      this.imageResponseEvidence.set(src, this.readImageResponseEvidence(unread, src));
+    }
+    return this.imageResponseEvidence.get(src) || null;
   }
 
   async waitForModalReady(options = {}) {
@@ -1599,7 +1627,7 @@ export class CoverLookupActions {
           sha256: createHash('sha256').update(Buffer.from(bytes)).digest('hex').toUpperCase(),
         };
       } else {
-        const pendingEvidence = this.imageResponseEvidence.get(src);
+        const pendingEvidence = this.imageEvidenceFor(src);
         if (!pendingEvidence) return false;
         const evidence = await pendingEvidence;
         if (evidence.error) throw evidence.error;

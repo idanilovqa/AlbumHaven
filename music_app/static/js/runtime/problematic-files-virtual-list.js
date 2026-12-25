@@ -41,9 +41,10 @@
     return scroller;
   }
 
-  // Where what `scroller` shows ends: at its own bottom, or the screen's.
-  function visibleBottom(scroller) {
-    return Math.min(Number(global.innerHeight), scroller.getBoundingClientRect().bottom);
+  // Where what the user sees around `node` ends: at the bottom of what it scrolls down in, or the screen's.
+  function visibleBottom(node, scroller = scrolledDown(node)) {
+    const screen = Number(global.innerHeight);
+    return scroller ? Math.min(screen, scroller.getBoundingClientRect().bottom) : screen;
   }
 
   // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
@@ -193,7 +194,7 @@
       const scroller = scrollsItself ? null : scrolledDown(list);
       if (!scroller) return false;
       const { bottom } = list.getBoundingClientRect();
-      return bottom > 0 && bottom < visibleBottom(scroller);
+      return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.

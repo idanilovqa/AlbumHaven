@@ -778,8 +778,7 @@ function mountEditsQueueList(key) {
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
-      const host = body.closest?.('[data-problematic-virtual-host]');
-      if (body.getBoundingClientRect().top > (host ? api.visibleBottom(host) : window.innerHeight)) return;
+      if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])

@@ -42807,9 +42807,10 @@ function mountAlertsAppearanceEditor(detail) {
     return scroller;
   }
 
-  // Where what `scroller` shows ends: at its own bottom, or the screen's.
-  function visibleBottom(scroller) {
-    return Math.min(Number(global.innerHeight), scroller.getBoundingClientRect().bottom);
+  // Where what the user sees around `node` ends: at the bottom of what it scrolls down in, or the screen's.
+  function visibleBottom(node, scroller = scrolledDown(node)) {
+    const screen = Number(global.innerHeight);
+    return scroller ? Math.min(screen, scroller.getBoundingClientRect().bottom) : screen;
   }
 
   // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
@@ -42959,7 +42960,7 @@ function mountAlertsAppearanceEditor(detail) {
       const scroller = scrollsItself ? null : scrolledDown(list);
       if (!scroller) return false;
       const { bottom } = list.getBoundingClientRect();
-      return bottom > 0 && bottom < visibleBottom(scroller);
+      return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
@@ -60173,8 +60174,7 @@ function mountEditsQueueList(key) {
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
-      const host = body.closest?.('[data-problematic-virtual-host]');
-      if (body.getBoundingClientRect().top > (host ? api.visibleBottom(host) : window.innerHeight)) return;
+      if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])

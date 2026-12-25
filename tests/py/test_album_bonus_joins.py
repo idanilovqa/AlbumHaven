@@ -136,7 +136,7 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
 JOINED_BONUS = [{**song, "folder": "Orrin Vale/Glasswork (Arcade Exclusive)"} for song in BONUS]
 
 
-def _rematch(monkeypatch, release_for_main):
+def _rematch(monkeypatch, release_for_main, *, album=None):
     """resolve_album_releases for the joined album, its matching (_resolve) standing in: it decides
     ``release_for_main`` from the songs it is given, and the tracks it saw are returned."""
     from music_app.services import musicbrainz_release_identity as module
@@ -162,9 +162,9 @@ def _rematch(monkeypatch, release_for_main):
     monkeypatch.setattr(module, "_resolve", resolve)
     monkeypatch.setattr(module, "_LeftoverMirror", Offline)
     monkeypatch.setattr(module, "identify_by_disc_toc", lambda album, _client: album)
-    context = {"artist_mbid": "00000000-0000-4000-8000-0000000000ff", "local_name": "", "albums": [
-        {**_album(1, "Glasswork", MAIN + JOINED_BONUS),
-         "bonus_joins": [{"release_mbid": EXPANDED["id"], "track_ids": [13, 14, 15, 16], "edition": EXPANDED}]}]}
+    context = {"artist_mbid": "00000000-0000-4000-8000-0000000000ff", "local_name": "", "albums": [album or {
+        **_album(1, "Glasswork", MAIN + JOINED_BONUS),
+        "bonus_joins": [{"release_mbid": EXPANDED["id"], "track_ids": [13, 14, 15, 16], "edition": EXPANDED}]}]}
     class Client:
         def get_json(self, *_args, **_kwargs):
             raise AssertionError("no request")
@@ -200,3 +200,17 @@ def test_a_joined_song_the_main_album_s_edition_lists_takes_its_place_there_with
     assert [entry["track_ids"] for entry in result["leftovers"]] == [[14, 15, 16]]
     assert result["leftovers"][0]["outcome"] == "other_edition"
     assert result["leftovers"][0]["release_mbid"] == EXPANDED["id"]
+
+
+def test_an_album_that_holds_no_joined_song_is_decided_as_it_was_before_joins_were_read(monkeypatch):
+    """The matcher's version stays: a join's record changes a decision only once its songs are on the main album,
+    which the separation pass does. An album with no record, and a main album whose record is not applied yet,
+    are given to the matching whole and get the decision an album without the ``bonus_joins`` field gets."""
+    import copy
+
+    plain = _album(1, "Glasswork", MAIN)
+    before = _rematch(monkeypatch, STANDARD, album=copy.deepcopy(plain))
+    for records in (None, [], [{"release_mbid": EXPANDED["id"], "track_ids": [13, 14, 15, 16], "edition": EXPANDED}]):
+        after = _rematch(monkeypatch, STANDARD, album={**copy.deepcopy(plain), "bonus_joins": records})
+        assert after == before, records
+    assert before[1] == [list(range(1, 13))] and before[0]["albums"][0]["leftovers"] == []

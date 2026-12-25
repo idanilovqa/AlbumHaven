@@ -1,8 +1,14 @@
-"""Which local song an imported Last.fm play or love belongs to.
+"""Which local song a scrobble or a love from a listening service belongs to.
+
+What only a listening history has is judged here: names as players and their users sent them, plays without an album,
+the plays around one, and how long each lasted. How names compare is `song_names`, and finding a song by title, album
+and length is `song_identity`; both serve every source. Last.fm is the first service; its requests and storage are not
+here.
 
 A play goes to the one song its evidence names. Plays of a title several songs share, where nothing names one,
 are divided between those songs by estimate (`count_plays`), so the counts of different recordings add up to the
-real total. Copies of one recording, on any edition of the album, all show that recording's count. Pure: the caller reads the songs and the plays, and stores the answers.
+real total. Copies of one recording, on any edition of the album, all show that recording's count. Pure: the caller reads
+the songs and the plays, and stores the answers.
 """
 from __future__ import annotations
 
@@ -11,17 +17,16 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from difflib import SequenceMatcher
 
 from music_app.services.audio_fingerprint import same_recording
 from music_app.services.name_repair import repaired_names
 from music_app.services.song_identity import SongIdentity
 from music_app.services.song_names import (
-    NUMBERS, OTHER_RECORDING, SHORT_WORDS, TITLE_NUMBER, album_key, artist_key, name_key, other_title_keys, title_key)
+    NUMBERS, OTHER_RECORDING, TITLE_NUMBER, album_key, alike, artist_key, name_key, other_title_keys, plain_words, title_key)
 
 # Plays further apart than this belong to different sittings and say nothing about each other.
 SESSION_GAP_SECONDS = 30 * 60
-# Last.fm times a play's start, so the time to the next play is about the song's length.
+# A scrobble carries its start, so the time to the next play is about the song's length.
 LENGTH_TOLERANCE_SECONDS = 15
 LENGTH_CLEAR_DIFFERENCE_SECONDS = 45
 # A recording heard to its end leaves at most this much between its length and the time to the next play.
@@ -35,15 +40,13 @@ SAME_EDITION_PART = 2 / 3
 IN_ORDER_SONGS = 4
 IN_ORDER_SECONDS = 4
 IN_ORDER_SPREAD_SECONDS = 20
-# Old tags cut titles at 30 characters, and Last.fm shortens long ones itself.
+# Old tags cut titles at 30 characters, and services shorten long ones themselves.
 CUT_TITLE_LENGTH = 28
 # How many plays on each side show whether a player stamped them when a song began or when it ended.
 STAMP_NEIGHBOURS = 100
 # An artist sent under another name is recognised by its songs: this many on the same albums, and this part of them.
 SAME_ARTIST_SONGS = 3
 SAME_ARTIST_PART = 1 / 3
-# Two spellings of one name are at least this alike.
-SAME_SPELLING = 0.86
 SAME_RECORDING_ELSEWHERE_SECONDS = 2.0
 # Songs further apart than this are not compared by sound: an edit begins like the whole song.
 SAME_SOUND_SECONDS = 15
@@ -125,13 +128,10 @@ def _song_title_key(song: "LocalSong") -> str:
 
 def _spelled_alike(left: str, right: str) -> bool:
     """Whether two keys are one name with a typo or another way to write its numbers. Other numbers, other name."""
-    left_words, right_words = ([NUMBERS.get(word, SHORT_WORDS.get(word, word)) for word in key.split()]
-                               for key in (left, right))
+    left_words, right_words = plain_words(left), plain_words(right)
     if [word for word in left_words if word.isdigit()] != [word for word in right_words if word.isdigit()]:
         return False
-    matcher = SequenceMatcher(None, " ".join(left_words), " ".join(right_words), autojunk=False)
-    return matcher.real_quick_ratio() >= SAME_SPELLING and matcher.quick_ratio() >= SAME_SPELLING \
-        and matcher.ratio() >= SAME_SPELLING
+    return alike(" ".join(left_words), " ".join(right_words))
 
 
 def _reading(name: str, known: Callable[[str], bool]) -> str:
@@ -433,7 +433,7 @@ class PlayMatcher:
                 if min(len(wanted), len(held)) < LOOSE_TITLE_LENGTH:
                     continue
                 inside = f" {wanted} " in f" {held} " or f" {held} " in f" {wanted} "
-                if inside or SequenceMatcher(None, wanted, held, autojunk=False).ratio() >= LOOSE_SPELLING:
+                if inside or alike(wanted, held, LOOSE_SPELLING):
                     named += self._by_name.get((name, held), ())
             found.update((song.id, song) for song in named
                          if album in self._album_keys[song.id] and not self._is_other_recording(song))
@@ -699,7 +699,7 @@ class PlayMatcher:
         return shares
 
     def loved_songs(self, artist: str, title: str) -> tuple[int, ...]:
-        """The songs a Last.fm love marks. It names no album, so it is every song of that artist and title; under
+        """The songs a love marks. It names no album, so it is every song of that artist and title; under
         another credit or spelling, the songs its plays are of."""
         play = self.as_written(Play(0, artist, title))
         named = {song.id for song in (*self.candidates(play.artist, play.title),
@@ -765,7 +765,7 @@ class PlayMatcher:
         return match, left
 
     def _by_identity(self, play: Play) -> tuple[Match, list[LocalSong]] | None:
-        """The song its title and album name, or its length, whoever Last.fm credits for it."""
+        """The song its title and album name, or its length, whoever is credited for it."""
         sent = artist_key(play.artist), album_key(play.album), title_key(play.title)
         found = self._identity.find(play.artist, play.title, play.album, self._heard_names.get(sent, ()), self._distinct)
         if found is None:

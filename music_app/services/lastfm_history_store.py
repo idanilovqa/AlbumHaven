@@ -9,7 +9,7 @@ from typing import Any
 
 from music_app.services.audio_fingerprint import FINGERPRINT_VERSION
 from music_app.services.lastfm import LastfmScrobble
-from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays
+from music_app.services.scrobble_matching import LocalSong, Play, SongPlays
 from music_app.services.song_identity import same_album, same_artist
 from music_app.services.song_names import artist_key
 from music_app.services.name_repair import repaired_names

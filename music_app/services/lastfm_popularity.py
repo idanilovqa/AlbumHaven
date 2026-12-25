@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from music_app.services import lastfm_history_store as history_store
-from music_app.services.lastfm_play_matching import LocalSong, PlayMatcher, _song_title_key, _whole_shares
+from music_app.services.scrobble_matching import LocalSong, PlayMatcher, _song_title_key, _whole_shares
 from music_app.services.song_names import album_key, title_key
 
 # The plays that score 100, per kind. Fixed and versioned, so a new count never rescales the library.

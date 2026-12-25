@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from functools import lru_cache
 
-from music_app.services.cover_provider_matching import transliterate_cyrillic
+from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.name_repair import kana_as_latin, script_parts, short_vowels
 
 _FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
@@ -20,6 +21,11 @@ _ALBUM_LABEL = re.compile(
     r"|\s+-\s+(?:single|ep|(?:\d{4}\s+)?re-?master(?:ed)?)\s*$", re.I)
 OTHER_RECORDING = re.compile(
     r"\b(?:remix(?:ed|es)?|live|demos?|acoustic|orchestral|instrumentals?|unplugged|karaoke|концерт\w*|акусти\w*)\b", re.I)
+NUMBER_WORDS = {word: index for index, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen".split())}
+NUMBER_WORDS.update({word: 10 * index for index, word in enumerate(
+    "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)})
 NUMBERS = {word: str(number) for number, words in enumerate((
     "one i", "two ii", "three iii", "four iv", "five v", "six vi", "seven vii", "eight viii", "nine ix", "ten x"), 1)
     for word in words.split()}
@@ -28,7 +34,13 @@ TITLE_NUMBER = re.compile(r"^\s*(?:\d{1,3}\s*[.\-)]|[IVXLC]+\.)\s*(?=\S)")
 TITLE_NOTE = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 # "02 Song": a track number left in the title.
 _LEADING_PLACE = re.compile(r"^\s*0\d\s+(?=\S)")
-SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume"}
+_SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume"}
+_TENS_AND_ONE = re.compile(r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+                           r" (one|two|three|four|five|six|seven|eight|nine)\b")
+# "№1" and "No. 1" are "1".
+NUMBER_SIGN = re.compile(r"\bno ?(?=\d)")
+# Two spellings of one name are at least this alike.
+SAME_SPELLING = 0.86
 
 
 def name_key(value: object) -> str:
@@ -41,6 +53,37 @@ def name_key(value: object) -> str:
     ).split()
     # A name made only of symbols ("?") is still a name.
     return " ".join(words) or "".join(str(value or "").split())
+
+
+def plain_words(key: str) -> list[str]:
+    """A key's words with numbers as digits ("twenty five", "iv") and "pt" as "part"."""
+    key = _TENS_AND_ONE.sub(lambda said: str(NUMBER_WORDS[said[1]] + NUMBER_WORDS[said[2]]), NUMBER_SIGN.sub("", key))
+    return [NUMBERS.get(word) or _SHORT_WORDS.get(word) or str(NUMBER_WORDS.get(word, word)) for word in key.split()]
+
+
+def numbers_in(key: str) -> list[str]:
+    return [str(int(word)) for word in plain_words(key) if word.isdecimal()]
+
+
+def alike(left: str, right: str, least: float = SAME_SPELLING) -> bool:
+    matcher = SequenceMatcher(None, left, right, autojunk=False)
+    return matcher.real_quick_ratio() >= least and matcher.quick_ratio() >= least and matcher.ratio() >= least
+
+
+def within_typo_distance(a: str, b: str) -> bool:
+    """One edit for 5 to 9 characters, two from 10, a swap counting once."""
+    limit = 1 if 5 <= min(len(a), len(b)) <= 9 else 2 if min(len(a), len(b)) >= 10 else 0
+    if not limit or abs(len(a) - len(b)) > limit:
+        return False
+    previous2, previous = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        current = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] != b[j - 1]))
+            if previous2 and i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                current[j] = min(current[j], previous2[j - 2] + 1)
+        previous2, previous = previous, current
+    return previous[-1] <= limit
 
 
 @lru_cache(maxsize=262144)

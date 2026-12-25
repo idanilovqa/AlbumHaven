@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong, title_key
+from music_app.services.scrobble_matching import LocalSong, title_key
 from music_app.services.lastfm_popularity import SCORE_REFERENCE, Move, Plays, moved_albums, score, track_plays
 
 

@@ -10,15 +10,13 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Protocol
 
 from music_app.services.song_names import (
-    NUMBERS, OTHER_RECORDING, SHORT_WORDS, album_key, artist_key, other_title_keys, plain_titles, title_key)
+    NUMBER_SIGN, OTHER_RECORDING, SAME_SPELLING, album_key, alike, artist_key, numbers_in, other_title_keys, plain_titles,
+    plain_words, title_key)
 
-# Two spellings of one name are at least this alike, once their letters are folded.
-SAME_SPELLING = 0.86
 # Within the album a source names, a title this close is that album's song.
 LOOSE_SPELLING = 0.72
 # A word of an artist's name this close can be that word, when a title and its length agree.
@@ -41,11 +39,6 @@ _FOLDED = [(re.compile(pattern), plain) for pattern, plain in (
     ("shch|sch", "sh"), ("kh", "h"), ("ph", "f"), ("ck", "k"), ("tz|cz", "ts"), ("x", "ks"), ("w", "v"), ("[jy]", "i"),
     (r"(\w)\1+", r"\1"))]
 _MOVEMENT = re.compile(r"^[ivxlc]+ |^\d+ |\b(?:allegro|adagio|andante|largo|presto|allegretto|vivace|moderato|finale)\b")
-_TENS = {word: str(tens) for tens, word in zip(range(20, 100, 10), (
-    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"))}
-_TENS_AND_ONE = re.compile(rf"\b({'|'.join(_TENS)}) (one|two|three|four|five|six|seven|eight|nine)\b")
-# "№1" and "No. 1" are "1".
-_NUMBER_SIGN = re.compile(r"\bno ?(?=\d)")
 # What stands in for an artist on a collection.
 _NO_ONE = frozenset(("various artists", "various", "va", "v a"))
 # Written either way in one alphabet.
@@ -84,21 +77,6 @@ def spelling(key: str) -> str:
     return folded
 
 
-def _words(key: str) -> list[str]:
-    # "Twenty Five" is 25.
-    key = _TENS_AND_ONE.sub(lambda said: _TENS[said[1]][0] + NUMBERS[said[2]], _NUMBER_SIGN.sub("", key))
-    return [NUMBERS.get(word, SHORT_WORDS.get(word, _TENS.get(word, word))) for word in key.split()]
-
-
-def _numbers(key: str) -> list[str]:
-    return [str(int(word)) for word in _words(key) if word.isdecimal()]
-
-
-def _alike(left: str, right: str, least: float = SAME_SPELLING) -> bool:
-    matcher = SequenceMatcher(None, left, right, autojunk=False)
-    return matcher.real_quick_ratio() >= least and matcher.quick_ratio() >= least and matcher.ratio() >= least
-
-
 @lru_cache(maxsize=262144)
 def same_artist(left: str, right: str) -> bool:
     """Whether two artist names are one, or one is part of the other's joint credit."""
@@ -110,16 +88,16 @@ def same_artist(left: str, right: str) -> bool:
              for name in (left, right)]
     if any(len(name) >= 3 for name in names[0] & names[1]):
         return True
-    if _numbers(keys[0]) != _numbers(keys[1]):
+    if numbers_in(keys[0]) != numbers_in(keys[1]):
         return False
-    return any(min(len(one), len(other)) > TELLING_LENGTH and _alike(one, other)
+    return any(min(len(one), len(other)) > TELLING_LENGTH and alike(one, other)
                for one in names[0] for other in names[1])
 
 
 def _nearly_same_artist(left: str, right: str) -> bool:
     """Whether the names share a word in another case form or with a typo: enough only beside other proof."""
     return any(min(len(one), len(other)) >= TELLING_LENGTH and (
-        one.startswith(other) or other.startswith(one) or _alike(one, other, NEARLY_THE_NAME))
+        one.startswith(other) or other.startswith(one) or alike(one, other, NEARLY_THE_NAME))
         for one in map(spelling, artist_key(left).split()) for other in map(spelling, artist_key(right).split()))
 
 
@@ -152,14 +130,14 @@ def same_album(left: str, right: str) -> bool:
         return False
     if keys[0] == keys[1]:
         return True
-    numbers = [_numbers(re.sub(r"\b(?:19|20)\d\d\b", " ", key)) for key in keys]
+    numbers = [numbers_in(re.sub(r"\b(?:19|20)\d\d\b", " ", key)) for key in keys]
     # Another volume, or a sequel: "Film" and "Film 2". A first one often goes without its number.
     if numbers[0] != numbers[1] and (all(numbers) or any(int(number) > 1 for number in numbers[0] + numbers[1])):
         return False
     if any(_holds_the_other(one, other) for one in _names_in(left) for other in _names_in(right)):
         return True
     folded = [spelling(key) for key in keys]
-    return numbers[0] == numbers[1] and min(map(len, folded)) > TELLING_LENGTH and _alike(*folded)
+    return numbers[0] == numbers[1] and min(map(len, folded)) > TELLING_LENGTH and alike(*folded)
 
 
 def _marked(text: str) -> frozenset[str]:
@@ -335,7 +313,7 @@ class SongIdentity:
         for song in self._by_artist.get(spelling(artist_key(artist.translate(_ONE_LETTER))), ()) if heard else ():
             exact = sum(abs((song.duration or 0) - length) <= EXACT_SECONDS for length in heard)
             held = title_key(song.title.translate(_ONE_LETTER))
-            if exact and _numbers(wanted) == _numbers(held) and _alike(
+            if exact and numbers_in(wanted) == numbers_in(held) and alike(
                     spelling(wanted), spelling(held), LOOSE_SPELLING if exact > 1 else SAME_SPELLING):
                 found[held].append(song)
         return next(iter(found.values())) if len(found) == 1 else []
@@ -348,7 +326,7 @@ def _title_names(title: str) -> tuple[str, ...]:
     keys = [title_key(name) for name in plain_titles(title)]
     # A movement's name ("III. Allegro") is every work's: only the whole title names it.
     parts = [key for key in other_title_keys(title) if not _MOVEMENT.search(key)]
-    return tuple(dict.fromkeys(spelling(_NUMBER_SIGN.sub("", key)) for key in (*keys, *parts) if key))
+    return tuple(dict.fromkeys(spelling(NUMBER_SIGN.sub("", key)) for key in (*keys, *parts) if key))
 
 
 def _album_words(album: str) -> set[str]:
@@ -374,20 +352,20 @@ def _loosely_titled(sent: str, title: str, lasted: bool) -> bool:
 
 def _numbers_agree(left: str, right: str) -> bool:
     """Whether one key has no numbers, or none the other lacks."""
-    fewer, more = sorted((set(_numbers(left)), set(_numbers(right))), key=len)
+    fewer, more = sorted((set(numbers_in(left)), set(numbers_in(right))), key=len)
     return fewer <= more
 
 
 def _nearly_titled(wanted: str, held: str, lasted: bool) -> bool:
     short, long = sorted((wanted, held), key=len)
-    numbers = _numbers(wanted), _numbers(held)
+    numbers = numbers_in(wanted), numbers_in(held)
     if len(short) < TELLING_LENGTH - lasted or not _numbers_agree(wanted, held):
         return False
-    words = sorted((set(_words(wanted)), set(_words(held))), key=len)
+    words = sorted((set(plain_words(wanted)), set(plain_words(held))), key=len)
     return (len(words[0]) >= 3 - lasted and words[0] <= words[1]
             or (lasted or numbers[0] == numbers[1]) and f" {short} " in f" {long} "
             or len(short) >= CUT_TITLE_LENGTH and long.startswith(short)
-            or (lasted and not all(numbers) or numbers[0] == numbers[1]) and _alike(
+            or (lasted and not all(numbers) or numbers[0] == numbers[1]) and alike(
                 spelling(wanted), spelling(held), LOOSE_SPELLING if lasted else SAME_SPELLING))
 
 

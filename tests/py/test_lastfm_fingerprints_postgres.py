@@ -10,12 +10,12 @@ import pytest
 from music_app.services import lastfm_fingerprints as fingerprints
 from music_app.services import lastfm_history_store as store
 from music_app.services.audio_fingerprint import FingerprintUnavailable
-from music_app.services.lastfm_play_matching import PlayMatcher
+from music_app.services.scrobble_matching import PlayMatcher
 from music_app.services.lastfm_popularity import recalculate_artist
 from music_app.worker.runner import JobStopped
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
 from tests.py.test_lastfm_history_import_postgres import _add_album, library  # noqa: F401 (live fixture)
-from tests.py.test_lastfm_play_matching import _sound
+from tests.py.test_scrobble_matching import _sound
 
 
 @pytest.fixture

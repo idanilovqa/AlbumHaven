@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong
+from music_app.services.scrobble_matching import LocalSong
 from music_app.services.song_identity import SongIdentity, same_album, same_artist
 
 

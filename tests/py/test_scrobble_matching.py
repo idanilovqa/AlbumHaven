@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
+from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
 
 T = 1_700_000_000
 

@@ -17,7 +17,7 @@ from music_app.services.lastfm import (
     load_saved_lastfm_sessions,
 )
 from music_app.services.lastfm_love_sync import apply_new_loves
-from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher
+from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher
 
 IMPORT_JOB_KIND = "lastfm.history_import"
 # New plays are read this often, from a little before the newest one stored.

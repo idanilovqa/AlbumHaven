@@ -3,6 +3,8 @@
 // the page's session, not through the page, so a busy page takes no part in a sample: what is measured is
 // whether the server still answers a press. A sample is the time from sending a read to its complete answer.
 
+import { authenticatedPageGetRequest } from './authenticatedPageRequest.js';
+
 // The account the device copy belongs to: one keyed session read, no library data.
 const PRESS_SAMPLE_PATH = '/app-copy/account';
 export const PRESS_SAMPLE_INTERVAL_MS = 100;
@@ -15,12 +17,14 @@ function percentile(sorted, fraction) {
 // Sends PRESS_SAMPLE_COUNT reads, one every PRESS_SAMPLE_INTERVAL_MS whether or not the one before it has been
 // answered, and returns how long the answers took. A read that fails or is refused fails the sampling.
 export async function samplePresses(page) {
+  // Each read opens its own connection (the helper's Connection: close), as a first press does.
+  const request = await authenticatedPageGetRequest(page, PRESS_SAMPLE_PATH, { headers: { 'Cache-Control': 'no-store' } });
   const pending = [];
   await new Promise((resolve) => {
     const timer = setInterval(() => {
       const sentAt = performance.now();
       pending.push(
-        page.request.get(PRESS_SAMPLE_PATH, { headers: { 'Cache-Control': 'no-store' } })
+        page.request.get(request.target, request.options)
           .then(async (response) => {
             await response.body();
             if (!response.ok()) throw new Error(`GET ${PRESS_SAMPLE_PATH} answered ${response.status()}.`);

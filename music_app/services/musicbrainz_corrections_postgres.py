@@ -152,10 +152,12 @@ _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
       where discogs.id = {discogs_release_id_sql("albums")}
-        and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
-                        where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
-                          and musicbrainz.state = 'release'
-                          and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
+        -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
+        -- decision of the table once and look the album up in that.
+        and not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
+                          where musicbrainz.library_id = albums.library_id
+                            and musicbrainz.album_key = albums.album_key and musicbrainz.state = 'release'
+                            and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals)), false)
     ) discogs on true"""
 # The confirmed artist rename (0443) of an album its decision lists, by the album's key: it compares a listed
 # undecided album too, and no album the decision leaves off.

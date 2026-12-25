@@ -52,8 +52,12 @@ const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
 const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
 const CORRECTION_PAGES_PATHNAME = '/api/musicbrainz/corrections/albums';
 const DATA_CORRECTION_LABEL = 'Data Correction Needed';
-// A full library's measured scale: about 10,800 albums need a MusicBrainz data correction.
-const CORRECTION_ALBUMS = 10800;
+// A full library's measured scale under compare rules version 12: about 14,500 albums hold stored MusicBrainz
+// data corrections, about 3,900 of them waiting for review (the albums the label lists), in about 91,000 rows.
+const CORRECTION_ALBUMS = 14500;
+// The synthetic albums waiting for review; each listed fixture album may wait too.
+const WAITING_SYNTHETIC_ALBUMS = 3870;
+const LISTED_FIXTURE_ALBUMS = 300;
 
 test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   // The fixture library has no missing album, so the Missing Albums step owns one.
@@ -796,11 +800,17 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     utilityTabBarActions,
   }) => {
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
-    const seeded = await stepLogger.step('Store about 10,800 synthetic data corrections in the isolated database', async () => (
-      seedMusicBrainzCorrections({ listedAlbums: 300, syntheticAlbums: CORRECTION_ALBUMS - 300 })
+    const seeded = await stepLogger.step('Store a full library\'s synthetic data corrections in the isolated database', async () => (
+      seedMusicBrainzCorrections({
+        listedAlbums: LISTED_FIXTURE_ALBUMS, syntheticAlbums: CORRECTION_ALBUMS - LISTED_FIXTURE_ALBUMS,
+      })
     ));
-    expect(seeded.albums).toBe(CORRECTION_ALBUMS);
-    expect(seeded.rows, 'about 64,000 stored rows, as in a full library').toBeGreaterThan(60000);
+    expect(seeded.albums, 'about 3,900 albums wait for review').toBeGreaterThanOrEqual(WAITING_SYNTHETIC_ALBUMS);
+    expect(seeded.albums).toBeLessThanOrEqual(WAITING_SYNTHETIC_ALBUMS + LISTED_FIXTURE_ALBUMS);
+    expect(seeded.correctedAlbums, 'about 14,500 albums hold corrections').toBeGreaterThan(14000);
+    expect(seeded.appliedAlbums, 'about 11,000 albums have applied rows').toBeGreaterThan(11000);
+    expect(seeded.rows, 'about 91,000 stored rows, as in a full library').toBeGreaterThan(88000);
+    expect(seeded.waitingRows, 'about 16,000 rows wait for review').toBeGreaterThan(15500);
 
     const open = async (label) => {
       await galleryActions.goto('/');
@@ -815,7 +825,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     const complete = await cold.summaryResponse.json();
     const completeBytes = (await cold.summaryResponse.body()).length;
     assertCompactProblematicSummary(complete);
-    expect(complete.musicbrainz_correction_album_count).toBe(CORRECTION_ALBUMS);
+    // The owner's first page counts the albums waiting for review, as stored.
+    expect(complete.musicbrainz_correction_album_count).toBe(seeded.albums);
     expect(complete.items.some((item) => item.entity_kind === 'musicbrainz_correction'),
       'correction-only albums never travel in the list response').toBe(false);
     expect(complete.items.some((item) => (item.problem_reasons || []).includes(DATA_CORRECTION_LABEL)),

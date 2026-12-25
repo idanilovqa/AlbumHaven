@@ -7,6 +7,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from music_app.services import library_browse_postgres as browse
+from music_app.services import musicbrainz_correction_display as display
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER, NOW, OTHER, _seed
 
@@ -88,3 +89,19 @@ def test_live_a_page_of_every_artist_needs_every_block(monkeypatch):
     setup_url, albums = _library(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         assert browse._page_artist_facts(connection, album_ids=list(albums.values())) == browse._ARTIST_FACTS
+
+
+def _index_conditions(plan):
+    found = [plan["Index Cond"]] if plan.get("Relation Name") == "local_albums" and "Index Cond" in plan else []
+    return found + [condition for child in plan.get("Plans", []) for condition in _index_conditions(child)]
+
+
+def test_live_the_corrections_read_of_a_page_looks_its_albums_up_by_library_and_key(monkeypatch):
+    """By key alone the index on (library_id, album_key) is read from end to end, one entry per album of the library."""
+    setup_url, _albums = _library(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("set local enable_seqscan = off")
+        ((plan,),) = [row.values() for row in connection.execute(
+            "explain (format json) " + display._PAYLOAD_SQL, {"album_keys": ["rel-cedar", "rel-else"]}).fetchall()]
+        conditions = _index_conditions(plan[0]["Plan"])
+        assert any("library_id" in condition and "album_key" in condition for condition in conditions), conditions

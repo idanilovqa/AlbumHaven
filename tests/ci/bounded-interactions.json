@@ -1161,7 +1161,7 @@
     },
     {
       "id": "js:inline/app-copy-offline-line.js#startReadOnly",
-      "action": "On a page shown from the copy, once: when the deferred scripts have run without app-copy.js, hide the refused writes and show the Offline line",
+      "action": "On a page shown from the copy, once: when the deferred scripts have run without app-copy.js, show the Offline line",
       "entrypoints": [
         "js:music_app/static/js/inline/app-copy-offline-line.js#startReadOnly:event:DOMContentLoaded"
       ],

@@ -14,16 +14,13 @@
   const CHECK_TIMEOUT_MS = 3000;
 
   // Any page from the copy starts read-only here, before app-copy.js, whose request can fail; only that
-  // script, once the account is confirmed, ends it. In the Android app, which opens every page from the copy,
-  // the refused writes stay shown. If the script has not run by DOMContentLoaded, the line shows.
+  // script ends it. If it has not run by DOMContentLoaded, the line shows.
   function startReadOnly({ document, navigator, capabilities, appCopy }) {
     const marker = document.querySelector('meta[name=album-haven-app-copy]');
     if (marker?.getAttribute('content') !== 'cache') return false;
-    const ui = capabilities();
-    ui?.setReadOnly?.(true, { shown: ui.isAndroidShell() });
+    capabilities()?.setReadOnly?.(true);
     document.addEventListener('DOMContentLoaded', () => {
       if (appCopy()) return;
-      ui?.setReadOnly?.(true);
       const notice = document.getElementById('app-copy-offline-notice');
       if (!notice) return;
       if (navigator.onLine === false) {

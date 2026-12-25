@@ -30,9 +30,6 @@
   // How long the server must stay unreachable before the line shows: a brief network drop, which
   // playback and loading ride out, never flashes it.
   const OFFLINE_NOTICE_GRACE_MS = 10000;
-  // In the Android app, whether a page from the copy refuses writes until its account is confirmed (true), or
-  // only until this script runs (false). A browser always waits for the account.
-  const WRITES_WAIT_FOR_ACCOUNT = true;
   // A gateway answering for a server it got no answer from (502, its own 503 page, 504, 520-530);
   // the app's own 503 is JSON. As isGatewayFailure in pending-projection-fetch.js.
   const isGatewayFailure = (response) => {
@@ -42,7 +39,7 @@
 
   function createAppCopyClient({
     document, window, navigator, location, fetch, setTimeout, clearTimeout, capabilities, MessageChannel,
-    now = Date.now, writesWaitForAccount = WRITES_WAIT_FOR_ACCOUNT,
+    now = Date.now,
   }) {
     const marker = document.querySelector('meta[name="album-haven-app-copy"]');
     const startedFromCopy = marker?.getAttribute('content') === 'cache';
@@ -54,8 +51,6 @@
     const answerListeners = [];
     let shell = null;
     let readOnly = false;
-    // The page refuses writes from its start (inline/app-copy-offline-line.js) until the account is confirmed.
-    let refusedFromStart = startedFromCopy;
     // The runtime's one reachability state: a failed request or probe, a silent playback socket, or
     // the device going offline.
     let serverUnreachable = false;
@@ -167,9 +162,8 @@
 
     function setReadOnly(on) {
       if (!on) showNotice(false);
-      if (readOnly === on && (on || !refusedFromStart)) return;
+      if (readOnly === on) return;
       readOnly = on;
-      if (!on) refusedFromStart = false;
       capabilities()?.setReadOnly?.(on);
     }
 
@@ -280,11 +274,9 @@
     if (startedFromCopy && inBrowser) {
       setReadOnly(true);
       if (navigator.onLine === false || unanswered) showNotice(true);
-    }
-    if (startedFromCopy && !inBrowser && !writesWaitForAccount) {
-      refusedFromStart = false;
-      capabilities()?.setReadOnly?.(false);
-    }
+    // The Android app opens every page from its copy, so writes work from here, before the account answers.
+    // Until now the page itself refused them (inline/app-copy-offline-line.js).
+    } else if (startedFromCopy) capabilities()?.setReadOnly?.(false);
     if (startedFromCopy) void confirmAccount();
 
     return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer,

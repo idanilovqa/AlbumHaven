@@ -3,12 +3,18 @@ reads one page.
 
 A page is wanted for one or more reasons; it is read once, at the shortest interval and with the most similar
 artists its reasons ask for. Similar artists get their totals only and never bring in their own similar artists.
-Nothing runs unless the server has a Last.fm key."""
+Nothing runs unless the server has a Last.fm key, and nothing is read while Last.fm refuses it.
+
+The worker process reads the due pages one after another. Without a worker process the web process does it gently:
+nothing in its first minutes, one page a minute, and each request to Last.fm only while no one is being served."""
 from __future__ import annotations
 
+import hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services import lastfm_catalogue as lastfm
 from music_app.services import lastfm_catalogue_store as store
 from music_app.services.lastfm import LastfmError, lastfm_api_enabled
@@ -42,21 +48,78 @@ MUSICBRAINZ_NAMES = 8
 TRACK_PAGES = 3
 ALBUM_PAGES = 2
 RETRY_SECONDS = 60 * 60
+# Last.fm's answers about the server's key, not about a page: authentication failed, invalid key, suspended key, Pro
+# required. The pause after one starts at an hour and doubles up to a day.
+REFUSED_CODES = frozenset({4, 10, 26, 33})
+REFUSED_SECONDS = (60 * 60, DAY)
+# "Too many requests" (29, HTTP 429): at least a minute, or what Last.fm asks for, doubling up to an hour.
+LIMITED_SECONDS = (60, 60 * 60)
+# In the web process: no page this soon after its start, one page at a time this far apart, and before each request
+# to Last.fm this long without serving anyone. A page that waited longer than the last is left for a later run.
+WEB_START_SECONDS = 10 * 60
+WEB_SCHEDULE_SECONDS = 60
+WEB_PAGE_GAP_SECONDS = 45
+WEB_QUIET_SECONDS = 3
+WEB_LONGEST_WAIT_SECONDS = 60
 # Played artists wait for nothing else; the rest keep behind scrobbles and imports.
 PLAYED_PRIORITY = 10
 REFRESH_PRIORITY = 200
+
+
+_process_started = time.monotonic()
+_last_web_page: float | None = None
+
+
+class RefreshPaused(Exception):
+    """This run stops here with nothing lost: Last.fm refused the key or asked for a pause (stored), or the web
+    process is busy. What is due stays due."""
+
+    def __init__(self, *, refused: bool = False) -> None:
+        super().__init__()
+        self.refused = refused
 
 
 def catalogue_refresh_enabled(config: Any) -> bool:
     return lastfm_api_enabled(config) and bool(str(config.get("LASTFM_API_KEY") or "").strip())
 
 
-def start_catalogue_schedule(config: Any) -> None:
+def start_catalogue_schedule(config: Any, *, delay_seconds: float = 0.0) -> None:
     """Queues the schedule run that keeps itself going (one keyed upsert); nothing without a Last.fm key."""
     from music_app.worker import enqueue
 
     if catalogue_refresh_enabled(config):
-        enqueue(config, SCHEDULE_JOB_KIND, dedupe_key="all")
+        enqueue(config, SCHEDULE_JOB_KIND, dedupe_key="all", delay_seconds=delay_seconds)
+
+
+def start_web_catalogue_schedule(config: Any) -> None:
+    """The web process's start of the schedule when it hosts the background work itself: a run some minutes on."""
+    start_catalogue_schedule(config, delay_seconds=WEB_START_SECONDS)
+
+
+def _in_web_process(config: Any) -> bool:
+    from music_app.worker import web_runs_background
+
+    return web_runs_background(config)
+
+
+def _credentials_hash(config: Any) -> str:
+    credentials = "\n".join(str(config.get(name) or "").strip() for name in ("LASTFM_API_KEY", "LASTFM_API_SECRET"))
+    return hashlib.sha256(credentials.encode("utf-8")).hexdigest()
+
+
+def _is_held(hold: dict[str, Any] | None, config: Any) -> bool:
+    """Whether the stored pause still holds; changed credentials are tried at once."""
+    return bool(hold and hold["waiting"] and hold["credentials_hash"] == _credentials_hash(config))
+
+
+def _pause_for(error: LastfmError) -> tuple[str, int, int] | None:
+    """The kind of pause an answer asks for, its first length and its longest; None when it is about one page."""
+    if error.code in REFUSED_CODES or error.error_kind == "configuration_error":
+        return ("refused", *REFUSED_SECONDS)
+    if error.retry_after_seconds is not None:
+        return ("limited", max(LIMITED_SECONDS[0], min(error.retry_after_seconds, LIMITED_SECONDS[1])),
+                LIMITED_SECONDS[1])
+    return None
 
 
 class CatalogueScheduleStarter:
@@ -79,19 +142,39 @@ def run_schedule_job(context) -> None:
 
     if not catalogue_refresh_enabled(context.config):
         return
+    in_web = _in_web_process(context.config)
     try:
-        with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
-            played = _schedule(context, connection)
-            due = store.due_pages(connection, DUE_BATCH)
-        for page in due:
-            enqueue(context.config, REFRESH_JOB_KIND, dedupe_key=str(page["id"]), payload={"page_id": page["id"]},
-                    priority=PLAYED_PRIORITY if page["id"] in played else REFRESH_PRIORITY)
+        if not in_web or time.monotonic() - _process_started >= WEB_START_SECONDS:
+            with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+                due, played = _due_now(context, connection, 1 if in_web else DUE_BATCH)
+            for page_id in due:
+                enqueue(context.config, REFRESH_JOB_KIND, dedupe_key=str(page_id), payload={"page_id": page_id},
+                        priority=PLAYED_PRIORITY if page_id in played else REFRESH_PRIORITY)
     except JobStopped:
         raise
+    except RefreshPaused:
+        pass
     except Exception:
         # A failed run never ends the schedule: the next one starts from the stored rows.
         context.logger.exception("The Last.fm catalogue schedule failed.")
-    enqueue(context.config, SCHEDULE_JOB_KIND, dedupe_key="all", delay_seconds=SCHEDULE_SECONDS)
+    enqueue(context.config, SCHEDULE_JOB_KIND, dedupe_key="all",
+            delay_seconds=WEB_SCHEDULE_SECONDS if in_web else SCHEDULE_SECONDS)
+
+
+def _due_now(context, connection: Any, most: int) -> tuple[list[int], set[int]]:
+    """The pages to queue now, and those of artists just played here (which go first)."""
+    hold = store.refresh_hold(connection)
+    if _is_held(hold, context.config):
+        return [], set()
+    if hold:
+        # The pause is over or the key changed: one page shows whether Last.fm answers again.
+        if probe := store.due_pages(connection, 1):
+            return [probe[0]["id"]], set()
+    _wait_for_quiet(context, connection)
+    played = _schedule(context, connection)
+    due = [page["id"] for page in store.due_pages(connection, most)]
+    # A short batch may not reach an artist just played, so it is put in front.
+    return list(dict.fromkeys([*sorted(played), *due]))[:most], played
 
 
 def _schedule(context, connection: Any) -> set[int]:
@@ -111,6 +194,13 @@ def _schedule(context, connection: Any) -> set[int]:
         context.checkpoint()
         try:
             names = read(context, connection)
+        except RefreshPaused as pause:
+            # A key may be refused a list and still read pages: the list waits a day, so that it does not stop the
+            # pages again right after the pause.
+            if pause.refused:
+                store.mark_list_read(connection, reason)
+                connection.commit()
+            raise
         except LastfmError as error:
             # The stored list stays. Last.fm being down is tried again at the next run; a refusal, a day later.
             context.logger.warning("Last.fm did not give the %s list.", reason, exc_info=True)
@@ -146,12 +236,39 @@ def _main_names(_context, connection: Any) -> list[str]:
     return store.recently_heard_names(connection, MAIN_SECONDS, MAIN_ARTISTS)
 
 
+def _wait_for_quiet(context, connection: Any) -> None:
+    """In the web process, waits until it has served no one for a moment; under steady use the run ends instead."""
+    if not _in_web_process(context.config):
+        return
+    connection.commit()  # no transaction stays open while it waits
+    until = time.monotonic() + WEB_LONGEST_WAIT_SECONDS
+    while (idle := foreground_requests.idle_seconds()) < WEB_QUIET_SECONDS:
+        if time.monotonic() >= until:
+            raise RefreshPaused
+        context.wait(WEB_QUIET_SECONDS - idle)
+        context.checkpoint()
+
+
 def _request(context, connection: Any, read, *arguments):
-    """One request to Last.fm, started when the shared limit allows."""
+    """One request to Last.fm, started when the shared limit allows. An answer about the key or the pace, not the
+    page, is stored as a pause and ends the run."""
     context.checkpoint()
+    _wait_for_quiet(context, connection)
     context.wait(store.take_request_slot(connection))
     context.checkpoint()
-    return read(context.config, *arguments)
+    try:
+        return read(context.config, *arguments)
+    except LastfmError as error:
+        pause = _pause_for(error)
+        if pause is None:
+            raise
+        kind, seconds, most_seconds = pause
+        connection.rollback()
+        hold = store.hold_refresh(connection, kind, error.code, str(error), _credentials_hash(context.config),
+                                  seconds, most_seconds)
+        connection.commit()
+        context.logger.warning("The Last.fm catalogue pauses until %s: %s", hold["retry_at"], error)
+        raise RefreshPaused(refused=kind == "refused") from error
 
 
 def _chart_names(context, connection: Any) -> list[str]:
@@ -170,6 +287,19 @@ def _genre_names(context, connection: Any) -> list[str]:
     return names
 
 
+def _web_page_may_run() -> bool:
+    """Whether the web process may read a page now: not soon after its start, nor soon after its last one. Pages
+    left queued by an earlier process are passed over the same way and stay due."""
+    global _last_web_page
+    now = time.monotonic()
+    if now - _process_started < WEB_START_SECONDS:
+        return False
+    if _last_web_page is not None and now - _last_web_page < WEB_PAGE_GAP_SECONDS:
+        return False
+    _last_web_page = now
+    return True
+
+
 def run_refresh_page_job(context) -> None:
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url
@@ -177,16 +307,26 @@ def run_refresh_page_job(context) -> None:
 
     if not catalogue_refresh_enabled(context.config):
         return
+    if _in_web_process(context.config) and not _web_page_may_run():
+        return
     page_id = int(context.payload["page_id"])
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+        hold = store.refresh_hold(connection)
+        if _is_held(hold, context.config):
+            return
         page = store.load_page(connection, page_id)
         wanted = store.page_reasons(connection, page_id) if page else None
         if wanted is None:
             return
         try:
             _refresh_page(context, connection, page, wanted["similar_count"], wanted["interval_seconds"])
+            if hold:
+                store.release_hold(connection)
+                connection.commit()
         except JobStopped:
             raise
+        except RefreshPaused:
+            connection.rollback()
         except Exception as error:
             # Recorded on the page and tried again later; the schedule queues it, never this job itself.
             connection.rollback()
@@ -203,6 +343,7 @@ def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count:
         albums = _all_pages(context, connection, lastfm.get_artist_albums, name, ALBUM_PAGES)
         similar = _request(context, connection, lastfm.get_similar_artists, name, similar_count)
         tags = _request(context, connection, lastfm.get_artist_tags, name)
+    _wait_for_quiet(context, connection)
     # Everything read: the page changes in one transaction, so a stop part way leaves the old numbers whole.
     store.save_totals(connection, page_id, totals)
     similar_pages: dict[str, int] = {}

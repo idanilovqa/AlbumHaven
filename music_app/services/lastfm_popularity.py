@@ -79,6 +79,8 @@ def recalculate_page(connection: Any, page_id: int) -> None:
 
 def recalculate_artist(connection: Any, artist_id: int) -> None:
     """The artist's own numbers, its songs' and its albums', from the pages linked to it (reads by the artist)."""
+    from music_app.services import lastfm_catalogue_store as store
+
     artist = connection.execute(
         "select id, library_id from library.local_artists where id = %s", (artist_id,)).fetchone()
     if artist is None:
@@ -101,29 +103,61 @@ def recalculate_artist(connection: Any, artist_id: int) -> None:
 
     albums = {row["id"]: row for row in connection.execute(
         """select id, title, artist_id from library.local_albums
-           where artist_id = %s or id = any(%s)""",
-        (artist_id, sorted({song.album_id for song in mine if song.album_id is not None}))).fetchall()}
-    # An album Last.fm lists under this artist that the library credits to another one: its plays move there.
-    moved = {album_id: (album["artist_id"], album_items[album_key(album["title"])])
-             for album_id, album in albums.items()
-             if album["artist_id"] not in (None, artist_id) and album_key(album["title"]) in album_items}
+           where artist_id = %s or id = any(%s)
+              or id = any(array(select album_id from integration.lastfm_play_transfers where to_artist_id = %s))""",
+        (artist_id, sorted({song.album_id for song in mine if song.album_id is not None}), artist_id)).fetchall()}
+    owners = {**{album_id: album["artist_id"] for album_id, album in albums.items()},
+              **store.musicbrainz_owners(connection, list(albums))}
+    moved = moved_albums(artist_id, {album_id: album_key(album["title"]) for album_id, album in albums.items()},
+                         owners, album_items)
     before = connection.execute(
         "delete from integration.lastfm_play_transfers where from_artist_id = %s returning album_id, to_artist_id",
         (artist_id,)).fetchall()
     connection.execute(
-        """insert into integration.lastfm_play_transfers (from_artist_id, album_id, to_artist_id, plays)
-           select %s, album_id, to_artist_id, plays
-           from unnest(%s::bigint[], %s::bigint[], %s::bigint[]) as sent(album_id, to_artist_id, plays)""",
-        (artist_id, list(moved), [to_id for to_id, _plays in moved.values()],
-         [plays for _to_id, plays in moved.values()]))
-    for album_id in sorted({*albums, *(row["album_id"] for row in before)}):
-        _recalculate_album(connection, album_id)
-    for other_id in sorted({artist_id, *(to_id for to_id, _plays in moved.values()),
+        """insert into integration.lastfm_play_transfers (from_artist_id, album_id, to_artist_id, plays, counted)
+           select %s, album_id, to_artist_id, plays, counted
+           from unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::boolean[])
+             as sent(album_id, to_artist_id, plays, counted)""",
+        (artist_id, list(moved), [move.to_id for move in moved.values()], [move.plays for move in moved.values()],
+         [move.counted for move in moved.values()]))
+    changed = sorted({*albums, *(row["album_id"] for row in before)})
+    owners = store.musicbrainz_owners(connection, changed)
+    for album_id in changed:
+        _recalculate_album(connection, album_id, owners.get(album_id))
+    for other_id in sorted({artist_id, *(move.to_id for move in moved.values()),
                             *(row["to_artist_id"] for row in before)}):
         _recalculate_artist_total(connection, other_id)
 
 
-def _recalculate_album(connection: Any, album_id: int) -> None:
+@dataclass(frozen=True)
+class Move:
+    to_id: int
+    plays: int
+    counted: bool
+
+
+def moved_albums(artist_id: int, titles: Mapping[int, str], owners: Mapping[int, int | None],
+                 album_items: Mapping[str, int]) -> dict[int, Move]:
+    """The albums Last.fm lists on this artist's pages that belong to another artist: their plays move there.
+
+    `titles` are the albums' keys and `owners` whose they are: MusicBrainz's word, else the library's. A title moves
+    only when it has one owner and that is not this artist; when this artist has an album of the title too, or two
+    others do, nothing moves. Copies of one album each show the plays, and only the first counts for the artists."""
+    by_title: dict[str, list[int]] = defaultdict(list)
+    for album_id, key in titles.items():
+        if key in album_items and owners.get(album_id) is not None:
+            by_title[key].append(album_id)
+    moved: dict[int, Move] = {}
+    for key, album_ids in by_title.items():
+        to_ids = {owners[album_id] for album_id in album_ids}
+        if len(to_ids) == 1 and artist_id not in to_ids:
+            for album_id in album_ids:
+                moved[album_id] = Move(*to_ids, album_items[key], counted=album_id == min(album_ids))
+    return moved
+
+
+def _recalculate_album(connection: Any, album_id: int, owner_id: int | None) -> None:
+    """`owner_id`: the artist it belongs to on MusicBrainz's word, when the library files it elsewhere."""
     album = connection.execute(
         "select id, title, artist_id from library.local_albums where id = %s", (album_id,)).fetchone()
     if album is None:
@@ -135,7 +169,7 @@ def _recalculate_album(connection: Any, album_id: int) -> None:
            from integration.lastfm_artist_page_links link
            join integration.lastfm_page_items item on item.page_id = link.page_id
            where link.artist_id = %s and item.kind = 'album' and item.name_key = %s""",
-        (album["artist_id"], album_key(album["title"]))).fetchone()
+        (owner_id or album["artist_id"], album_key(album["title"]))).fetchone()
     moved = connection.execute(
         "select sum(plays)::bigint as plays from integration.lastfm_play_transfers where album_id = %s",
         (album_id,)).fetchone()["plays"]
@@ -159,8 +193,8 @@ def _recalculate_artist_total(connection: Any, artist_id: int) -> None:
            join integration.lastfm_artist_pages page on page.id = link.page_id
            where link.artist_id = %s and page.plays is not null""", (artist_id,)).fetchone()
     moves = connection.execute(
-        """select coalesce(sum(plays) filter (where to_artist_id = %s), 0)::bigint as gained,
-                  coalesce(sum(plays) filter (where from_artist_id = %s), 0)::bigint as given
+        """select coalesce(sum(plays) filter (where to_artist_id = %s and counted), 0)::bigint as gained,
+                  coalesce(sum(plays) filter (where from_artist_id = %s and counted), 0)::bigint as given
            from integration.lastfm_play_transfers where to_artist_id = %s or from_artist_id = %s""",
         (artist_id,) * 4).fetchone()
     found = None

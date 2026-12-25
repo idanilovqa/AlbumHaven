@@ -139,7 +139,7 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     stub_targeted_reconciliation_repository(monkeypatch)
     from music_app import create_asgi_app
     from music_app.services import (
-        auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_retry, library_roots,
+        auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_catalogue_refresh, lastfm_retry, library_roots,
         library_watch_host, loose_track_store, ordered_cover_sources, runtime_shutdown, scan_cache_persistence, state,
     )
     from music_app.services.library_reconciliation import LibraryWatchService
@@ -166,6 +166,8 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime: {}, raising=False)
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda runtime: started.append("lastfm"))
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
+    monkeypatch.setattr(lastfm_catalogue_refresh, "start_web_catalogue_schedule",
+                        lambda _config: started.append("lastfm-catalogue"))
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: TargetedRepositoryStub())
     monkeypatch.setattr(library_roots, "get_library_roots", lambda config: [{
@@ -187,7 +189,7 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     # The watcher and its supervisor are the worker's "library-watch" service in worker mode.
     assert watch_starts == [starts_here]
     assert sorted(started) == (
-        ["cover-identity", "lastfm", "loose", "problem-catch-up", "prune", "watcher", "welcome"] if starts_here else [])
+        ["cover-identity", "lastfm", "lastfm-catalogue", "loose", "problem-catch-up", "prune", "watcher", "welcome"] if starts_here else [])
 
 
 def test_web_wakes_the_workers_artist_sync_with_one_queued_row_and_the_worker_runs_it(monkeypatch):

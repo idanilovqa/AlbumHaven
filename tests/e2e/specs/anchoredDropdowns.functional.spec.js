@@ -91,7 +91,12 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
       await stepLogger.step('Settings choice dropdown: Integrations, Library destination', async () => {
         await utilityTabBarActions.openTab('integrations');
         await utilityIntegrationsActions.waitForReady();
-        await new SettingsIntegrations(page).navigation('Library').click();
+        const integrations = new SettingsIntegrations(page);
+        await integrations.navigation('Library').click();
+        // The destination is a choice only with a second Main Library folder and Auto Move on. Neither is saved.
+        await integrations.add('Main Library');
+        await integrations.roots('Main Library').last().fill('Unsaved second Main Library folder');
+        await integrations.setMovePolicyEnabled('Library destination', true);
         await actions.toggleSettingsChoice();
         await expectJoinedOutline(page,
           { name: 'Library destination', trigger: dropdowns.settingsChoiceTrigger, surface: dropdowns.settingsChoiceMenu }, label);

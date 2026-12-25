@@ -20,7 +20,7 @@ const TABS = [
   ['Library', ['Library', 'Move policy', 'Library data corrections'], ['Main Library', 'Hoard', 'New Arrivals']],
   // Owner (2026-12-01): the Integrations menu entry is Scrobbling; its page shows the Last.FM status line.
   ['Scrobbling', ['Scrobbling', 'Playback statistics'], []],
-  ['Foobar2000', ['Foobar2000', 'Import playback history'], []],
+  ['Foobar2000', ['Foobar2000', 'Setup'], []],
   ['Import Local Playlist', ['Import Local Playlist'], []],
 ];
 const LIGHT_PALETTES = ['paper', 'powderblue', 'silver', 'coollight', 'parchment-pine'];

@@ -12,8 +12,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 // MusicBrainz Delivery 2, S4, at large-library scale (about 14,500 albums with corrections, 3,900 of them
 // waiting for review, and 91,000 stored correction rows, as measured on a full library under compare rules
-// version 12). Synthetic only: listed fixture albums and synthetic albums get release decisions, certain for all
-// but about 1 in 38, then the application's own refresh compares them and stores each album's counts and groups.
+// version 12). Synthetic only: listed fixture albums and synthetic albums get release decisions (held back for
+// the listed albums and about 1 in 38 synthetic ones, certain for the rest), then the application's own refresh compares them and stores each album's counts and groups.
 // Idempotent for a reused prepared fixture.
 const SEED = String.raw`
 import json, sys, uuid

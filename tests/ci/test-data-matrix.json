@@ -77189,6 +77189,81 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition starts under a one-line title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition takes further lines when it is long",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition follows a wrapped title whose last line has room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition starts under a wrapped title whose last line has no room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a phone list row shortens a long title before its edition",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-list-title-shortens-before-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "stacked_bar shows source labels beside the album type",
     "profile": null,

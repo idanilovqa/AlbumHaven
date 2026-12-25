@@ -16,7 +16,8 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
+  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
+  // An album's length stands once on its page, under the tracks.
   return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
     titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',
     libraryWide: kind === 'non-album' && options.libraryWide === true,
@@ -76,7 +77,7 @@ function syncMobilePageShell() {
   if (active) {
     const pageTitle = document.getElementById('mobile-page-title');
     pageTitle.textContent = active.title;
-    if (active.titleEdition) { const edition = document.createElement('span'); edition.className = 'album-details-header__edition'; edition.textContent = `(${active.titleEdition})`; pageTitle.append(' ', edition); }
+    if (active.titleEdition) pageTitle.innerHTML = albumTitleWithEditionHtml(active.title, active.titleEdition);
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }

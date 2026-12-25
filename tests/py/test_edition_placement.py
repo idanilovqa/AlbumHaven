@@ -83,6 +83,14 @@ def test_the_places_are_the_files_own():
     assert _placed(edition, PLAIN, pairing=files) == ("after", [(1, 4)])
 
 
+def test_untagged_songs_beside_a_tagged_disc_keep_a_disc_of_their_own():
+    # Disc 0 is not disc 1: song 1 of each is another file.
+    edition = _release("deluxe", MAIN, ["Night Ferry"])
+    files = _files(edition)
+    files[-1].update(disc_number=0)
+    assert _placed(edition, PLAIN, pairing=files) == ("after", [(0, 1)])
+
+
 def test_an_album_of_the_bonus_disc_alone_has_no_main_list_to_follow():
     edition = _release("deluxe", MAIN, ["Night Ferry", "Glass Weir"])
     files = [file for file in _files(edition) if file["disc_number"] == 2]

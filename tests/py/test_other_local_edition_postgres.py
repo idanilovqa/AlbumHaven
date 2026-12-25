@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from music_app.services.musicbrainz_correction_display import project_correction_display
 from music_app.services.musicbrainz_corrections_postgres import (
     _OTHER_EDITIONS_SQL, MusicBrainzCorrectionsPostgresRepository)
 from music_app.services.musicbrainz_enrichment_postgres import _transaction
@@ -115,6 +116,22 @@ def _set_stale(library, album_key, stale):
     library.run("update library.local_track_files set scan_cache_stale = %s where track_id in (select tracks.id from"
                 " library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
                 " where albums.album_key = %s)", stale, album_key)
+
+
+def test_a_card_gets_its_edition_only_while_the_library_holds_another(library):
+    def cards():
+        payload = {"albums": [{"key": key, "name": "Quiet Harbour", "album_artist": "Example Band"}
+                              for key in ("rel-else", "rel-harbor")]}
+        project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": library.url}, payload, connect=isolatedPostgres._connect)
+        return [card.get("card_edition") for card in payload["albums"]]
+
+    _tag(library, "rel-else", edition="Deluxe Edition")
+    library.flagged()
+    assert cards() == [None, None]
+    _pair(library)
+    assert cards() == ["Deluxe Edition", None]
+    library.run("update library.local_albums set corrected_edition = '2011 Remaster' where album_key = 'rel-harbor'")
+    assert cards() == ["Deluxe Edition", "2011 Remaster"]
 
 
 def test_two_releases_of_one_group_are_editions_and_two_copies_of_one_are_not(library):

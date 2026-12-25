@@ -666,9 +666,15 @@ function buildGalleryCardInfoHtml(config = {}) {
   const titleLatin = String(config.titleLatin || '').trim();
   const latinLanguage = escapeHtml(config.titleLatinLanguage || '');
   const titleLatinInline = titleLatin ? `<span class="gallery-artist-romanized gallery-card__title-latin-inline" data-latin-language="${latinLanguage}"> (${escapeHtml(titleLatin)})</span>` : '';
+  // Beside another edition of the same album, dimmed after the title; a phone's list shortens the title first.
+  const edition = String(config.edition || '').trim();
+  const named = [config.title || '', edition ? `(${edition})` : ''].filter(Boolean).join(' ');
+  const nameHtml = edition
+    ? `<span class="gallery-card__title-name">${escapeHtml(config.title || '')}</span> <span class="gallery-artist-romanized gallery-card__edition">(${escapeHtml(edition)})</span>`
+    : escapeHtml(config.title || '');
   const statusHtml = String(config.ratingHtml || '');
   const title = config.openAttributes
-    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}${titleLatinInline}</span></button>`
-    : `${escapeHtml(config.title || '')}${titleLatinInline}`;
+    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(named)}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${nameHtml}${titleLatinInline}</span></button>`
+    : `${nameHtml}${titleLatinInline}`;
   return `<div class="album-body gallery-card-info"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${latinLanguage}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }

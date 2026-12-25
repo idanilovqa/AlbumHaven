@@ -9209,7 +9209,7 @@ test('a resize at the top of the gallery renders its new layout once, and furthe
   ]);
 });
 
-test('gallery cards and list rows leave the edition out, and two editions stay two cards', () => {
+test('gallery cards name an edition only beside another edition of the album, and two editions stay two cards', () => {
   const { context } = createRuntimeContext();
   const plain = { key: 'example band::quiet harbour::1994', name: 'Quiet Harbour', album_artist: 'Example Band', year: 1994 };
   const tagged = { ...plain, key: 'example band::quiet harbour::1994::deluxe edition', edition: 'Deluxe Edition' };
@@ -9223,4 +9223,13 @@ test('gallery cards and list rows leave the edition out, and two editions stay t
   }
   const identities = cards.map((card) => /data-gallery-card-key="([^"]+)"/.exec(card)[1]);
   assert.equal(new Set(identities).size, 3, 'each edition keeps a card of its own');
+  // The library holds another edition: the card names its own, dimmed after the title, and its open control says it.
+  for (const displayMode of ['cards', 'list']) {
+    const beside = context.albumCardHtml({ ...corrected, card_edition: '2011 Remaster' }, { displayMode });
+    assert.match(beside, /<span class="gallery-card__title-name">Quiet Harbour<\/span> <span class="gallery-artist-romanized gallery-card__edition">\(2011 Remaster\)<\/span>/);
+    assert.match(beside, /aria-label="Quiet Harbour \(2011 Remaster\)"/);
+  }
+  const named = context.albumCardHtml({ ...corrected, display_title: '', card_edition: '2011 Remaster' });
+  assert.doesNotMatch(named, /gallery-card__edition/, 'a title that still names it says it once');
+  assert.notEqual(context.getAlbumCardRenderKey(corrected), context.getAlbumCardRenderKey({ ...corrected, card_edition: '2011 Remaster' }));
 });

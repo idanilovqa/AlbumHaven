@@ -55,7 +55,7 @@ def _placement(matched: Mapping[str, object], plain: Mapping[str, object], disc_
     held: dict[Place, bool] = {}
     for entry in pairing:
         remote = (int(disc_position or entry["release_disc"]), int(entry["release_position"]))
-        local = (int(entry["disc_number"] or 1), int(entry["track_number"] or 0))
+        local = (int(entry["disc_number"]), int(entry["track_number"] or 0))  # Disc 0: untagged beside a tagged disc.
         # A file of several songs is the main list's while one of them is.
         held[local] = held.get(local, True) and remote in own
     if not held:

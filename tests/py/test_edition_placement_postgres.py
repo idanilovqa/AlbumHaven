@@ -7,6 +7,7 @@ import json
 import pytest
 
 from music_app.services import musicbrainz_release_identity as identity
+from music_app.services.library_browse_postgres import _album_musicbrainz_detail
 from music_app.services.musicbrainz_enrichment_postgres import _transaction
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_info import GROUP as INFO_GROUP, RELEASE as INFO_RELEASE
@@ -113,6 +114,18 @@ def test_albums_matched_before_are_placed_once_and_a_group_is_browsed_only_where
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select count(*) as n from library.musicbrainz_correction_refresh_marks"
                                   ).fetchone()["n"] == marks, "a placement compares no album again"
+
+
+@pytest.mark.parametrize(("placement", "own"), [("after", [[1, 2]]), ("inside", None), (None, None)])
+def test_album_details_reads_the_own_songs_only_where_they_follow_the_main_ones(monkeypatch, placement, own):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _match(connection, "rel-cedar", GROUP, RELEASE)
+        connection.execute("update library.local_album_musicbrainz_releases set edition_placement = %s,"
+                           " edition_own_tracks = '[[1, 2]]'::jsonb where album_key = 'rel-cedar'", (placement,))
+        [album_row] = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchall()
+        pages = _album_musicbrainz_detail(connection, album_row["id"])["pages"]
+        assert (pages["edition_own_tracks"], pages["release_mbid"]) == (own, RELEASE)
 
 
 def test_a_placement_is_kept_only_on_the_release_it_was_made_for(monkeypatch):

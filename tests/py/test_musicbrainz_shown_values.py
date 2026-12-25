@@ -157,6 +157,14 @@ def test_a_title_that_loses_its_edition_reaches_cards_and_details_with_that_edit
         assert (details["display_title"], details["display_edition"]) == ("Quiet Harbour", edition)
 
 
+def test_a_card_names_its_edition_only_where_the_library_holds_another_one():
+    held, alone = _cards([{**_row("a"), "card_edition": "Deluxe Edition"},
+                          {**_row("b"), "corrected_edition": "2011 Remaster", "edition_placement": "after"}],
+                         [_card("a", 1994), _card("b", 1994)])
+    assert held["card_edition"] == "Deluxe Edition" and "edition_on_tracks" not in held
+    assert "card_edition" not in alone and alone["edition_on_tracks"] is True
+
+
 def test_an_edition_the_tags_already_hold_is_not_sent_twice():
     [card] = _cards([_title_row("a", "Quiet Harbour", "Deluxe Edition")],
                     [{**_card("a", 1994), "name": "Quiet Harbour", "edition": "Deluxe Edition"}])

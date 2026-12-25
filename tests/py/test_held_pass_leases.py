@@ -204,4 +204,3 @@ def test_a_cache_updates_queued_drain_replays_the_journal_on_a_held_pass_lease(l
 
     assert _workloads(leases, "replay") == [HELD_PASS_WORKLOAD]
     assert replay.catch_up_connectors == [adapter._connect]
-

@@ -119,3 +119,59 @@ def test_another_artists_title_set_by_a_user_keeps_nothing_apart():
             "Gospel Of Poets": list(range(1, 13))}
     finally:
         titles_set_by_user.reset(token)
+
+
+def _numbered_folder(albums):
+    """One folder of numbered albums of twelve files; every fiftieth has two more files under a misspelt title."""
+    def files(title, numbers):
+        return [{"album_artist": "Singer One", "album": title, "year": 1993, "track_number": number} for number in numbers]
+
+    buckets = {}
+    for index in range(albums):
+        buckets[(FOLDER, f"numbered album {index}", "")] = files(f"numbered album {index}", range(3, 15))
+        if index % 50 == 0:
+            buckets[(FOLDER, f"numbered albun {index}", "")] = files(f"numbered albun {index}", (1, 2))
+    return buckets
+
+
+def test_a_folder_of_numbered_albums_compares_titles_in_step_with_its_size(monkeypatch):
+    """Titles that differ by a digit are never typos, so they are not compared at all: the comparisons grow with
+    the folder, and the misspelt titles among them still join."""
+    from music_app.services import album_title_typos
+
+    compared = {}
+    for albums in (1_500, 3_000):
+        calls = []
+        one_edit_apart = album_title_typos._one_edit_apart
+        monkeypatch.setattr(album_title_typos, "_one_edit_apart",
+                            lambda left, right, real=one_edit_apart: calls.append(1) or real(left, right))
+        buckets = _numbered_folder(albums)
+        album_title_typos.join_title_typos(buckets, artist_key=lambda name: str(name).casefold(),
+                                            number=lambda value: int(value) if value else None)
+        monkeypatch.undo()
+        compared[albums] = len(calls)
+        assert len(buckets) == albums, "every misspelt title joined its album"
+        assert all(len(buckets[(FOLDER, f"numbered album {index}", "")]) == (14 if index % 50 == 0 else 12)
+                   for index in range(albums))
+    assert compared == {1_500: 60, 3_000: 120}, "each misspelt title and its album, once from either side"
+
+
+def test_titles_found_by_key_are_those_comparing_every_pair_finds():
+    from itertools import permutations
+
+    from music_app.services.album_title_typos import _numbering_apart, _one_edit_apart, _typo_candidates
+
+    titles = ["gospel of poets", "gospel of peots", "gospel of poet", "gospel of pilots", "gospel of poets 2",
+              "gospel of poets 3", "gospel of poets2", "gospel of peots 2", "gospel 1 of poets", "gospel 1 fo poets",
+              "gospel 12 of poets", "gospel 21 of poets", "gospel of poets ii", "gospel of poets iii",
+              "gospel of poets vi", "gospel of poets iv", "gospel of poets mix", "gospel of poets mxi",
+              "gospel of poets 1a", "gospel of poets a1", "gospell of poets", "gosspel of poets", "gospel  of poets",
+              "9ospel of poets", "gospel of poets!", "٣ gospel of poets", "٤ gospel of poets",
+              *(f"numbered album {index}" for index in range(120)), "numbered albun 7", "numbered albu 7",
+              "numbered album x", "numbered album y", "nubmered album 7"]
+    every_pair = {title: set() for title in titles}
+    for left, right in permutations(titles, 2):
+        if _one_edit_apart(left, right) and not _numbering_apart(left, right):
+            every_pair[left].add(right)
+    assert sum(map(len, every_pair.values())) > 20, "the titles hold typos to find"
+    assert _typo_candidates(titles) == every_pair

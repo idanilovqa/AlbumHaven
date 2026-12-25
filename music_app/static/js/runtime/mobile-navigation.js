@@ -17,7 +17,8 @@ function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
   const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
-  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.name || 'Album'),
+  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
+    titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',
     libraryWide: kind === 'non-album' && options.libraryWide === true,
     collectionName: kind === 'non-album' ? String(options.collectionName || '').trim() : '',
     navigationSource: kind === 'non-album' && options.navigationSource === 'library-tree' ? 'library-tree' : 'artist',
@@ -73,7 +74,9 @@ function syncMobilePageShell() {
     setNonAlbumPagePresentation(nonAlbumSurface, mobilePageState.pages.some((page) => page.kind === 'non-album'));
   }
   if (active) {
-    document.getElementById('mobile-page-title').textContent = active.title;
+    const pageTitle = document.getElementById('mobile-page-title');
+    pageTitle.textContent = active.title;
+    if (active.titleEdition) { const edition = document.createElement('span'); edition.className = 'album-details-header__edition'; edition.textContent = `(${active.titleEdition})`; pageTitle.append(' ', edition); }
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }

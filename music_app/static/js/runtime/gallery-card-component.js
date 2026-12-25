@@ -29,6 +29,11 @@ function albumShownYear(album) {
   return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
 }
 
+// The edition Album Details shows: the one a corrected title lost, else the tag. Cards never show it.
+function albumShownEdition(album) {
+  return String(album?.display_edition || album?.edition || '').trim();
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';

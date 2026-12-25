@@ -668,17 +668,25 @@ class PostgresLibraryBrowseRepository:
             return {**duplicates, **known}
 
         settled = True
+        journaled: set[int] = set()
         if stored is not None:
             duplicates, settled = stored
         elif indexed:
             duplicates, settled = self._indexed_duplicate_results(
                 keys, evaluate_marks=evaluate_marks, connection=connection,
+                album_ids={album_id for album in albums if (album_id := _coerce_int(album.get("album_id")))},
+                journaled=journaled,
             )
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
         else:
             duplicates = load(connection)
+        # A card whose album waits in the relation journal shows what the journal's drain has not published yet
+        # (FTC-TAGS-033: a save answers before its drain, which can trail a replay). Only that card asks again.
+        for album in albums:
+            if _coerce_int(album.get("album_id")) in journaled:
+                album["duplicate_state_pending"] = True
         if not settled:
             # The stored results may predate marked albums the background pass has not evaluated yet (more
             # than a read evaluates inline, as after a large rescan, or the first backfill): the client asks
@@ -755,6 +763,7 @@ class PostgresLibraryBrowseRepository:
 
     def _indexed_duplicate_results(
         self, album_keys: list[str], *, evaluate_marks: bool = True, connection: Any | None = None,
+        album_ids: Iterable[int] = (), journaled: set[int] | None = None,
     ) -> tuple[dict[str, dict[str, object]] | None, bool]:
         """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
         they are settled: no marked album waits for the background pass, whose evaluation may change them.
@@ -765,6 +774,10 @@ class PostgresLibraryBrowseRepository:
         ``evaluate_marks=False`` (the root gallery, Album Details), they are evaluated and the results read again
         on a lease, since the caller's snapshot predates that evaluation. Otherwise, and during a
         scan, they go to the background pass and the cards ask again.
+
+        The same statement fills ``journaled`` with those of ``album_ids`` (the cards' albums) that wait in the
+        relation journal, by its primary key: never whether the journal holds anything at all, which would
+        make every open page ask again through a whole rescan's replay.
         """
         if not problematic_index.duplicate_results_readable(self, evaluate=False):
             # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
@@ -781,9 +794,12 @@ class PostgresLibraryBrowseRepository:
                                and results.result <> '{{}}'::jsonb), '{{}}'::jsonb) as results,
                            exists (select 1 from library.problematic_index_dirty_albums dirty
                                    where dirty.library_id = library_scope.library_id
-                                     and dirty.album_id <> 0) as marks_waiting
+                                     and dirty.album_id <> 0) as marks_waiting,
+                           array(select journal.album_id from library.local_relation_dirty_albums journal
+                                 where journal.library_id = library_scope.library_id
+                                   and journal.album_id = any(%(album_ids)s::bigint[])) as journaled_album_ids
                     from library_scope""",
-                {"album_keys": sorted(album_keys)},
+                {"album_keys": sorted(album_keys), "album_ids": sorted(album_ids)},
             ).fetchone())
 
         if connection is not None:
@@ -798,6 +814,8 @@ class PostgresLibraryBrowseRepository:
                 row = read(leased)
         if row.get("marks_waiting"):
             problematic_index.queue_maintenance(self)  # the background pass evaluates them; the cards ask again
+        if journaled is not None:
+            journaled.update(int(album_id) for album_id in row.get("journaled_album_ids") or ())
         return (
             {str(key): _decode_duplicate_result(result) for key, result in _row_json_mapping(row.get("results")).items()},
             not row.get("marks_waiting"),

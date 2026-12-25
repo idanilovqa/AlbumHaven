@@ -239,7 +239,8 @@ function readPerformancePolicyResult(targetRoot, row) {
   });
   const firstPassing = attemptRecords.find((record) => record.outcome === 'passed')?.attemptNumber ?? null;
   if (policy.primaryAttempt !== firstPassing
-    || (policy.finalStatus === 'passed') !== (firstPassing !== null)
+    // Passed means every attempt passed: an attempt after a failure is diagnosis and excuses nothing.
+    || (policy.finalStatus === 'passed') !== attemptRecords.every((record) => record.outcome === 'passed')
     || policy.recoveryUsed !== (policy.attemptCount > 1)) {
     throw new Error(`inconsistent performance policy result ${row.target}`);
   }

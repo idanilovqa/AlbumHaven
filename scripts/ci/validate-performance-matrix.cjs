@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
+const { ARTWORK_DIVERSITY_CACHE_FILES, PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { validatePerformanceChangeImpact } = require('./performance-change-impact.cjs');
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
@@ -174,7 +174,7 @@ function workflowJob(workflow, name) {
 // gallery-artwork-diversity's derivative (P9-CI-056) is cached on the generator's inputs: the runner's pinned
 // generator commit, base fixture, variant count and edge, the derive script and the Python packages, never the app.
 const ARTWORK_DIVERSITY_KEY_INPUTS = Object.freeze([
-  "hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt')",
+  `hashFiles(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => `'album-haven-app/${file}'`).join(', ')})`,
 ]);
 
 function validateArtworkDiversityDerivative(performanceJob) {
@@ -202,6 +202,11 @@ function validateArtworkDiversityDerivative(performanceJob) {
     || !/\n\s+path:\s*artwork-diversity-derivative\s/.test(save)
     || !/key:\s*\$\{\{\s*steps\.artwork_diversity_cache\.outputs\.cache-primary-key\s*\}\}/.test(save)) {
     errors.push('the artwork-diversity derivative is saved only after a miss, once its checked marker exists, under the key it was restored with');
+  }
+  // A pull request cannot read another pull request's cache, so a copy saved off main serves one branch and takes
+  // its size from the repository's 10 GB; the derivative is 834 MB.
+  if (!/if:\s*\$\{\{\s*always\(\) && github\.ref == 'refs\/heads\/main' && /.test(save)) {
+    errors.push('a cache over 500 MB is saved by main only: the artwork-diversity derivative is restored on every ref and saved on refs/heads/main');
   }
   return errors;
 }

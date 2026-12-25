@@ -132,8 +132,7 @@ test('the All Artists selected-artist gallery measure keeps its recorded history
   const maxima = readJson(recorded.MAXIMA_PATH);
   const id = 'all-artists-local-managed-chrome.selectedArtistGalleryMs';
   assert.equal(id in rules.methodChanges, false);
-  assert.equal(Object.keys(maxima.measures[id].values).length, 13);
-  assert.equal(maxima.measures[id].maximumMs, 113.7);
+  assert.equal(Object.keys(maxima.measures[id].values).length, maxima.runs.length);
   assert.equal('valuesBeforeMethodChange' in maxima.measures[id], false);
   assert.equal('all-artists-local-managed-chrome.selectedArtistShownGalleryMs' in timesContract.loadPerformanceTimesContract(), false, 'no budget is invented for it');
 });
@@ -234,6 +233,13 @@ test('a measure with too few runs or a listed exception keeps its ceiling, with 
   assert.deepEqual(recorded.ceilingErrors({ 'a.openMs': budget(900), 'b.closeMs': budget(1200) }, maxima, rules), []);
   assert.equal(recorded.unjudged('a.openMs', maxima.measures['a.openMs'], rules), '1 recorded runs, under 2');
   assert.equal(recorded.unjudged('b.closeMs', maxima.measures['b.closeMs'], rules), 'two speeds, not diagnosed');
+});
+
+test('an attempt over its ceiling is kept with its run even when a later attempt passed', () => {
+  assert.deepEqual(recorded.failedAttempts({
+    1: [{ metricId: 'a.openMs', actual: 341.04, hardCeiling: 300, passed: false }, { metricId: 'a.openMs', actual: 199, hardCeiling: 300, passed: true }],
+    2: [{ metricId: 'a.openMs', actual: 180, hardCeiling: 300, passed: true }],
+  }), [{ run: '1', metricId: 'a.openMs', valueMs: 341, hardCeilingMs: 300 }]);
 });
 
 test('only the newest runs of the window are recorded, whatever order they are given in', () => {
@@ -710,14 +716,20 @@ test('the measures those specs judge are written as report rows, each under its 
 });
 
 // The settle wait before the timed close ended the two speeds of these closes; the exception is not for ever.
-test('the work list says when the two Album Details close measures are judged by the rule again', () => {
-  const rules = require('../ci/performance-limit-rules.json');
-  const note = rules.workList.find((entry) => entry.includes('nealSecondAlbumCloseMs'));
-  assert.ok(note, 'a work-list entry names the measure the exceptions list still holds');
-  assert.match(note, /nealFirstAlbumCloseMs/);
-  assert.match(note, /ten full runs/);
-  assert.match(note, /leaves the exceptions/);
-  assert.ok(rules.exceptions['artist-family-local-managed-chrome.nealSecondAlbumCloseMs'], 'until then the exception stands');
+test('each named speed-up is recorded from its commit on, by the runs its rule names', () => {
+  const rules = readJson(recorded.RULES_PATH);
+  const maxima = readJson(recorded.MAXIMA_PATH);
+  assert.ok(Object.keys(rules.speedUps).length >= 3);
+  for (const [metricId, { commit, runs, reason }] of Object.entries(rules.speedUps)) {
+    assert.match(commit, /^[0-9a-f]{40}$/u, metricId);
+    assert.ok(reason, metricId);
+    assert.equal(runs.length, rules.minimumRuns, metricId);
+    const measure = maxima.measures[metricId] || maxima.byteMeasures[metricId];
+    assert.equal(measure.speedUp, commit, metricId);
+    const leftWindow = (run) => Number(run) < Number(maxima.runs[0]);
+    assert.deepEqual(runs.filter((run) => !(run in measure.values) && !leftWindow(run)), [], metricId);
+  }
+  for (const metricId of Object.keys(rules.watchList)) assert.ok(timesContract.loadPerformanceTimesContract()[metricId], metricId);
 });
 
 test('the slowest value of a measure is the row a case with several values of it reports', async () => {

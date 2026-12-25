@@ -15,12 +15,7 @@
  "windowRunsReason": "Only the newest recorded runs count, so a value from before a speed-up does not hold a limit wide. A limit never goes up when old runs drop out.",
  "minimumRuns": 5,
  "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
- "excludedRuns": {
-  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
-   "runs": ["51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529"],
-   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
-  }
- },
+ "excludedRuns": {},
  "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
  "absentMeasures": {
   "51074597324": {
@@ -72,14 +67,36 @@
    "reason": "Its clock ended on three locator assertions that each looked again after 20, 50, 100, 100 and 500 ms (recorded before, in ms: 88 106 113 128 130 148 159 164 166 199 203 249 267). It now looks once a frame; the start and the end condition are the same."
   }
  },
- "exceptions": {
+ "speedUpsReason": "A change that made a measure faster, by its commit: only runs whose head contains it count, so older values no longer hold the limit wide. runs names the first five that did.",
+ "speedUps": {
   "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
-   "reason": "Its limit from before the regression above is 224 ms, under what the measure takes today; it keeps its ceiling until the regression is fixed, and comes down with the fix."
+   "commit": "5069e054a309b8bc099e24757b2bbeedf455118e",
+   "runs": ["51612935831", "51662007456", "51699335227", "51732761327", "51755972706"],
+   "reason": "An exact artist search reads the window around its name once. It ends the regression of pull request 519 (204 to 268 ms); 94 to 142 ms since."
+  },
+  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs": {
+   "commit": "a0a308f84f879fb4f32688f35d2efc970aef0013",
+   "runs": ["51612935831", "51662007456", "51699335227", "51732761327", "51755972706"],
+   "reason": "The timed close starts from an Album Details at rest; 46 to 62 ms since, up to 183 ms before."
   },
   "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
-   "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
+   "commit": "a0a308f84f879fb4f32688f35d2efc970aef0013",
+   "runs": ["51612935831", "51662007456", "51699335227", "51732761327", "51755972706"],
+   "reason": "The timed close starts from an Album Details at rest; 50 to 69 ms since. Before, two speeds: 31 to 58 ms and 135 to 143 ms."
   }
  },
+ "watchListReason": "Measures whose limit is close to a value once recorded: a run over the limit is diagnosed at once, never only run again.",
+ "watchList": {
+  "all-artists.startupPreviewSidebarMs": "671 ms in run 51135583709",
+  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs": "183 ms in run 51051191244",
+  "artist-family-local-managed-chrome.cosmicAlbumDetailsCloseMs": "120 ms in run 51755972706, 118 ms allowed by the other nine",
+  "cover-lookup.reopenAllCardsShownMs": "199 ms in run 51309807004, 148 ms allowed by the other nine; its first attempt there took 341 ms",
+  "edit-tags-split-merge.splitSaveMs": "1567.6 ms in run 51228042432",
+  "selected-artist.galleryReturnMs": "473 ms in run 51074597324",
+  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "270.7 ms in run 51051191244",
+  "utility-problematic-files-isolated-postgres.problematicCachedReenterMs": "122 ms in run 51228042432"
+ },
+ "exceptions": {},
  "heldFromLowering": {
   "reason": "The longest browser main-thread task of a measured interaction, held to 200 ms. A long task is 50 ms or more by definition, so most runs record 0 and the rule would make the limit 50 ms: no long task at all, a different kind of limit from the one approved. These are recorded and reported, and keep 200 ms until a limit for this kind is decided from their recorded maxima; the list is by name, so a new long-task measure is not held by its name alone.",
   "ids": [
@@ -111,7 +128,6 @@
   ]
  },
  "workList": [
-  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
-  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs and nealSecondAlbumCloseMs: the two speeds came from timing the close before the opened details had settled; with the settle wait the close took 43 to 51 ms in five of five (run 51564229630). Once ten full runs with the settle wait are recorded, nealSecondAlbumCloseMs leaves the exceptions and both are lowered by this rule; decide then whether the runs from before the wait are excluded for these two measures, since their maxima (183 and 143 ms) come from those runs."
+  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule."
  ]
 }

@@ -125,31 +125,31 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'utility-problematic-files-isolated-postgres.coldProblematicApiMs': {
       local: [1000, 200, 1200],
-      ci: [280, 127, 407],
+      ci: [170, 79, 249],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
       local: [500, 200, 700],
-      ci: [450, 222, 672],
+      ci: [320, 153, 473],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedEnterMs': {
       local: [175, 200, 375],
-      ci: [80, 47, 127],
+      ci: [75, 48, 123],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedExitMs': {
       local: [1000, 200, 1200],
-      ci: [100, 47, 147],
+      ci: [75, 49, 124],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedReenterMs': {
       local: [1000, 200, 1200],
-      ci: [130, 53, 183],
+      ci: [70, 50, 120],
     },
     'playback-start.maximumStartMs': {
       local: [900, 200, 1100],
-      ci: [1250, 606, 1856],
+      ci: [1200, 540, 1740],
     },
     'app-open-all-artists.visibleUiReadyMs': {
       local: [2100, 400, 2500],
-      ci: [1050, 482, 1532],
+      ci: [950, 468, 1418],
     },
     'search-browse.searchBrowseReadyMs': {
       local: [800, 400, 1200],
@@ -157,7 +157,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'artist-family.treeNealSelectionMs': {
       local: [100, 200, 300],
-      ci: [100, 94, 194],
+      ci: [100, 56, 156],
     },
     'all-artists-local-managed-chrome.selectedArtistSelectionMs': {
       local: [100, 200, 300],
@@ -165,7 +165,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'all-artists.startupPreviewSidebarMs': {
       local: [800, 400, 1200],
-      ci: [680, 327, 1007],
+      ci: [310, 149, 459],
     },
     'all-artists-local-managed-chrome.startupFullSidebarMs': {
       local: [800, 400, 1200],
@@ -185,7 +185,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.albumDetailsOpenMs': {
       local: [800, 400, 1200],
-      ci: [710, 345, 1055],
+      ci: [690, 342, 1032],
     },
     'selected-artist.tagEditorFocusMs': {
       local: [600, 300, 900],
@@ -201,15 +201,15 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.notificationDrawerOpenMs': {
       local: [500, 300, 800],
-      ci: [170, 73, 243],
+      ci: [140, 70, 210],
     },
     'selected-artist.notificationDrawerCloseMs': {
       local: [500, 300, 800],
-      ci: [320, 155, 475],
+      ci: [310, 147, 457],
     },
     'selected-artist.galleryReturnMs': {
       local: [800, 400, 1200],
-      ci: [480, 230, 710],
+      ci: [280, 136, 416],
     },
     // P9-PERFTEST-004: selected-artist's own ids, thresholds identical to the all-artists ids it borrowed.
     'selected-artist.coldHomeMs': {
@@ -246,23 +246,23 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'notification-history.galleryScrollMs': {
       local: [800, 400, 1200],
-      ci: [230, 103, 333],
+      ci: [220, 110, 330],
     },
     'loose-tracks-open.libraryWideOpenMs': {
       local: [1600, 400, 2000],
-      ci: [510, 246, 756],
+      ci: [460, 223, 683],
     },
     'loose-tracks-open.libraryWideReopenMs': {
       local: [450, 200, 650],
-      ci: [360, 170, 530],
+      ci: [260, 127, 387],
     },
     'loose-tracks-open.artistOpenMs': {
       local: [350, 200, 550],
-      ci: [260, 120, 380],
+      ci: [250, 113, 363],
     },
     'loose-tracks-open.artistPhoneOpenMs': {
       local: [300, 200, 500],
-      ci: [230, 109, 339],
+      ci: [210, 95, 305],
     },
     'search-during-scan.idleSearchMs': {
       local: [550, 200, 750],
@@ -287,7 +287,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'scan-add-album.uiUpdatedMs': {
       local: [40000, 400, 40400],
-      ci: [6150, 3056, 9206],
+      ci: [6150, 3030, 9180],
     },
     // Owner-approved 2026-11-29: the cold first start after a deploy (FTC-GALLERY-STARTUP-008P).
     'cold-start.firstPageReadyMs': {

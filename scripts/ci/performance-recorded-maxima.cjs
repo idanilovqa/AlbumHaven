@@ -120,6 +120,12 @@ function runRows(runDirectory) {
   return runReportResults(runDirectory).filter((result) => result.units === 'ms' && result.metricId);
 }
 
+// Every time over its ceiling, whatever a later attempt of the same run took: a passing value alone would hide it.
+function failedAttempts(rowsByRun) {
+  return Object.entries(rowsByRun).flatMap(([run, rows]) => rows.filter((row) => row.passed !== true)
+    .map(({ metricId, actual, hardCeiling }) => ({ run, metricId, valueMs: round(actual), hardCeilingMs: hardCeiling })));
+}
+
 // The passing byte rows among them: [{ report, key, actual }]. A byte row names no measure, only its report and key.
 function runByteResults(runDirectory) {
   return runReportResults(runDirectory).filter((result) => result.units === 'bytes' && result.passed === true)
@@ -139,7 +145,7 @@ function runResults(runDirectory) {
 
 // The summary section: each measure of a run (runRows) whose slowest attempt left TARGET MET, the furthest over its
 // target first, beside its value in the last recorded run and its recorded maximum.
-function formatLeftTargetMet(rows, maxima) {
+function formatLeftTargetMet(rows, maxima, watchList = {}) {
   const heading = '## Measures that left TARGET MET\n\n';
   const measures = new Map();
   for (const row of rows) {
@@ -163,7 +169,7 @@ function formatLeftTargetMet(rows, maxima) {
     ...left.map(({ attempts, worst }) => {
       const known = maxima.measures[worst.metricId];
       const status = `${worst.performanceStatus === 'hard-fail' ? 'HARD FAIL' : 'GRACE USED'}${attempts > 1 ? ` (${attempts} attempts)` : ''}`;
-      return `| ${worst.metricId} | ${ms(worst.actual)} | ${status} | ${ms(worst.targetMaximum)} | ${ms(worst.hardCeiling)} | `
+      return `| ${worst.metricId}${watchList[worst.metricId] ? ` (watched: ${watchList[worst.metricId]})` : ''} | ${ms(worst.actual)} | ${status} | ${ms(worst.targetMaximum)} | ${ms(worst.hardCeiling)} | `
         + `${!known ? 'not recorded' : known.values[lastRun] === undefined ? 'not counted' : ms(known.values[lastRun])} | `
         + `${known?.maximumMs == null ? 'not recorded' : ms(known.maximumMs)} |`;
     }),
@@ -554,6 +560,7 @@ function record({ runs: given, artifacts }) {
   const runFacts = {};
   const resultsByRun = {};
   const byteResultsByRun = {};
+  const rowsByRun = {};
   for (const run of runs) {
     const directory = path.join(artifacts, run);
     if (!fs.existsSync(directory)) {
@@ -561,6 +568,7 @@ function record({ runs: given, artifacts }) {
       childProcess.execFileSync('gh', ['run', 'download', run, '--pattern', 'performance-result-*', '--dir', directory], { stdio: 'inherit' });
     }
     resultsByRun[run] = runResults(directory);
+    rowsByRun[run] = runRows(directory);
     byteResultsByRun[run] = runByteResults(directory);
     if (!resultsByRun[run].length) throw new Error(`run ${run} holds no passing "${CONTRACT_NAME}" time measure`);
     runFacts[run] = { ...readRunFacts(run), measures: new Set(resultsByRun[run].map((result) => result.metricId)).size };
@@ -574,6 +582,7 @@ function record({ runs: given, artifacts }) {
     contract: CONTRACT_NAME,
     runs,
     runFacts,
+    failedAttempts: failedAttempts(rowsByRun),
     measures: maximaFromRuns(resultsByRun, rules, contains),
     byteMeasures: byteMaximaFromRuns(byteResultsByRun, rules, contains),
   };
@@ -591,6 +600,9 @@ function main(argv) {
     if (!runs.length) throw new Error(`usage: ${COMMAND} [--artifacts <dir>]`);
     const payload = record({ runs, artifacts: option('--artifacts') || fs.mkdtempSync(path.join(os.tmpdir(), 'performance-maxima-')) });
     console.log(`${Object.keys(payload.measures).length} measures from ${payload.runs.length} runs written to ${path.relative(ROOT, MAXIMA_PATH)}`);
+    for (const failed of payload.failedAttempts) {
+      console.log(`failed attempt: ${failed.metricId} took ${failed.valueMs} ms in run ${failed.run}, over its ceiling of ${failed.hardCeilingMs} ms`);
+    }
     process.stdout.write(formatUnannouncedSpeedUps(unannouncedSpeedUps(
       timesContract.loadPerformanceTimesContract(), readJson(BYTE_CEILINGS_PATH).ceilings, payload, readJson(RULES_PATH))));
     return 0;
@@ -633,7 +645,7 @@ function main(argv) {
     return 0;
   }
   if (command === 'report') {
-    const text = formatLeftTargetMet(runRows(option('--artifacts')), readJson(MAXIMA_PATH));
+    const text = formatLeftTargetMet(runRows(option('--artifacts')), readJson(MAXIMA_PATH), readJson(RULES_PATH).watchList);
     if (option('--summary')) fs.appendFileSync(option('--summary'), `\n${text}`, 'utf8');
     else process.stdout.write(text);
     return 0;
@@ -653,5 +665,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
   formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged, runRefusal, recordedRunErrors, runMachines,
-  windowOfRuns, limitRows, formatLimits, unannouncedSpeedUps, formatUnannouncedSpeedUps,
+  failedAttempts, windowOfRuns, limitRows, formatLimits, unannouncedSpeedUps, formatUnannouncedSpeedUps,
 };

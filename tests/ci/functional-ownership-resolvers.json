@@ -904,6 +904,9 @@
     "integration.lastfm_artist_tags": {
       "kind": "global"
     },
+    "integration.lastfm_refresh_hold": {
+      "kind": "global"
+    },
     "integration.lastfm_refresh_reasons": {
       "kind": "global"
     },

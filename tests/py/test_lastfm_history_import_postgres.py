@@ -301,6 +301,25 @@ def test_plays_of_songs_the_library_gains_later_are_matched_then(library):
     assert _track_plays(library) == {gale: (2, 0)}
 
 
+def test_a_song_credited_to_someone_else_is_found_whichever_comes_first(library):
+    """The plays name a singer of the film; the library has the film under its composer."""
+    _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    library.lastfm.plays = [_play(0, "A Singer", "River Song", "The Crossing (Original Motion Picture Soundtrack)")]
+    _start(library)
+    _run(library)
+    assert _track_plays(library) == {}
+
+    river, storm, _credits = _add_album(library, "Composer", "The Crossing", ["River Song", "Storm", "Credits"],
+                                        ["Ann Lee", "Bo Ray", "Composer"])
+    _run(library)
+    assert _track_plays(library) == {river: (1, 0)}
+
+    # A new play under yet another name, of the album the library has by now.
+    library.lastfm.plays.append(_play(3, "New Singer", "Storm", "The Crossing OST"))
+    _run(library)
+    assert _track_plays(library) == {river: (1, 0), storm: (1, 0)}
+
+
 def test_plays_that_fit_two_songs_are_divided_and_marked_as_estimated(library):
     first_overture, first_other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     second_overture, _second_other = _add_album(library, "Northern Lights", "Dusk", ["Overture", "Harbour"])

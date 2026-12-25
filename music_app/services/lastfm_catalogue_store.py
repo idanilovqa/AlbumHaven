@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from music_app.services.lastfm_catalogue import ArtistTotals, PageItem
-from music_app.services.lastfm_play_matching import album_key, artist_key, name_key, title_key
+from music_app.services.song_names import album_key, artist_key, name_key, title_key
 
 # Last.fm allows about five requests a second for one key; the crawler's pace is kept.
 REQUEST_GAP_SECONDS = 0.25

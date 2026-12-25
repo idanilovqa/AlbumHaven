@@ -609,3 +609,12 @@ def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_
         plays += [Play(at, "Artist", "This Is My Second Song", "Collected"), Play(at + length, "Artist", "Overture", "First")]
         at += 9000
     assert _learned(songs, plays)[0][1] == song_id
+
+
+def test_a_love_under_another_credit_marks_the_song_its_plays_are_of():
+    """A love names no album; the plays of its artist and title did."""
+    matcher = PlayMatcher(FIRST + OTHER)
+    plays = [Play(T, "A Singer", "Second Song", "First"), *_sent_as("A Singer", ["Third Song"])]
+    matcher.learn_names(plays)
+    assert [match.song_id for match in matcher.match_plays(plays)] == [2, 3]
+    assert matcher.loved_songs("A Singer", "Second Song") == (2,)

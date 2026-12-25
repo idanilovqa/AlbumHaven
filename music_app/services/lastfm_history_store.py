@@ -9,7 +9,9 @@ from typing import Any
 
 from music_app.services.audio_fingerprint import FINGERPRINT_VERSION
 from music_app.services.lastfm import LastfmScrobble
-from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays, artist_key
+from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays
+from music_app.services.song_identity import same_album, same_artist
+from music_app.services.song_names import artist_key
 from music_app.services.name_repair import repaired_names
 from music_app.services.lastfm_track_numbers import track_numbers_sql
 
@@ -96,6 +98,11 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         rows = connection.execute(
             _SONGS_SQL + " and (t.artist_id = any(%s) or a.artist_id = any(%s))",
             (library_id, list(artist_ids), list(artist_ids))).fetchall()
+    # Counted over whole albums: with some artists' songs only, their album would not look shared.
+    collections = {row["album_id"] for row in connection.execute(
+        """select album_id from library.local_tracks where library_id = %s and album_id = any(%s)
+           group by album_id having count(distinct artist_id) > 2""",
+        (library_id, list({row["album_id"] for row in rows if row["album_id"]}))).fetchall()}
     fingerprints = read_fingerprints(
         connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
@@ -103,6 +110,7 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
         title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
         duration=row["duration"], mbid=row["mbid"], year=row["release_year"],
+        collection=row["album_id"] in collections,
         fingerprint=fingerprints.get(row["id"], b"")) for row in rows]
     # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
     # compilation never ties its artists to each other.
@@ -164,6 +172,44 @@ def unmatched_artist_keys(connection: Any, account_id: int) -> list[str]:
            join integration.lastfm_play_names names on names.id = plays.name_id
            where plays.account_id = %s and plays.evidence is null""", (account_id,)).fetchall()
     return [row["artist_key"] for row in rows]
+
+
+def credited_elsewhere(connection: Any, account_id: int, library_id: int,
+                       added_artist_ids: Sequence[int]) -> tuple[list[str], list[int]]:
+    """Names and library artists to match beside the ones a new play or song names, because Last.fm credits the
+    song to someone else: the artists whose songs new plays can be, and the names whose plays new songs can be."""
+    sent = connection.execute(
+        """select distinct names.artist, names.artist_key, names.title, names.album
+           from integration.lastfm_plays plays join integration.lastfm_play_names names on names.id = plays.name_id
+           where plays.account_id = %s and plays.evidence is null""", (account_id,)).fetchall()
+    of_new_plays = connection.execute(
+        """select distinct sent.title, artists.id, artists.name, albums.title as album
+           from unnest(%s::text[]) as sent(title)
+           join library.local_tracks tracks
+             on lower(btrim(coalesce(tracks.title, ''))) = lower(btrim(sent.title)) and tracks.library_id = %s
+           left join library.local_albums albums on albums.id = tracks.album_id
+           join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)""",
+        (sorted({row["title"] for row in sent}), library_id)).fetchall() if sent else []
+    held: dict[str, list[dict[str, Any]]] = {}
+    for row in of_new_plays:
+        held.setdefault(row["title"], []).append(row)
+    of_new_songs = connection.execute(
+        """select distinct names.artist, names.artist_key, names.album as sent_album, artists.name, albums.title as album
+           from library.local_tracks tracks
+           left join library.local_albums albums on albums.id = tracks.album_id
+           join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)
+           join integration.lastfm_play_names names
+             on names.account_id = %s and md5(lower(btrim(names.title))) = md5(lower(btrim(tracks.title)))
+           where tracks.library_id = %s and (tracks.artist_id = any(%s) or albums.artist_id = any(%s))""",
+        (account_id, library_id, list(added_artist_ids), list(added_artist_ids))).fetchall() if added_artist_ids else []
+    return (sorted({row["artist_key"] for row in of_new_songs
+                    if _can_be(row["artist"], row["sent_album"], row["name"], row["album"])}),
+            sorted({song["id"] for row in sent for song in held.get(row["title"], ())
+                    if _can_be(row["artist"], row["album"], song["name"], song["album"])}))
+
+
+def _can_be(artist: str, album: str, held_artist: str, held_album: str | None) -> bool:
+    return same_artist(artist, held_artist) or bool(album and held_album) and same_album(album, held_album)
 
 
 def plays_settled_by_foobar(connection: Any, account_id: int) -> dict[tuple[int, int], int]:

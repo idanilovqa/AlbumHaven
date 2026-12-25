@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { measureInteractionContract } = require('../helpers/request-capture');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/ratings-and-love.js'), 'utf8');
 
@@ -124,25 +125,30 @@ function loadListens({ answer = {}, shown = true } = {}) {
 }
 
 test('request capture: the cards and headers drawn together ask for their listens once, whatever the page already knows', async () => {
-  const counts = [];
-  for (const known of [20, 5000]) {
-    const { context, requests, timers } = loadListens({ answer: { albums: { 900000: { plays: 1250000, estimated: true } } } });
-    vm.runInContext(`for (let i = 1; i <= ${known}; i += 1) galleryListens.known.set('album:' + i, { plays: i });`, context);
-    for (let id = 1; id <= 20; id += 1) assert.notEqual(context.galleryListensText('album', String(id)), '');
-    for (let id = 900000; id < 900040; id += 1) assert.equal(context.galleryListensText('album', String(id)), '');
-    context.galleryListensText('artist', 'AC/DC: Live & Loud');
-    assert.equal(timers.length, 1);
-    await timers[0]();
-    const query = new URL(requests[0][0], 'http://localhost').searchParams;
-    assert.equal(query.getAll('album').length, 40);
-    assert.deepEqual(query.getAll('artist'), ['AC/DC: Live & Loud']);
-    // Answered, with a number or without one: never asked for again.
-    assert.match(context.galleryListensText('album', '900000'), />~1\.25M<span class="gallery-listens__word"> listens</);
-    assert.equal(context.galleryListensText('album', '900001'), '');
-    assert.equal(timers.length, 1);
-    counts.push(requests.length);
-  }
-  assert.deepEqual(counts, [1, 1]);
+  await measureInteractionContract('js:runtime/ratings-and-love.js#loadGalleryListens', {
+    setup(known) {
+      const page = loadListens({ answer: { albums: { 900000: { plays: 1250000, estimated: true } } } });
+      vm.runInContext(`for (let i = 1; i <= ${known}; i += 1) galleryListens.known.set('album:' + i, { plays: i });`, page.context);
+      return page;
+    },
+    async act({ context, requests, timers }, pass) {
+      const before = requests.length;
+      for (let id = 1; id <= 20; id += 1) assert.notEqual(context.galleryListensText('album', String(id)), '');
+      for (let id = 900001; id < 900040; id += 1) assert.equal(context.galleryListensText('album', String(id)), '');
+      context.galleryListensText('album', '900000');
+      context.galleryListensText('artist', 'AC/DC: Live & Loud');
+      // Answered, with a number or without one: the second drawing asks for nothing.
+      assert.equal(timers.length, 1);
+      if (pass === 1) {
+        await timers[0]();
+        const query = new URL(requests[0][0], 'http://localhost').searchParams;
+        assert.equal(query.getAll('album').length, 40);
+        assert.deepEqual(query.getAll('artist'), ['AC/DC: Live & Loud']);
+      }
+      assert.match(context.galleryListensText('album', '900000'), />~1\.25M<span class="gallery-listens__word"> listens</);
+      return { requests: requests.slice(before).map(([url]) => url) };
+    },
+  });
 });
 
 test('more places than one request may name are asked for in parts', async () => {

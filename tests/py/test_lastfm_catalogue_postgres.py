@@ -541,6 +541,11 @@ def test_an_album_filed_under_the_wrong_artist_gives_its_plays_to_musicbrainzs_o
     band = f"Friends of {singer}"
     _add_album(catalogue, singer, "Together", ["River"])
     if own_album_too:
+        # The library keeps two albums of one name apart by their year.
+        with catalogue.owner_connect() as connection:
+            connection.execute("update library.local_albums set release_year = 1999 where library_id = %s "
+                               "and title = 'Together'", (catalogue.library_id,))
+            connection.commit()
         _add_album(catalogue, singer, "Together", ["Another River"])
     _add_album(catalogue, band, "Later", ["Tide"])
     ids = {name: _ids(catalogue, "local_artists", "name", name) for name in (singer, band)}

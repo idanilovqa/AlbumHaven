@@ -238,8 +238,10 @@ def _match(context, connection: Any, account_id: int) -> None:
         added = store.artists_added_since(connection, library_id, state["library_seen_at"])
         store.add_artist_links(connection, account_id, [(store.sent_artist_key(name), artist_id)
                                                         for artist_id, name in added])
-        rematch_artists(connection, account_id, library_id, store.unmatched_artist_keys(connection, account_id),
-                        [artist_id for artist_id, _name in added])
+        added_ids = [artist_id for artist_id, _name in added]
+        names, artist_ids = store.credited_elsewhere(connection, account_id, library_id, added_ids)
+        rematch_artists(connection, account_id, library_id,
+                        [*store.unmatched_artist_keys(connection, account_id), *names], [*added_ids, *artist_ids])
         store.save_state(connection, account_id, library_seen_at=started)
     apply_new_loves(connection, account_id, library_id)
     connection.commit()

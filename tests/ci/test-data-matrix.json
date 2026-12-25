@@ -77553,6 +77553,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: a page arriving in a long kind the user scrolled past never moves what is on screen, and it reads no further until its end is back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-passed-kind-page-stays"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R27: long kinds mount only rows near the screen and keep their place as pages arrive",
     "profile": null,
     "setupScope": "suite",

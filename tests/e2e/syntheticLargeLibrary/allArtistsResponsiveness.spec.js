@@ -202,7 +202,9 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           );
         await navigationPanelActions.waitForSidebarSelection(selectedArtistName, { timeout: 60000 });
         selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;
-        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { timeout: 60000 });
+        // All Artists already holds this artist's heading and cards, so the plain check passed on the gallery
+        // being replaced and this clock read the tree highlight. It now ends on the artist's shown gallery.
+        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { requireShownGallery: true, timeout: 60000 });
         selectedArtistGalleryMs = performance.now() - selectedArtistStartedAt;
         await galleryActions.waitForVisibleGalleryCoversLoaded({
           minimumCount: 1,
@@ -211,6 +213,15 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         selectedArtistCoversMs = performance.now() - selectedArtistStartedAt;
         },
       );
+      allArtistsLocalReport.recordTimingCheckpoint({
+        key: 'measure-method-changed',
+        label: 'Selected artist gallery, ended on the gallery that is shown',
+        timingMs: selectedArtistGalleryMs,
+        details: {
+          measures: ['selectedArtistGalleryMs'],
+          change: 'ends on the artist\'s shown gallery, not on a heading and cards the page already held',
+        },
+      });
       selectedArtistRequestLifecycle = lifecycle;
       testArtifacts.queueJsonAttachment('selected-artist-request-lifecycle', lifecycle);
       allArtistsLocalReport.recordTextCheckpoint({

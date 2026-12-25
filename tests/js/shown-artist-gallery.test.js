@@ -141,10 +141,27 @@ test('a clock that ends on the selected artist\'s gallery asks for the shown gal
       /waitForSelectedArtistGallery\('Neal Morse', \{ requireShownGallery: true, timeout: 60000 \}\)/u,
       /waitForSelectedArtistGallery\(TREE_SELECTION_ARTIST, \{ requireShownGallery: true \}\)/u,
     ],
+    'allArtistsResponsiveness.spec.js': [
+      /waitForSelectedArtistGallery\(selectedArtistName, \{ requireShownGallery: true, timeout: 60000 \}\);\s+selectedArtistGalleryMs = /u,
+      // The run says itself that this measure is taken the new way, for the recorded maxima.
+      /key: 'measure-method-changed',[\s\S]{0,300}?measures: \['selectedArtistGalleryMs'\]/u,
+    ],
     'searchBrowse.spec.js': [/(?:waitForSelectedArtistGallery\(searchQuery, \{\s+requireShownGallery: true,[\s\S]*?){2}/u],
   };
   for (const [file, patterns] of Object.entries(sites)) {
     const source = fs.readFileSync(path.join(directory, file), 'utf8');
     for (const pattern of patterns) assert.match(source, pattern, file);
+  }
+  // The rule for every performance spec: a clock read in the statement right after this wait ends on it.
+  const endsAClock = /waitForSelectedArtistGallery\(([^;]*)\);\s*\n\s*[\w.]+Ms\s*=\s*(?:performance|Date)\.now\(\)/gu;
+  const weak = (source) => [...source.matchAll(endsAClock)].filter((match) => !/require(?:Shown|Exclusive)(?:Gallery|View): true/u.test(match[1]));
+  assert.equal(weak('await a.waitForSelectedArtistGallery(name, { timeout: 60000 });\n  galleryMs = performance.now() - startedAt;').length, 1, 'the rule sees the weak end');
+  // Not decided yet, and named so it cannot grow: the Edit Tags tree click is made while a search is active, where
+  // the app may show the artist's gallery within the click itself. Its 13 recorded values lie 2 to 6 ms after the
+  // highlight; whether that is the gallery or the same early pass is read from a run before this site changes.
+  const undecided = { 'editTagsPostEditPerformance.spec.js': ['metrics.treeGalleryReadyMs'] };
+  for (const file of fs.readdirSync(directory).filter((name) => name.endsWith('.js'))) {
+    const found = weak(fs.readFileSync(path.join(directory, file), 'utf8')).map((match) => match[0].replace(/\r/gu, ''));
+    assert.deepEqual(found.map((text) => /\n\s*([\w.]+Ms)\s*=/u.exec(text)[1]), undecided[file] || [], file);
   }
 });

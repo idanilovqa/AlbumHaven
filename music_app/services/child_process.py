@@ -95,6 +95,24 @@ class _PipeReader:
                 self._loop.call_soon_threadsafe(self.stream.feed_eof)
 
 
+def _report_abandoned_write(writing: asyncio.Future[None]) -> None:
+    """Retrieve the outcome of a write whose caller left. A child stopped meanwhile closes the pipe under it
+    (OSError), which is expected and dropped; any other failure is still reported through the loop."""
+
+    def retrieve(written: asyncio.Future[None]) -> None:
+        if written.cancelled():
+            return
+        error = written.exception()
+        if error is not None and not isinstance(error, OSError):
+            written.get_loop().call_exception_handler({
+                "message": "A child process input write failed after its caller left",
+                "exception": error,
+                "future": written,
+            })
+
+    writing.add_done_callback(retrieve)
+
+
 class _PipeWriter:
     """A child's stdin: a thread does each blocking write, so a full pipe never holds the loop."""
 
@@ -118,6 +136,9 @@ class _PipeWriter:
         finally:
             if self._writing.done():
                 self._writing = None
+            else:
+                # The caller was cancelled; the write goes on in its thread with nobody awaiting it.
+                _report_abandoned_write(self._writing)
 
     def _write_all(self, data: bytes) -> None:
         view = memoryview(data)

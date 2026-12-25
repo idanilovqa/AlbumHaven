@@ -999,6 +999,54 @@ def test_file_that_cannot_be_written_keeps_the_read_only_stage(config, monkeypat
     assert media_writes == [path] * edit_workflows_module._RESTORE_ATTEMPTS
 
 
+@pytest.mark.parametrize(("failures", "expected"), [
+    ({}, []),
+    # Two files wait beside each other: 0.2 s, and 0.2 + 0.4 s.
+    ({"01.mp3": 1, "02.mp3": 2},
+     ["Edit Tags media writes retried files=2 tries=5 waited_ms=800 errors=OSError,PermissionError"]),
+    # The last file never saves: four waits, then the save fails and still says so once.
+    ({"03.mp3": edit_workflows_module._RESTORE_ATTEMPTS},
+     ["Edit Tags media writes retried files=1 tries=5 waited_ms=3000 errors=PermissionError"]),
+], ids=["none", "two-files", "failed"])
+def test_a_save_that_retried_a_media_write_says_so_once_and_names_no_path(config, monkeypatch, failures, expected):
+    waits: list[float] = []
+    monkeypatch.setattr(edit_workflows_module, "sleep", waits.append)
+    album_dir = config["MUSIC_DIR"] / "Artist" / "Album"
+    paths = [str((album_dir / name).resolve()) for name in ("01.mp3", "02.mp3", "03.mp3")]
+    left = {str((album_dir / name).resolve()): count for name, count in failures.items()}
+    lines: list[str] = []
+
+    def apply_repairs(raw_path, repairs):
+        if left.get(raw_path):
+            left[raw_path] -= 1
+            if raw_path == paths[0]:
+                raise OSError(5, "Input/output error", raw_path)
+            raise RuntimeError(f"Could not save tags for {raw_path}") from PermissionError(13, "Denied", raw_path)
+        return raw_path, True, list(repairs)
+
+    logger = _logger_stub()
+    logger.warning = lambda message, *args: lines.append(message % args)
+    _changed, _skipped, failure = edit_workflows_module._run_edit_jobs(
+        album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": path} for path in paths]},
+        repair_jobs=[(path, {"path": path, "year": 2000}, {"year": "2001"}) for path in paths],
+        config=config,
+        logger=logger,
+        apply_repairs_worker=apply_repairs,
+        update_cache_entry_after_repairs=lambda *_args: {},
+        append_log_history=lambda *_args, **_kwargs: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        updated_file_cache={},
+        action_name="Edit tags",
+        failure_prefix="Failed to edit tags for",
+        edit_write_workers=2,
+    )
+
+    assert (failure is not None) == ("03.mp3" in failures)
+    assert lines == expected
+    steps = [0.2, 0.4, 0.8, 1.6]
+    assert sorted(waits) == pytest.approx(sorted(step for count in failures.values() for step in steps[:count]))
+
+
 def _missing_file_error(path):
     return FileNotFoundError(2, "No such file or directory", path)
 

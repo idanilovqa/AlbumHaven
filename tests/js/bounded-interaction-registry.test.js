@@ -347,6 +347,8 @@ test('both guard commands refuse a source file passed as the list', () => {
   }
 });
 
+const SQL_LIMIT = 'SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it.';
+
 test('each changed path says which contracts it selected, or why it selected none', () => {
   const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`js:${owner}#${id}`] });
   const reg = { interactions: [entry('drag', 'contract', 'a.js'), entry('click', 'static', 'a.js'), entry('open', 'static', 'b.js')] };
@@ -361,7 +363,27 @@ test('each changed path says which contracts it selected, or why it selected non
     'b.js: has registry entries, all proven statically (open)',
     'one-shot.js: has registry entries, all proven statically (open)',
     'README.md: no registry entry',
+    SQL_LIMIT,
     '',
   ].join('\n'));
-  assert.equal(describeSelection(reg, ['README.md'], discovery), 'changed paths read: 1; contracts selected: 0\nREADME.md: no registry entry\n');
+  assert.equal(describeSelection(reg, ['README.md'], discovery), `changed paths read: 1; contracts selected: 0\nREADME.md: no registry entry\n${SQL_LIMIT}\n`);
+});
+
+test('a file whose SQL text another module runs selects the contracts that reach it, and names those modules', () => {
+  const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`py:${owner}#${id}`] });
+  const reg = { interactions: [entry('save', 'contract', 'saver.py'), entry('refresh', 'static', 'links.py'), entry('count', 'static', 'counter.py')] };
+  const discovery = { hazards: [], sqlText: {
+    'links.py': { runners: ['relations.py'], entrypoints: ['py:saver.py#save'] },
+    'counts.py': { runners: ['counter.py'], entrypoints: ['py:counter.py#count'] },
+    'unused.py': { runners: ['tool.py'], entrypoints: [] },
+  } };
+  assert.deepEqual(interactionsForPaths(reg, ['links.py'], discovery), ['save']);
+  assert.equal(describeSelection(reg, ['links.py', 'counts.py', 'unused.py'], discovery), [
+    'changed paths read: 3; contracts selected: 1',
+    'links.py: save; its SQL text is run by relations.py',
+    'counts.py: has registry entries, all proven statically (count); its SQL text is run by counter.py',
+    'unused.py: no registry entry; its SQL text is run by tool.py',
+    SQL_LIMIT,
+    '',
+  ].join('\n'));
 });

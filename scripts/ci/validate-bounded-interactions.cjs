@@ -90,6 +90,7 @@ async function discoverRepository({ root = REPO_ROOT, registry, jsOverrides = {}
   return {
     entrypoints: [...js.entrypoints, ...py.entrypoints],
     hazards: [...js.hazards, ...py.hazards],
+    sqlText: py.sqlText,
   };
 }
 
@@ -353,6 +354,7 @@ async function validateRepository({ root = REPO_ROOT, registry = loadRegistry(ro
 // Contracts to rerun for a change: an entry is selected when a changed path is
 // one of its owners or hosts any hazard reachable from its entrypoints, so a
 // helper change reruns every contract that reaches it without listing helpers.
+// So does a change to SQL text that another module runs.
 function interactionsForPaths(registry, changedPaths, discovery) {
   return entriesForPaths(registry, changedPaths, discovery).filter(entry => entry.proof === 'contract').map(entry => entry.id);
 }
@@ -360,6 +362,7 @@ function interactionsForPaths(registry, changedPaths, discovery) {
 function entriesForPaths(registry, changedPaths, discovery = { hazards: [] }) {
   const changed = new Set((changedPaths || []).map(normalizePath));
   const reached = new Set(discovery.hazards.filter(hazard => changed.has(hazard.path)).map(hazard => hazard.entrypoint));
+  for (const file of changed) for (const key of discovery.sqlText?.[file]?.entrypoints || []) reached.add(key);
   return (registry.interactions || []).filter(entry => (
     entry.owners.some(owner => changed.has(owner)) || entry.entrypoints.some(key => reached.has(key))
   ));
@@ -394,10 +397,12 @@ function readChangedPaths(file, root = REPO_ROOT) {
 function describeSelection(registry, changedPaths, discovery) {
   const lines = changedPaths.map((changed) => {
     const contracts = interactionsForPaths(registry, [changed], discovery);
-    if (contracts.length) return `${changed}: ${contracts.join(', ')}`;
     const ids = entriesForPaths(registry, [changed], discovery).map(entry => entry.id);
-    return `${changed}: ${ids.length ? `has registry entries, all proven statically (${ids.join(', ')})` : 'no registry entry'}`;
+    const reason = ids.length ? `has registry entries, all proven statically (${ids.join(', ')})` : 'no registry entry';
+    const runners = discovery.sqlText?.[normalizePath(changed)]?.runners || [];
+    return `${changed}: ${contracts.join(', ') || reason}${runners.length ? `; its SQL text is run by ${runners.join(', ')}` : ''}`;
   });
+  lines.push('SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it.');
   const selected = interactionsForPaths(registry, changedPaths, discovery).length;
   return [`changed paths read: ${changedPaths.length}; contracts selected: ${selected}`, ...lines, ''].join('\n');
 }

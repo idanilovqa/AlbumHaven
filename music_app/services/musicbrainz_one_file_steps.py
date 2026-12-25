@@ -254,7 +254,9 @@ def album_tags(source: str) -> dict[str, list[str]]:
     their easy names and any other text tag under its own name (lower case); none when unreadable."""
     try:
         from mutagen import File as MutagenFile
+        from music_app.services.metadata import name_m4a_edition
 
+        name_m4a_edition()
         audio = MutagenFile(source, easy=True)
     except Exception:
         return {}

@@ -17,10 +17,6 @@ try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
     EasyID3 = None
-try:
-    from mutagen.easymp4 import EasyMP4Tags
-except ImportError:
-    EasyMP4Tags = None
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
@@ -99,8 +95,6 @@ _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
 if EasyID3 is not None:
     EasyID3.RegisterTXXXKey("albumrating", "Album Rating")
     EasyID3.RegisterTXXXKey("albumedition", "Album Edition")
-if EasyMP4Tags is not None:
-    EasyMP4Tags.RegisterFreeformKey("albumedition", "Album Edition")
 _FULL_TAG_TEXT_ALIASES = {
     "talb": "album",
     "tpe2": "albumartist",
@@ -687,12 +681,22 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
+def name_m4a_edition() -> None:
+    """Give an M4A's "Album Edition" the easy name an MP3's has. Called before a file is opened with easy names, not
+    on import: the format modules load with the first file or the start-up warm-up (preload_tag_formats)."""
+    from mutagen.easymp4 import EasyMP4Tags
+
+    EasyMP4Tags.RegisterFreeformKey("albumedition", "Album Edition")
+
+
 def _open_tag_file(path: Path, *, easy: bool):
     """The file's tags as Edit Tags writes them: mutagen's, its APEv2 tag under the same easy names, or a DSF
     file's ID3 chunk under them."""
     from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
     from music_app.services.dsf_tag_file import DSF, EasyDsf
 
+    if easy:
+        name_m4a_edition()
     audio = MutagenFile(path, easy=easy)
     if is_apev2_tagged(audio):
         return ApeTagFile(path)

@@ -86,10 +86,6 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))
-# The tables just filled are analysed before each bulk step that reads them: planned as still empty, a statement
-# over every album rescans a whole table once per album.
-with psycopg.connect(database_url, autocommit=True) as connection:
-    connection.execute("analyze")
 # The application's own compare, 500 albums a call: left to its marks it takes ten albums a transaction, 1,450
 # of them. The marks of the albums compared here are then spent.
 with psycopg.connect(database_url, row_factory=dict_row) as connection:

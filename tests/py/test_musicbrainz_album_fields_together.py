@@ -16,14 +16,14 @@ def _modes(album):
 
 
 def _lantern(**extra):
-    """An album whose title, year and album artist all differ from its release, and one song by case alone."""
+    """An album whose title, edition, year and album artist all differ from its release, and one song by case alone."""
     return _album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Evenings",
-                  release_title="Harbour Lantern", artist_name="Robin Example",
+                  release_title="Harbour Lantern (Deluxe Edition)", artist_name="Robin Example",
                   release_credit="Robin Example & Sam Fixture", proposals=[_YEAR], **extra)
 
 
-def test_the_albums_own_fields_are_its_title_year_and_album_artist():
-    assert ALBUM_OWN_FIELDS == {"album", "year", "album_artist"}
+def test_the_albums_own_fields_are_its_title_edition_year_and_album_artist():
+    assert ALBUM_OWN_FIELDS == {"album", "edition", "year", "album_artist"}
 
 
 def test_a_certain_match_applies_every_album_field_together():

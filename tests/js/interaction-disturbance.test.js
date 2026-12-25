@@ -201,5 +201,8 @@ test('every other case reads each cover body as it arrives, as before; only the 
   const base = read('tests/e2e/support/baseFixtures.js');
   assert.match(base, /coverImageEvidence: \['eager', \{ option: true \}\],/u);
   assert.match(base, /coverLookupActions: async \(\{ page, coverImageEvidence \}, use, testInfo\) => \{\n\s+const actions = new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ imageEvidence: coverImageEvidence \}\);/u);
+  // The session's own browser reads covers the same way: a performance case's extra tab read every body.
+  assert.match(base, /freshBrowserSession: async \(\{[^}]*\bcoverImageEvidence,[^}]*\}, use, testInfo\)/u);
+  assert.match(base, /coverLookupActions: new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ imageEvidence: coverImageEvidence \}\),/u);
   assert.match(read('tests/e2e/support/performanceFixtures.js'), /coverImageEvidence: \['on-demand', \{ option: true \}\],/u);
 });

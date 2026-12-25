@@ -187,8 +187,6 @@
       return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
     };
 
-    // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
-    // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
     // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
     const endInView = () => {
       const scroller = scrollsItself ? null : scrolledDown(list);
@@ -204,6 +202,8 @@
       if (scrollsItself || forcedOffset !== null) renderPass(2, false);
       else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
     };
+    // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
+    // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
     const renderPass = (remeasures, past) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;

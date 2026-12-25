@@ -812,14 +812,15 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     return;
   }
   const group = editsQueueGroup(kind);
-  const slot = key === 'flat' || !group || !editsQueueVirtualList() ? null
+  const api = editsQueueVirtualList();
+  const slot = key === 'flat' || !group || !api ? null
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
     renderUtilityEditsQueue();
     return;
   }
   // A kind opened, then scrolled past before its first page arrived.
-  editsQueueVirtualList().keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
+  api.keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });

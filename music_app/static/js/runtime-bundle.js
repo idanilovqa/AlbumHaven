@@ -4296,7 +4296,8 @@ function ensureStatusContextMenu() {
   // An existing unsigned menu already holds the base actions; only a
   // capability change that adds or removes MusicBrainz sync re-renders it.
   const renderedSignature = menu.dataset.statusActionSignature ?? 'full-rescan|fetch-covers|go-to-scan-page';
-  if (renderedSignature !== actionSignature) {
+  // An open menu keeps its rows (see syncStatusContextMenu); the next opening renders the change.
+  if (renderedSignature !== actionSignature && menu.hidden !== false) {
     menu.innerHTML = actions.map(([role, action, label]) => ButtonComponent.renderButton({
       label, className: 'gallery-menu-action',
       attributes: { 'data-status-role': role, 'data-status-action': action },
@@ -4406,6 +4407,13 @@ function syncStatusContextMenu() {
       disabled: Boolean(state.status?.musicbrainz_sync_in_progress),
     });
   }
+  // An open menu keeps the rows it opened with until it closes, so nothing
+  // changes under the pointer: which rows are shown, each row's label and action, and whether it is enabled.
+  // A status update once turned "Go to Library Status Page" into Full Rescan under a click (FTC-LIBROOTS-023).
+  // Only the MusicBrainz row above still follows its own run: the click that starts it leaves the menu open.
+  // A row that is out of date is answered where it acts (triggerLibraryRefresh refuses a second scan; the
+  // server refuses one too). Every opening passes through here while the menu is still hidden.
+  if (menu.hidden === false) return menu;
   if (primaryButton) {
     const scanPageVisible = Boolean(state.ui?.scanPageReturnContext);
     const primaryAction = resolvePrimaryStatusContextAction(state.status || {}, { scanPageVisible });

@@ -2183,6 +2183,7 @@ test('fresh browser sessions retain independent ownership and clean up every con
         didTestFail: () => true,
         formatRuntimeLogs: () => 'logs',
         formatStateChanges: () => 'requests',
+        queueLongTasks: async (collector, _observer, name) => collector.queueTextAttachment(name),
       });
       const fixture = require('node:vm').runInNewContext(
         `({${fixtureSource}}).freshBrowserSession`, dependencies,
@@ -2236,7 +2237,9 @@ test('fresh browser sessions retain independent ownership and clean up every con
         if (failure !== 'initialize' || session.id !== 2) assert.equal(session.stopped, true);
       }
       if (!failure) {
-        assert.equal(new Set(attachments).size, 6, 'each session retains its own failure evidence');
+        assert.equal(new Set(attachments).size, 8, 'each session retains its own failure evidence');
+        assert.ok(attachments.includes('fresh-browser-session-long-tasks.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-2-long-tasks.txt'));
         assert.ok(attachments.includes('fresh-browser-session-runtime-log.txt'));
         assert.ok(attachments.includes('fresh-browser-session-2-runtime-log.txt'));
         assert.ok(attachments.includes('fresh-browser-session-requests.txt'));
@@ -2289,7 +2292,7 @@ test('all E2E specs inherit guarded fixtures and cannot create direct browser pa
       const freshBrowserSessionFixture = source.slice(fixtureStart, fixtureEnd);
       assert.match(
         freshBrowserSessionFixture,
-        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
+        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
       );
       assert.equal(
         (freshBrowserSessionFixture.match(/\.newContext\s*\(/g) || []).length,

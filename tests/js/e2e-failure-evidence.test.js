@@ -15,11 +15,31 @@ const between = (start, end) => {
   return source.slice(from, to);
 };
 
+// The browser's side of a long-task record: its clock and the observer the page function creates.
+const browserClock = { timeOrigin: Date.UTC(2026, 0, 2, 3, 4, 5), at: 1000, now: () => browserClock.at };
+const liveObservers = [];
+class StandInObserver {
+  static supportedEntryTypes = ['longtask'];
+  constructor(callback) { this.callback = callback; }
+  observe(options) { this.options = options; liveObservers.push(this); }
+  report(...entries) { this.callback({ getEntries: () => entries }); }
+}
+const longTask = (startTime, duration, name) => ({ startTime, duration, attribution: name ? [{ name }] : [] });
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+// A document finished parsing in [page]: the fixture installs its observer, which this returns.
+async function loadDocument(page) {
+  page.emit('domcontentloaded');
+  await settled();
+  return page.observer;
+}
+
 // The real fixture and the real helpers it calls, run against stand-in pages: no browser.
 function loadTestArtifacts() {
   const helpers = between('const ANSI = ', '\nconst functionalBrowserWarmupFixtures');
   const quiet = { log() {}, error() {} };
-  const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, { URL, createHash, console: quiet });
+  const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, {
+    URL, createHash, console: quiet, setTimeout, clearTimeout, performance: browserClock, PerformanceObserver: StandInObserver,
+  });
   const declared = helper(`({${between('  testArtifacts: ', '\n  stepLogger:')}}).testArtifacts`);
   const [fixture, options = {}] = Array.isArray(declared) ? declared : [declared];
   return {
@@ -38,6 +58,17 @@ function standInPage(url) {
     view: '',
     screenshot: async () => Buffer.from(`screenshot of ${url}${page.view}`),
     locator: () => ({ ariaSnapshot: async () => `- link "Album":\n  - /url: /albums?artist=Private%20Artist${page.view}` }),
+    // The page function runs here as it would in the document; the handle holds what it returned.
+    installs: 0,
+    reads: 0,
+    observer: null,
+    evaluateHandle: async (pageFunction, argument) => {
+      page.installs += 1;
+      if (page.installFailure) throw page.installFailure;
+      const held = pageFunction(argument);
+      page.observer = liveObservers.at(-1);
+      return { evaluate: async (read) => { page.reads += 1; return (page.read || read)(held); } };
+    },
   });
 }
 function standInContext() {
@@ -49,7 +80,7 @@ const consoleError = (text) => ({ type: () => 'error', text: () => text, locatio
 const listenerCount = (emitter) => emitter.eventNames().reduce((sum, name) => sum + emitter.listenerCount(name), 0);
 
 // Runs the fixture around [body] the way Playwright does, and returns what the test attached.
-async function runTest({ failed, body = async () => {}, timeout = 0, steps = false }) {
+async function runTest({ failed, body = async () => {}, timeout = 0, steps = false, longTaskEvidence = true }) {
   const { fixture, stepLogger } = loadTestArtifacts();
   const { context, page } = standInContext();
   const attachments = new Map();
@@ -63,7 +94,7 @@ async function runTest({ failed, body = async () => {}, timeout = 0, steps = fal
     attach: async (name, { body: content }) => { attachments.set(name, String(content)); },
   };
   let collector = null;
-  await fixture({ context, page }, async (provided) => {
+  await fixture({ context, page, longTaskEvidence }, async (provided) => {
     collector = provided;
     // The step logger of a test that asks for one, around the body as Playwright nests it: its teardown runs first.
     const asked = steps ? stepLogger : (_fixtures, use) => use(null);
@@ -94,7 +125,7 @@ test('a failing test that asks for no step logger keeps its log, stack and scree
       page.emit('pageerror', new Error('boot failed'));
     },
   });
-  assert.deepEqual([...attachments.keys()].sort(), ['failure-screenshot.png', 'requests.txt', 'runtime-log.txt', 'stacktrace.txt']);
+  assert.deepEqual([...attachments.keys()].sort(), ['failure-screenshot.png', 'long-tasks.txt', 'requests.txt', 'runtime-log.txt', 'stacktrace.txt']);
   assert.equal(attachments.get('requests.txt'), 'No state-changing requests recorded.');
   assert.match(attachments.get('runtime-log.txt'), /console\/error: view data refused/);
   assert.match(attachments.get('runtime-log.txt'), /pageerror\/error: Error: boot failed/);
@@ -133,7 +164,7 @@ test('the evidence stays bounded: 200 lines a tab, four other tabs, and a closed
       for (let line = 0; line < 250; line += 1) tabs[0].emit('console', consoleError(`line ${line}`));
       tabs[1].isClosed = () => true;
       tabs[5].emit('console', consoleError('past the limit'));
-      assert.equal(listenerCount(tabs[0]), 4);
+      assert.equal(listenerCount(tabs[0]), 5);
       assert.equal(listenerCount(tabs[5]), 0);
     },
   });
@@ -159,7 +190,7 @@ test('a passing test attaches nothing, and every listener is removed', async () 
       duringTest = [listenerCount(testPage), listenerCount(testContext), listenerCount(tab)];
     },
   });
-  assert.deepEqual(duringTest, [4, 1, 4], 'four listeners a page, one on the context');
+  assert.deepEqual(duringTest, [5, 1, 5], 'five listeners a page, one on the context');
   assert.equal(attachments.size, 0);
   assert.deepEqual([listenerCount(page), listenerCount(context), listenerCount(tab)], [0, 0, 0]);
 });
@@ -304,7 +335,7 @@ test('the request log is bounded on its own: 200 a tab, and console noise does n
     body: async ({ page }) => {
       page.emit('response', response('POST', 200, `${ORIGIN}/first`));
       for (let line = 0; line < 250; line += 1) page.emit('console', consoleError(`line ${line}`));
-      assert.equal(listenerCount(page), 4, 'no listener of its own');
+      assert.equal(listenerCount(page), 5, 'no listener of its own');
     },
   });
   assert.match(attachments.get('requests.txt'), /POST 200 \/first$/);
@@ -348,4 +379,156 @@ test('a fresh browser session formats its log through the same cut', () => {
     timestamp: 't', kind: 'requestfailed', type: 'net::ERR_FAILED', text: `GET ${TOKEN_URL}`,
   }]);
   assert.equal(text, `[t] requestfailed/net::ERR_FAILED: GET ${ORIGIN}/playback/stream?token&offset`);
+});
+
+const ISO = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z`;
+
+test('a failing test keeps each tab\'s long tasks per document: from when the record is valid, start, duration and source', async () => {
+  let observed = null;
+  const { attachments } = await runTest({
+    failed: true,
+    body: async ({ context, page }) => {
+      const tab = standInPage(`${ORIGIN}/artist/1`);
+      context.emit('page', tab);
+      browserClock.at = 1000;
+      const first = await loadDocument(page);
+      observed = { ...first.options };
+      first.report(longTask(1500, 912.4, 'self'), longTask(4000, 61));
+      browserClock.at = 9000;
+      const second = await loadDocument(page);
+      second.report(longTask(9500, 75, 'same-origin-descendant'));
+      (await loadDocument(tab)).report(longTask(2000, 300, 'self'));
+    },
+  });
+  assert.deepEqual(observed, { type: 'longtask', buffered: true });
+  const lines = attachments.get('long-tasks.txt').split('\n');
+  assert.match(lines[0], /50 ms or more/);
+  assert.deepEqual(lines.slice(-5), [
+    'Document 1: observer installed at 2026-01-02T03:04:06.000Z',
+    '  [2026-01-02T03:04:06.500Z] 912 ms self',
+    '  [2026-01-02T03:04:09.000Z] 61 ms',
+    'Document 2: observer installed at 2026-01-02T03:04:14.000Z',
+    '  [2026-01-02T03:04:14.500Z] 75 ms same-origin-descendant',
+  ]);
+  assert.deepEqual(attachments.get('tab-2-long-tasks.txt').split('\n').slice(-2), [
+    'Document 1: observer installed at 2026-01-02T03:04:14.000Z',
+    '  [2026-01-02T03:04:07.000Z] 300 ms self',
+  ]);
+});
+
+test('the long-task record stays bounded: the last 100 tasks a document, the last 10 documents a tab', async () => {
+  const { attachments } = await runTest({
+    failed: true,
+    body: async ({ page }) => {
+      for (let index = 0; index < 11; index += 1) await loadDocument(page);
+      page.observer.report(...Array.from({ length: 130 }, (_, index) => longTask(index * 100, 50 + index)));
+    },
+  });
+  const lines = attachments.get('long-tasks.txt').split('\n');
+  assert.equal(lines.filter((line) => /^Document \d+:/.test(line)).length, 10);
+  assert.ok(lines.includes('1 earlier documents are not kept: only the last 10 are.'));
+  assert.match(lines.find((line) => /^Document 2:/.test(line)), new RegExp(`installed at ${ISO}$`));
+  const tasks = lines.filter((line) => line.startsWith('  ['));
+  assert.equal(tasks.length, 100);
+  assert.match(tasks[0], / 80 ms$/);
+  assert.equal(lines[lines.indexOf(tasks[0]) - 1].startsWith('Document 11:'), true);
+  assert.ok(lines.includes('  no long task recorded'), 'a document without one says so');
+});
+
+test('an install that loses to a navigation or a closed page is one line, and never fails or waits for the test', async () => {
+  let wentOn = false;
+  const { attachments, page } = await runTest({
+    failed: true,
+    body: async ({ context, page: testPage }) => {
+      testPage.installFailure = new TypeError('Execution context was destroyed: http://localhost:5000/albums?artist=Private%20Artist');
+      await loadDocument(testPage);
+      testPage.installFailure = null;
+      // A document that is gone when the evidence is read.
+      await loadDocument(testPage);
+      testPage.read = async () => { throw new RangeError('Target page, context or browser has been closed'); };
+      // An install that never answers: the event returns at once and the read does not wait for it.
+      const tab = standInPage(`${ORIGIN}/settings`);
+      context.emit('page', tab);
+      tab.evaluateHandle = () => new Promise(() => {});
+      await loadDocument(tab);
+      wentOn = true;
+    },
+  });
+  assert.ok(wentOn, 'the install is fired, not awaited');
+  const lines = attachments.get('long-tasks.txt').split('\n').slice(-2);
+  assert.deepEqual(lines, [
+    'Document 1: no long-task record for this document: TypeError (Execution context was destroyed: http://localhost:5000/albums?artist)',
+    'Document 2: no long-task record for this document: RangeError (Target page, context or browser has been closed)',
+  ]);
+  assert.match(attachments.get('tab-2-long-tasks.txt'), /Document 1: no long-task record for this document: the install had not answered$/);
+  assert.equal(page.installs, 2);
+});
+
+test('a read the page does not answer is given up after its bound, as a line', async () => {
+  const { attachments } = await runTest({
+    failed: true,
+    body: async ({ page }) => {
+      await loadDocument(page);
+      page.read = () => new Promise(() => {});
+    },
+  });
+  assert.match(attachments.get('long-tasks.txt'), /Document 1: no long-task record for this document: RangeError \(no answer in 2000 ms\)$/);
+});
+
+test('a passing test reads no long-task record: the observer exists and nothing more', async () => {
+  const { attachments, page } = await runTest({
+    failed: false,
+    body: async ({ page: testPage }) => { (await loadDocument(testPage)).report(longTask(10, 500, 'self')); },
+  });
+  assert.equal(page.installs, 1);
+  assert.equal(page.reads, 0);
+  assert.equal(attachments.size, 0);
+  assert.equal(listenerCount(page), 0);
+});
+
+test('with long-task evidence switched off no observer is installed and no file is written', async () => {
+  const seen = [];
+  const { attachments, page } = await runTest({
+    failed: true,
+    longTaskEvidence: false,
+    body: async ({ context, page: testPage }) => {
+      const tab = standInPage(`${ORIGIN}/settings`);
+      context.emit('page', tab);
+      seen.push(listenerCount(testPage), listenerCount(tab));
+      await loadDocument(testPage);
+      await loadDocument(tab);
+      seen.push(tab.installs);
+    },
+  });
+  assert.deepEqual(seen, [4, 4, 0]);
+  assert.equal(page.installs, 0);
+  assert.deepEqual([...attachments.keys()].filter((name) => name.includes('long-tasks')), []);
+});
+
+// An observer in a measured page is a changed measurement.
+test('no measured performance target runs with the long-task observer', () => {
+  const read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8');
+  assert.match(source, /\n  longTaskEvidence: \[true, \{ option: true \}\],/);
+  const off = /\blongTaskEvidence: (?:\[false, \{ option: true \}\]|false)[,\s]/;
+  assert.match(read('tests/e2e/support/performanceFixtures.js'), /\n  longTaskEvidence: \[false, \{ option: true \}\],/);
+  const measured = new Set(read('tests/ci/performance-targets.json').match(/tests\/e2e\/[\w./-]+\.spec\.js/g));
+  for (const entry of fs.readdirSync(path.join(repoRoot, 'tests/e2e/productionRealData'))) {
+    if (entry.endsWith('.spec.js')) measured.add(`tests/e2e/productionRealData/${entry}`);
+  }
+  assert.ok(measured.size >= 30, 'the target list still names its specs');
+  for (const spec of measured) {
+    const text = read(spec);
+    const fixtures = [...text.matchAll(/from '([^']*support\/[A-Za-z]+Fixtures\.js)'/g)].map((match) => path.basename(match[1]));
+    assert.ok(fixtures.length, `${spec}: names the fixtures it runs with`);
+    if (fixtures.every((name) => name === 'performanceFixtures.js')) continue;
+    assert.deepEqual(fixtures, ['baseFixtures.js'], `${spec}: runs with fixtures this guard knows`);
+    assert.match(text, off, `${spec}: runs with the base fixtures, so it switches longTaskEvidence off itself`);
+  }
+});
+
+test('a fresh browser session keeps its long tasks as the test\'s own page does', () => {
+  const session = between('  freshBrowserSession: ', '\n  startupRelationProjectionReadiness:');
+  assert.match(session, /observePageRuntimeLogs\(page, configuredOrigin, longTaskEvidence\)/);
+  assert.match(session, /queueLongTasks\(testArtifacts, session\.runtimeLogObserver, `\$\{artifactPrefix\}-long-tasks\.txt`\)/);
+  assert.ok(session.indexOf('queueLongTasks(') > session.indexOf('if (didTestFail(testInfo))'), 'read only for a failing test');
 });

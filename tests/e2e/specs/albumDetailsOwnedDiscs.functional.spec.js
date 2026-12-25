@@ -20,7 +20,8 @@ let ownedFixture;
 test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) => {
   await managedAppLifecycle.stop();
   try {
-    ownedFixture = await createAlbumDetailsOwnerFixture(`E2E Album Details ${randomUUID().replaceAll('-', '')}`);
+    // The credit repeats this name, and the short credit must fit beside the Rating, Plays and Love columns.
+    ownedFixture = await createAlbumDetailsOwnerFixture(`E2E Album Details ${randomUUID().slice(0, 8)}`);
   } finally {
     await managedAppLifecycle.restart();
   }

@@ -1314,6 +1314,19 @@ export const test = base.extend({
     });
   },
 
+  // The gallery artwork diagnostic's two hard-judged timings; the target itself has no report.
+  galleryArtworkDiversityLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'gallery-artwork-diversity-local',
+      reportId: 'galleryArtworkDiversityLocal',
+      caseId: 'FTC-GALLERY-NAV-036',
+      title: 'Gallery Artwork First Cover And Window Recovery',
+      intro: 'The first visible decoded gallery cover and the slowest decoded window of a sustained traversal, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['gallery-artwork-diversity.firstVisibleDecodedMs', 'gallery-artwork-diversity.windowRecoveryMs'],
+    });
+  },
+
   // The target's stale-projection case: its two hard-judged timings, beside the target's own report.
   selectedArtistColdLocalReport: async ({ page, performanceReport }, use) => {
     await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {

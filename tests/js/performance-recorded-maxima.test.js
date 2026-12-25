@@ -694,3 +694,24 @@ test('a case that judges where it measures writes its rows through one helper', 
     ['payload', { aMs: 120 }], ['checkpoint', 'aMs', 'A', 120], ['row', 'm.a', 'aMs', 120, 'grace-used'], ['complete'],
   ]);
 });
+
+// The gallery artwork diagnostic judged its first decoded cover and its slowest window recovery hard and kept them in
+// an attachment only. Its rows are written after the diagnostic's own final memory sample, so they add nothing to it.
+test('the gallery artwork diagnostic writes the two timings it judges, after its final sample', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const spec = read('e2e', 'syntheticLargeLibrary', 'longSessionGalleryMemory.spec.js');
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const block = fixtures.slice(fixtures.indexOf('  galleryArtworkDiversityLocalReport: async ('));
+  const body = block.slice(0, block.indexOf('\n  },\n'));
+  assert.ok(body.includes("reportId: 'galleryArtworkDiversityLocal'"));
+  assert.ok(body.includes("expectedTimingMetricIds: ['gallery-artwork-diversity.firstVisibleDecodedMs', 'gallery-artwork-diversity.windowRecoveryMs']"));
+  assert.match(spec, /FIRST_VISIBLE_DECODED_BUDGET,\n    \);\n    galleryArtworkDiversityLocalReport\.recordMeasuredTiming\(\n      FIRST_VISIBLE_DECODED_BUDGET, 'firstVisibleDecodedMs', firstVisibleDecodedTiming\.actualMs\);\n/);
+  assert.match(spec, /WINDOW_RECOVERY_BUDGET,\n    \);\n    galleryArtworkDiversityLocalReport\.recordMeasuredTiming\(\n      WINDOW_RECOVERY_BUDGET, 'windowRecoveryMaximumMs', slowestWindowRecoveryTiming\.actualMs\);\n/);
+  const count = (text) => spec.split(text).length - 1;
+  assert.equal(count("expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');"), 1);
+  assert.equal(count("expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');"), 1);
+  const publish = spec.indexOf('await publishJudgedTimings(galleryArtworkDiversityLocalReport, [');
+  assert.ok(publish > spec.indexOf("await sample('final')") && publish > spec.indexOf('await cdp.detach()'));
+  assert.ok(spec.includes("['windowRecoveryMaximumMs', 'Slowest decoded gallery window (maximum of the traversal)', WINDOW_RECOVERY_BUDGET, slowestWindowRecoveryTiming.actualMs],"));
+});

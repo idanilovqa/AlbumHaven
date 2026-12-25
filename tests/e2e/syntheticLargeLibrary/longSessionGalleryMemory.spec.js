@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import { expect, test } from '../support/baseFixtures.js';
+import { expect, test } from '../support/performanceFixtures.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
 import { collectGarbage } from '../helpers/performanceHelpers.js';
 import {
@@ -11,6 +11,7 @@ import {
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
   performanceTimingBudget,
+  publishJudgedTimings,
 } from '../helpers/timingBudget.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
@@ -65,7 +66,7 @@ async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
 
 // PR mode gates memory bounds; the opt-in soak also gates decoded-cover timings.
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
-  browser, freshBrowserSession, galleryActions, navigationPanelActions, page, stepLogger,
+  browser, freshBrowserSession, galleryActions, galleryArtworkDiversityLocalReport, navigationPanelActions, page, stepLogger,
 }, testInfo) => {
   test.setTimeout(performanceTestTimeout(600000));
   requirePostgresRuntimeEnv('the sustained gallery memory diagnostic');
@@ -339,6 +340,8 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       firstVisibleCoverPaint?.renderTime ?? firstVisibleDecodedNoticedMs,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
+    galleryArtworkDiversityLocalReport.recordMeasuredTiming(
+      FIRST_VISIBLE_DECODED_BUDGET, 'firstVisibleDecodedMs', firstVisibleDecodedTiming.actualMs);
     console.log(`First visible decoded artwork: painted ${JSON.stringify(firstVisibleCoverPaint)}, noticed at ${
       Math.round(firstVisibleDecodedNoticedMs)} ms`);
     await stopFirstVisibleDiagnostics();
@@ -471,6 +474,8 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       slowestWindowRecovery.timingMs,
       WINDOW_RECOVERY_BUDGET,
     );
+    galleryArtworkDiversityLocalReport.recordMeasuredTiming(
+      WINDOW_RECOVERY_BUDGET, 'windowRecoveryMaximumMs', slowestWindowRecoveryTiming.actualMs);
     console.log(formatTimingBudgetOutcome(
       'First visible decoded gallery artwork',
       firstVisibleDecodedTiming,
@@ -522,4 +527,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       try { await cdp.detach(); } catch (error) { if (!page.isClosed()) throw error; }
     }
   }
+  // After the diagnostic's own final sample and attachment: the rows add nothing to what it measures.
+  await publishJudgedTimings(galleryArtworkDiversityLocalReport, [
+    ['firstVisibleDecodedMs', 'First visible decoded gallery artwork', FIRST_VISIBLE_DECODED_BUDGET, firstVisibleDecodedTiming.actualMs],
+    ['windowRecoveryMaximumMs', 'Slowest decoded gallery window (maximum of the traversal)', WINDOW_RECOVERY_BUDGET, slowestWindowRecoveryTiming.actualMs],
+  ]);
 });

@@ -171,6 +171,25 @@ test('the artist-family search writes its settle passes too, and names no clock 
   assert.doesNotMatch(source, /clockProbes/u);
 });
 
+// A name the checkpoint writes must be declared where the checkpoint can see it: the first run of the pass counter
+// failed with "searchSettlePasses is not defined", because it was declared inside the block that measures.
+test('what a spec writes into its measured-clock-probes checkpoint is declared in the test\'s own scope', () => {
+  for (const file of ['editTagsPostEditPerformance.spec.js', 'artistFamilyResponsiveness.spec.js']) {
+    const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', file), 'utf8').replace(/\r\n/gu, '\n');
+    const at = source.indexOf("key: 'measured-clock-probes'");
+    const checkpointIndent = /\n( *)await [\w.]+\.recordTimingCheckpoint\(\{\n\s+key: 'measured-clock-probes'/u.exec(source)[1].length;
+    const details = /details: \{([^\n]*)\}/u.exec(source.slice(at))[1];
+    const names = [...new Set([...details.matchAll(/(?:^|[\s{:,(.\[])([a-z][A-Za-z]+)(?=\s*[,}\])]|$)/gu)].map((match) => match[1]))]
+      .filter((name) => new RegExp(`\\b(?:const|let) ${name}\\b`, 'u').test(source));
+    assert.ok(names.includes('searchSettlePasses'), file);
+    for (const name of names) {
+      const declared = new RegExp(`\\n( *)(?:const|let) ${name}\\b`, 'u').exec(source.slice(0, at));
+      assert.ok(declared, `${file}: ${name} is declared before the checkpoint`);
+      assert.ok(declared[1].length <= checkpointIndent, `${file}: ${name} is declared in a block the checkpoint is outside of`);
+    }
+  }
+});
+
 // A clock can also be wrong without a stepped wait: timed by the test process around a wait on the page, it reads
 // how long the page took to answer. The All Artists start-up ends are read on the page's clock instead.
 function startupHydrationClocks(source) {

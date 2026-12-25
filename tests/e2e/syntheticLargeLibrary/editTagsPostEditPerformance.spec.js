@@ -196,6 +196,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
     const saveTimingsMs = [];
     const editOpenTimingsMs = [];
     const clockProbes = { tagEditorOpenMs: [] };
+    // The search-settled wait's passes inside searchGalleryReadyMs; declared here because the checkpoint after
+    // the measured block writes them.
+    const searchSettlePasses = {};
     // A diagnosis beside each timed editor open, not a measure: the page's long main-thread tasks and the test's
     // own cover-body reads inside the open, and how long before it the last forced collection ended.
     const editOpenDisturbances = [];
@@ -672,7 +675,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       });
 
       let searchSubmittedAt = 0;
-      const searchSettlePasses = {};
       metrics.searchGalleryReadyMs = await stepLogger.step(
         'Measure post-edit search to the restored visible album',
         async () => {

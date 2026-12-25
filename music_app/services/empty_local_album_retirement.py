@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from music_app.services.edit_tag_timings import persistence_stage
+
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
 # them all, the owner's choices on it included; a move carries ratings and the artist
 # identity to the successor first (below). The live contract test checks that no foreign key is missing here.
@@ -156,6 +158,7 @@ def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> N
         append_many(connection, library_id, logged)
 
 
+@persistence_stage("vacated_albums")
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],

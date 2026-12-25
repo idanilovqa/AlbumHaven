@@ -130,6 +130,17 @@ _ALBUM_COVER_METADATA_FIELDS = (
 _ORDERED_COVER_IDENTITY_EDIT_FIELDS = frozenset(
     {"album", "artist", "album_artist", "year", "edition", "exception_type"}
 )
+@contextmanager
+def _commit_timed(transaction: Any) -> Iterator[Any]:
+    """The transaction's own block, with the COMMIT that leaving it makes (deferred triggers included) in the
+    save's "commit" stage."""
+    with ExitStack() as leaving:
+        connection = leaving.enter_context(transaction)
+        yield connection
+        with persistence_stage("commit"):
+            leaving.close()
+
+
 class SaveTransactionHook:
     """A structural save's ``before_commit`` with work that must come first in the same transaction: right after
     the save takes its inventory lock, before any track moves or any album is retired."""
@@ -2583,7 +2594,8 @@ class PostgresScanCacheAdapter:
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
-                commit_guard(connection.commit)
+                with persistence_stage("commit"):
+                    commit_guard(connection.commit)
 
         persistence_result: dict[str, object] = {
             "album_rows_updated": 0,
@@ -2732,7 +2744,8 @@ class PostgresScanCacheAdapter:
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
-                commit_guard(connection.commit)
+                with persistence_stage("commit"):
+                    commit_guard(connection.commit)
 
         persistence_result: dict[str, object] = {
             "album_rows_updated": 1,
@@ -2785,16 +2798,19 @@ class PostgresScanCacheAdapter:
                 # The user's own save set these titles: the typo rule never joins them again (0494).
                 from music_app.services.user_titled_albums import record_titles_set_by_a_save
 
-                record_titles_set_by_a_save(connection, previous_file_entries, updated_file_entries,
-                                            account_id=_edit_save_actor.get())
+                with persistence_stage("titles"):
+                    record_titles_set_by_a_save(connection, previous_file_entries, updated_file_entries,
+                                                account_id=_edit_save_actor.get())
             if caller_before_commit is not None:
-                caller_before_commit(connection)
+                with persistence_stage("hook"):
+                    caller_before_commit(connection)
 
-        with self._connect_to_database() as connection:
+        with _commit_timed(self._connect_to_database()) as connection:
             with persistence_stage("inventory_lock_wait"):
                 _take_inventory_lock_for_a_save(connection)
             if isinstance(caller_before_commit, SaveTransactionHook):
-                caller_before_commit.after_inventory_lock(connection)
+                with persistence_stage("hook"):
+                    caller_before_commit.after_inventory_lock(connection)
             with persistence_stage("edit_grouping"):
                 _partition_edited_physical_copies(connection, changed_paths, previous_file_entries,
                                                  updated_file_entries, apply=True)

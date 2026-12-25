@@ -111,6 +111,8 @@
     "tests/e2e/poms/utilityProblematicFilesTab.js",
     "music_app/services/album_local_membership.py",
     "tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js",
+    "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+    "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js",
     "music_app/services/local_cover_inventory.py",
     "music_app/services/cover_workflow.py",
     "music_app/services/cache.py",
@@ -738,6 +740,22 @@
         "cold-start",
         "loose-tracks-open",
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js"
+      ],
+      "targets": [
+        "artist-tree-scroll-navigation"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js"
+      ],
+      "targets": [
+        "notification-history"
       ]
     }
   ]

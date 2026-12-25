@@ -157,7 +157,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
         )
       ));
-      expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET);
+      expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET, 'notification drawer open');
       expectTimingBudget(expect, drawerOpen.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification drawer long task');
 
       const drawerBody = coverLookupActions.coverLookup.drawerBody;
@@ -185,7 +185,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ).toBeGreaterThan(previousCount);
           const durationMs = performance.now() - startedAt;
           paginationTimings.push(durationMs);
-          expectTimingBudget(expect, durationMs, PAGE_BUDGET);
+          expectTimingBudget(expect, durationMs, PAGE_BUDGET, 'notification history page');
 
           notification = await readNotificationState(coverLookupActions.coverLookup);
           expect(notification.mountedCards).toBeLessThanOrEqual(MAX_MOUNTED_NOTIFICATION_CARDS);
@@ -273,7 +273,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         )
       ));
-      expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET);
+      expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET, 'post-notification search gallery ready');
       expectTimingBudget(expect, search.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification search long task');
 
       await stepLogger.step('Clear search before direct Artist Tree selection', async () => {
@@ -296,7 +296,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         ),
       );
-      expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET);
+      expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET, 'post-notification tree selection gallery ready');
       expectTimingBudget(expect, treeSelection.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification tree selection long task');
 
       await stepLogger.step('Locate the actionable Cover Lookup notification', async () => {
@@ -353,7 +353,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
         ),
       );
-      expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET);
+      expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');
       expectTimingBudget(expect, notificationCoverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification Cover Lookup long task');
       await coverLookupActions.closeModal();
 
@@ -380,7 +380,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => coverLookupActions.waitForModalReady(),
         ),
       );
-      expectTimingBudget(expect, coverLookup.durationMs, COVER_LOOKUP_BUDGET);
+      expectTimingBudget(expect, coverLookup.durationMs, COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');
       expectTimingBudget(expect, coverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'gallery Cover Lookup long task');
       await coverLookupActions.closeModal();
       await trackModalActions.close();
@@ -412,7 +412,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ),
         ),
       );
-      expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET);
+      expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');
       expectTimingBudget(expect, galleryScroll.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification gallery scroll long task');
 
       const paginationMaximumMs = Math.max(...paginationTimings);

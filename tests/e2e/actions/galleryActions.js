@@ -2199,6 +2199,20 @@ export class GalleryActions {
     await this.galleryPage.page.mouse.wheel(0, deltaY);
   }
 
+  // Wheels to the end of the loaded gallery as the page has it after each wheel. A height read once is short
+  // while the albums are still being laid out: a wheel by it stopped mid-list (FTC-IAR-W12, 2026-12-24).
+  async scrollGalleryToLoadedEnd(options = {}) {
+    let scrollState = await this.readGalleryScrollState();
+    while (scrollState.scrollTop < scrollState.maxScrollTop - 2) {
+      await this.scrollGalleryBy(scrollState.maxScrollTop - scrollState.scrollTop);
+      await this.galleryPage.waitForGalleryScrollMovement(scrollState.scrollTop, 1, {
+        timeout: options.timeout || 30000,
+      });
+      scrollState = await this.readGalleryScrollState();
+    }
+    return scrollState;
+  }
+
   // The gallery's scroll position alone, also while a page of more albums failed to load.
   async readGalleryScrollTop() {
     // parity-check: allow-read-only-measurement-evaluate -- read the gallery scroll position without changing application state

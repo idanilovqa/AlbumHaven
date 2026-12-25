@@ -7,7 +7,7 @@ Web keeps the user's scan controls and the scan fields its pages read; the worke
   Cancel cancels the job (one update); a root change saved during a scan queues the forced scan after it.
   `web_announcements` copies the worker's scan fields into web's state as they change.
 * Worker: `run_scan_job` runs the same `_refresh_library_worker` on a `library_state` of the worker's own,
-  loaded from Postgres for each scan (web never holds the scan's state). A 1 s loop announces the fields web shows (`SCAN_STATE_ANNOUNCEMENT`) and stops the
+  (`worker_library`), loaded from Postgres for each scan (web never holds the scan's state). A 1 s loop announces the fields web shows (`SCAN_STATE_ANNOUNCEMENT`) and stops the
   scan when web cancels the job or the worker stops. Callbacks that belong to web owners (MusicBrainz enrichment,
   watcher health, the relation catch-up) are announced to web, which runs them.
 
@@ -42,10 +42,11 @@ SCAN_STATE_FIELDS = (
     "pending_cover_refresh_after_scan",
 )
 _STAGE_ELAPSED_FIELD = "scan_stage_elapsed"
+# What the user asked of one scan (a Full Rescan reads every file again; a scan the user started retries cover
+# searches). Web sets them for the scan it starts, so they travel in that scan's job.
+SCAN_OPTION_FIELDS = ("rescan_ignore_existing_cache", "user_requested_cover_retry")
 
 _LOGGER = logging.getLogger("music_app.library_scan_job")
-_WORKER_STATE_LOCK = threading.Lock()
-_WORKER_STATE: dict[str, object] | None = None  # the last scan's state (logs and tests)
 
 
 def scan_starting_fields(scan_mode: str) -> dict[str, object]:
@@ -89,11 +90,12 @@ class WorkerScanControl:
             for row in WorkerInstances(connection_factory(self.config)).live(fresh_only=True)
         )
 
-    def enqueue(self, *, force: bool, scan_mode: str) -> int:
+    def enqueue(self, *, force: bool, scan_mode: str, **options: bool) -> int:
         from music_app.worker import enqueue
 
         return enqueue(self.config, SCAN_JOB_KIND, dedupe_key=_dedupe_key(force, scan_mode),
-                       payload={"force": bool(force), "scan_mode": str(scan_mode or "background")})
+                       payload={"force": bool(force), "scan_mode": str(scan_mode or "background"),
+                                **{name: True for name in SCAN_OPTION_FIELDS if options.get(name)}})
 
     def cancel(self) -> int:
         """Stops the running scan and drops waiting ones; a waiting scan of saved roots still runs."""
@@ -206,21 +208,34 @@ def _worker_config(config: Mapping[str, object]) -> dict[str, object]:
         return 0
 
     worker_config["_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"] = recover_watch_health
-    return worker_config
+    from music_app.services.worker_library import worker_cover_config
+
+    return worker_cover_config(worker_config)
+
+
+# What outlives a scan in the worker's state: the cover runs (the lookup the last scan started may still be
+# searching) and this process's scan count, which those runs compare.
+_KEPT_ACROSS_SCANS = ("covers_", "cover_", "_watcher_cover_", "_scan_cover_", "pending_cover_", "post_scan_cover_",
+                      "background_cover_", "_cover_")
 
 
 def _hydrated_library_state(config: dict[str, object], logger: Any) -> dict[str, object]:
-    """A library state loaded from Postgres for this scan. Each job loads its own, so saves and watcher changes
-    web published since the last scan are in it (one load beside the scan's own whole-library walk)."""
-    global _WORKER_STATE
-    from music_app.services.state import empty_library_state, hydrate_library_state_for_config
+    """The worker's library state with the library loaded from Postgres for this scan. Each job loads it again,
+    so saves and watcher changes web published since the last scan are in it (one load beside the scan's own
+    whole-library walk); the load is swapped in under the lock, so a cover run sees the old or the new one."""
+    from music_app.services.state import _CACHE_LOCK, empty_library_state, hydrate_library_state_for_config
+    from music_app.services.worker_library import worker_library_state
 
-    library_state = empty_library_state()
-    hydrate_library_state_for_config(library_state, config, ensure_relations=False, validate_cache=False)
+    loaded = empty_library_state()
+    hydrate_library_state_for_config(loaded, config, ensure_relations=False, validate_cache=False)
     logger.info("Worker scan loaded the library files=%s albums=%s",
-                len(library_state.get("file_cache") or {}), len(library_state.get("albums") or []))
-    with _WORKER_STATE_LOCK:
-        _WORKER_STATE = library_state
+                len(loaded.get("file_cache") or {}), len(loaded.get("albums") or []))
+    library_state = worker_library_state()
+    with _CACHE_LOCK:
+        library_state.update({
+            name: value for name, value in loaded.items()
+            if name != "scan_generation" and not name.startswith(_KEPT_ACROSS_SCANS)
+        })
     return library_state
 
 
@@ -235,8 +250,13 @@ def run_scan_job(context: Any) -> None:
     payload = context.payload or {}
     force = bool(payload.get("force"))
     library_state = _hydrated_library_state(config, logger)
+    # The scan's cover lookup outlives its job: its fields reach web through the cover announcer.
+    from music_app.services.worker_library import announce_cover_state
+
+    announce_cover_state(config, logger)
     with _CACHE_LOCK:
         library_state.update(scan_starting_fields(str(payload.get("scan_mode") or "background")))
+        library_state.update({name: True for name in SCAN_OPTION_FIELDS if payload.get(name)})
         library_state["scan_started_at"] = time.time()
     finished = threading.Event()
     stopped = threading.Event()

@@ -16,7 +16,9 @@ from music_app.services.library import (
     album_to_dict,
     build_albums_from_file_cache,
 )
-from music_app.services.library_album_index import LibraryAlbumIndex, library_album_index, replace_library_albums
+from music_app.services.library_album_index import (
+    LibraryAlbumIndex, holds_no_library_copy, library_album_index, replace_library_albums,
+)
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.metadata import apply_text_repairs_to_file, normalize_exception_value
 from music_app.services.non_album_view_payloads import is_loose_track_album_value
@@ -175,6 +177,8 @@ def rebuild_affected_albums_in_state(
 ) -> None:
     """Rebuild the albums the changed paths belonged to or now belong to and
     republish them in place of their previous versions."""
+    if holds_no_library_copy(st):
+        return
     affected_album_keys = _affected_album_keys(previous_file_cache, updated_file_cache, changed_paths, separate_release_keys)
     if not affected_album_keys:
         return

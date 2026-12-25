@@ -1988,8 +1988,7 @@ export class GalleryActions {
   // Rates an album from its gallery card's stars, as a listener does; returns the card's rating once it shows it.
   async rateAlbumOnCard(artistName, albumName, choice) {
     const before = await this.readAlbumRatingSurface(artistName, albumName);
-    await this.galleryPage.albumCard.ratingRowByArtistAndAlbum(artistName, albumName)
-      .locator(`[data-rating-choice="${choice}"]`).click();
+    await this.galleryPage.albumCard.ratingChoiceByArtistAndAlbum(artistName, albumName, choice).click();
     await expect.poll(async () => (await this.readAlbumRatingSurface(artistName, albumName)).text,
       { message: 'the card shows its new rating', timeout: 15000 }).not.toBe(before.text);
     return this.readAlbumRatingSurface(artistName, albumName);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -123,22 +124,21 @@ export async function readOneFileAudio(fixture) {
 async function trashedCaseFolders(fixture) {
   const root = resolveWritableFixtureMediaRoot();
   const trash = path.join(root, '.album-haven-trash');
-  const days = await fs.readdir(trash).catch(() => []);
-  return days.map((day) => path.join(trash, day, path.relative(root, fixture.owned)));
+  const days = existsSync(trash) ? await fs.readdir(trash) : [];
+  return days.map((day) => path.join(trash, day, path.relative(root, fixture.owned))).filter(existsSync);
 }
 
 // The split's original as the app kept it in the root's trash folder (the Recycle Bin is switched off for these
 // cases, so no test file reaches a real one): its bytes, or null when it is not there.
 export async function readTrashedOneFileOriginal(fixture) {
   for (const folder of await trashedCaseFolders(fixture)) {
-    const kept = await fs.readFile(path.join(folder, fixture.artist, fixture.album, path.basename(fixture.audio)))
-      .catch(() => null);
-    if (kept) return kept;
+    const kept = path.join(folder, fixture.artist, fixture.album, path.basename(fixture.audio));
+    if (existsSync(kept)) return fs.readFile(kept);
   }
   return null;
 }
 
 export async function removeOneFileSplitFixture(fixture) {
-  await fs.rm(fixture.owned, { recursive: true, force: true });
-  for (const folder of await trashedCaseFolders(fixture)) await fs.rm(folder, { recursive: true, force: true });
+  if (existsSync(fixture.owned)) await fs.rm(fixture.owned, { recursive: true });
+  for (const folder of await trashedCaseFolders(fixture)) await fs.rm(folder, { recursive: true });
 }

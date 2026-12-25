@@ -308,3 +308,77 @@ def test_with_matching_on_the_retagged_parts_wait_for_the_artists_job_and_rejoin
             where library_id = %s and state in ('queued', 'leased', 'retry_wait')""", (library_id,))
         assert refresh_album_separation_parts(connection, library_id, [solenium["id"]])
         assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}
+
+
+# --- Each family album's tracks are read once ------------------------------------------------------------------------
+def test_the_family_read_names_the_tracks_of_its_albums_once():
+    """The waiting test, its song count, the album's last change and the listed tracks answer from one read. The
+    artist's own identity test reads other albums' tracks and is not the family's."""
+    from music_app.services.album_separation_postgres import _TRACKS_SQL
+    from music_app.services.musicbrainz_release_identity_postgres import _ARTIST_WITH_IDENTITY_SQL
+
+    own = _TRACKS_SQL.replace(_ARTIST_WITH_IDENTITY_SQL, "")
+    assert own != _TRACKS_SQL and own.count("library.local_tracks ") == 1
+
+
+def _songless_and_joint_albums(connection, library_id, songs):
+    """One album without an artist per number of songs; its id by that number."""
+    ids = {}
+    for count in songs:
+        ids[count] = connection.execute(
+            """insert into library.local_albums (library_id, album_key, title)
+               values (%s, %s, 'Joint') returning id""", (library_id, f"joint::{count}-songs")).fetchone()["id"]
+        connection.execute(
+            """insert into library.local_tracks (library_id, album_id, track_key, title, disc_number, track_number,
+                                                 duration_seconds)
+               select %s, %s, 'joint-' || %s::text || '-' || n, 'Song ' || n, 1, n, 200 + n
+               from generate_series(1, %s) n""", (library_id, ids[count], count, count))
+    return ids
+
+
+def test_an_album_with_no_tracks_has_its_row_and_waits_for_nothing(library):
+    setup_url, library_id, _root_id, _albums = library
+    from music_app.services.album_separation_postgres import _TRACKS_SQL, matching_parameters
+    with isolatedPostgres._connect(setup_url) as connection:
+        ids = _songless_and_joint_albums(connection, library_id, (0, 1, 2))
+        rows = connection.execute(_TRACKS_SQL, {"library_id": library_id, "album_ids": list(ids.values()),
+                                                **matching_parameters(None)}).fetchall()
+        found = {count: [(row["track_number"], row["title"], row["waiting"]) for row in rows
+                         if row["album_id"] == album_id] for count, album_id in ids.items()}
+        connection.rollback()
+    assert found == {0: [(None, None, False)], 1: [(1, "Song 1", False)],
+                     2: [(1, "Song 1", True), (2, "Song 2", True)]}
+
+
+def test_250_families_read_each_track_once_and_spill_nothing(library):
+    setup_url, library_id, _root_id, _albums = library
+    from music_app.services.album_separation_postgres import _TRACKS_SQL, matching_parameters
+    families, songs = 250, 12
+    with isolatedPostgres._connect(setup_url) as connection:
+        ids = [row["id"] for row in connection.execute(
+            """insert into library.local_albums (library_id, album_key, title, metadata)
+               select %s, 'joint::' || n, 'Joint ' || n, jsonb_build_object('notes', repeat('x', 4000))
+               from generate_series(1, %s) n returning id""", (library_id, families)).fetchall()]
+        connection.execute(
+            """insert into library.local_tracks (library_id, album_id, track_key, title, disc_number, track_number,
+                                                 duration_seconds, metadata)
+               select %s, album_id, 'joint-' || album_id || '-' || n, 'Song ' || n, 1, n, 200,
+                      jsonb_build_object('notes', repeat('y', 4000))
+               from unnest(%s::bigint[]) album_id, generate_series(1, %s) n""", (library_id, ids, songs))
+        plan = connection.execute(
+            "explain (analyze, buffers, format json) " + _TRACKS_SQL,
+            {"library_id": library_id, "album_ids": ids, **matching_parameters(None)}).fetchone()["QUERY PLAN"][0]
+        connection.rollback()
+
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    every = list(nodes(plan["Plan"]))
+    read = sum(node["Actual Rows"] * node["Actual Loops"] for node in every
+               if node.get("Relation Name") == "local_tracks")
+    print(f"track rows read {read}, time {plan['Execution Time']:.0f} ms")
+    assert round(read) == families * songs
+    assert plan["Plan"].get("Temp Written Blocks", 0) == 0
+    assert not [node["Node Type"] for node in every if node.get("Sort Space Type") == "Disk"]

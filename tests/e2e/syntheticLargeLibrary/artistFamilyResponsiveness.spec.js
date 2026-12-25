@@ -919,6 +919,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       benchmark: benchmarkEvaluation.benchmark,
       benchmarkResults: benchmarkEvaluation.results,
       benchmarkFailures: benchmarkEvaluation.failures,
+      nealFirstAlbumOpenBreakdown: firstAlbumOpenTimeline,
     });
     if (benchmarkEvaluation.failures.some((failure) => failure.startsWith('nealFirstAlbumOpenMs'))) {
       const breakdown = JSON.stringify(firstAlbumOpenTimeline, null, 2);

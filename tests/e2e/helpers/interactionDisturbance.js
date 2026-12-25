@@ -64,7 +64,7 @@ export function interactionDisturbance({ seen, startedAtMs, endedAtMs, bodyReads
 
 // The forced garbage collections of one test and the clocks timed around them. Kept in the test's own process and
 // written with its report (rawMetrics.clockDisturbances); nothing here is judged, and noting takes no page call.
-const noImageResponses = () => ({ seen: 0, bodiesRead: 0, bodyReadMs: 0 });
+const noImageResponses = () => ({ seen: 0, bodiesRead: 0, bodyReadMs: 0, reads: [] });
 const disturbances = { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses() };
 // A test without a performance report never drains its list: it is kept short instead of growing with the run.
 const KEPT_NOTES = 2000;
@@ -108,9 +108,11 @@ export function noteImageResponseSeen() {
   disturbances.imageResponses.seen += 1;
 }
 
-export function noteImageBodyRead(durationMs) {
+// Start and end come on the test's clock and are kept on the wall clock, beside the attempt's late wakes and steps.
+export function noteImageBodyRead({ startedAtMs, endedAtMs }) {
   disturbances.imageResponses.bodiesRead += 1;
-  disturbances.imageResponses.bodyReadMs = round(disturbances.imageResponses.bodyReadMs + durationMs);
+  disturbances.imageResponses.bodyReadMs = round(disturbances.imageResponses.bodyReadMs + endedAtMs - startedAtMs);
+  keep(disturbances.imageResponses.reads, [startedAtMs, endedAtMs].map((at) => Math.round(performance.timeOrigin + at)));
 }
 
 export function resetClockDisturbances() {

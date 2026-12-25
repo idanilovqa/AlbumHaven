@@ -105,7 +105,7 @@ test('a forced collection\'s end is noted in one place, and a helper-timed clock
   assert.deepEqual([record.checkpoints[0].key, record.checkpoints[0].timingMs], ['tree-selection', 83.4]);
   assert.ok(record.checkpoints[0].collectionEndedBeforeStartAtMostMs < 500);
   assert.deepEqual(disturbance.drainClockDisturbances(), {
-    forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: { seen: 0, bodiesRead: 0, bodyReadMs: 0 },
+    forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: { seen: 0, bodiesRead: 0, bodyReadMs: 0, reads: [] },
   }, 'a drain starts the next test empty');
   assert.equal(disturbance.lastForcedCollectionEndedAtMs(), null);
 });
@@ -177,9 +177,13 @@ test('a performance case reads a cover body only when its evidence is asked for,
   assert.equal(gone.value, null);
   assert.match(gone.error.message, /No resource with given identifier found/u);
   assert.equal(actions.imageBodyReads.length, 2, 'the reads that ran are stamped for a timed interaction\'s record');
+  const before = Date.now() - 60_000;
   const counted = disturbance.drainClockDisturbances().imageResponses;
   assert.deepEqual([counted.seen, counted.bodiesRead], [4, 2]);
   assert.ok(counted.bodyReadMs >= 0);
+  // Each read's start and end on the wall clock, beside the late wakes and the steps of the same attempt.
+  assert.equal(counted.reads.length, 2);
+  for (const [startedAt, endedAt] of counted.reads) assert.ok(startedAt > before && startedAt <= endedAt && endedAt <= Date.now() + 1, `${startedAt} ${endedAt}`);
 });
 
 test('every other case reads each cover body as it arrives, as before; only the performance fixtures ask for on-demand', async () => {

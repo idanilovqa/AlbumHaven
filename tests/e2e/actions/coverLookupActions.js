@@ -171,7 +171,7 @@ export class CoverLookupActions {
       const body = await response.body();
       const endedAtMs = performance.now();
       this.imageBodyReads.push({ startedAtMs, endedAtMs });
-      noteImageBodyRead(endedAtMs - startedAtMs);
+      noteImageBodyRead({ startedAtMs, endedAtMs });
       return {
         src: responseUrl,
         sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),

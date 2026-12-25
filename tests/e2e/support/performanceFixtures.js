@@ -411,6 +411,15 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
   ];
 }
 
+// A case that publishes only the timings it judges: one card a judged timing, as the case labelled it.
+function buildJudgedTimingSummaryCards(checkpoints) {
+  return checkpoints.map((checkpoint) => ({
+    label: checkpoint.label,
+    value: Number.isFinite(checkpoint.timingMs) ? `${Math.round(checkpoint.timingMs)} ms` : 'Not recorded',
+    note: '',
+  }));
+}
+
 function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload) {
   return [
     ['Drawer Open', metricsPayload?.drawerOpenMs, 'First 50-row page'],
@@ -1211,6 +1220,51 @@ export const test = base.extend({
       title: 'Multi-Family Search All Artists Synthetic-Dataset Responsiveness Benchmark',
       intro: 'This synthetic performance report captures multi-family search auto-selection, search-scoped All artists browsing, deep-scroll cover recovery, follow-up tree selection, and idle-memory checkpoints with retained report history.',
       buildSummaryCards: buildSearchAllArtistsLocalSummaryCards,
+    });
+  },
+
+  // The Artist Tree target's judging cases. Each publishes only the timings it judges; the target itself has no
+  // report (scripts/run-performance-playwright.cjs extraReportIds).
+  artistTreeJumpsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-jumps-local',
+      reportId: 'artistTreeJumpsLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Artist Tree Jumps And Root HTML',
+      intro: 'The root HTML response at first load and after browsing, and the slowest artist jump of the case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs',
+        'artist-tree-scroll-navigation.jumpAlignedMs',
+      ],
+    });
+  },
+
+  artistTreeContinuationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-continuation-local',
+      reportId: 'artistTreeContinuationLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Root Gallery Continuation And Root HTML',
+      intro: 'The root HTML response at first load and the root gallery continuation commit, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.continuationCommittedMs',
+      ],
+    });
+  },
+
+  artistTreeWindowsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-windows-local',
+      reportId: 'artistTreeWindowsLocal',
+      caseId: 'FTC-GALLERY-NAV-052',
+      title: 'Artist Tree Windows Root HTML',
+      intro: 'The root HTML response at first load of the windowed Artist Tree case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['artist-tree-scroll-navigation.rootHtmlResponseMs'],
     });
   },
 

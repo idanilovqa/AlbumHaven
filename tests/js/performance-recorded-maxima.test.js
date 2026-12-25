@@ -519,3 +519,73 @@ test('timings noted before a failure reach the report apart from a completed cas
   assert.equal(complete.rawMetrics.timingsBeforeFailure, undefined);
   assert.deepEqual(Array.from(complete.rawMetrics.benchmarkValidation.results, (row) => row.metricId), ['m.a', 'm.b']);
 });
+
+// The Artist Tree target holds the HTML reload gate's measures. It keeps the runner's handling (no report of its
+// own, no attempt evidence), and each judging case publishes a small run under a report id of its own.
+test('the Artist Tree cases publish every timing they judge, under report ids the runner carries', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const { _private } = require('../../scripts/run-performance-playwright.cjs');
+  const target = _private.resolvePerformanceTarget('artist-tree-scroll-navigation');
+  assert.equal(target.reportId, undefined, 'the runner expects no report of the target itself');
+  assert.deepEqual(target.extraReportIds, ['artistTreeJumpsLocal', 'artistTreeContinuationLocal', 'artistTreeWindowsLocal']);
+  const runner = read('..', 'scripts', 'run-performance-playwright.cjs');
+  assert.ok(runner.includes("relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, [target.reportId, ...(target.extraReportIds || [])])"));
+
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const spec = read('e2e', 'syntheticLargeLibrary', 'artistTreeScrollNavigation.spec.js');
+  const ROOT = 'artist-tree-scroll-navigation.rootHtmlResponseMs';
+  const expected = {
+    artistTreeJumpsLocal: [ROOT, 'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs', 'artist-tree-scroll-navigation.jumpAlignedMs'],
+    artistTreeContinuationLocal: [ROOT, 'artist-tree-scroll-navigation.continuationCommittedMs'],
+    artistTreeWindowsLocal: [ROOT],
+  };
+  for (const [reportId, ids] of Object.entries(expected)) {
+    const block = fixtures.slice(fixtures.indexOf(`  ${reportId}Report: async (`));
+    const body = block.slice(0, block.indexOf('\n  },\n'));
+    assert.ok(body.includes(`reportId: '${reportId}'`), reportId);
+    const declared = [...body.match(/expectedTimingMetricIds: \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(([, id]) => id);
+    assert.deepEqual(declared.sort(), [...ids].sort(), reportId);
+    assert.ok(spec.includes(`${reportId}Report,`), `a case asks for ${reportId}Report`);
+  }
+  // First load and after browsing stay two measures, with the same limits.
+  const times = JSON.parse(read('ci', 'performance-times.json'));
+  assert.deepEqual(times['artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs'], times[ROOT]);
+  assert.deepEqual(times[ROOT].ci, { targetMs: 150, graceMs: 50, hardCeilingMs: 200 });
+  assert.ok(spec.includes("'Root HTML after browsing', { budget: ROOT_HTML_AFTER_BROWSING_BUDGET,"));
+  // Judged hard where it was judged: the same judgement lines, each once or as often as before.
+  const count = (text) => spec.split(text).length - 1;
+  assert.equal(count('expectTimingBudgetOutcome(expect, timing, `Artist jump to ${artist}`);'), 1);
+  assert.equal(count("expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');"), 3);
+  assert.equal(count("expectTimingBudgetOutcome(expect, reloadTiming, 'Root HTML after browsing');"), 1);
+  assert.equal(count("expectTimingBudgetOutcome(expect, continuationTiming, 'Root gallery continuation commit');"), 1);
+  assert.equal(count('expect.soft'), 0, 'no judgement became soft');
+  // Each value is noted the moment it is measured: in the helper that measures it, before anything else is awaited.
+  assert.match(spec, /const timing = evaluateTimingBudget\(performance\.now\(\) - jumpStartedAt, JUMP_ALIGNED_BUDGET\);\n  onTiming\?\.\(timing\.actualMs\);\n/);
+  assert.match(spec, /const htmlTiming = evaluateTimingBudget\(response\.request\(\)\.timing\(\)\.responseEnd, budget\);\n  onTiming\?\.\(htmlTiming\.actualMs\);\n/);
+  assert.match(spec, /CONTINUATION_COMMITTED_BUDGET,\n    \);\n    artistTreeContinuationLocalReport\.recordMeasuredTiming\(CONTINUATION_COMMITTED_BUDGET, 'continuationCommittedMs', continuationDuration\);\n/);
+  // The jump row is a maximum, and its label says of what.
+  assert.ok(spec.includes("['jumpAlignedMaximumMs', 'Slowest artist jump of the case (maximum of its jumps)', JUMP_ALIGNED_BUDGET, Math.max(...jumpTimings)],"));
+});
+
+test('two cases that publish one measure in a run end as that run\'s single maximum', () => {
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'two-reports-one-measure-'));
+  const metricId = 'artist-tree-scroll-navigation.rootHtmlResponseMs';
+  const write = (artifact, report, actual) => {
+    const folder = path.join(directory, artifact, 'history', report, 'runs', 'stamp');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'metrics.json'), JSON.stringify({ rawMetrics: { benchmarkValidation: { results: [
+      { metricId, contractName: 'ci', units: 'ms', actual, passed: true },
+    ] } } }));
+  };
+  // Two cases in one job, and a third in the job of another part of the same target.
+  write('performance-result-part-1', 'artistTreeJumpsLocal', 91.4);
+  write('performance-result-part-1', 'artistTreeContinuationLocal', 133.2);
+  write('performance-result-part-2', 'artistTreeWindowsLocal', 118);
+  const results = recorded.runResults(directory);
+  assert.equal(results.length, 3);
+  const maxima = recorded.maximaFromRuns({ 501: results }, { excludedRuns: {} });
+  assert.deepEqual(maxima[metricId], { values: { 501: 133.2 }, maximumMs: 133.2 });
+  fs.rmSync(directory, { recursive: true, force: true });
+});

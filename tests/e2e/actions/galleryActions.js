@@ -173,20 +173,21 @@ export function readVisibleGalleryCoverReadiness(selectors) {
     };
     let isReady = false;
     let reason = '';
+    let details = {};
     if (coverImage instanceof HTMLImageElement) {
-      Object.assign(entry, {
+      details = {
         complete: Boolean(coverImage.complete),
         naturalWidth: Number(coverImage.naturalWidth || 0),
         currentSrc: String(coverImage.currentSrc || ''),
         productionSrc: String(coverImage.getAttribute('data-production-cover-src') || '').trim(),
         loading: String(coverImage.getAttribute('loading') || ''),
-      });
+      };
       isReady = coverImage.complete && coverImage.naturalWidth > 0;
       reason = isReady ? 'decoded image' : 'image pending decode';
       if (isReady && selectors.requireLocalImage) {
         try {
-          const url = new URL(entry.productionSrc, window.location.href);
-          isReady = Boolean(entry.productionSrc)
+          const url = new URL(details.productionSrc, window.location.href);
+          isReady = Boolean(details.productionSrc)
             && url.origin === window.location.origin
             && url.pathname.startsWith('/cover/');
           reason = isReady ? 'decoded local image' : 'decoded image lacks local cover authority';
@@ -202,18 +203,18 @@ export function readVisibleGalleryCoverReadiness(selectors) {
         && style.visibility !== 'hidden'
         && style.visibility !== 'collapse'
         && Number(style.opacity || 1) > 0;
-      Object.assign(entry, {
+      details = {
         deferred,
         display: style.display,
         visibility: style.visibility,
         opacity: style.opacity,
-      });
+      };
       const nativeEmpty = selectors.allowEmptyArtwork
         && placeholder.getAttribute('data-album-artbox-state') === 'empty';
       isReady = (selectors.allowPlaceholder || nativeEmpty) && !deferred && visiblyStyled;
       reason = isReady ? 'final visible placeholder' : 'placeholder is not an allowed final state';
     }
-    (isReady ? ready : unready).push({ ...entry, reason });
+    (isReady ? ready : unready).push({ ...entry, ...details, reason });
   }
 
   const schedulerSource = globalThis.__ALBUM_HAVEN_GALLERY_COVER_SCHEDULER__ || {};

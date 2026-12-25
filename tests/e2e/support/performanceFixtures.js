@@ -867,6 +867,8 @@ export const test = base.extend({
     async ({}, use) => use(null),
     { scope: 'worker', auto: true },
   ],
+  // No long-task observer in a measured page: it would be a changed measurement.
+  longTaskEvidence: [false, { option: true }],
 
   gaplessPlaybackFixture: async ({}, use) => {
     const tempRoot = String(process.env.ALBUM_HAVEN_E2E_TEMP_ROOT || '').trim();

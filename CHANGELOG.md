@@ -4,6 +4,15 @@
 
 - No change to the app. Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the existing search-during-scan case now also records how long a simple request takes during the scan.
 
+## 0.12.218 - 2026-12-25
+
+- Library menu: an open menu keeps the rows it opened with until it closes, so a status update no longer changes a row under a click already on its way ("Go to Library Status Page" could become Full Rescan). A reopened menu shows the current state.
+- Library menu: a cover row that is out of date says so and sends nothing: "Album cover scan is already running." for Fetch Album Covers after a cover scan began, and "No album cover scan is running." for Cancel Album Cover Scan after it ended.
+- Status: while the library is busy, status is read once a second with the Library menu open or closed; the ten-times-faster reads with the menu open are removed.
+- Player: a song whose waveform cannot be built within the decoder's bound (for example a VBR MP3 without a length header) shows no waveform, as before, and the server answers "Waveform unavailable" instead of an internal error.
+- Background worker (only with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, on Windows): the worker now really lowers its CPU priority, and a refused hand-over of its standard input is logged with the Windows error while the start goes on.
+- Tests and CI: the production-parity check treats property definers, handle evaluations and functions passed by name as writes; in-page recorders stop when their case has read them; a failing attempt keeps its first failed step, its state-changing requests and each tab's long tasks; an Android connected leg keeps its device log; a bounded-interaction contract measured against its own registry keeps its counts.
+
 ## 0.12.217 - 2026-12-24
 
 - Artist view after a tag save: a card whose album's relations are still waiting to be published is marked as settling, so the view asks again and shows the saved result instead of keeping the old cards.

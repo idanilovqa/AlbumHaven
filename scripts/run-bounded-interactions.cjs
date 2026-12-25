@@ -88,10 +88,12 @@ function missingCount(entry, counts) {
 // Each selected entry's own test must have measured the entry's id, or every id
 // in its explicit `measures` list. A line that measured the entry's own id also
 // carries the count of every budgeted operation at both cardinalities.
+// A `focused` line was measured against the test's own registry: it is there
+// for its counts and proves no entry.
 function evidenceErrors(entries, file) {
   let lines = [];
   try {
-    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).filter(line => !line.focused);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }

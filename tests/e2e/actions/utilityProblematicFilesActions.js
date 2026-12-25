@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 
@@ -676,6 +677,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const fileTypes = await this.utilityProblematicFilesTab.detailFileTypeChips.allTextContents();
     // parity-check: allow-read-only-measurement-evaluate -- expose the server summary count with the selected detail
     const issueCount = await this.utilityProblematicFilesTab.page.evaluate(() => (
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       typeof getSelectedProblematicAlbum === 'function'
         ? Number(getSelectedProblematicAlbum()?.issue_count)
         : Number.NaN
@@ -850,6 +852,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && activeKey !== expected.key) {
         return false;
       }
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       const selectedAlbum = typeof getSelectedProblematicAlbum === 'function'
         ? getSelectedProblematicAlbum()
         : null;
@@ -1453,6 +1456,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     }
     await this.utilityProblematicFilesTab.activeListItem.scrollIntoViewIfNeeded();
     await this.utilityProblematicFilesTab.waitForSearchProjection(await this.readSearchQuery(), { requireSettledRange: true });
+    // parity-check: allow-read-only-measurement-evaluate -- records one snapshot of the list, its later mutation count and what it showed when the overlay appeared; listens only
     this.mutationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const list = document.querySelector(selectors.listSelector);
       const active = document.querySelector(selectors.activeSelector);
@@ -1520,7 +1524,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       };
       const overlayObserver = new MutationObserver(readWhileOverlaid);
       overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
-      return Object.assign(snapshot, { observer, overlayObserver });
+      snapshot.observer = observer;
+      snapshot.overlayObserver = overlayObserver;
+      snapshot.stop = () => {
+        observer.disconnect();
+        overlayObserver.disconnect();
+      };
+      return snapshot;
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       activeSelector: this.utilityProblematicFilesTab.activeListItemSelector,
@@ -1563,14 +1573,21 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       activeCount: await tab.activeListItem.count(),
       detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
     };
-    await this.mutationObservation?.dispose();
-    this.mutationObservation = null;
+    await this.stopMutationContinuityObservation();
     return result;
+  }
+
+  // Ends the observers prepareSelectedMutationContinuity started; call it in a finally.
+  async stopMutationContinuityObservation() {
+    const observation = this.mutationObservation;
+    this.mutationObservation = null;
+    await stopPageRecorder(observation);
   }
 
   // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
   // user sees is checked even when no render follows it.
   async startNavigationRenderObservation(options = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the selection, list window, detail text and overlay at each list or detail mutation; reads the selection by the app's getter
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {
@@ -1587,6 +1604,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
             .some(row => row.getAttribute('data-problematic-album-key') === selectedKey),
           detailMutation: mutations.some(mutation => ['childList', 'characterData'].includes(mutation.type)
             && (detail === mutation.target || detail?.contains(mutation.target))),
+          // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
           runtimeKey: String(typeof getSelectedProblematicAlbum === 'function'
             ? getSelectedProblematicAlbum()?.key || '' : ''),
           detailTitle: String(detail?.querySelector(selectors.detailTitleSelector)?.textContent || '').trim(),

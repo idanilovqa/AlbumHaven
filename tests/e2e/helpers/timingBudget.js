@@ -183,6 +183,21 @@ export function expectTimingBudgetOutcome(expect, outcome, label) {
   return outcome;
 }
 
+// The key and the contract id suffix of the longest browser main-thread task of the interaction measured as `key`.
+export const longTaskKey = (key) => key.replace(/Ms$/, 'LongTaskMs');
+
+// Judges the longest browser main-thread task of one measured interaction by its own budget; the outcome is its row.
+export function expectLongTaskBudget(expect, measurement, budget, label) {
+  const outcome = evaluateTimingBudget(measurement.maxLongTaskMs, budget);
+  expect(
+    measurement.maxLongTaskMs,
+    `${label} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+      + `Longest tasks: ${JSON.stringify(measurement.longTasks)}. `
+      + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
+  ).toBeLessThanOrEqual(outcome.hardCeiling);
+  return outcome;
+}
+
 // The report rows of a case that judges each timing where it measures it: [key, label, budget, timingMs] each, written
 // after the case's last judgement, and the report's contract is complete.
 export async function publishJudgedTimings(report, rows) {

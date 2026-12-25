@@ -181,9 +181,11 @@ function allowedCeilingMs(maximumMs, rules) {
   return Math.ceil(Math.max(maximumMs * rules.margin, maximumMs + rules.minimumRoomMs));
 }
 
-// Why the rule does not yet judge a measure (too few runs, or a listed exception), or null when it does.
+// Why the rule does not yet judge a measure (too few runs, a listed exception, or a measure held from lowering by
+// name), or null when it does.
 function unjudged(metricId, measure, rules) {
   if (rules.exceptions?.[metricId]) return rules.exceptions[metricId].reason;
+  if (rules.heldFromLowering?.ids.includes(metricId)) return rules.heldFromLowering.reason;
   const runs = Object.keys(measure.values).length;
   return runs < rules.minimumRuns ? `${runs} recorded runs, under ${rules.minimumRuns}` : null;
 }

@@ -464,7 +464,15 @@ test('a measure of the notification history case is noted before its hard judgem
     ["expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET, 'post-notification tree selection gallery ready');", "notificationHistoryLocalReport.recordMeasuredTiming(TREE_BUDGET, 'treeGalleryReadyMs', treeSelection.durationMs);"],
     ["expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');", "notificationHistoryLocalReport.recordMeasuredTiming(COVER_LOOKUP_BUDGET, 'coverLookupModalReadyMs', notificationCoverLookup.durationMs);"],
     ["expectTimingBudget(expect, coverLookup.durationMs, GALLERY_COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');", "notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_COVER_LOOKUP_BUDGET, 'galleryCoverLookupModalReadyMs', coverLookup.durationMs);"],
-    ["expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');", "notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_SCROLL_BUDGET, 'galleryScrollMs', galleryScroll.durationMs);"]
+    ["expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');", "notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_SCROLL_BUDGET, 'galleryScrollMs', galleryScroll.durationMs);"],
+    // The longest browser task of each interaction, by its own budget.
+    ["expectTimingBudget(expect, drawerOpen.maxLongTaskMs, LONG_TASK_BUDGETS.drawerOpenLongTaskMs, 'notification drawer long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.drawerOpenLongTaskMs, 'drawerOpenLongTaskMs', drawerOpen.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, historyScroll.maxLongTaskMs, LONG_TASK_BUDGETS.historyScrollLongTaskMs, 'notification history scroll long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.historyScrollLongTaskMs, 'historyScrollLongTaskMs', historyScroll.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, search.maxLongTaskMs, LONG_TASK_BUDGETS.searchLongTaskMs, 'post-notification search long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.searchLongTaskMs, 'searchLongTaskMs', search.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, treeSelection.maxLongTaskMs, LONG_TASK_BUDGETS.treeSelectionLongTaskMs, 'post-notification tree selection long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.treeSelectionLongTaskMs, 'treeSelectionLongTaskMs', treeSelection.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, notificationCoverLookup.maxLongTaskMs, LONG_TASK_BUDGETS.coverLookupLongTaskMs, 'notification Cover Lookup long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.coverLookupLongTaskMs, 'coverLookupLongTaskMs', notificationCoverLookup.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, coverLookup.maxLongTaskMs, LONG_TASK_BUDGETS.galleryCoverLookupLongTaskMs, 'gallery Cover Lookup long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.galleryCoverLookupLongTaskMs, 'galleryCoverLookupLongTaskMs', coverLookup.maxLongTaskMs);"],
+    ["expectTimingBudget(expect, galleryScroll.maxLongTaskMs, LONG_TASK_BUDGETS.galleryScrollLongTaskMs, 'post-notification gallery scroll long task');", "notificationHistoryLocalReport.recordMeasuredTiming(LONG_TASK_BUDGETS.galleryScrollLongTaskMs, 'galleryScrollLongTaskMs', galleryScroll.maxLongTaskMs);"],
   ];
   for (const [judgement, note] of judged) {
     const at = spec.indexOf(judgement);
@@ -714,4 +722,28 @@ test('the gallery artwork diagnostic writes the two timings it judges, after its
   const publish = spec.indexOf('await publishJudgedTimings(galleryArtworkDiversityLocalReport, [');
   assert.ok(publish > spec.indexOf("await sample('final')") && publish > spec.indexOf('await cdp.detach()'));
   assert.ok(spec.includes("['windowRecoveryMaximumMs', 'Slowest decoded gallery window (maximum of the traversal)', WINDOW_RECOVERY_BUDGET, slowestWindowRecoveryTiming.actualMs],"));
+});
+
+test('the longest browser task of each measured interaction is a report row at its 200 ms limit, kept out of lowering by name', () => {
+  const path = require('node:path');
+  const rules = require('../ci/performance-limit-rules.json');
+  const times = require('../ci/performance-times.json');
+  const fixtures = fs.readFileSync(path.join(__dirname, '../e2e/support/performanceFixtures.js'), 'utf8');
+  const ids = rules.heldFromLowering.ids;
+  assert.equal(ids.length, 25);
+  assert.deepEqual(Object.keys(times).filter((id) => id.endsWith('LongTaskMs')).sort(), [...ids].sort());
+  const limit = { targetMs: 0, graceMs: 200, hardCeilingMs: 200 };
+  for (const id of ids) {
+    assert.deepEqual(times[id], { local: limit, ci: limit }, id);
+    assert.ok(fixtures.includes(`'${id}'`), `${id} is not a row of a report`);
+    const measure = { maximumMs: 0, values: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
+    assert.equal(recorded.unjudged(id, measure, rules), rules.heldFromLowering.reason);
+  }
+  assert.match(rules.heldFromLowering.reason, /50 ms/);
+  // The spec judges by the contract's number, not a second one of its own.
+  for (const spec of ['selectedArtist', 'coverLookupPerformance', 'looseTracksOpenPerformance', 'searchDuringScanPerformance', 'notificationHistoryPerformance']) {
+    const source = fs.readFileSync(path.join(__dirname, `../e2e/syntheticLargeLibrary/${spec}.spec.js`), 'utf8');
+    assert.doesNotMatch(source, /MAX_INTERACTION_LONG_TASK_MS|defineTimingBudget/, spec);
+    assert.match(source, /LongTaskMs/, spec);
+  }
 });

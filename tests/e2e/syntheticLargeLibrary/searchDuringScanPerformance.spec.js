@@ -1,7 +1,9 @@
 import { expect, test } from '../support/performanceFixtures.js';
 
 import {
+  expectLongTaskBudget,
   expectTimingBudget,
+  longTaskKey,
   measureInteractionToPaint,
   performanceTimingBudget,
 } from '../helpers/index.js';
@@ -17,14 +19,16 @@ import {
 const QUERY = 'Ремиксы';
 const ARTIST = 'ДДТ';
 const ALBUM = 'Ремиксы';
-// The main-thread freeze guard the synthetic-large interaction targets share.
-const MAX_INTERACTION_LONG_TASK_MS = 200;
 // Search latency (owner, 12-01, sandbox2): a search naming an artist exactly serves that artist's whole page with its
 // family, duplicate warnings and Loose Tracks answer. During a scan it waited on per-search index maintenance and
 // a library-wide Loose Tracks read (2.9 s); the owner's during-scan budget applies.
 const EXACT_ARTIST_QUERY = ARTIST;
 const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs', 'scanArtistSearchMs'].map(
   (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
+)));
+// The main-thread freeze guard of each search: its longest browser task, by its own budget.
+const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).map(
+  (key) => [key, performanceTimingBudget(`search-during-scan.${longTaskKey(key)}`)],
 )));
 
 test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan', () => {
@@ -102,11 +106,11 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       scanSearchMaxLongTaskMs: measurements.scanSearchMs.maxLongTaskMs,
     });
     for (const [key, measurement] of Object.entries(measurements)) {
-      expect.soft(
-        measurement.maxLongTaskMs,
-        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
-          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
-      ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
+      searchDuringScanLocalReport.recordTerminalTimingOutcome(
+        LONG_TASK_BUDGETS[key].metricId,
+        longTaskKey(key),
+        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
+      );
       searchDuringScanLocalReport.recordTerminalTimingOutcome(
         BUDGETS[key].metricId,
         key,

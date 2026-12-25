@@ -211,9 +211,9 @@ export class NavigationPanel extends BasePage {
       const frames = [];
       let submitted = false;
       let stopped = false;
-      document.querySelector(selectors.searchInput).addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') submitted = true;
-      }, { capture: true });
+      const input = document.querySelector(selectors.searchInput);
+      const onKeydown = (event) => { if (event.key === 'Enter') submitted = true; };
+      input.addEventListener('keydown', onKeydown, { capture: true });
       const read = () => {
         const visible = [...document.querySelectorAll(selectors.sidebarArtist)]
           .filter((node) => node.checkVisibility?.({ visibilityProperty: true }))
@@ -225,7 +225,7 @@ export class NavigationPanel extends BasePage {
         if (!stopped) requestAnimationFrame(read);
       };
       requestAnimationFrame(read);
-      return { stop: () => { stopped = true; return frames; } };
+      return { stop: () => { stopped = true; input.removeEventListener('keydown', onKeydown, { capture: true }); return frames; } };
     }, {
       selectors: {
         searchInput: '#search-input',

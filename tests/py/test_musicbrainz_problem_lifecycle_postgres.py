@@ -1265,3 +1265,138 @@ def test_a_split_label_change_marks_that_album_and_never_the_whole_gallery(monke
     split([], polish_area="Warsaw")
     assert marked() == {album}, "the album is undecided again: back under the plain name"
     assert generation() == before, "a split label change rebuilt the whole gallery"
+
+
+def test_only_an_artists_own_lookup_lists_it_as_pending(monkeypatch: pytest.MonkeyPatch):
+    from pathlib import Path
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, metadata)"
+            " select libraries.id, 'own-lookup', 'Rowan Vale', '{}'::jsonb from app.bootstrap_owners"
+            " join library.libraries on libraries.owner_account_id = bootstrap_owners.account_id"
+            " where bootstrap_owners.owner_key = 'local-bootstrap-owner' returning id").fetchone()["id"]
+        connection.execute(
+            "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, id, 'own-lookup-album', 'Copper Lantern', '{}'::jsonb from library.local_artists"
+            " where id = %s returning *) insert into library.local_tracks (library_id, album_id, artist_id, track_key,"
+            " title, metadata) select library_id, id, artist_id, 'own-lookup-track', 'Song', '{}'::jsonb from album",
+            (artist_id,))
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+
+    def run(statement, *params):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(statement, params or None)
+
+    def queue(kind):
+        run("insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason,"
+            " state, next_attempt_at, created_at, updated_at) select library_id, id, 'artist', %s, 'test', 'queued',"
+            " now(), now(), now() from library.local_artists where id = %s", kind, artist_id)
+
+    def listed():
+        return [row["match_state"] for row in repository.list_artist_attention()]
+
+    others = ("musicbrainz_album_releases", "discogs_fallback", "discogs_artist_identity")
+    for kind in others:
+        queue(kind)
+        assert listed() == [], kind
+        run("update ops.metadata_enrichment_jobs set state = 'leased', lease_owner = 'worker',"
+            " lease_expires_at = now() where job_kind = %s", kind)
+        assert listed() == [], kind
+    queue("musicbrainz_artist_enrichment")
+    assert listed() == ["pending"]
+    run("delete from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_artist_enrichment'")
+    assert listed() == []
+
+    # An artist another job had left pending is counted again once, by the migration.
+    run("update library.musicbrainz_artist_attention set pending = true where local_artist_id = %s", artist_id)
+    assert listed() == ["pending"]
+    [migration] = Path("migrations/postgres").glob("0498_*.sql")
+    run(migration.read_text(encoding="utf-8"))
+    assert listed() == []
+
+
+def _seed_a_library_without_statistics(setup_url, albums_of_one: int):
+    """1,500 artists with one album and one track each, but the 700th has ``albums_of_one`` albums, the last of them
+    without a track. Returns that artist's library, own and last album ids."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        for table in ("local_albums", "local_tracks"):
+            connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
+        artist = connection.execute(
+            "with library as (select libraries.id from app.bootstrap_owners join library.libraries"
+            "   on libraries.owner_account_id = bootstrap_owners.account_id"
+            "   where bootstrap_owners.owner_key = 'local-bootstrap-owner'),"
+            " artists as (insert into library.local_artists (library_id, artist_key, name)"
+            "   select id, 'count-' || n, 'Band ' || n from library, generate_series(1, 1500) n returning *),"
+            " albums as (insert into library.local_albums (library_id, artist_id, album_key, title)"
+            "   select library_id, id, artist_key || '-' || n, name || ' ' || n from artists,"
+            "     generate_series(1, case when artist_key = 'count-700' then %(albums)s else 1 end) n returning *),"
+            " tracks as (insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)"
+            "   select library_id, id, artist_id, album_key, title from albums"
+            "   where album_key <> 'count-700-' || %(albums)s)"
+            " select artists.library_id, artists.id, albums.id as last_album_id from artists"
+            " join albums on albums.album_key = 'count-700-' || %(albums)s where artists.artist_key = 'count-700'",
+            {"albums": albums_of_one}).fetchone()
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert {row["reltuples"] for row in connection.execute(
+            "select reltuples from pg_class where oid in ('library.local_albums'::regclass,"
+            " 'library.local_tracks'::regclass)").fetchall()} == {-1}, "The tables have statistics."
+    return artist
+
+
+def _album_and_track_reads(connection):
+    """Table rows and index entries of albums and tracks read so far in this transaction. An index that a bitmap
+    combines with another is walked without fetching a row, so only its entries show it."""
+    return connection.execute(
+        "select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as table_rows,"
+        " (select coalesce(sum(pg_stat_get_xact_tuples_returned(indexrelid)), 0)::bigint from pg_index"
+        "  where indrelid in ('library.local_albums'::regclass, 'library.local_tracks'::regclass)) as index_entries"
+        " from pg_stat_xact_user_tables where relid in"
+        " ('library.local_albums'::regclass, 'library.local_tracks'::regclass)").fetchone()
+
+
+def _attention_counts(connection, artist_id):
+    return connection.execute(
+        "select album_count, present_album_count from library.musicbrainz_artist_attention"
+        " where local_artist_id = %s", (artist_id,)).fetchone()
+
+
+def test_counting_one_artist_reads_its_own_albums_in_a_library_without_statistics(monkeypatch: pytest.MonkeyPatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    artist = _seed_a_library_without_statistics(setup_url, albums_of_one=2)
+    with isolatedPostgres._connect(setup_url) as connection:
+        before = _album_and_track_reads(connection)
+        connection.execute("select library.refresh_musicbrainz_artist_attention(%s, %s)",
+                           (artist["library_id"], artist["id"]))
+        after = _album_and_track_reads(connection)
+        read = {kind: after[kind] - before[kind] for kind in after}
+        print("one artist's count read", read)
+        assert 0 < read["table_rows"] <= 3, f"One artist with two albums and one track read {read}."
+        assert read["index_entries"] <= 3, f"One artist with two albums and one track read {read}."
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2, "present_album_count": 1}
+
+
+def test_a_track_added_to_an_artist_of_many_albums_reads_its_own_albums_once_without_statistics(
+        monkeypatch: pytest.MonkeyPatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    artist = _seed_a_library_without_statistics(setup_url, albums_of_one=2000)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2000, "present_album_count": 1999}
+        before = _album_and_track_reads(connection)
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)"
+            " values (%s, %s, %s, 'count-added', 'Added')",
+            (artist["library_id"], artist["last_album_id"], artist["id"]))
+        after = _album_and_track_reads(connection)
+        read = {kind: after[kind] - before[kind] for kind in after}
+        print("one added track read", read)
+        # 2,000 albums, 2,000 tracks and 5 reads by the rest of the insert. Walking the library's index for
+        # every album would read millions of entries.
+        assert 0 < read["table_rows"] <= 4005, f"One added track read {read}."
+        assert read["index_entries"] <= 4005, f"One added track read {read}."
+        assert _attention_counts(connection, artist["id"]) == {"album_count": 2000, "present_album_count": 2000}

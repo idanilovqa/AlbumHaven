@@ -310,10 +310,9 @@ def test_an_artist_credited_under_its_own_name_is_matched_without_review(monkeyp
     assert match["evidence_summary"].endswith("credits this artist, under this name.")
     assert problems == [] and credit == "auto"
     assert repository.list_album_credit_matches() == []
-    # Nothing to review: listed only as being checked while its albums are compared again (the queued
-    # album job), and not at all once that is done.
+    # Nothing to review: not listed, though its albums wait to be compared again (the queued album job).
     listed = lambda: [row for row in repository.list_artist_attention() if row["local_artist_id"] == artist_id]
-    assert [(row["match_state"], row["problem_reason_code"]) for row in listed()] == [("pending", None)]
+    assert listed() == []
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from ops.metadata_enrichment_jobs where local_artist_id = %s", (artist_id,))
     assert listed() == []

@@ -144,7 +144,6 @@ def library(monkeypatch):
                    from library.local_artists where library_id = %(library)s and id %% 4 = 0""",
                 {"library": library_id},
             )
-            whole = [dict(row) for row in connection.execute(_WHOLE_ATTENTION_SQL).fetchall()]
             library_state.owner_account_id = connection.execute(
                 "select owner_account_id from library.libraries where id = %s", (library_id,)
             ).fetchone()["owner_account_id"]
@@ -154,6 +153,7 @@ def library(monkeypatch):
             for table in _SEEDED_TABLES:
                 if connection.execute("select to_regclass(%s) is not null as present", (table,)).fetchone()["present"]:
                     connection.execute(f"analyze {table}")
+            whole = [dict(row) for row in connection.execute(_WHOLE_ATTENTION_SQL).fetchall()]
         return library_id, whole
 
     yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, seed=seed, state=library_state)

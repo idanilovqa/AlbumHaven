@@ -11,6 +11,7 @@ import {
   performanceTimingBudget,
 } from '../helpers/index.js';
 import { MEASURED_CLOCK_PROBE_INTERVALS_MS, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
+import { interactionDisturbance, startMainThreadTaskWatch, stopMainThreadTaskWatch } from '../helpers/interactionDisturbance.js';
 import {
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
@@ -161,9 +162,14 @@ async function observeEditTagPosts(page, operation) {
   }
 }
 
+// When the last forced collection ended, on the test's clock (null: none yet). The retention samples force one
+// between the repeated saves, shortly before the next editor open is timed.
+let lastForcedCollectionEndedAtMs = null;
+
 async function sampleRendererRetention(cdp, phase) {
   await cdp.send('HeapProfiler.enable');
   await cdp.send('HeapProfiler.collectGarbage');
+  lastForcedCollectionEndedAtMs = performance.now();
   const [heap, dom] = await Promise.all([
     cdp.send('Runtime.getHeapUsage'),
     cdp.send('Memory.getDOMCounters'),
@@ -190,6 +196,19 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
     const saveTimingsMs = [];
     const editOpenTimingsMs = [];
     const clockProbes = { tagEditorOpenMs: [] };
+    // A diagnosis beside each timed editor open, not a measure: the page's long main-thread tasks and the test's
+    // own cover-body reads inside the open, and how long before it the last forced collection ended.
+    const editOpenDisturbances = [];
+    const editOpenDisturbance = async (openWatch, startedAtMs) => {
+      const endedAtMs = performance.now();
+      return interactionDisturbance({
+        seen: await stopMainThreadTaskWatch(openWatch),
+        startedAtMs,
+        endedAtMs,
+        bodyReads: coverLookupActions.imageBodyReads,
+        collectionEndedAtMs: lastForcedCollectionEndedAtMs,
+      });
+    };
     const retentionSamples = [];
     const metrics = {};
     // The outcome of each value judged hard below, noted the moment it is known and written as a row at the end.
@@ -251,13 +270,18 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
         const typoSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
         expect(typoSummary.trackRows).toBe(TYPO_TRACK_FILENAMES.length);
+        const openWatch = await startMainThreadTaskWatch(page);
         const editOpenStartedAt = performance.now();
-        await trackModalActions.openTagEditor();
-        clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({
-          expectedTrackCount: TYPO_TRACK_FILENAMES.length,
-          measuredClock: true,
-        }));
-        editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        try {
+          await trackModalActions.openTagEditor();
+          clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({
+            expectedTrackCount: TYPO_TRACK_FILENAMES.length,
+            measuredClock: true,
+          }));
+          editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        } finally {
+          editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt));
+        }
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
         await tagEditorActions.setAlbumArtist(CORRECTED_ARTIST);
@@ -469,10 +493,15 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       ].entries()) {
         await stepLogger.step(`Save Edit Tags transition ${index + 1}`, async () => {
           await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
+          const openWatch = await startMainThreadTaskWatch(page);
           const editOpenStartedAt = performance.now();
-          await trackModalActions.openTagEditor();
-          clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({ measuredClock: true }));
-          editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+          try {
+            await trackModalActions.openTagEditor();
+            clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({ measuredClock: true }));
+            editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+          } finally {
+            editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt));
+          }
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
           const startedAt = performance.now();
@@ -805,7 +834,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       label: 'Slowest mean look at the end of a measured clock',
       timingMs: Math.max(...[clockProbes.tagEditorOpenMs, clockProbes.albumDetailsShellMs, clockProbes.artistJumpAlignedMs, clockProbes.rootContinuationCommittedMs]
         .flat().filter(Boolean).map((wait) => wait.meanProbeMs)),
-      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes, waitPasses: { searchGalleryReadyMs: searchSettlePasses } },
+      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes, waitPasses: { searchGalleryReadyMs: searchSettlePasses }, editOpenDisturbances },
     });
     for (const [key, label] of [
       ['tagEditorOpenMs', 'Slowest Edit Tags editor open'],

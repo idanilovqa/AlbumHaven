@@ -126,7 +126,7 @@ test('the Edit Tags post-edit search writes its settle passes beside the frame c
   const source = require('node:fs').readFileSync(path.join(__dirname, '..', '..', FRAME_INTERVAL_SPECS[0]), 'utf8');
   assert.match(source, /waitForQuery\(ARTIST, \{ timeout: 60000, passRecord: searchSettlePasses \}\)/u);
   // clockProbes names the clocks taken once a frame; this clock is not one of them yet.
-  assert.match(source, /details: \{ intervalsMs: \[\.\.\.MEASURED_CLOCK_PROBE_INTERVALS_MS\], clockProbes, waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \} \}/u);
+  assert.match(source, /details: \{ intervalsMs: \[\.\.\.MEASURED_CLOCK_PROBE_INTERVALS_MS\], clockProbes, waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \}, editOpenDisturbances \}/u);
   assert.doesNotMatch(source, /clockProbes\.searchGalleryReadyMs/u);
 });
 

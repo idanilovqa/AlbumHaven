@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { authenticatedPageGet, authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
@@ -127,6 +128,9 @@ export class CoverLookupActions {
     this.providerFixtureMode = 'no-results';
     this.providerFixtureLatencySeconds = 0;
     this.imageResponseEvidence = new Map();
+    // When each cover body was read over the browser's protocol, on the test's clock: a spec that times an
+    // interaction can say whether one of these reads ran inside it (helpers/interactionDisturbance.js).
+    this.imageBodyReads = [];
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -142,7 +146,9 @@ export class CoverLookupActions {
         if (!response.ok()) {
           throw new Error(`Displayed cover image request failed with ${response.status()}: ${response.url()}`);
         }
+        const startedAtMs = performance.now();
         const body = await response.body();
+        this.imageBodyReads.push({ startedAtMs, endedAtMs: performance.now() });
         return {
           src: responseUrl,
           sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),

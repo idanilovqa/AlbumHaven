@@ -66,6 +66,16 @@ test('the summary scores judged mutants and lists the survivors by line', () => 
   assert.match(markdown, /\| 9 \| ConditionalExpression \|/);
 });
 
+test('an owner whose tests are not dedicated to its source says so above its score', () => {
+  const { ownersNamed } = require('../../scripts/ci/mutation-javascript.cjs');
+  const borrowed = { ...OWNER, javascript: { ...OWNER.javascript, note: 'No test file is dedicated to this source.' } };
+  const markdown = toMarkdown(summarize(borrowed, { files: {} }));
+  assert.ok(markdown.indexOf('No test file is dedicated to this source.') < markdown.indexOf('| Mutants found |'));
+  assert.doesNotMatch(toMarkdown(summarize(OWNER, { files: {} })), /dedicated/);
+  // Gallery projection and Search borrow tests written for other behaviour.
+  for (const id of ['gallery-projection', 'search']) assert.match(ownersNamed(id)[0].javascript.note, /^No test file is dedicated to this source\./);
+});
+
 test('a script in a vm context of its own sees the active mutant, and the context lists no new global', () => {
   // What Stryker's instrumented source does first: find its namespace on the global it runs in.
   const probe = `

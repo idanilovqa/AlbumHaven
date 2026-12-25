@@ -4,6 +4,15 @@
 
 - No change to the app. Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the existing search-during-scan case now also records how long a simple request takes during the scan.
 
+## 0.12.217 - 2026-12-24
+
+- Artist view after a tag save: a card whose album's relations are still waiting to be published is marked as settling, so the view asks again and shows the saved result instead of keeping the old cards.
+- Stopping the server: the start-up catch-up of library changes checks for the stop between drives, batches of folders, roots and files, so a stop no longer waits up to 10 s for it. A stopped pass saves nothing and the next start reads the same changes again.
+- Server log: start-up recovery logs each step's own time and the warm-up logs its start; the line for a slow status request names the step it waited in.
+- CI: a performance target that breaks its hard ceiling fails on its first attempt, and a later passing attempt is reported as diagnosis only. The bounded-interaction gate keeps its stages' JUnit files and rejects an `offset 0` subquery joined as a set (BI-21). The Android emulator and its system image are installed and proved before an emulator starts. Recorded performance maxima include two more full runs.
+- Heavy gates: a gate with a functional stage runs its lanes side by side, one job per lane, each gate has its own verdict job, and the dispatch helper counts runner slots in jobs.
+- Tests: fixes for tests that could fail on timing alone: the listen outbox checkpoint, the cover-cache seed for albums sharing a cover query, the held MusicBrainz response, saved-loop repeat, the phone rating read, the status page opened from the Library menu, and the wheel to the gallery's loaded end. A silent worker command and a slow Admin open now name what happened.
+
 ## 0.12.216 - 2026-12-24
 
 - No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).

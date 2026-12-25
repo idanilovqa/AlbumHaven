@@ -513,7 +513,9 @@ test('gallery-artwork-diversity caches its derivative on the generator inputs an
   for (const [from, to, message] of [
     // A key without the app's own inputs would restore a derivative of another generator or fixture.
     ['-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-', '-generator-512-960-', 'pinned generator inputs'],
-    ["'album-haven-app/requirements*.txt') }}", "'album-haven-app/requirements*.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    ["'album-haven-app/requirements-runtime.txt') }}", "'album-haven-app/requirements-runtime.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // Any requirements file in the key would make a new 834 MB derivative for a file the generator never reads.
+    ["'album-haven-app/requirements-runtime.txt') }}", "'album-haven-app/requirements*.txt') }}", 'never the app code'],
     // The runner's pinned commit changing without the key would leave the old derivative in place.
     ['GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"', 'GeneratorCommit = "0000000000000000000000000000000000000000"', 'pinned generator inputs'],
     ['ArtworkDiversityCache = Join-Path', 'Unused = Join-Path', 'as -ArtworkDiversityCache'],
@@ -523,6 +525,24 @@ test('gallery-artwork-diversity caches its derivative on the generator inputs an
   ]) {
     assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
   }
+});
+
+test('a cache over 500 MB is saved by main only: the 834 MB artwork-diversity derivative', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const shardJob = validator.performanceJobSource(lf);
+  const guard = "github.ref == 'refs/heads/main' && ";
+  assert.ok(shardJob.includes(`if: \${{ always() && ${guard}steps.artwork_diversity_cache.outcome == 'success'`), 'the save step runs on main only');
+  // Any other ref restores main's copy, or generates without saving when its change alters the key.
+  assert.ok(validator.validateArtworkDiversityDerivative(shardJob.split(guard).join(''))
+    .some((error) => error.includes('a cache over 500 MB is saved by main only')));
+  const restore = shardJob.slice(shardJob.indexOf('- name: Restore the cached artwork-diversity derivative'), shardJob.indexOf('- name: Run sequential isolated performance shard'));
+  assert.doesNotMatch(restore, /github\.ref/, 'every ref restores');
+  // The key and the rule that makes main run the leg name the same files.
+  const { ARTWORK_DIVERSITY_CACHE_FILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.ok(restore.includes(`hashFiles(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => `'album-haven-app/${file}'`).join(', ')})`));
+  const owner = require('../../scripts/ci/main-reuse.cjs').CACHE_OWNERS.find((entry) => entry.legs?.e2e_performance_ci?.includes('gallery-artwork-diversity'));
+  for (const file of ARTWORK_DIVERSITY_CACHE_FILES) assert.match(file, owner.paths);
+  assert.doesNotMatch('requirements.txt', owner.paths);
 });
 
 test('the shard runner prepares the library from a raw image instead of loading the fixture', () => {

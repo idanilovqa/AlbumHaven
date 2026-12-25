@@ -32,7 +32,7 @@ test('notification history performance waits inside a measurement do not end at 
   assert.match(spec, /const MEASURED_WAIT_TIMEOUT_MS = 10_000;/u);
   assert.equal(spec.split('MEASURED_WAIT_TIMEOUT_MS').length - 1, 11);
   for (const budget of ['DRAWER_BUDGET', 'PAGE_BUDGET', 'COVER_LOOKUP_BUDGET', 'GALLERY_SCROLL_BUDGET']) {
-    assert.match(spec, new RegExp(`expectTimingBudget\\(expect, [A-Za-z.]+, ${budget}\\);`, 'u'), `${budget} judges its measured value`);
+    assert.match(spec, new RegExp(`expectTimingBudget\\(expect, [A-Za-z.]+, ${budget}, '[^']+'\\);`, 'u'), `${budget} judges its measured value, by name`);
   }
 });
 

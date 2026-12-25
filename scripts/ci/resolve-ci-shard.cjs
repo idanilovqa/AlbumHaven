@@ -181,7 +181,14 @@ if (require.main === module) runCli();
 // entry per profile with its targets in run order. Remove it in the release after the one that adds this.
 const PERFORMANCE_SHARDS = PERFORMANCE_PROFILES;
 
+// The files of this repository that gallery-artwork-diversity's derived fixture depends on, beside the generator's own
+// pinned commit: the derive script and the Python packages its job installs. The cache key in pr-gates.yml hashes
+// exactly these (validate-performance-matrix.cjs), and a push to main that changes one runs the leg that saves the
+// cache (main-reuse.cjs CACHE_OWNERS).
+const ARTWORK_DIVERSITY_CACHE_FILES = Object.freeze(['scripts/ci/prepare-artwork-diversity-fixture.ps1', 'requirements-runtime.txt']);
+
 module.exports = {
+  ARTWORK_DIVERSITY_CACHE_FILES,
   MAXIMUM_FUNCTIONAL_LANE,
   PERFORMANCE_PROFILES,
   PERFORMANCE_SHARDS,

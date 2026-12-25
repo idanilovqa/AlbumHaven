@@ -98,6 +98,52 @@ def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     assert payload["covers_last_error"] == "cover refresh failed"
 
 
+def test_a_slow_status_names_the_step_it_waited_in(asgi_app, monkeypatch, caplog):
+    """A /status that took 3.2 s on 16 ms of processor time named nothing between its arrival and its answer:
+    each of its reads that can wait on something shared marks the slow-request line's steps when it returns."""
+    from music_app.services import foreground_requests
+    from music_app.worker import status as worker_status
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    def unavailable(_config):
+        raise RuntimeError("no background status")
+
+    monkeypatch.setattr(worker_status, "background_status", unavailable)
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    assert status == 200
+    [line] = [record.getMessage() for record in caplog.records
+              if record.name == foreground_requests.__name__ and "Slow request GET /status " in record.getMessage()]
+    steps = line.split("steps_ms=")[1].split("}")[0]
+    marked = [name for name in (
+        "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+        "status_watcher_health_read", "status_history_revision_read",
+    ) if f"'{name}': " in steps]
+    assert marked == [
+        "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+        "status_watcher_health_read", "status_history_revision_read",
+    ]
+    order = [steps.index(f"'{name}'") for name in marked]
+    assert order == sorted(order) and steps.index("'response_started'") > order[-1]
+
+
+def test_a_status_whose_background_read_succeeds_marks_no_warning_step(asgi_app, monkeypatch, caplog):
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        _run_asgi_request(asgi_app, "GET", "/status")
+
+    [line] = [record.getMessage() for record in caplog.records
+              if record.name == foreground_requests.__name__ and "Slow request GET /status " in record.getMessage()]
+    assert "'status_background_read': " in line
+    assert "status_background_warning_logged" not in line
+
+
 @pytest.mark.parametrize("progress", [None, {"done": 300, "total": 1200}])
 def test_asgi_status_shows_the_cover_signature_backfills_progress_from_the_worker(app, progress):
     """0363: the one-time backfill's progress is the worker's own count; /status reads no database for it."""

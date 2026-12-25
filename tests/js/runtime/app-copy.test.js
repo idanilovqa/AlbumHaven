@@ -626,3 +626,26 @@ test('an account check sent while the device was offline never words the line af
   await page.settle();
   assert.equal(page.notice.texts.short.textContent, 'Offline');
 });
+
+// The page refuses writes from its start (app-copy-offline-line.js); only the confirmed account ends that.
+test('in the Android app a confirmed account releases the writes the page refused from its start, with no other change', async () => {
+  let answer;
+  const { client, env, notice, settle } = setup({ marker: 'cache', answer: () => new Promise((resolve) => { answer = resolve; }) });
+  await settle();
+  assert.deepEqual(env.readOnlyCalls, [], 'nothing is released before the answer');
+  assert.equal(client.isReadOnly(), false);
+
+  answer({ ok: true, status: 200, type: 'basic', json: async () => ({ account: 'acct-a' }) });
+  await settle();
+  assert.deepEqual(env.readOnlyCalls, [false]);
+  assert.equal(notice.hidden, true);
+});
+
+test('another account never releases the writes: its copy is forgotten and the page loads again', async () => {
+  const { env, posted, settle } = setup({ marker: 'cache', account: 'acct-b' });
+  env.hadRegistration = true;
+  await settle();
+  assert.deepEqual(env.readOnlyCalls, []);
+  assert.deepEqual(posted, [{ type: 'forget' }]);
+  assert.equal(env.reloads, 1);
+});

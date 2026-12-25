@@ -12,7 +12,7 @@ const test = require('node:test');
 
 const js = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js');
 const { createAppCopyClient } = require(path.join(js, 'app-copy.js'));
-const { watchOfflineLine } = require(path.join(js, 'inline', 'app-copy-offline-line.js'));
+const { startReadOnly, watchOfflineLine } = require(path.join(js, 'inline', 'app-copy-offline-line.js'));
 
 const WORDS = {
   'data-server-full': "Can't reach the server. Showing your library as last seen, changes are off until it answers",
@@ -183,4 +183,65 @@ test('the inline way back only hides the line, and adds nothing to it', async ()
   });
   await world.advance(2_000);
   assert.equal(world.line.hidden, true);
+});
+
+// The start every page shown from the copy makes by itself (inline in index.html), before app-copy.js runs.
+function startPage({ marker = 'cache', onLine = true, androidShell = false } = {}) {
+  const readOnly = [];
+  const line = createLine();
+  const page = { readOnly, line, appCopy: null };
+  let parsed;
+  page.guarded = startReadOnly({
+    document: {
+      querySelector: () => (marker ? { getAttribute: name => ({ content: marker })[name] ?? null } : null),
+      getElementById: id => (id === 'app-copy-offline-notice' ? line : null),
+      addEventListener: (name, listener) => { assert.equal(name, 'DOMContentLoaded'); parsed = listener; },
+    },
+    navigator: { onLine },
+    capabilities: () => ({
+      setReadOnly: (on, { shown = false } = {}) => readOnly.push(!on ? 'off' : shown ? 'refused' : 'hidden'),
+      isAndroidShell: () => androidShell,
+    }),
+    appCopy: () => page.appCopy,
+  });
+  page.scriptsRan = () => parsed?.();
+  return page;
+}
+
+for (const { onLine, words, full } of [
+  { onLine: false, words: 'Offline', full: WORDS['data-offline-full'] },
+  { onLine: true, words: 'Server unavailable', full: WORDS['data-server-full'] },
+]) {
+  test(`a page from the copy whose app-copy.js never ran is read-only at once and then says ${words}`, () => {
+    const page = startPage({ onLine });
+    assert.deepEqual(page.readOnly, ['hidden'], 'read-only before any other script');
+    assert.equal(page.line.reads(), null, 'no line while the script can still take over');
+    page.scriptsRan();
+    assert.equal(page.line.reads(), words);
+    assert.equal(page.line.texts.full.textContent, full);
+    assert.ok(!page.readOnly.includes('off'), 'only app-copy.js leaves read-only');
+  });
+}
+
+test('in the Android app writes are refused but stay shown until the script takes over, and hide when it never does', () => {
+  const normal = startPage({ androidShell: true });
+  normal.appCopy = {};
+  normal.scriptsRan();
+  assert.deepEqual(normal.readOnly, ['refused'], 'nothing on the page changes');
+  assert.deepEqual(normal.line.changes, [], 'the line is never touched');
+
+  const alone = startPage({ androidShell: true, onLine: false });
+  alone.scriptsRan();
+  assert.deepEqual(alone.readOnly, ['refused', 'hidden']);
+  assert.equal(alone.line.reads(), 'Offline');
+});
+
+test('a page from the server gets no start of its own', () => {
+  for (const marker of ['network', null]) {
+    const page = startPage({ marker, onLine: false });
+    page.scriptsRan();
+    assert.equal(page.guarded, false);
+    assert.deepEqual(page.readOnly, []);
+    assert.deepEqual(page.line.changes, []);
+  }
 });

@@ -2815,3 +2815,139 @@ test('in a browser, a data answer of another build changes nothing: its page alw
   const meta = await (await harness.caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}/__app-copy__/meta`)).json();
   assert.equal(meta.pages['/'].version, 'v1');
 });
+
+// The kept page carries its own app-copy.js, so nothing it needs to be safe is a request of its own.
+const clientTag = version => `<script src="/static/js/app-copy.js?v=${version}" defer></script>`;
+const APP_COPY_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'app-copy.js'), 'utf8');
+
+// A server whose page loads app-copy.js of build [version]; [script] is that file's text. [reads] counts how
+// often the kept script is read from the cache, [down] cuts the server off.
+function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, body = '', noAnswerMs } = {}) {
+  const caches = fakeCaches();
+  const server = { version: 'v1', script, down: false, silent: false, reads: 0 };
+  const harness = setup({
+    caches, mode, noAnswerMs, checkMs: noAnswerMs && 5,
+    respond: (request) => {
+      const url = new URL(request.url);
+      if (server.down || (server.silent && url.pathname === '/app-copy/account')) return new TypeError('Failed to fetch');
+      if (server.silent) return new Promise(() => {});
+      if (url.pathname.startsWith('/static/')) {
+        return new Response(server.script, { headers: { 'Cache-Control': keepScript ? 'public, max-age=31536000, immutable' : 'no-store' } });
+      }
+      return page('acct-a', { version: server.version, body: `${clientTag(server.version)}<main>Library ${server.version}</main>${body}` });
+    },
+  });
+  const countReads = () => {
+    const store = caches.stores.get(`${CACHE_PREFIX}acct-a`);
+    const { match } = store;
+    store.match = (request, options) => {
+      if (String(request.url || request).includes('/static/js/app-copy.js')) server.reads += 1;
+      return match(request, options);
+    };
+  };
+  const save = async (address = '/') => {
+    await harness.worker.message({ type: 'save', url: `${ORIGIN}${address}` });
+    await harness.settled();
+  };
+  return { ...harness, server, save, countReads };
+}
+const scriptsOf = html => [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].map(match => match[1]);
+
+for (const mode of ['app', 'web']) {
+  test(`a kept page (${mode}) carries its app-copy.js in the tag's place, deferred, once, read once from the cache`, async () => {
+    const { handle, server, save, countReads } = scriptedServer({ mode });
+    await save();
+    countReads();
+    server.down = true;
+    const html = await (await handle(navigation('/'))).text();
+
+    assert.match(html, /content="cache"/);
+    // An inline module runs in the deferred order, where the tag's `defer` ran it.
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+    assert.ok(!html.includes('src="/static/js/app-copy.js'), 'the tag is gone, so the script runs once');
+    assert.equal(server.reads, 1);
+    assert.match(html, /<main>Library v1<\/main>/);
+
+    await handle(navigation('/'));
+    assert.equal(server.reads, 1, 'the text is remembered while the worker runs');
+  });
+}
+
+test('the script text is put in as it is, also with replacement patterns in it', async () => {
+  const script = "const patterns = ['$&', '$1', '$`', \"$'\", '$$'];";
+  const { handle, server, save } = scriptedServer({ script });
+  await save();
+  server.down = true;
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), [script]);
+});
+
+test('a script that cannot stand inside a page keeps its tag', async () => {
+  for (const script of ["const end = '</script>';", "const end = '</SCRIPT ';", "const open = '<!-- <script>';"]) {
+    const { handle, server, save } = scriptedServer({ script });
+    await save();
+    server.down = true;
+    const html = await (await handle(navigation('/'))).text();
+    assert.ok(html.includes(clientTag('v1')));
+    assert.ok(!html.includes(script));
+  }
+  assert.doesNotMatch(APP_COPY_SOURCE, /<\/script|<!--/i, 'the shipped script can');
+});
+
+test('a kept page whose script is not kept keeps its tag', async () => {
+  const { handle, server, save } = scriptedServer({ keepScript: false });
+  await save();
+  server.down = true;
+  const html = await (await handle(navigation('/'))).text();
+  assert.ok(html.includes(clientTag('v1')));
+  assert.deepEqual(scriptsOf(html), []);
+});
+
+test('each kept page carries the script of its own build, not the newest', async () => {
+  const { handle, server, save } = scriptedServer({ script: 'build("v1");', mode: 'web' });
+  await save('/?artist=Broadcast');
+  Object.assign(server, { version: 'v2', script: 'build("v2");' });
+  await save('/');
+  server.down = true;
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/?artist=Broadcast'))).text()), ['build("v1");']);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), ['build("v2");']);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/?artist=Broadcast'))).text()), ['build("v1");']);
+});
+
+test('the kept page itself still names its script by tag, for a worker that does not hand it over', async () => {
+  const { handle, save, server, caches } = scriptedServer();
+  await save();
+  server.down = true;
+  await handle(navigation('/'));
+  const kept = await (await caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}/`)).text();
+  assert.ok(kept.includes(clientTag('v1')));
+  assert.deepEqual(scriptsOf(kept), []);
+});
+
+test('a page standing in for an address never kept, and one shown after no answer, carry the script too', async () => {
+  const standingIn = scriptedServer({ mode: 'web' });
+  await standingIn.save();
+  standingIn.server.down = true;
+  const missing = await (await standingIn.handle(navigation('/?artist=Mono'))).text();
+  assert.match(missing, /content="cache" data-view-missing="1" data-account="acct-a"/);
+  assert.deepEqual(scriptsOf(missing), [APP_COPY_SOURCE]);
+
+  const notice = '<div id="app-copy-offline-notice" tabindex="0" hidden>Offline</div>';
+  const silent = scriptedServer({ mode: 'web', noAnswerMs: 30, body: notice });
+  await silent.save();
+  silent.server.silent = true;
+  for (const [address, attributes] of [['/', 'data-unanswered="1"'], ['/?artist=Mono', 'data-unanswered="1" data-view-missing="1"']]) {
+    const html = await (await silent.worker.handle('page', navigation(address), silent.event)).text();
+    assert.ok(html.includes(`content="cache" ${attributes} data-account="acct-a"`));
+    assert.match(html, /<div id="app-copy-offline-notice" tabindex="0">Offline<\/div>/);
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+  }
+});
+
+test("a page the server answers is passed on as the server wrote it", async () => {
+  const { handle, save } = scriptedServer({ mode: 'web' });
+  await save();
+  const html = await (await handle(navigation('/'))).text();
+  assert.match(html, /content="network"/);
+  assert.ok(html.includes(clientTag('v1')));
+  assert.deepEqual(scriptsOf(html), []);
+});

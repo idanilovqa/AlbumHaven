@@ -133,3 +133,26 @@ test('offline read-only mode hides permitted writes until the server answers, an
   ui.setReadOnly(true);
   assert.equal(appended.length, 2);
 });
+
+test('read-only with the writes still shown refuses them without hiding any, then can hide or release them', () => {
+  const appended = [];
+  const document = documentFor({ allowed_actions: {}, denied_selectors: [], denied_tabs: [], read_only_selectors: ['#scan-indicator'] });
+  Object.assign(document, { createElement: () => ({ remove() { this.removed = true; } }), head: { append: element => appended.push(element) } });
+  const ui = install(document);
+  let refused = 0;
+  const click = () => document.handlers.get('click')({
+    target: { closest: () => ({}) }, preventDefault: () => { refused += 1; }, stopImmediatePropagation() {},
+  });
+
+  ui.setReadOnly(true, { shown: true });
+  click();
+  assert.equal(refused, 1);
+  assert.equal(appended.length, 0);
+  ui.setReadOnly(true);
+  assert.equal(appended.length, 1);
+  ui.setReadOnly(true, { shown: true });
+  assert.equal(appended[0].removed, true);
+  ui.setReadOnly(false);
+  click();
+  assert.equal(refused, 1);
+});

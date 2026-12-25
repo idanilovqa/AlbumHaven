@@ -857,6 +857,9 @@
     "ops.worker_instances": {
       "kind": "ephemeral"
     },
+    "integration.lastfm_changed_artists": {
+      "kind": "ephemeral"
+    },
     "integration.lastfm_artist_links": {
       "account": "account_id"
     },

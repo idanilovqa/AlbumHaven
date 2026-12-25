@@ -43,6 +43,8 @@ _METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRE
 RARE_LOSSLESS_FORMAT_KEY = "rare_lossless_format"
 RARE_LOSSLESS_FORMATS = ("flac", "mp3")
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
+# The same roots with their ids, stored and dropped with the paths.
+_CONFIGURED_ROOTS_SNAPSHOT_KEY = "_library_roots_snapshot"
 # Moves with every roots save, so a read that started before one never publishes over it.
 _CONFIGURED_ROOT_PATHS_GENERATION_KEY = "_library_root_paths_snapshot_generation"
 # Guards the snapshot and its generation, and serializes saves. Reads of the roots run outside it: several cover
@@ -68,6 +70,12 @@ def _store_configured_root_paths_snapshot(
 ) -> tuple[Path, ...]:
     root_paths = _root_paths_from_settings(settings)
     config[_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY] = root_paths
+    config[_CONFIGURED_ROOTS_SNAPSHOT_KEY] = tuple(
+        (str(root.get("id") or ""), Path(str(root["path"])))
+        for category_key in _ROOT_KEYS
+        for root in list(settings.get(category_key) or [])
+        if isinstance(root, dict) and str(root.get("path") or "").strip()
+    ) if isinstance(settings, dict) else ()
     return root_paths
 
 
@@ -124,6 +132,7 @@ def save_library_root_settings(config: dict[str, object], raw_payload: object, *
             # The process-wide snapshot holds the bootstrap library's roots, never a
             # scoped library's; drop it so the next reader reloads the global roots.
             config.pop(_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY, None)
+            config.pop(_CONFIGURED_ROOTS_SNAPSHOT_KEY, None)
             _next_root_paths_generation(config)
             return result
     from music_app.services.persistence_selection import select_runtime_persistence_adapter
@@ -154,6 +163,15 @@ def configured_library_root_paths_snapshot(
         else load_library_root_settings(config)
     )
     return _keep_root_paths_read_at(config, settings, generation)
+
+
+def configured_library_roots_snapshot(config: dict[str, object]) -> tuple[tuple[str, Path], ...]:
+    """Each configured root's (id, path), from the snapshot ``configured_library_root_paths_snapshot`` holds and
+    loads: no read while that snapshot is held."""
+    configured_library_root_paths_snapshot(config)
+    with _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK:
+        held = config.get(_CONFIGURED_ROOTS_SNAPSHOT_KEY)
+    return held if isinstance(held, tuple) else ()
 
 
 def normalize_library_root_settings(raw_payload: object, *, fallback_main_root: Path) -> dict[str, object]:

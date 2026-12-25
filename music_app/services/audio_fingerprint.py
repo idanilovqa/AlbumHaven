@@ -210,16 +210,19 @@ def _sounding(fingerprint: bytes) -> tuple[int, int]:
 
 def likeness(first: bytes, second: bytes) -> float | None:
     """The part of two fingerprints' bits that agree where they line up best: 1.0 for the same sound, about a half
-    for unrelated songs. None when there is too little to compare."""
+    for unrelated songs. None when there is too little to compare. The nearest starts are tried first, and the first
+    that shows one recording ends the search."""
     (a, a_count), (b, b_count) = _sounding(first), _sounding(second)
     best = None
-    for shift in range(-MAX_SHIFT, MAX_SHIFT + 1):
+    for shift in sorted(range(-MAX_SHIFT, MAX_SHIFT + 1), key=abs):
         a_from, b_from = max(0, shift), max(0, -shift)
         shared = min(a_count - a_from, b_count - b_from)
         if shared < MIN_OVERLAP:
             continue
         differing = ((a >> 32 * a_from ^ b >> 32 * b_from) & (1 << 32 * shared) - 1).bit_count()
         best = max(best or 0.0, 1 - differing / (32 * shared))
+        if best >= SAME_RECORDING_LIKENESS:
+            break
     return best
 
 

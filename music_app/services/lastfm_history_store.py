@@ -96,7 +96,8 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         rows = connection.execute(
             _SONGS_SQL + " and (t.artist_id = any(%s) or a.artist_id = any(%s))",
             (library_id, list(artist_ids), list(artist_ids))).fetchall()
-    fingerprints = read_fingerprints(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
+    fingerprints = read_fingerprints(
+        connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),

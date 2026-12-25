@@ -631,6 +631,11 @@ animation: running-line-pan var(--running-line-duration) linear infinite alterna
 will-change: transform;
 }
 [data-compact-player-artist] { opacity: .65; font-size: 11px; }
+/* Only the docked mini player has room for the heart beside Play; the others show the cover and Play. */
+.compact-player-love { display: none; position: absolute; right: 70px; top: 22px; width: 26px; height: 28px; color: var(--appearance-player-ink, var(--text)); }
+.global-player.is-docked-compact .compact-player-love:not([hidden]) { display: grid; place-items: center; }
+.compact-player-love .love-icon { width: 20px; height: 20px; }
+.global-player.is-docked-compact .compact-player-love:not([hidden]) + .compact-player-metadata { right: 106px; }
 /* Nothing playing / playing elsewhere (owner 2026-12-05): the big player's idle label ("NOTHING IS PLAYING",
    "PLAYING IN ANOTHER TAB"), centred in the mini player and smaller to fit. Same golden ink under every palette. */
 .compact-player-shell[data-compact-player-idle] .compact-player-metadata { top: 0; bottom: 0; align-content: center; justify-items: center; }

@@ -119352,6 +119352,20 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the docked mini player has the heart beside Play, and the smaller ones do not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-docked-mini-player-has-the-heart-beside-play-and-the-smaller-ones-do-not"
+    ],
+    "ownerApproval": "approved"
+  },  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "a love Last.fm shares between recordings of one title says so and is removed here for that song only",
     "profile": null,
     "setupScope": "suite",

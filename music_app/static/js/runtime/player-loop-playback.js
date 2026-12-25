@@ -295,7 +295,9 @@ function updatePlayerUi() {
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
     els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
-  if (els.love) syncPlayerLove(els.love, hasTrack && !playingElsewhere ? displayTrack : null);
+  for (const heart of [els.love, els.compactLove]) {
+    if (heart) syncPlayerLove(heart, hasTrack && !playingElsewhere ? displayTrack : null);
+  }
   if (typeof syncCompactPlayerUi === 'function') {
     syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
   }

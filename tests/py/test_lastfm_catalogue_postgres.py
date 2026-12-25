@@ -235,6 +235,13 @@ def test_an_album_the_library_credits_to_the_bands_fuller_name_takes_its_plays_t
     assert _popularity(catalogue, "album", [together]) == {together: (300, False)}
 
 
+def _announced(library) -> list[dict]:
+    with library.owner_connect() as connection:
+        return [row["refs"] for row in connection.execute(
+            "select refs from library.change_events where library_id = %s and 'lastfm_numbers' = any(kinds)",
+            (library.library_id,)).fetchall()]
+
+
 def test_an_artist_just_played_here_goes_first_once(catalogue):
     band = catalogue.named("Band")
     heard, skipped = _add_album(catalogue, band, "First", ["Harbour"]), _add_album(
@@ -258,9 +265,15 @@ def test_an_artist_just_played_here_goes_first_once(catalogue):
             "update integration.lastfm_artist_pages set full_fetched_at = now() - interval '25 hours' where name like %s",
             (f"% {catalogue.account_id}",))
         connection.commit()
+    assert _announced(catalogue) == []
     assert _schedule(catalogue) == [(_page_id(catalogue, band), refresh.PLAYED_PRIORITY)]
     _read(catalogue, band)
     assert _schedule(catalogue) == []
+    # Open pages hear which albums have new numbers; the ordinary reads before told no one.
+    with catalogue.connect() as connection:
+        key = connection.execute("select album_key from library.local_albums where library_id = %s and title = 'First'",
+                                 (catalogue.library_id,)).fetchone()["album_key"]
+    assert _announced(catalogue) == [{"album_keys": [key]}]
 
 
 def test_requests_of_every_process_share_one_pace(catalogue, monkeypatch):
@@ -292,7 +305,34 @@ def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(ca
     found = track_numbers(catalogue.config, catalogue.account_id, catalogue.library_id,
                           [*paths.values(), "nowhere.flac"])
     # No history is imported for the account, so the song carries everyone's plays and none of its own.
-    assert found == {paths[known]: {"listens": 900, "listens_estimated": False}}
+    assert found == {paths[known]: {"listens": 900, "listens_estimated": False, "popularity": score("track", 900)}}
+
+
+def test_cards_and_headers_read_the_listens_of_this_librarys_albums_and_artists_by_key(catalogue):
+    from music_app.services.lastfm_listens import read_gallery_listens
+
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour", "Shore"])
+    _add_album(catalogue, catalogue.named("Other"), "Unheard", ["Quiet"])
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 5000, 400)
+    catalogue.pages.albums[band] = [PageItem("First", 1100)]
+    _read(catalogue, band)
+    first, unheard = (_ids(catalogue, "local_albums", "title", title) for title in ("First", "Unheard"))
+    asked = (band.upper(), catalogue.named("Other"), "Nobody")
+    with catalogue.owner_connect() as connection:
+        connection.execute("update library.local_artists set artist_key = lower(name) where library_id = %s",
+                           (catalogue.library_id,))
+        connection.commit()
+
+    found = read_gallery_listens(catalogue.config, catalogue.library_id, [first, unheard, first], asked)
+    assert found == {"available": True, "albums": {str(first): {"plays": 1100, "estimated": False}},
+                     "artists": {band.upper(): {"plays": 5000, "estimated": False}}}
+    # Another library's keys answer nothing, and a server without a key says so.
+    assert read_gallery_listens(catalogue.config, catalogue.library_id + 1, [first], [band]) == {
+        "available": True, "albums": {}, "artists": {}}
+    catalogue.config["LASTFM_API_KEY"] = ""
+    assert read_gallery_listens(catalogue.config, catalogue.library_id, [first], [band])["available"] is False
 
 
 def test_an_albums_listens_ride_on_the_album_page_query_and_an_unknown_album_has_none(catalogue):

@@ -501,6 +501,23 @@ function galleryListensText(kind, key) {
   return `<span title="${title}">${about}${formatShortListens(number.plays)}<span class="gallery-listens__word"> listens</span></span>`;
 }
 
+// Last.fm's numbers of these albums changed: the cards and headers on screen ask again and keep what they show until
+// the answer; the open album, when it is one of them, is completed in place.
+function refreshLastfmNumbers(albumKeys) {
+  galleryListens.known.clear();
+  document.querySelectorAll('[data-gallery-listens]').forEach(({ dataset }) => {
+    galleryListensText(dataset.galleryListens, dataset.listensKey);
+  });
+  if (!albumKeys.length) return;
+  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  const open = state.modalReleases?.[state.modalReleaseIndex];
+  if (open && albumKeys.includes(String(getAlbumRequestKey(open) || ''))) {
+    void refreshOpenTrackModalAfterInventoryMutation().catch((error) => {
+      console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', error);
+    });
+  }
+}
+
 async function loadGalleryListens() {
   galleryListens.timer = null;
   const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);

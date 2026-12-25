@@ -475,3 +475,32 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([]);
   });
 }
+
+test('the docked mini player has the heart beside Play, and the smaller ones do not', async ({ page }) => {
+  const { errors, saves } = await openAlbum(page);
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML('beforeend', `<div id="mini-probe" class="global-player is-compact is-docked-compact" style="z-index:9999;--compact-player-width:320px">
+      <div class="compact-player-shell"><button class="compact-player-cover" type="button"></button>
+        <button class="love-button compact-player-love" type="button" data-compact-player-love data-love-tier="off" hidden></button>
+        <div class="compact-player-metadata"><span class="compact-player-metadata-row"><span>A Very Long Song Title That Has To Give Way</span></span></div>
+        <div class="compact-player-transport"><button class="compact-player-play" type="button">Play</button></div></div></div>`);
+    syncPlayerLove(document.querySelector('#mini-probe [data-compact-player-love]'), { path: 'Artist/Album/02.flac' });
+  });
+  const player = page.locator('#mini-probe');
+  const heart = player.locator('[data-compact-player-love]');
+  await expect(heart).toBeVisible();
+  const [title, love, play] = await Promise.all(['.compact-player-metadata', '[data-compact-player-love]', '.compact-player-play']
+    .map((part) => player.locator(part).boundingBox()));
+  expect(title.x + title.width).toBeLessThanOrEqual(love.x);
+  expect(love.x + love.width).toBeLessThanOrEqual(play.x);
+  expect(Math.abs((love.y + love.height / 2) - (play.y + play.height / 2))).toBeLessThanOrEqual(2);
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'loved');
+  await expect(rowOf(page, 1).locator('.love-button')).toHaveAttribute('data-love-tier', 'loved');
+  await expect.poll(() => saves.at(-1)?.[1].track_preference.love_tier).toBe('loved');
+
+  await player.evaluate((element) => element.classList.replace('is-docked-compact', 'is-rail-compact'));
+  await expect(heart).toBeHidden();
+  expect(errors).toEqual([]);
+});

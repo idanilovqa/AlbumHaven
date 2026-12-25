@@ -1235,6 +1235,7 @@
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],

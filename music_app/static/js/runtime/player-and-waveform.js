@@ -5,6 +5,7 @@ function getPlayerElements() {
     coverButton: document.getElementById('player-cover-button'),
     play: document.getElementById('player-play'),
     love: document.getElementById('player-love'),
+    compactLove: document.querySelector('[data-compact-player-love]'),
     title: document.getElementById('player-title'),
     artist: document.getElementById('player-artist'),
     albumLink: document.getElementById('player-album-link'),

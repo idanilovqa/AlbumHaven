@@ -349,13 +349,18 @@ def test_a_songs_shown_plays_add_the_plays_made_here_since_the_import_to_the_imp
 
 
 def test_a_love_marks_every_song_of_its_title_and_a_complete_read_shows_a_removed_one(library):
-    first, _other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    first, other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     [second] = _add_album(library, "Northern Lights", "Dusk", ["Overture"])
     library.lastfm.loves = [LastfmScrobble(START, "Northern Lights", "Overture"),
                             LastfmScrobble(START, "Northern Lights", "Arrival")]
     _start(library)
     _run(library)
 
+    # Two recordings share the title's love; the other song has its own.
+    assert {row["track_id"]: row["shared"] for row in _rows(library, """
+        select ties.track_id, ties.shared from integration.lastfm_loves loves
+        join integration.lastfm_love_tracks ties on ties.love_id = loves.id
+        where loves.account_id = %s""")} == {first: True, second: True, other: False}
     loved = _rows(library, """select ties.track_id from integration.lastfm_loves loves
                               join integration.lastfm_love_tracks ties on ties.love_id = loves.id
                               where loves.account_id = %s and loves.title = 'Overture'""")

@@ -103,6 +103,15 @@ def test_genre_spellings_join_by_their_letters_and_the_heaviest_spelling_stands_
     assert "Электроника" in store.join_spellings(tags, 9)
 
 
+def test_a_genre_with_a_shortened_word_is_the_same_genre_and_another_word_is_not():
+    tags = [("Progressive Rock", 50), ("alternative metal", 40), ("prog-rock", 30), ("black metal", 20),
+            ("blackened metal", 19), ("Alt. Metal", 15), ("progressive", 9), ("prog", 8)]
+
+    assert store.join_spellings(tags, 9) == [
+        "Progressive Rock", "alternative metal", "black metal", "blackened metal", "progressive", "prog"]
+    assert store.join_spellings([("prog rock", 60), ("alternative metal", 70), ("progressive rock", 30)], 1) == ["prog rock"]
+
+
 @pytest.mark.parametrize("longer, name, held", [
     ("Singer & Friends", "Singer", True), ("The Singer Band", "Singer", True),
     ("Singer", "Singer", False), ("The Singer", "Singer", False), ("Singers", "Singer", False), ("Other", "Singer", False),

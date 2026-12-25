@@ -7323,6 +7323,23 @@ function galleryListensText(kind, key) {
   return `<span title="${title}">${about}${formatShortListens(number.plays)}<span class="gallery-listens__word"> listens</span></span>`;
 }
 
+// Last.fm's numbers of these albums changed: the cards and headers on screen ask again and keep what they show until
+// the answer; the open album, when it is one of them, is completed in place.
+function refreshLastfmNumbers(albumKeys) {
+  galleryListens.known.clear();
+  document.querySelectorAll('[data-gallery-listens]').forEach(({ dataset }) => {
+    galleryListensText(dataset.galleryListens, dataset.listensKey);
+  });
+  if (!albumKeys.length) return;
+  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  const open = state.modalReleases?.[state.modalReleaseIndex];
+  if (open && albumKeys.includes(String(getAlbumRequestKey(open) || ''))) {
+    void refreshOpenTrackModalAfterInventoryMutation().catch((error) => {
+      console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', error);
+    });
+  }
+}
+
 async function loadGalleryListens() {
   galleryListens.timer = null;
   const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);
@@ -29293,6 +29310,7 @@ function getPlayerElements() {
     coverButton: document.getElementById('player-cover-button'),
     play: document.getElementById('player-play'),
     love: document.getElementById('player-love'),
+    compactLove: document.querySelector('[data-compact-player-love]'),
     title: document.getElementById('player-title'),
     artist: document.getElementById('player-artist'),
     albumLink: document.getElementById('player-album-link'),
@@ -32882,6 +32900,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // Albums with new Last.fm numbers: only the numbers on screen are read again.
+  pendingNumberedAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -32906,6 +32926,9 @@ function noteLibraryLiveChange(message) {
     const bulk = new Set(Array.isArray(refs.bulk) ? refs.bulk : []);
     for (const kind of Array.isArray(message?.kinds) ? message.kinds : []) {
       libraryLiveEvents.pendingKinds.add(String(kind));
+      if (String(kind) === 'lastfm_numbers' && Array.isArray(refs.album_keys)) {
+        refs.album_keys.forEach((key) => libraryLiveEvents.pendingNumberedAlbumKeys.add(String(key)));
+      }
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
@@ -32964,7 +32987,7 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings', 'lastfm_numbers']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -32981,14 +33004,17 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const numberedAlbumKeys = libraryLiveEvents.pendingNumberedAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
+  libraryLiveEvents.pendingNumberedAlbumKeys = new Set();
   if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
     refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
   }
+  if (kinds.has('lastfm_numbers') || resync) refreshLastfmNumbers([...numberedAlbumKeys]);
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
@@ -68594,7 +68620,9 @@ function updatePlayerUi() {
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
     els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
-  if (els.love) syncPlayerLove(els.love, hasTrack && !playingElsewhere ? displayTrack : null);
+  for (const heart of [els.love, els.compactLove]) {
+    if (heart) syncPlayerLove(heart, hasTrack && !playingElsewhere ? displayTrack : null);
+  }
   if (typeof syncCompactPlayerUi === 'function') {
     syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
   }

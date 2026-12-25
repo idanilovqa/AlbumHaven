@@ -66,9 +66,9 @@ def _imported_sql(track_id: str, account_id: str) -> str:
 
 def lastfm_track_stats(source: object) -> dict[str, object]:
     """What a track row shows from Last.fm (the track queries' `track_lastfm`, or the numbers themselves): what
-    to add to the row's `track_stats`, `lastfm_love_removed_on` and `lastfm_love_shared`. The reader's plays and whether they are an
-    estimate are there once their history is imported, else the row keeps Album Haven's own count; `listens`
-    once a number is stored."""
+    to add to the row's `track_stats`, `lastfm_love_removed_on` and `lastfm_love_shared`. The reader's plays and
+    whether they are an estimate are there once their history is imported, else the row keeps Album Haven's own
+    count; `listens` once a number is stored."""
     numbers = source.get("track_lastfm", source) if isinstance(source, dict) \
         else getattr(source, "track_lastfm", None)
     if not isinstance(numbers, dict):

@@ -165,3 +165,28 @@ test('listens switched off on the device, or a server without Last.fm, ask for n
   without.context.galleryListensText('album', '2');
   assert.equal(without.timers.length, 1);
 });
+
+test('new numbers are asked for again for what is on screen, and complete the open album when it is one of them', async () => {
+  const { context, requests, timers } = loadListens({ answer: { albums: { 7: { plays: 20, estimated: false } } } });
+  const place = { dataset: { galleryListens: 'album', listensKey: '7' }, innerHTML: 'old' };
+  const refreshed = [];
+  Object.assign(context, {
+    document: { querySelectorAll: () => [place] },
+    getAlbumRequestKey: (album) => album.key,
+    invalidateAllHydratedTrackModalAlbumDetails: (...sent) => refreshed.push(sent),
+    refreshOpenTrackModalAfterInventoryMutation: async () => refreshed.push('open album'),
+  });
+  context.state.modalReleases = [{ key: 'a::one' }];
+  context.state.modalReleaseIndex = 0;
+  vm.runInContext("galleryListens.known.set('album:7', { plays: 10 });", context);
+
+  context.refreshLastfmNumbers(['b::one']);
+  assert.equal(place.innerHTML, 'old', 'the number shown stays until the new one is here');
+  await timers[0]();
+  assert.match(place.innerHTML, />20</);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(refreshed, [[0, ['b::one']]]);
+
+  context.refreshLastfmNumbers(['a::one']);
+  assert.equal(refreshed.at(-1), 'open album');
+});

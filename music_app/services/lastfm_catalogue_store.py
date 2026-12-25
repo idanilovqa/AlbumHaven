@@ -15,6 +15,9 @@ from music_app.services.lastfm_play_matching import album_key, artist_key, name_
 # Last.fm allows about five requests a second for one key; the crawler's pace is kept.
 REQUEST_GAP_SECONDS = 0.25
 
+# A shortened word in a genre's name keeps at least this many letters.
+SHORTENED_LETTERS = 3
+
 
 def take_request_slot(connection: Any) -> float:
     """Reserves the next moment a request may start, for every process sharing the key, and says how many seconds
@@ -220,7 +223,8 @@ def due_pages(connection: Any, limit: int) -> list[dict[str, Any]]:
 
 def page_reasons(connection: Any, page_id: int) -> dict[str, Any] | None:
     row = connection.execute(
-        """select max(similar_count) as similar_count, min(interval_seconds) as interval_seconds, count(*) as reasons
+        """select max(similar_count) as similar_count, min(interval_seconds) as interval_seconds, count(*) as reasons,
+                  coalesce(bool_or(reason = 'played'), false) as played
            from integration.lastfm_refresh_reasons where page_id = %s""", (page_id,)).fetchone()
     return row if row["reasons"] else None
 
@@ -364,7 +368,8 @@ def played_here_names(connection: Any, seconds: int, heard_seconds: int) -> list
 
 def preferred_tags(connection: Any, reason: str, limit: int) -> list[str]:
     """The genres carrying the most weight among the pages kept for `reason`, each once: spellings that differ only
-    in case, accents, spaces and punctuation ("hip-hop", "Hip Hop") add up, and the heaviest one stands for them."""
+    in case, accents, spaces and punctuation ("hip-hop", "Hip Hop") or by a shortened word ("Prog Rock",
+    "Progressive Rock") add up, and the heaviest one stands for them."""
     rows = connection.execute(
         """select tag.tag, sum(tag.weight) as weight from integration.lastfm_refresh_reasons reason
            join integration.lastfm_artist_tags tag on tag.page_id = reason.page_id
@@ -377,12 +382,42 @@ def join_spellings(tags: Sequence[tuple[str, int]], limit: int) -> list[str]:
     """`tags` come heaviest first; the joined genres go out by their joined weight."""
     spelling: dict[str, str] = {}
     weights: Counter[str] = Counter()
+    # The genres of several words by all of them but one, and that one's beginning: where a shortened word is found.
+    by_rest: dict[tuple[tuple[str, ...], str, tuple[str, ...]], list[tuple[str, str]]] = defaultdict(list)
     for tag, weight in tags:
-        key = name_key(tag).replace(" ", "")
-        if key:
-            spelling.setdefault(key, tag)
-            weights[key] += weight
+        words = tuple(name_key(tag).split())
+        key = "".join(words)
+        if not key:
+            continue
+        rests = [((words[:place], word[:SHORTENED_LETTERS], words[place + 1:]), word)
+                 for place, word in enumerate(words)] if len(words) > 1 else []
+        if key not in spelling:
+            key = next((known for rest, word in rests for other, known in by_rest[rest]
+                        if _is_shortened(word, other)), key)
+        if key not in spelling:
+            spelling[key] = tag
+            for rest, word in rests:
+                by_rest[rest].append((word, key))
+        weights[key] += weight
     return [spelling[key] for key, _weight in weights.most_common(limit)]
+
+
+def _is_shortened(word: str, other: str) -> bool:
+    """Whether one word is the other's beginning and at most half of it: "prog" of "progressive", but not "black" of
+    "blackened", which is another word."""
+    short, long = sorted((word, other), key=len)
+    return SHORTENED_LETTERS <= len(short) <= len(long) / 2 and long.startswith(short)
+
+
+def announce_numbers(connection: Any, page_id: int) -> None:
+    """Tells the open pages, once this transaction commits, that the albums of this page's artists have new
+    numbers (the library's change events)."""
+    connection.execute(
+        """select library.note_change(album.library_id, null, 'lastfm_numbers', 'album_keys',
+                                      array_agg(album.album_key))
+           from integration.lastfm_artist_page_links link
+           join library.local_albums album on album.artist_id = link.artist_id
+           where link.page_id = %s group by album.library_id""", (page_id,))
 
 
 def musicbrainz_owners(connection: Any, album_ids: Sequence[int]) -> dict[int, int]:

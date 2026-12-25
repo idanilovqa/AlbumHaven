@@ -319,7 +319,8 @@ def run_refresh_page_job(context) -> None:
         if wanted is None:
             return
         try:
-            _refresh_page(context, connection, page, wanted["similar_count"], wanted["interval_seconds"])
+            _refresh_page(context, connection, page, wanted["similar_count"], wanted["interval_seconds"],
+                          announce=wanted["played"])
             if hold:
                 store.release_hold(connection)
                 connection.commit()
@@ -335,7 +336,9 @@ def run_refresh_page_job(context) -> None:
             context.logger.warning("Last.fm page %s could not be refreshed.", page_id, exc_info=True)
 
 
-def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count: int, interval_seconds: int) -> None:
+def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count: int, interval_seconds: int,
+                  *, announce: bool) -> None:
+    """`announce`: someone just played the artist here, so an open page shows the new numbers when they arrive."""
     page_id, name = page["id"], page["name"]
     totals = _request(context, connection, lastfm.get_artist_totals, name)
     if totals is not None:
@@ -365,6 +368,8 @@ def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count:
     store.drop_reason(connection, page_id, "played")
     store.finish_page(connection, page_id, full=True)
     recalculate_page(connection, page_id)
+    if announce:
+        store.announce_numbers(connection, page_id)
     connection.commit()
     # Similar artists: their totals only, and only those not read within this page's own interval.
     for other in store.stale_pages(connection, sorted(similar_pages.values()), interval_seconds):

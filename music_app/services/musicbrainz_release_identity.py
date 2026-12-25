@@ -87,6 +87,7 @@ from music_app.services.musicbrainz_track_order import (
     same_tracklist,
     track_length_agrees,
 )
+from music_app.services.release_versions import is_other_performance, marked_files, names_another_part
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
@@ -151,12 +152,14 @@ from music_app.services.tracklist_sections import (
 # gives way to the next whose lengths agree.
 # 13: a release most songs' lengths fit nowhere is refused; the one song of a release may be 15 s longer or
 # shorter, in any year.
+# 14: an instrumental song, disc or release never matches the vocal one, and an album titled as a numbered part
+# only a release that names the part (release_versions.py); 0493 queues the certain decisions these can change.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all"}
+                          13: "all", 14: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -219,7 +222,7 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
     # of its own: Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
-    albums = [{**album, "tracks": matchable_tracks(album.get("tracks") or [])}
+    albums = [{**album, "tracks": marked_files(matchable_tracks(album.get("tracks") or []), album.get("title"))}
               for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
     albums = [identify_by_disc_toc(album, client) for album in albums]
@@ -703,10 +706,28 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                 result.pop("suggestion", None)
                 result.update(state="release", release_mbid=closest["id"],
                               signals=sorted(set(result["signals"]) | {"closest_edition"}))
+        if release:
+            release = _choose_edition(album, result, release, mirror, releases, asked, names,
+                                      original_year=year_of(group.get("first_release_date")))
+        if _is_another_version(album, result, release or {}, group):
+            # The plain album's group is no more this album than its release is.
+            refused = _unresolved(album, "title_only")
+            result.clear()
+            result.update(refused)
+            continue
         if not release:
             continue
-        release = _choose_edition(album, result, release, mirror, releases, asked, names,
-                                  original_year=year_of(group.get("first_release_date")))
+        if _is_another_part(album, result, release, group) or _is_another_version_s_disc(album, result, release, group):
+            # The group named like the album stays its group; no release of it is the album.
+            grouped = title_agreement(album.get("title"), group.get("title"), names)
+            refused = _unresolved(album, "title_only")
+            if grouped:
+                refused.update(state="release_group", release_group_mbid=result["release_group_mbid"], diagnostic=None,
+                               signals=result["signals"], title_agreement=grouped,
+                               local_track_count=len(album.get("tracks") or []))
+            result.clear()
+            result.update(refused)
+            continue
         holds_the_files = result["edition"].pop("holds_the_files", True)
         if closest and result["release_mbid"] == closest["id"] and (
                 result["edition"]["no_matching_edition"] or not holds_the_files):
@@ -759,6 +780,47 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                                                       matched=release, fewest_discs=None)
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
             "group_editions": group_editions}
+
+
+def _is_another_part(album: dict[str, object], result: dict[str, object], release: dict[str, object],
+                     group: dict[str, object]) -> bool:
+    """Whether the album's title names a part of a series ("Harbour, Vol. 2") that its chosen release does not."""
+    disc = result.get("disc_position")
+    discs = [medium.get("title") for medium in release.get("media") or []
+             if disc in (None, int(medium.get("position") or 0))]
+    series = [part.get("number") for part in release.get("series") or [] if isinstance(part, dict)]
+    return names_another_part(album.get("title"), [
+        release.get("title"), release.get("disambiguation"), group.get("title"), *discs, *series],
+        disc=disc, release_title=release.get("title"))
+
+
+def _is_another_version(album: dict[str, object], result: dict[str, object], release: dict[str, object],
+                        group: dict[str, object]) -> bool:
+    """Whether an album whole of live, remixed, demo or acoustic versions is decided, without agreeing lengths, to a
+    release, or a group with no release known, that is none. Judged by the tracks its songs are paired with: a folder
+    of an edition's live bonus songs alone is that edition."""
+    if "durations" in result["signals"]:
+        return False
+    disc = result.get("disc_position")
+    media = [medium for medium in release.get("media") or [] if disc in (None, int(medium.get("position") or 0))]
+    paired = {(pair.get("release_disc"), pair.get("release_position"))
+              for pair in (result.get("edition") or {}).get("track_pairing") or []}
+    tracks = [(int(medium.get("position") or 1), track) for medium in media for track in medium.get("tracks") or []]
+    return is_other_performance(
+        album, [track for position, track in tracks if (position, int(track.get("position") or 0)) in paired]
+        or [track for _position, track in tracks],
+        release.get("title"), release.get("disambiguation"), group.get("title"), *(group.get("secondary_types") or ()),
+        *(medium.get("title") for medium in media))
+
+
+def _is_another_version_s_disc(album: dict[str, object], result: dict[str, object], release: dict[str, object],
+                               group: dict[str, object]) -> bool:
+    """Whether a disc decided without agreeing lengths misses the year of the album's title ("Far Shore (2021
+    Version)"): the disc of another version lists the same songs."""
+    disc = result.get("disc_position")
+    return bool(disc) and "durations" not in result["signals"] and _names_another_version(album, {
+        **release, "release_group_title": group.get("title"), "disc_title": next((
+            medium.get("title") for medium in release.get("media") or [] if medium.get("position") == disc), None)})
 
 
 def bonus_disc_decisions(albums: list[dict[str, object]], results: list[dict[str, object]],
@@ -2097,7 +2159,7 @@ def _names_another_version(album: dict[str, object], release: dict[str, object])
     another version of the album, never this edition. A tag year alone does not: tags often carry the
     recording year."""
     titles = " ".join(str(title) for title in (release.get("title"), release.get("release_group_title"),
-                                               release.get("date")) if title)
+                                               release.get("disc_title"), release.get("date")) if title)
     return bool(set(_YEAR_IN_TITLE.findall(str(album.get("title") or ""))) - set(_YEAR_IN_TITLE.findall(titles)))
 
 
@@ -2355,8 +2417,7 @@ _BONUS_MEDIUM = re.compile(r"\b(?:bonus|extras?|bonus\s+tracks?|b-sides|rarities
 
 
 def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object]) -> bool:
-    remote = {"tracks": [{"title": track.get("title"), "length": track.get("length")}
-                         for track in medium.get("tracks") or []]}
+    remote = {"tracks": list(medium.get("tracks") or [])}
     if not remote["tracks"]:
         remote["track_count"] = medium.get("track_count")
         return bool(local_tracks) and abs(len(local_tracks) - int(medium.get("track_count") or 0)) <= 1

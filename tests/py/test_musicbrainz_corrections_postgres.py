@@ -1373,8 +1373,8 @@ def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypat
             if row["kind"] == "track_order"} == {1: False, 2: True}
 
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
-    # The original year depends on the release group alone; every other field needs the release. It waits for
-    # approval, as every field of an album that is not certainly its release does, and is shown meanwhile.
+    # The original year depends on the release group alone; every other field needs the release. It applies
+    # by itself: the group is known, whichever of its releases the album is.
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     assert _rows(repository, "rel-else") == []
@@ -1385,7 +1385,7 @@ def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypat
 
     repository.refresh(observed_at=NOW)
 
-    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "review", "pending")]
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select corrected_release_year from library.local_albums"
                                   " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
@@ -1516,7 +1516,7 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
         # Rules 3 withheld nothing: a wrapper-only title was proposed whatever the release group held.
         old_rules.setattr(kinds, "_withheld", lambda *_args: False)
         repository.refresh(observed_at=NOW)
-    assert ("year", "1969", "1983", "original_year", "review", "pending") in _rows(repository, "rel-else")
+    assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
             "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field, disc_number,"
@@ -2336,6 +2336,47 @@ def test_a_refresh_of_every_compared_album_is_checked_off_as_the_refresh_drains_
     assert done["checked_albums"] == 2 and done["completed_at"] is not None, "the outside mark counts nothing"
     shown = repository.settings()
     assert shown["refresh_total"] is None and shown["refresh_checked"] is None
+
+
+def test_an_owners_change_is_not_held_up_by_a_refresh_working_through_marks(monkeypatch):
+    # Every album marked 100 times over and changed anew for each batch: the refresh compares throughout, and each
+    # decision made meanwhile, which needs the same lock, answers within an interactive change's 1000 ms.
+    import threading
+    import time
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                           " select albums.id from generate_series(1, 100), library.local_albums albums")
+    refresh_albums, batches = MusicBrainzCorrectionsPostgresRepository._refresh_albums, []
+
+    def compared(self, connection, album_ids, now):
+        batches.append(len(album_ids))
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'changed'")
+        time.sleep(0.022 * store.REFRESH_BATCH_MARKS)  # as many albums of a real library
+        return refresh_albums(self, connection, album_ids, now)
+
+    monkeypatch.setattr(MusicBrainzCorrectionsPostgresRepository, "_refresh_albums", compared)
+    worker = threading.Thread(target=repository.refresh)
+    worker.start()
+    try:
+        while not batches:
+            time.sleep(0.005)
+        waited = []
+        for _ in range(5):
+            started = time.perf_counter()
+            with foreground_requests.foreground_request():
+                repository.clear_applied(actor_account_id=None, observed_at=NOW)
+            waited.append(time.perf_counter() - started)
+            assert worker.is_alive(), "the marks were still being worked through"
+    finally:
+        worker.join()
+    assert max(waited) < 1.0
 
 
 def _album_rows(repository, album_key):

@@ -535,6 +535,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
 
 test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it', { tag: '@area:problematic-files' }, async ({
   galleryActions,
+  navigationPanelActions,
   searchToolbarActions,
   settingsModalAppBarActions,
   stepLogger,
@@ -563,12 +564,17 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
       await utilityProblematicFilesActions.assignMusicBrainzAlbumArtist(UNDECIDED_ALBUM);
       // A fresh page: nothing here depends on the gallery's own refresh after the assignment.
       await openArtist({ galleryActions, searchToolbarActions }, UNDECIDED);
-      // The album is now the third band's: its section is headed by the name and the band's country, the
-      // first qualifier that tells same-named bands apart.
-      await galleryActions.clickAlbumDetailsByArtistAndAlbum(`${UNDECIDED} (Sweden)`, UNDECIDED_ALBUM);
+      await navigationPanelActions.waitForSidebarSelection(UNDECIDED);
+      // The search lands on the plain name (its undecided albums). The album is now the third band's, under its
+      // own tree row, named by the band's country: the first qualifier that tells same-named bands apart.
+      const band = `${UNDECIDED} (Sweden)`;
+      await navigationPanelActions.selectSidebarArtistByName(band);
+      await navigationPanelActions.waitForSidebarSelection(band);
+      // The band's own gallery is headed by the name, its qualifier dimmed beside.
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
       await trackModalActions.waitForInteractiveSummary();
       const { title } = await trackModalActions.readSummary();
-      expect(title).toContain(`${UNDECIDED} (Sweden)`);
+      expect(title).toContain(band);
       expect(title).toContain(UNDECIDED_ALBUM);
       await trackModalActions.closeIfOpen();
     });

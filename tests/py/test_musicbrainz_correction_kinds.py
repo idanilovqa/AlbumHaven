@@ -868,6 +868,64 @@ def test_a_version_word_is_added_only_to_a_track_whose_length_agrees():
     assert _versioned("Sail Out", "Sail Out (live)", 241, None) == []
 
 
+def _marked(tag, listed, *, lengths=(200, 200_000), others=4, **album):
+    """How the first song's title change is stored, beside ``others`` songs that agree."""
+    names = [f"Harbour {name}" for name in ("North", "South", "East", "West")][:others]
+    built = _album([tag, *names], [listed, *names], pairing=ORDER_EXACT)
+    for index, track in enumerate(built["tracks"]):
+        track["duration_seconds"] = lengths[0] if index == 0 else 200
+    for index, track in enumerate(built["media"][0]["tracks"]):
+        track["length"] = lengths[1] if index == 0 else 200_000
+    return [row[2:] for row in _rows({"certain_match": True, **built, **album}) if row[:2] == ("title", 1)]
+
+
+@pytest.mark.parametrize("marker", ["live", "demo", "Rowan Vale remix", "acoustic", "instrumental"])
+def test_a_version_marker_musicbrainz_adds_applies_on_a_certain_match(marker):
+    assert _marked("Sail Out", f"Sail Out ({marker})") == [(f"Sail Out ({marker})", "edition_suffix", "auto")]
+
+
+def test_a_marker_applies_with_a_change_that_applies_by_itself_and_waits_with_any_other():
+    assert _marked("sail out", "Sail Out (live)") == [("Sail Out (live)", "edition_suffix", "auto")]
+    assert _marked("Sial Out", "Sail Out (live)") == [("Sail Out (live)", "edition_suffix", "auto")]
+    assert [row[2] for row in _marked("Leaving", "Sail Out (live)")] == ["review"]
+    assert [row[2] for row in _marked("Sail Out", "Sail Out (feat. Rowan Vale) (live)")] == ["review"]
+
+
+@pytest.mark.parametrize(("listed", "options"), [
+    ("Sail Out (live)", {"certain_match": False}),
+    ("Sail Out (live)", {"source": "discogs"}),
+    ("Sail Out (radio edit)", {}), ("Sail Out (2011 remaster)", {}),
+    ("Sail Out (live)", {"exceptions": {("title", 1, 1, "Sail Out", "Sail Out (live)"): "removed_correction"}})])
+def test_an_added_marker_waits_on_an_uncertain_match_from_discogs_after_undo_and_for_any_other_word(listed, options):
+    assert [row[2] for row in _marked("Sail Out", listed, **options)] == ["review"]
+
+
+@pytest.mark.parametrize(("marker", "other_length", "mode"), [
+    ("instrumental", 200_000, "review"), ("instrumental", 290_000, "review"), ("instrumental", None, "review"),
+    ("2013 remix", 201_000, "review"), ("demo", None, "review"), ("live", 290_000, "auto")])
+def test_a_marker_waits_where_another_disc_of_the_release_holds_the_song_without_it(marker, other_length, mode):
+    # An instrumental take is as long as the vocal one, so its marker waits whatever the other's length.
+    names = [f"Harbour {name}" for name in ("North", "South", "East", "West")]
+    built = _album(["Sail Out", *names], [f"Sail Out ({marker})", *names], pairing=ORDER_EXACT)
+    for track in built["tracks"]:
+        track["duration_seconds"] = 200
+    for track in built["media"][0]["tracks"]:
+        track["length"] = 200_000
+    built["media"].append({"position": 2, "tracks": [{"position": 1, "title": "Sail Out", "length": other_length}]})
+    assert [row[2:] for row in _rows({"certain_match": True, **built}) if row[:2] == ("title", 1)] == [
+        (f"Sail Out ({marker})", "edition_suffix", mode)]
+
+
+def test_a_marker_never_brings_another_part_number_with_it():
+    assert [row[2] for row in _marked("Quiet Harbour", "Quiet Harbour II (live)")] == ["review"]
+
+
+def test_an_added_marker_needs_the_pairing_to_hold():
+    # A length that does not agree proposes none, and one beside a corrected spelling waits.
+    assert _marked("Sail Out", "Sail Out (live)", lengths=(200, 290_000)) == []
+    assert [row[2] for row in _marked("Sial Out", "Sail Out (live)", lengths=(200, 290_000))] == ["review"]
+
+
 @pytest.mark.parametrize("local", [["Titania Part 1", "Titania Part 2"], ["Titania, Part I", "Titania, Part II"],
                                    ["Titania: Pt. 1", "Titania: Pt. 2"], ["Titania (Part 1)", "Titania (Part 2)"]])
 def test_a_named_part_is_never_turned_into_a_bare_number(local):

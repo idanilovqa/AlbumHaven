@@ -4341,28 +4341,6 @@
       }
     },
     {
-      "id": "js:runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus",
-      "action": "fetch requests installed by refreshGalleryArtistMusicBrainzStatus",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-components.js#refreshGalleryArtistMusicBrainzStatus:timer:scheduleBrowserAnimationFrame"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/gallery-main-components.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/artists/status"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/gallery-main-interactions.js#closeGalleryMainSurface",
       "action": "transitionend listeners, setTimeout timers installed by closeGalleryMainSurface",
       "entrypoints": [
@@ -5305,6 +5283,39 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh",
+      "action": "An applied background refresh redraws the open artist information panel: one frame, one pass over the view's loaded artists to find its artist, one panel written, no request",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh:timer:scheduleBrowserAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-refresh-and-status.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 50,
+        "production": 500
+      },
+      "budgets": {
+        "itemsVisited": 502,
+        "animationFrames": 1,
+        "domMutations": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 450
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-refresh-and-status.test.js",
+      "testIdentity": "BI an applied refresh redraws the open artist panel with one frame and one pass over the loaded artists",
+      "performanceTargets": [],
+      "rollback": "Redraw the panel only from the artist status poll again; an open panel then keeps its old data after any other background refresh."
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation",

@@ -501,35 +501,38 @@ test('an artist row never requests an album detail', async () => {
   assert.deepEqual(requests, []);
 });
 
+test('the artist whose gallery is open is asked about every few seconds while its lookup runs, others every 30', async () => {
+  const { context, requests } = loadGalleryStatus({ artists: [
+    { local_artist_name: 'Selected Voice', match_state: 'pending' }, { local_artist_name: 'Other Voice', match_state: 'pending' },
+  ] });
+  let now = 1_000_000;
+  context.Date = { now: () => now };
+  const asksAfter = async (artist, elapsed) => {
+    context.state.view = { selected_artist: artist };
+    await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
+    now += elapsed;
+    const before = requests.length;
+    await context.refreshGalleryArtistMusicBrainzStatus();
+    return requests.length > before;
+  };
+
+  assert.equal(await asksAfter('Selected Voice', 4999), false);
+  assert.equal(await asksAfter('Selected Voice', 5000), true);
+  assert.equal(await asksAfter('Settled Voice', 29999), false);
+  assert.equal(await asksAfter('', 29999), false);
+  assert.equal(await asksAfter('Settled Voice', 30000), true);
+});
+
 test('a changed artist status reloads the Gallery view so its links and pills update', async () => {
   let artists = [{ local_artist_name: 'Aina', unresolved_reason: null, problem_occurrence_id: null, match_state: 'pending' },
     { local_artist_name: 'Angra', unresolved_reason: null, problem_occurrence_id: null, match_state: 'pending' }];
   const shown = ['Aina'];
   const reloads = [];
-  const overlayRefreshes = [];
-  const openArtistInfo = { key: 'artist:Aina', anchor: { dataset: { artist: 'Aina' } } };
-  const lifecycle = [];
-  let scheduledRestore = null;
   const context = {
     console,
     state: { status: { allowed_actions: { 'catalogue.enrichment.request': true } } },
     virtualGrid: { render: () => {} },
-    captureOpenGalleryArtistInfo: () => { lifecycle.push('capture'); return openArtistInfo; },
-    refreshCurrentViewAfterBackgroundCompletion: async () => {
-      lifecycle.push('reload');
-      reloads.push('view');
-      return true;
-    },
-    restoreOpenGalleryArtistInfo: (captured) => {
-      lifecycle.push('restore');
-      assert.equal(captured, openArtistInfo);
-      overlayRefreshes.push('artist');
-    },
-    scheduleBrowserAnimationFrame: (callback) => {
-      lifecycle.push('schedule');
-      scheduledRestore = callback;
-      return 1;
-    },
+    refreshCurrentViewAfterBackgroundCompletion: async () => { reloads.push('view'); return true; },
     getGalleryMainGroups: () => shown.map((artist) => ({ artist })),
     fetch: async () => ({ ok: true, json: async () => ({ artists }) }),
   };
@@ -538,17 +541,9 @@ test('a changed artist status reloads the Gallery view so its links and pills up
 
   await context.refreshGalleryArtistMusicBrainzStatus();
   assert.deepEqual(reloads, [], 'the first status load keeps the view it was loaded with');
-  assert.deepEqual(overlayRefreshes, []);
   artists = artists.filter((row) => row.local_artist_name !== 'Aina');
   await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
-  await Promise.resolve();
   assert.deepEqual(reloads, ['view'], 'a finished lookup of a shown artist reloads the shared Gallery projection');
-  assert.deepEqual(overlayRefreshes, [], 'the panel waits for refresh-induced layout movement to settle');
-  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule']);
-  scheduledRestore();
-  assert.deepEqual(overlayRefreshes, ['artist'], 'the refreshed projection repaints the still-open artist panel');
-  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule', 'restore'],
-    'the open panel is captured before Gallery replacement and restored afterward');
   await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
   assert.deepEqual(reloads, ['view'], 'an unchanged status does not reload again');
   artists = [];

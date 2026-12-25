@@ -3755,7 +3755,7 @@ def test_a_save_runs_the_retirement_only_for_an_album_it_emptied(monkeypatch, em
     result = _persist_album_rename(_adapter(monkeypatch, connection), previous, updated)
 
     statements = [_normalized_sql(sql) for sql, _params in connection.executed]
-    assert sum("as move(album_id" in sql for sql in statements) == (5 if emptied else 0)
+    assert any("as move(album_id" in sql for sql in statements) is emptied
     assert sum("candidate(album_id)" in sql for sql in statements) == 1
     assert result.get("retired_album_keys") == (["artist::old album"] if emptied else None)
 

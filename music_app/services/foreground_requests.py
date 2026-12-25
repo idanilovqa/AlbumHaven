@@ -32,8 +32,12 @@ _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps"
 # The steps in order; each logged duration runs from the step before that was reached. The two cover steps say
 # whether a slow /cover waited for its source file or for its preview (run 51244957368: one waited for neither
 # a commit nor a lock, and nothing said where).
+# The status steps say which of /status's reads a slow one waited in (a /status took 3.2 s on 16 ms of processor
+# time, between its background-status warning and its watcher-health read, and nothing said where).
 _STEPS = (
     "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
+    "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+    "status_watcher_health_read", "status_history_revision_read",
     "handler_finished",
 )
 

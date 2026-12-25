@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
 const { unitsOf } = require('./ci-waves.cjs');
+const { ARTWORK_DIVERSITY_CACHE_FILES } = require('./resolve-ci-shard.cjs');
 
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -62,7 +63,7 @@ const SELECTION_KEYS = Object.freeze({
 const CACHE_OWNERS = Object.freeze([
   { paths: /^package-lock\.json$/, jobs: ['test_js', 'test_node_windows'] },
   { paths: /^apps\/android-shell\/(.*\.gradle(\.kts)?|gradle\/.*|gradle\.properties)$/, jobs: ['test_android', 'test_android_instrumentation'] },
-  { paths: /^(scripts\/ci\/prepare-artwork-diversity-fixture\.ps1|requirements[^/]*\.txt)$/, legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
+  { paths: new RegExp(`^(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => file.replace(/[.\\/-]/g, '\\$&')).join('|')})$`), legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
 ]);
 
 function selectionDigest(selection) {

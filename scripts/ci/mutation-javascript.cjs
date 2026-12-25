@@ -80,6 +80,7 @@ function summarize(owner, report) {
   const survived = count('Survived', 'NoCoverage');
   return {
     owner: owner.id, name: owner.name, language: 'javascript', source: owner.javascript.source, tests: owner.javascript.tests,
+    note: owner.javascript.note ?? null,
     mutants: mutants.length, killed, survived, invalid: count('CompileError', 'RuntimeError'), ignored: count('Ignored'),
     'not-run': count('Pending'),
     score: killed + survived ? Number((100 * killed / (killed + survived)).toFixed(1)) : null,
@@ -93,6 +94,7 @@ function toMarkdown(summary) {
   const lines = [
     `## Mutation testing: ${summary.name} (JavaScript)`, '',
     `\`${summary.source}\` against ${summary.tests.map(test => `\`${test}\``).join(', ')}. For information only.`, '',
+    ...(summary.note ? [summary.note, ''] : []),
     '| Mutants found | Killed | Survived | Invalid | Killed of those judged |', '|---|---|---|---|---|',
     `| ${summary.mutants} | ${summary.killed} | ${summary.survived} | ${summary.invalid} | ${summary.score === null ? 'n/a' : `${summary.score}%`} |`,
   ];

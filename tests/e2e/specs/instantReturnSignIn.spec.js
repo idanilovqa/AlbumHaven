@@ -38,9 +38,8 @@ test(`FTC-IAR-W12 signed in and offline at once, a new tab shows the saved libra
   await expect(galleryPage.albumCards.first()).toBeInViewport();
 
   // The end of the kept gallery says why no more albums load, and the line stays.
-  const { maxScrollTop } = await library.readGalleryScrollState();
+  const { maxScrollTop } = await library.scrollGalleryToLoadedEnd();
   expect(maxScrollTop, 'the saved first page scrolls toward more albums').toBeGreaterThan(0);
-  await library.scrollGalleryBy(maxScrollTop);
   await expect(galleryPage.galleryEndOffline).toBeVisible();
   await expect(galleryPage.galleryEndOffline).toHaveText("Offline. Can't load more albums, check your network or try again later");
   // v004: the small cloud and the text share one centerline.

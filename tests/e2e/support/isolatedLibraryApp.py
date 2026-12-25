@@ -3021,12 +3021,10 @@ def seed_functional_cover_search_cache(
     from music_app.services.cover_provider_cache import cover_query_key
 
     seed_time = time.time() if updated_at is None else float(updated_at)
-    seeded_keys: list[str] = []
-    for artist, album, year, edition in cache_rows:
-        cache_key = cover_query_key(artist, album, edition or None, year)
-        if cache_key in seeded_keys:
-            raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
-        seeded_keys.append(cache_key)
+    # Two albums can share one cover query, and so one key: the key folds accents and case, and a case may leave
+    # twins behind (FTC-TAGS-033). One miss answers both; in first-seen order, so the write stays deterministic.
+    seeded_keys = list(dict.fromkeys(
+        cover_query_key(artist, album, edition or None, year) for artist, album, year, edition in cache_rows))
     # A fresh entry is left as it is, so a start on a settled image rewrites nothing (P9-CI-033) and a
     # restart keeps what a case recorded (rememberRecentCoverMissesExcept). Only a plain miss for
     # another edge than this start's automatic pass honours, or one the app recorded itself (its row's

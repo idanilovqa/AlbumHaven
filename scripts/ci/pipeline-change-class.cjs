@@ -261,12 +261,12 @@ function selectPipelineTier({ eventName, action, isDraft, labels }) {
 
 /**
  * The intermediate tier keeps the class's Tier 1, Android, Python, Components and JS Windows jobs,
- * and its E2E only where the impact map names performance targets or the PR body names areas.
+ * and its E2E only where the impact map names performance targets or the PR body names areas or cases.
  */
-function selectIntermediateJobs(classJobs, { impactTargets, areas }) {
+function selectIntermediateJobs(classJobs, { impactTargets, areas, cases = [] }) {
   return classJobs.filter((job) => INTERMEDIATE_JOBS.includes(job)
     && (job !== 'e2e_performance_ci' || impactTargets.length > 0)
-    && (job !== 'e2e_functional' || areas.length > 0));
+    && (job !== 'e2e_functional' || areas.length + cases.length > 0));
 }
 
 /**

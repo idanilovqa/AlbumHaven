@@ -13,6 +13,7 @@ export {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
   selectedPerformanceContractName,
+  slowestTimingOutcome,
 } from './timingBudget.js';
 export {
   controlLastfmProvider,

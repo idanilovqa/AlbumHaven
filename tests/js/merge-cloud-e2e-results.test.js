@@ -470,14 +470,14 @@ mergerTest('performance materialization consumes the strict policy result and pr
       }));
     }
     fs.writeFileSync(path.join(targetRoot, 'ci-job.json'), JSON.stringify({
-      target: 'playback-start', runAttempt: RUN_ATTEMPT, conclusion: 'success', blocking: false,
+      target: 'playback-start', runAttempt: RUN_ATTEMPT, conclusion: 'failure', blocking: false,
     }));
-    fs.writeFileSync(path.join(targetRoot, 'policy-result.json'), JSON.stringify({
+    const writePolicy = (finalStatus) => fs.writeFileSync(path.join(targetRoot, 'policy-result.json'), JSON.stringify({
       schemaVersion: 1,
       target: 'playback-start',
       selectedContract: 'ci',
       attemptCount: 2,
-      finalStatus: 'passed',
+      finalStatus,
       recoveryUsed: true,
       primaryAttempt: 2,
       attemptRecords: records.map((record) => ({
@@ -495,13 +495,19 @@ mergerTest('performance materialization consumes the strict policy result and pr
         reportPath: path.relative(targetRoot, path.join(targetRoot, `attempt-${record.attemptNumber}`, 'report.json')),
       })),
     }));
-
-    const artifact = materializePerformance(root, {
+    const materialize = () => materializePerformance(root, {
       target: 'playback-start', artifactName: `performance-result-playback-start-${RUN_ATTEMPT}`,
       childId: 'performance:playback-start', measurementExpected: true, fixtureMode: 'generated-isolated',
     }, { runId: RUN_ID, runAttempt: RUN_ATTEMPT, generatedAt: GENERATED_AT }, fingerprint());
 
-    assert.equal(artifact.payload.conclusion, 'success');
+    // A target is passed only when every attempt passed: a pass claimed over a failed first attempt is refused.
+    writePolicy('passed');
+    assert.throws(materialize, /inconsistent performance policy result playback-start/);
+    writePolicy('failed');
+    const artifact = materialize();
+
+    assert.equal(artifact.payload.conclusion, 'failure');
+    assert.equal(artifact.payload.finalStatus, 'failed');
     assert.equal(artifact.payload.selectedContract, 'ci');
     assert.equal(artifact.payload.attemptCount, 2);
     assert.equal(artifact.payload.primaryAttempt, 2);
@@ -790,7 +796,7 @@ mergerTest('the current fingerprint partition renders first after an environment
   assert.ok(page.indexOf('151.0.7922.138') < page.indexOf('150.0.0.0'));
 });
 
-mergerTest('recovered history retains every attempt and uses the first passing attempt as the primary trend point', () => {
+mergerTest('history retains every attempt of a run that failed first, and its trend point is the attempt that decided it', () => {
   const { mergePerformanceHistory } = require(mergerPath);
   const entry = {
     target: 'idle-memory',
@@ -798,8 +804,9 @@ mergerTest('recovered history retains every attempt and uses the first passing a
     runAttempt: RUN_ATTEMPT,
     generatedAt: GENERATED_AT,
     fingerprint: fingerprint(),
-    finalStatus: 'passed',
+    finalStatus: 'failed',
     recoveryUsed: true,
+    primaryAttempt: 2,
     selectedContract: 'ci',
     attempts: [
       performanceAttempt(1, {
@@ -818,13 +825,17 @@ mergerTest('recovered history retains every attempt and uses the first passing a
     now: new Date('2026-08-25T20:00:00.000Z'),
   });
 
-  assert.deepEqual(history.partitions[0].trend.map((point) => point.attempt), [2]);
-  assert.deepEqual(history.partitions[0].trend.map((point) => point.actualValue), [2250]);
+  assert.deepEqual(history.partitions[0].trend.map((point) => point.attempt), [1]);
+  assert.deepEqual(history.partitions[0].trend.map((point) => point.actualValue), [2600]);
   assert.deepEqual(history.partitions[0].runs[0].attempts.map((attempt) => attempt.attempt), [1, 2]);
   assert.deepEqual(
     history.partitions[0].runs[0].attempts.map((attempt) => attempt.classification),
     ['hard-fail', 'grace-used'],
   );
+
+  // A run stored while a later pass still counted keeps the point it was published with.
+  const stored = mergePerformanceHistory([{ ...entry, finalStatus: 'passed' }], { now: new Date('2026-08-25T20:00:00.000Z') });
+  assert.deepEqual(stored.partitions[0].trend.map((point) => [point.attempt, point.actualValue]), [[2, 2250]]);
 });
 
 mergerTest('performance history rejects a fourth target attempt', () => {
@@ -841,19 +852,19 @@ mergerTest('performance history rejects a fourth target attempt', () => {
   );
 });
 
-mergerTest('a timing-only recovered target publishes passed-after-retry status and attempt two as primary', () => {
+mergerTest('a target that failed first and passed on attempt two publishes as failed, with the failing attempt as its value', () => {
   const { mergeCloudE2EResults } = require(mergerPath);
   const input = sampleInput();
   const artifact = input.resultArtifacts.find((entry) => entry.childId === 'performance:playback-start');
   artifact.payload = {
     schemaVersion: 1,
     target: 'playback-start',
-    conclusion: 'success',
+    conclusion: 'failure',
     blocking: false,
     fingerprint: fingerprint({ measurementContract: 'performance-ci-v1' }),
     selectedContract: 'ci',
     attemptCount: 2,
-    finalStatus: 'passed',
+    finalStatus: 'failed',
     recoveryUsed: true,
     primaryAttempt: 2,
     attempts: [
@@ -874,14 +885,18 @@ mergerTest('a timing-only recovered target publishes passed-after-retry status a
   const summary = report.verificationEvidence.performance.find((entry) => entry.target === 'playback-start');
   const page = report.pagesFiles[`runs/${RUN_ID}/${RUN_ATTEMPT}/performance/playback-start/index.html`];
 
-  assert.equal(summary.finalStatus, 'passed');
+  assert.equal(summary.finalStatus, 'failed');
   assert.equal(summary.recoveryUsed, true);
   assert.equal(summary.selectedContract, 'ci');
   assert.equal(summary.attemptCount, 2);
   assert.equal(summary.primaryAttempt, 2);
-  assert.equal(summary.actualValue, 1950);
-  assert.equal(summary.classification, 'grace-used');
-  assert.match(page, /passed after retry/i);
+  assert.equal(summary.actualValue, 2050, 'the value of the attempt that decided the target');
+  assert.equal(summary.classification, 'hard-fail');
+  assert.match(page, /failed first, passed on a later attempt/i);
+  assert.doesNotMatch(page, /passed after retry/i);
+  // The same attempts claimed as a pass are refused.
+  artifact.payload = { ...artifact.payload, conclusion: 'success', finalStatus: 'passed' };
+  assert.throws(() => mergeCloudE2EResults(input), /malformed performance policy result playback-start/);
   assert.doesNotMatch(page, /two through five|2 through 5/i);
   assert.match(page, /"attempt":1[\s\S]*"classification":"hard-fail"[\s\S]*"actualValue":2050/);
   assert.match(page, /"attempt":2[\s\S]*"classification":"grace-used"[\s\S]*"actualValue":1950/);

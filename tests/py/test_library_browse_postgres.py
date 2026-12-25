@@ -13355,7 +13355,7 @@ def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypa
         "statements": 1 + evaluated, "leases": int(evaluated), "connections": 0,
         "evaluations": int(evaluated), "queued": int(marks == "waiting" and scanning),
     }
-    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}] * (1 + evaluated)
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums), "album_ids": []}] * (1 + evaluated)
     assert all(album["has_duplicate_files"] is False for album in albums)
     assert all(bool(album.get("duplicate_state_pending")) is (marks == "waiting" and scanning) for album in albums)
 
@@ -20877,3 +20877,38 @@ def test_loose_tracks_shown_for_some_sources_list_only_those_sources_tracks():
     assert shown(["main_library"]) == ["/m/main.flac"]
     assert shown(["hoard"]) == ["/m/hoard.flac"]
     assert shown([]) == ["/m/main.flac", "/m/hoard.flac"]
+
+
+def test_a_card_whose_album_waits_in_the_relation_journal_asks_again_and_no_other_card_does(monkeypatch):
+    """FTC-TAGS-033 (PR Gates run 51655659793): a save's relations are published by the journal's drain after
+    its response. A view read before that publication showed the old cards and nothing asked again. The cards'
+    one keyed statement now also names which of their albums wait in library.local_relation_dirty_albums (its
+    primary key, by the cards' album ids: an index-only probe per card, two to three buffers each on
+    PostgreSQL 17, one search for all of them on 18), and only those cards say their state is settling."""
+    import music_app.services.library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "journal-lag-test"})
+    reads = []
+
+    class Snapshot:
+        def execute(self, sql, params=None):
+            reads.append((sql, params))
+            return type("Row", (), {"fetchone": lambda _self: {
+                "results": {}, "marks_waiting": False, "journaled_album_ids": [12]}})()
+
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    albums = [
+        {"key": "edited", "album_id": 12, "tracks": []},
+        {"key": "untouched", "album_id": 11, "tracks": []},
+        {"key": "no id", "tracks": []},
+    ]
+
+    repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
+
+    [(statement, params)] = reads  # the journal rides in the cards' one statement
+    assert params == {"album_keys": ["edited", "no id", "untouched"], "album_ids": [11, 12]}
+    assert "library.local_relation_dirty_albums" in statement
+    assert "album_id = any(%(album_ids)s::bigint[])" in statement
+    assert [bool(album.get("duplicate_state_pending")) for album in albums] == [True, False, False]

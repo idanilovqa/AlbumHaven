@@ -1,3 +1,4 @@
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
 
 export class ScanPage extends BasePage {
@@ -12,6 +13,10 @@ export class ScanPage extends BasePage {
     this.healthWarning = page.locator('#library-scan-warning');
     this.terminalError = page.locator('#library-loader .on-page-alert--error');
     this.openStatusPage = page.locator('[data-status-action="go-to-scan-page"]:visible');
+    this.menuScanAction = page.locator('#status-context-menu [data-status-role="scan-action"]');
+    this.menuCoverAction = page.locator('#status-context-menu [data-status-role="cover-action"]');
+    // "Open Library Status Page": the menu hides it while the library is busy and never gives it another action.
+    this.statusPageMenuButton = page.locator('#status-context-menu [data-status-role="scan-page"]');
     this.title = page.locator(this.titleSelector);
     this.status = page.locator(this.statusSelector);
     this.discoveryText = page.locator(
@@ -30,6 +35,13 @@ export class ScanPage extends BasePage {
     this.galleryHeadings = page.locator(this.galleryHeadingSelector);
     this.galleryCoverStates = page.locator(this.galleryCoverStateSelector);
     this.galleryScroll = page.locator(this.galleryScrollSelector);
+  }
+
+  /** The open Library menu as it reads once no scan, relation pass or cover run is running or queued. */
+  async expectMenuShowsIdleLibrary({ timeout }) {
+    await expect(this.menuScanAction).toHaveAttribute('data-status-action', 'full-rescan', { timeout });
+    await expect(this.menuCoverAction).toHaveAttribute('data-status-action', 'fetch-covers', { timeout });
+    await expect(this.menuCoverAction).toBeEnabled({ timeout });
   }
 
   /** Selectors the read-only warning frame recorder samples. */

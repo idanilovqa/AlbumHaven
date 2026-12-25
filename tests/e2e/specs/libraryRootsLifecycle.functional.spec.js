@@ -184,7 +184,7 @@ test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watche
       await scanPageActions.acknowledgeUnavailableRoot();
       // FTC-GALLERY-033: once the floating warning is dismissed, the Library Status Page carries it.
       await appBarActions.openStatusMenu();
-      await scanPageActions.openStatusPageFromMenu();
+      await scanPageActions.openStatusPageFromIdleMenu();
       await scanPageActions.expectUnavailableRootWarning();
       await scanPageActions.backToLibrary();
       const recording = await recordWatcherWarningFrames(page, scanPageActions.scanPage.frameSelectors, WATCHER_WARNING);
@@ -221,8 +221,10 @@ test('FTC-LIBROOTS-023 an unplugged root keeps its albums and a dismissed watche
       await trackModalActions.waitForReady();
       await expect(trackModalActions.trackModal.trackRows).toHaveCount(2);
       await trackModalActions.close();
+      // The Full Rescan's cover run may still be ending: the status page is opened from an idle library.
+      await expect(appBarActions.appBar.scanIndicator).not.toHaveClass(/(?:^|\s)is-busy(?:\s|$)/u, { timeout: 120000 });
       await appBarActions.openStatusMenu();
-      await scanPageActions.openStatusPageFromMenu();
+      await scanPageActions.openStatusPageFromIdleMenu();
       await expect(scanPageActions.scanPage.healthWarning).toBeHidden();
       await scanPageActions.backToLibrary();
     });

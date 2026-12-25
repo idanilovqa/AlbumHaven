@@ -137,7 +137,11 @@ def start_library_watch_supervisor(
     from music_app.services.library_watch_recovery_postgres import (
         LibraryWatchRecoveryRepository,
     )
-    from music_app.services.library_watch_supervisor import LibraryRootCatchUpError, LibraryWatchSupervisor
+    from music_app.services.library_watch_supervisor import (
+        LibraryCatchUpStopped,
+        LibraryRootCatchUpError,
+        LibraryWatchSupervisor,
+    )
 
     repository = LibraryWatchRecoveryRepository(runtime.config)
 
@@ -200,8 +204,10 @@ def start_library_watch_supervisor(
 
         for attempt in (1, 2):
             try:
-                catch_up_library_roots(root_ids)
+                catch_up_library_roots(root_ids, stopping=stopping)
                 return
+            except LibraryCatchUpStopped:
+                raise
             except LibraryCatchUpRootsFailedError as error:
                 raise LibraryRootCatchUpError(error.failed | error.unavailable) from error
             except Exception as error:
@@ -209,6 +215,9 @@ def start_library_watch_supervisor(
                     runtime.logger.warning("Library change catch-up lost a deadlock; trying it once more.")
                     continue
                 raise LibraryRootCatchUpError(root_ids) from error
+
+    def stopping() -> bool:
+        return supervisor.stopping
 
     supervision_started_at = time.monotonic()
 
@@ -235,6 +244,7 @@ def start_library_watch_supervisor(
         reconcile_whole_roots=reconcile_whole_roots,
         start_folder_check=folder_check.request,
         logger=runtime.logger,
+        stopping=stopping,
     )
     catch_up_enabled = runtime.config.get("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", True) is not False
     supervisor = LibraryWatchSupervisor(
@@ -545,24 +555,38 @@ class LibraryWatchHost:
             return bool(self._scan_in_progress_override())
         return bool(self.runtime.library_state.get("scan_in_progress"))
 
-    def _wait_for_scan(self) -> None:
-        while self._scan_in_progress():
+    def _wait_for_scan(self, stopping=lambda: False) -> None:
+        from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
+
+        while True:
+            if stopping():
+                raise LibraryCatchUpStopped()
+            if not self._scan_in_progress():
+                return
             if self.targeted_reconciler.wait_for_stop(CATCH_UP_SCAN_POLL_SECONDS):
                 raise RuntimeError("Library watcher catch-up stopped before the scan finished.")
 
-    def catch_up_library_roots(self, root_ids: frozenset[str]) -> None:
+    def catch_up_library_roots(self, root_ids: frozenset[str], *, stopping=lambda: False) -> None:
+        """``stopping`` is the supervisor's stop while its own catch-up runs (the scheduler's recovery lane passes
+        none: the reconciler's stop ends it). Asked before each root, before each file of the root being read and
+        while waiting for a full scan; a stop raises ``LibraryCatchUpStopped`` before that root is published."""
         from music_app.services.library_event_coordinator import TargetedReconciliationRequest
         from music_app.services.library_reachability import folder_is_readable
         from music_app.services.library_roots import get_library_roots
+        from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
         from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
 
         runtime = self.runtime
         targeted_reconciler = self.targeted_reconciler
+
+        def stopping_or_scanning() -> bool:
+            return stopping() or self._scan_in_progress()
+
         # A running full scan re-reads every root; a concurrent catch-up
         # doubled disk reads and contended its publication (sandbox2
         # 2026-11-05, where a catch-up started just before the startup
         # repair scan). Start after it, and yield to one that starts midway.
-        self._wait_for_scan()
+        self._wait_for_scan(stopping)
         recovery_started_at = datetime.now(timezone.utc).isoformat()
         roots_by_id = {
             str(root.get("id") or ""): dict(root)
@@ -573,6 +597,8 @@ class LibraryWatchHost:
         failed: set[str] = set()
         unavailable: set[str] = set()
         for root_id in sorted(root_ids):
+            if stopping():
+                raise LibraryCatchUpStopped()
             root = roots_by_id.get(root_id)
             if root is None:
                 runtime.logger.warning("Library watcher catch-up root is no longer configured: %s", root_id)
@@ -603,11 +629,11 @@ class LibraryWatchHost:
                         .recovery_publication_guard(recovery_started_at)
                     ),
                     reuse_unchanged_entries=True,
-                    interrupted=self._scan_in_progress,
+                    interrupted=stopping_or_scanning,
                 )
                 if getattr(result, "health", None) != "deferred":
                     break
-                self._wait_for_scan()
+                self._wait_for_scan(stopping)
             runtime.logger.info(catch_up_timing_line(root_id, result, time.monotonic() - catch_up_started))
             if getattr(result, "health", None) != "healthy":
                 runtime.logger.warning(

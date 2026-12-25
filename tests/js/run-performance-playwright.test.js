@@ -3332,7 +3332,7 @@ function useJobSummary(t) {
   return () => (fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '');
 }
 
-for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose recovered pass the job summary names' : ''}`, (t) => {
+for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one app for its members and recovers only the failing member alone${recoversOnAttempt ? ', whose later pass the job summary names while the target stays failed' : ''}`, (t) => {
   usePreloadedFixtureEnv(t, 'artist-family');
   const readSummary = useJobSummary(t);
   const originalSpawnSync = childProcess.spawnSync;
@@ -3400,7 +3400,7 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
     targetInput: 'search-all-artists,artist-family', realAppBasePort: 5001, scanAppBasePort: 4174,
   });
 
-  assert.equal(exitCode, recoversOnAttempt ? 0 : 1);
+  assert.equal(exitCode, 1, 'the member failed on its first attempt, whatever its later attempts did');
   const [batchArgs, ...recoveryRuns] = spawns;
   assert.deepEqual(batchArgs.slice(0, 3), [
     'test',
@@ -3419,14 +3419,14 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
   assert.deepEqual(
     [policy('search-all-artists'), policy('artist-family')].map(({ finalStatus, attemptCount }) => ({ finalStatus, attemptCount })),
     [{ finalStatus: 'passed', attemptCount: 1 }, recoversOnAttempt
-      ? { finalStatus: 'passed', attemptCount: 2 }
+      ? { finalStatus: 'failed', attemptCount: 2 }
       : { finalStatus: 'failed', attemptCount: 3 }],
   );
   const { actual, hardCeiling } = validTimingValidation();
   assert.equal(readSummary(), recoversOnAttempt
     ? `- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs ${actual} ms over its ${hardCeiling} ms hard ceiling); `
-      + 'passed on recovery attempt 2\n'
-    : '', 'only a recovered pass is announced');
+      + 'attempt 2 passed, which is diagnosis only: the first attempt decides, and the target failed\n'
+    : '', 'only a failure that a later attempt did not repeat is announced');
   assert.ok(fs.existsSync(path.join(
     _private.resolvePerformanceTargetArtifactRoot(performanceRunner.PERFORMANCE_TARGETS['search-all-artists']),
     'history', 'searchAllArtistsLocal', 'index.json',

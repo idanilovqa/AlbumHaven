@@ -38,6 +38,16 @@ class LibraryRootCatchUpError(RuntimeError):
         super().__init__(f"Library change catch-up could not reconcile roots {sorted(self.root_ids)}.")
 
 
+class LibraryCatchUpStopped(Exception):
+    """The supervisor was stopped while its catch-up ran, and the catch-up ended at its next stop check.
+
+    A stopped pass is a crashed pass (playback-media, PR Gates 2026-12-24: a stop waited its whole 10 s for a
+    start-up catch-up that never looked for it). It saves no journal checkpoint and requests no folder check, so
+    the next start reads the same journal span and the same whole roots again; what it had already reconciled
+    stays, because reading a folder again changes nothing. No root is marked as having missed changes.
+    """
+
+
 class LibraryWatchSupervisor:
     def __init__(
         self,
@@ -87,6 +97,11 @@ class LibraryWatchSupervisor:
     def requires_server_restart(self) -> bool:
         """True only while recovery is on and the watcher could not be restarted."""
         return self._status == UNRECOVERABLE
+
+    @property
+    def stopping(self) -> bool:
+        """True from ``stop`` on: the running catch-up ends at its next check with ``LibraryCatchUpStopped``."""
+        return self._stop.is_set()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -187,6 +202,8 @@ class LibraryWatchSupervisor:
         self._last_catch_up_at = self._clock()
         try:
             self._catch_up(include_journal_less_roots)
+        except LibraryCatchUpStopped:
+            self._logger.info("Library change catch-up stopped with its supervisor; the next start runs it again.")
         except LibraryRootCatchUpError as error:
             self._logger.exception("Library change catch-up failed.")
             self._report_missed_changes(error.root_ids)

@@ -88,6 +88,24 @@ test('coverage-only summaries require each registered target exact case count', 
   }
 });
 
+test('a performance summary is passed only on a single passing attempt; a failed one may name a later pass', () => {
+  const { validateEvidence } = require(builderPath);
+  const withPolicy = (policy) => {
+    const input = sampleInput();
+    Object.assign(input.performance[0], { selectedContract: 'ci', ...policy });
+    return validateEvidence(input).join('\n');
+  };
+  assert.equal(withPolicy({ attemptCount: 1, finalStatus: 'passed', recoveryUsed: false, primaryAttempt: 1 }), '');
+  assert.equal(withPolicy({ attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 2 }), '');
+  assert.equal(withPolicy({ attemptCount: 3, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: null }), '');
+  for (const refused of [
+    { attemptCount: 2, finalStatus: 'passed', recoveryUsed: true, primaryAttempt: 2 },
+    { attemptCount: 2, finalStatus: 'passed', recoveryUsed: true, primaryAttempt: 1 },
+    { attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 1 },
+    { attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 3 },
+  ]) assert.match(withPolicy(refused), /malformed performance summary idle-memory/, JSON.stringify(refused));
+});
+
 test('evidence rejects missing, duplicate, mismatched, malformed, and duplicate artifact inputs', () => {
   const { validateEvidence } = require(builderPath);
   const missing = sampleInput();

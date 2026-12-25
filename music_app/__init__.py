@@ -140,6 +140,8 @@ def _start_library_warmup(
             runtime.logger.exception("Freezing start-up objects failed.")
 
     def warm_library_state() -> None:
+        # This thread starts before "ready" is logged: its own start shows how long each of its phases took.
+        _startup_timing(runtime.logger, "warmup-started")
         try:
             if postgres_authoritative:
                 if recover_persistence is not None:

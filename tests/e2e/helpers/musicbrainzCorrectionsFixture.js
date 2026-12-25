@@ -65,7 +65,10 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
     rows = [{"album_key": row["album_key"], "release": str(uuid.uuid5(namespace, row["album_key"])),
              "release_group": str(uuid.uuid5(namespace, "group::" + row["album_key"])),
              "title": row["title"] if number(row["album_key"]) > held_end else f"{row['title']} (Remastered)",
-             "tier": "cautious" if applied_end < number(row["album_key"]) <= held_end else None} for row in albums]
+             # A listed fixture album (number 0) is held back too: its title waits for review, so a Problematic
+             # Files album carries the corrections label.
+             "tier": "cautious" if number(row["album_key"]) == 0 or applied_end < number(row["album_key"]) <= held_end
+             else None} for row in albums]
     connection.execute(
         "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
         " select rows.release_group, 'Fixture', now()"

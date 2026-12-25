@@ -310,7 +310,9 @@
    "maximumMs": 12
   },
   "all-artists-local-managed-chrome.startupFullAllArtistsCountMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 13,
     "51051191244": 12,
     "51074597324": 14,
@@ -324,11 +326,12 @@
     "51547718423": 62,
     "51578675529": 43,
     "51612935831": 128
-   },
-   "maximumMs": 128
+   }
   },
   "all-artists-local-managed-chrome.startupFullSidebarMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 12,
     "51051191244": 12,
     "51074597324": 13,
@@ -342,8 +345,7 @@
     "51547718423": 60,
     "51578675529": 42,
     "51612935831": 105
-   },
-   "maximumMs": 105
+   }
   },
   "all-artists-local-managed-chrome.startupVisibleCoversMs": {
    "values": {

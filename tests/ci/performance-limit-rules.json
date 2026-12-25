@@ -37,6 +37,14 @@
  },
  "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (the measured-clock-probes checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. runsBefore lists the runs recorded before the change. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
  "methodChanges": {
+  "all-artists-local-managed-chrome.startupFullSidebarMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the whole tree, it read how long the starting page took to answer (recorded before, in ms: 12 12 13 16 25 26 35 36 42 51 60 103 105). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame that shows the whole tree, and 0 when the tree is already complete as the entry is seen; the start and the end condition are the same."
+  },
+  "all-artists-local-managed-chrome.startupFullAllArtistsCountMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the badge to equal the artist count, it read how long the starting page took to answer (recorded before, in ms: 12 13 14 17 25 27 35 36 43 57 62 104 128). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame where the badge equals the whole tree, and 0 when it already does as the entry is seen; the start and the end condition are the same."
+  },
   "edit-tags-post-edit.artistJumpAlignedMs": {
    "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
    "reason": "Its clock ended on a wait that looked again only 100 and then 250 ms later, so its values were stepped (recorded before, in ms: 143 143 146 147 150 175 189 191 219 420 420 423 453). It now looks once a frame; the start and the end condition are the same."

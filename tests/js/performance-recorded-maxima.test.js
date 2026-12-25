@@ -87,6 +87,57 @@ test('a run says which clocks it took the new way: the measured-clock-probes che
   }
 });
 
+test('a measure a run only records has no budget: it is read from its own checkpoint and must get a ceiling once it has the runs', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maxima-recorded-only-'));
+  try {
+    for (const [stamp, timingMs] of [['2026-01-01T00-00-00-000Z', 181], ['2026-01-01T00-01-00-000Z', 173]]) {
+      const run = path.join(directory, 'performance-result-a', 'history', 'a', 'runs', stamp);
+      fs.mkdirSync(run, { recursive: true });
+      fs.writeFileSync(path.join(run, 'metrics.json'), JSON.stringify({
+        timingCheckpoints: [
+          { key: 'recorded-measure', timingMs, details: { metricId: 'a.shownMs' } },
+          { key: 'recorded-measure', timingMs: null, details: { metricId: 'a.absentMs' } },
+          { key: 'recorded-measure', timingMs: 5, details: {} },
+        ],
+        rawMetrics: { benchmarkValidation: { results: [{ key: 'jumpMs', metricId: 'a.jumpMs', contractName: 'ci', units: 'ms', actual: 150, passed: true }] } },
+      }));
+    }
+    assert.deepEqual(recorded.runResults(directory).filter((result) => result.recordedOnly), [
+      { metricId: 'a.shownMs', actual: 181, newMethod: false, recordedOnly: true },
+      { metricId: 'a.shownMs', actual: 173, newMethod: false, recordedOnly: true },
+    ]);
+    // It is not a row of the report: nothing judged it in its run.
+    assert.deepEqual(recorded.runRows(directory).map((row) => row.metricId), ['a.jumpMs', 'a.jumpMs']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+  const maxima = { measures: recorded.maximaFromRuns({
+    1: [{ metricId: 'a.shownMs', actual: 181, recordedOnly: true }, { metricId: 'a.jumpMs', actual: 150 }],
+    2: [{ metricId: 'a.shownMs', actual: 173, recordedOnly: true }, { metricId: 'a.jumpMs', actual: 140 }],
+  }, RULES) };
+  assert.deepEqual(maxima.measures['a.shownMs'], { values: { 1: 181, 2: 173 }, maximumMs: 181, recordedOnly: true });
+  assert.equal('recordedOnly' in maxima.measures['a.jumpMs'], false);
+  // Under the runs the rule asks for it stays unjudged; with them, having no ceiling is an error that names the limit.
+  assert.deepEqual(recorded.ceilingErrors({ 'a.jumpMs': budget(225) }, maxima, { ...RULES, minimumRuns: 3 }), []);
+  assert.deepEqual(recorded.ceilingErrors({ 'a.jumpMs': budget(225) }, maxima, RULES), [
+    'a.shownMs: 2 recorded runs and no "ci" ceiling: make it a judged row with a ceiling of at most 272 ms (recorded maximum 181 ms, margin 1.5, room 50 ms)',
+  ]);
+  assert.deepEqual(recorded.ceilingErrors({ 'a.jumpMs': budget(225), 'a.shownMs': budget(272) }, maxima, RULES), []);
+});
+
+test('the All Artists selected-artist gallery measure keeps its recorded history; the shown gallery is recorded beside it', () => {
+  const rules = readJson(recorded.RULES_PATH);
+  const maxima = readJson(recorded.MAXIMA_PATH);
+  const id = 'all-artists-local-managed-chrome.selectedArtistGalleryMs';
+  assert.equal(id in rules.methodChanges, false);
+  assert.equal(Object.keys(maxima.measures[id].values).length, 13);
+  assert.equal(maxima.measures[id].maximumMs, 113.7);
+  assert.equal('valuesBeforeMethodChange' in maxima.measures[id], false);
+  assert.equal('all-artists-local-managed-chrome.selectedArtistShownGalleryMs' in timesContract.loadPerformanceTimesContract(), false, 'no budget is invented for it');
+});
+
 test('a run\'s machine samples are read per job and target from each result\'s ci-job.json', () => {
   const os = require('node:os');
   const path = require('node:path');

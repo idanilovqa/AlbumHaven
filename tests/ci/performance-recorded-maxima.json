@@ -256,9 +256,7 @@
    "maximumMs": 426
   },
   "all-artists-local-managed-chrome.selectedArtistGalleryMs": {
-   "values": {},
-   "maximumMs": null,
-   "valuesBeforeMethodChange": {
+   "values": {
     "51041816670": 106.2,
     "51051191244": 89.5,
     "51074597324": 109.6,
@@ -272,7 +270,8 @@
     "51547718423": 90.9,
     "51578675529": 97.9,
     "51612935831": 102.6
-   }
+   },
+   "maximumMs": 113.7
   },
   "all-artists-local-managed-chrome.selectedArtistSelectionMs": {
    "values": {

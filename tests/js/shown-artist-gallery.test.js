@@ -142,9 +142,10 @@ test('a clock that ends on the selected artist\'s gallery asks for the shown gal
       /waitForSelectedArtistGallery\(TREE_SELECTION_ARTIST, \{ requireShownGallery: true \}\)/u,
     ],
     'allArtistsResponsiveness.spec.js': [
-      /waitForSelectedArtistGallery\(selectedArtistName, \{ requireShownGallery: true, timeout: 60000 \}\);\s+selectedArtistGalleryMs = /u,
-      // The run says itself that this measure is taken the new way, for the recorded maxima.
-      /key: 'measure-method-changed',[\s\S]{0,300}?measures: \['selectedArtistGalleryMs'\]/u,
+      // selectedArtistGalleryMs keeps the end its budget was set for; the shown gallery is a measure of its own,
+      // from the same start, written for the recorded maxima and judged by no budget yet.
+      /waitForSelectedArtistGallery\(selectedArtistName, \{ timeout: 60000 \}\);\s+selectedArtistGalleryMs = performance\.now\(\) - selectedArtistStartedAt;\s+await galleryActions\.waitForSelectedArtistGallery\(selectedArtistName, \{ requireShownGallery: true, timeout: 60000 \}\);\s+selectedArtistShownGalleryMs = performance\.now\(\) - selectedArtistStartedAt;/u,
+      /key: 'recorded-measure',[\s\S]{0,200}?timingMs: selectedArtistShownGalleryMs,[\s\S]{0,200}?metricId: 'all-artists-local-managed-chrome\.selectedArtistShownGalleryMs'/u,
     ],
     'searchBrowse.spec.js': [/(?:waitForSelectedArtistGallery\(searchQuery, \{\s+requireShownGallery: true,[\s\S]*?){2}/u],
   };
@@ -152,10 +153,26 @@ test('a clock that ends on the selected artist\'s gallery asks for the shown gal
     const source = fs.readFileSync(path.join(directory, file), 'utf8');
     for (const pattern of patterns) assert.match(source, pattern, file);
   }
-  // The rule for every performance spec: a clock read in the statement right after this wait ends on it.
-  const endsAClock = /waitForSelectedArtistGallery\(([^;]*)\);\s*\n\s*[\w.]+Ms\s*=\s*(?:performance|Date)\.now\(\)/gu;
-  const weak = (source) => [...source.matchAll(endsAClock)].filter((match) => !/require(?:Shown|Exclusive)(?:Gallery|View): true/u.test(match[1]));
-  assert.equal(weak('await a.waitForSelectedArtistGallery(name, { timeout: 60000 });\n  galleryMs = performance.now() - startedAt;').length, 1, 'the rule sees the weak end');
+  assert.doesNotMatch(fs.readFileSync(path.join(directory, 'allArtistsResponsiveness.spec.js'), 'utf8'), /measures: \['selectedArtistGalleryMs'\]/u,
+    'the measure is taken as it always was: its run names no method change for it');
+  // The rule for every performance spec: a clock read in the statement right after this wait ends on the shown
+  // gallery (or the exclusive one), or the same test also takes that end as its own measure: the same artist, the
+  // clock's name with "ShownGallery" for "Gallery".
+  const endsAClock = /waitForSelectedArtistGallery\(([^;]*)\);\s*\n\s*([\w.]+)Ms\s*=\s*(?:performance|Date)\.now\(\)/gu;
+  const strong = (options) => /require(?:Shown|Exclusive)(?:Gallery|View): true/u.test(options);
+  const weak = (source) => [...source.matchAll(endsAClock)].filter((match) => {
+    if (strong(match[1])) return false;
+    const artist = match[1].split(',')[0].trim();
+    const sibling = `${match[2].replace(/Gallery$/u, 'ShownGallery')}Ms`;
+    return !/Gallery$/u.test(match[2])
+      || ![...source.matchAll(endsAClock)].some((other) => strong(other[1]) && other[1].split(',')[0].trim() === artist && `${other[2]}Ms` === sibling);
+  });
+  const plain = 'await a.waitForSelectedArtistGallery(name, { timeout: 60000 });\n  artistGalleryMs = performance.now() - startedAt;';
+  const shown = (artist, clock) => `\nawait a.waitForSelectedArtistGallery(${artist}, { requireShownGallery: true });\n  ${clock} = performance.now() - startedAt;`;
+  assert.equal(weak(plain).length, 1, 'the rule sees the weak end');
+  assert.equal(weak(plain + shown('name', 'artistShownGalleryMs')).length, 0, 'a sibling measure that ends on the shown gallery answers it');
+  assert.equal(weak(plain + shown('other', 'artistShownGalleryMs')).length, 1, 'a shown gallery of another artist does not');
+  assert.equal(weak(plain + shown('name', 'coversMs')).length, 1, 'nor a clock that is not its sibling by name');
   for (const file of fs.readdirSync(directory).filter((name) => name.endsWith('.js'))) {
     const found = weak(fs.readFileSync(path.join(directory, file), 'utf8')).map((match) => match[0].replace(/\r/gu, ''));
     assert.deepEqual(found, [], file);

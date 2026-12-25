@@ -46,6 +46,9 @@ const CONTRACT_NAME = 'ci';
 const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...>';
 const METHOD_CHECKPOINT_KEY = 'measured-clock-probes';
 const METHOD_CHANGED_CHECKPOINT_KEY = 'measure-method-changed';
+// A measure a run takes and nothing judges yet: a timing checkpoint under this key whose details name the measure
+// (metricId). It is recorded like a row; once it has the runs the rules ask for, having no ceiling is an error.
+const RECORDED_MEASURE_CHECKPOINT_KEY = 'recorded-measure';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
@@ -73,6 +76,11 @@ function runReportResults(runDirectory) {
         for (const result of metrics.rawMetrics?.benchmarkValidation?.results || []) {
           if (result.contractName === CONTRACT_NAME && Number.isFinite(result.actual)) {
             results.push({ ...result, report, newMethod: newMethodKeys.has(result.key) });
+          }
+        }
+        for (const checkpoint of metrics.timingCheckpoints || []) {
+          if (checkpoint.key === RECORDED_MEASURE_CHECKPOINT_KEY && checkpoint.details?.metricId && Number.isFinite(checkpoint.timingMs)) {
+            results.push({ metricId: checkpoint.details.metricId, actual: checkpoint.timingMs, report, newMethod: false, recordedOnly: true });
           }
         }
       }
@@ -112,10 +120,15 @@ function runByteResults(runDirectory) {
     .map(({ report, key, actual }) => ({ report, key, actual }));
 }
 
-// The results one run's artifacts hold: [{ metricId, actual, newMethod }] for every passing "ci" time measure.
+// The results one run's artifacts hold: [{ metricId, actual, newMethod }] for every passing "ci" time measure, and
+// the measures the run only recorded (recordedOnly).
 function runResults(runDirectory) {
-  return runRows(runDirectory).filter((row) => row.passed === true)
-    .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod }));
+  return [
+    ...runRows(runDirectory).filter((row) => row.passed === true)
+      .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod })),
+    ...runReportResults(runDirectory).filter((result) => result.recordedOnly)
+      .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod, recordedOnly: true })),
+  ];
 }
 
 // The summary section: each measure of a run (runRows) whose slowest attempt left TARGET MET, the furthest over its
@@ -159,8 +172,10 @@ function formatLeftTargetMet(rows, maxima) {
 function maximaFromRuns(resultsByRun, rules) {
   const measures = {};
   const before = {};
+  const recordedOnly = new Set();
   for (const [run, results] of Object.entries(resultsByRun)) {
-    for (const { metricId, actual, newMethod } of results) {
+    for (const { metricId, actual, newMethod, recordedOnly: unjudgedInItsRun } of results) {
+      if (unjudgedInItsRun) recordedOnly.add(metricId);
       if (rules.excludedRuns?.[metricId]?.runs.includes(run)) continue;
       const values = rules.methodChanges?.[metricId] && !newMethod
         ? (before[metricId] ||= {})
@@ -174,6 +189,7 @@ function maximaFromRuns(resultsByRun, rules) {
       values,
       maximumMs: Object.keys(values).length ? Math.max(...Object.values(values)) : null,
       ...(before[metricId] ? { valuesBeforeMethodChange: before[metricId] } : {}),
+      ...(recordedOnly.has(metricId) ? { recordedOnly: true } : {}),
     }];
   }));
 }
@@ -246,6 +262,13 @@ function ceilingErrors(contract, maxima, rules) {
   const errors = [];
   for (const [metricId, measure] of Object.entries(maxima.measures)) {
     const budget = contract[metricId]?.[CONTRACT_NAME];
+    if (!budget && measure.recordedOnly && !unjudged(metricId, measure, rules)) {
+      errors.push({
+        metricId, slack: Infinity,
+        message: `${metricId}: ${Object.keys(measure.values).length} recorded runs and no "${CONTRACT_NAME}" ceiling: make it a judged row with a ceiling `
+          + `of at most ${allowedCeilingMs(measure.maximumMs, rules)} ms (recorded maximum ${measure.maximumMs} ms, margin ${rules.margin}, room ${rules.minimumRoomMs} ms)`,
+      });
+    }
     if (!budget || unjudged(metricId, measure, rules)) continue;
     const allowed = allowedCeilingMs(measure.maximumMs, rules);
     if (budget.hardCeilingMs > allowed) {

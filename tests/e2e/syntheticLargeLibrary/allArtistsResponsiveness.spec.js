@@ -184,9 +184,10 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
     });
 
     let selectedArtistRequestLifecycle = null;
-  const { selectedArtistSelectionMs, selectedArtistGalleryMs, selectedArtistCoversMs } = await stepLogger.step('Measure the selected artist tree selection and gallery readiness', async () => {
+  const { selectedArtistSelectionMs, selectedArtistGalleryMs, selectedArtistShownGalleryMs, selectedArtistCoversMs } = await stepLogger.step('Measure the selected artist tree selection and gallery readiness', async () => {
     let selectedArtistSelectionMs = 0;
     let selectedArtistGalleryMs = 0;
+    let selectedArtistShownGalleryMs = 0;
     let selectedArtistCoversMs = 0;
       const lifecycle = await runWithSelectedArtistRequestLifecycle(
         page,
@@ -202,10 +203,13 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           );
         await navigationPanelActions.waitForSidebarSelection(selectedArtistName, { timeout: 60000 });
         selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;
-        // All Artists already holds this artist's heading and cards, so the plain check passed on the gallery
-        // being replaced and this clock read the tree highlight. It now ends on the artist's shown gallery.
-        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { requireShownGallery: true, timeout: 60000 });
+        // This check reads what the page holds, and All Artists already holds this artist's heading and cards:
+        // it passes as soon as the selection is shown in the tree. selectedArtistGalleryMs therefore ends on the
+        // selection being shown, and its budget was set for that. The artist's shown gallery is the next measure.
+        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { timeout: 60000 });
         selectedArtistGalleryMs = performance.now() - selectedArtistStartedAt;
+        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { requireShownGallery: true, timeout: 60000 });
+        selectedArtistShownGalleryMs = performance.now() - selectedArtistStartedAt;
         await galleryActions.waitForVisibleGalleryCoversLoaded({
           minimumCount: 1,
           timeout: 60000,
@@ -213,14 +217,12 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         selectedArtistCoversMs = performance.now() - selectedArtistStartedAt;
         },
       );
+      // Recorded in every run and judged by no budget yet: its ceiling comes from its own recorded runs.
       allArtistsLocalReport.recordTimingCheckpoint({
-        key: 'measure-method-changed',
-        label: 'Selected artist gallery, ended on the gallery that is shown',
-        timingMs: selectedArtistGalleryMs,
-        details: {
-          measures: ['selectedArtistGalleryMs'],
-          change: 'ends on the artist\'s shown gallery, not on a heading and cards the page already held',
-        },
+        key: 'recorded-measure',
+        label: 'Selected artist gallery shown, from the same click',
+        timingMs: selectedArtistShownGalleryMs,
+        details: { metricId: 'all-artists-local-managed-chrome.selectedArtistShownGalleryMs' },
       });
       selectedArtistRequestLifecycle = lifecycle;
       testArtifacts.queueJsonAttachment('selected-artist-request-lifecycle', lifecycle);
@@ -263,6 +265,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
     return {
       selectedArtistSelectionMs,
       selectedArtistGalleryMs,
+      selectedArtistShownGalleryMs,
       selectedArtistCoversMs,
     };
     });
@@ -495,6 +498,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       selectedArtistName,
       selectedArtistSelectionMs,
       selectedArtistGalleryMs,
+      selectedArtistShownGalleryMs,
       selectedArtistCoversMs,
       allArtistsSelectionMs,
       allArtistsFirstAlbumsMs,

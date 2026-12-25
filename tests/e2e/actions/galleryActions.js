@@ -234,10 +234,20 @@ export function readVisibleGalleryCoverReadiness(selectors) {
     const headingShown = Array.from(document.querySelectorAll(selectors.artistHeadingSelector))
       .some((element) => (element.textContent || '').trim() === selectors.shownArtist && rendered(element));
     const app = typeof state === 'undefined' ? null : state;
-    const appliedView = Boolean(app?.view) && !app.ui?.pendingViewTransition && (
-      String(app.view.selected_artist || '').trim() === selectors.shownArtist
-      || (Boolean(selectors.shownQuery) && String(app.view.query || '').trim() === selectors.shownQuery));
-    return scrollerRect !== null && candidateCount >= 1 && headingShown && appliedView;
+    const shown = {
+      // What a person sees.
+      scrollerShown: scrollerRect !== null && scrollerRect.width > 0 && scrollerRect.height > 0,
+      visibleCards: candidateCount,
+      headingShown,
+      // The guard, from the app's state.
+      loadPending: Boolean(app?.ui?.pendingViewTransition),
+      appliedArtist: String(app?.view?.selected_artist || '').trim(),
+      appliedQuery: String(app?.view?.query || '').trim(),
+    };
+    if (selectors.snapshot) return shown;
+    return shown.scrollerShown && shown.visibleCards >= 1 && shown.headingShown && Boolean(app?.view) && !shown.loadPending
+      && (shown.appliedArtist === selectors.shownArtist
+        || (Boolean(selectors.shownQuery) && shown.appliedQuery === selectors.shownQuery));
   }
   const result = selectors.requireVisible && scrollerRect === null
     ? false
@@ -678,10 +688,7 @@ export class GalleryActions {
   // here asks for the shown gallery, or for the exclusive view where the artist has no family sections.
   async waitForSelectedArtistGallery(artistName, options = {}) {
     if (options.requireShownGallery) {
-      // parity-check: allow-read-only-measurement-evaluate -- reads boxes and the app's applied view
-      await this.galleryPage.waitForPageCondition(readVisibleGalleryCoverReadiness, {
-        timeout: options.timeout || 30000,
-      }, {
+      const selectors = {
         albumCardSelector: this.galleryPage.albumCard.cardSelector,
         coverImageSelector: this.galleryPage.albumCard.coverImageWithinCardSelector,
         coverPlaceholderSelector: this.galleryPage.albumCard.coverPlaceholderWithinCardSelector,
@@ -692,7 +699,33 @@ export class GalleryActions {
         requireVisible: true,
         shownArtist: artistName,
         shownQuery: String(options.queryValue || '').trim(),
-      });
+      };
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- reads boxes and the app's applied view
+        await this.galleryPage.waitForPageCondition(readVisibleGalleryCoverReadiness, {
+          timeout: options.timeout || 30000,
+        }, selectors);
+      } catch (error) {
+        let shown = null;
+        try {
+          // parity-check: allow-read-only-measurement-evaluate -- failure-only: which condition did not hold
+          shown = await this.galleryPage.page.evaluate(readVisibleGalleryCoverReadiness, { ...selectors, snapshot: true });
+        } catch {
+          throw error;
+        }
+        const missing = [
+          !shown.scrollerShown && 'the gallery is hidden',
+          !(shown.visibleCards >= 1) && 'no album card is visible in it',
+          !shown.headingShown && 'the artist\'s heading has no box',
+          shown.loadPending && 'a view load is pending',
+          shown.appliedArtist !== artistName && !(selectors.shownQuery && shown.appliedQuery === selectors.shownQuery)
+            && `the app's applied view is not this artist (artist "${shown.appliedArtist}", query "${shown.appliedQuery}")`,
+        ].filter(Boolean);
+        throw new Error(
+          `The shown gallery of "${artistName}" was not reached: ${missing.join('; ') || 'every condition holds now'}. ${JSON.stringify(shown)}`,
+          { cause: error },
+        );
+      }
       return;
     }
     await this.galleryPage.waitForPageCondition((selectors) => {

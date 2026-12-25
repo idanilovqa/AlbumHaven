@@ -29,7 +29,7 @@ class FakeImageElement extends FakeElement {
 }
 
 // The check exactly as waitForSelectedArtistGallery hands it to the page, run against a stand-in page.
-async function shownGalleryCheck({ headings, cards = 1, hidden = false, view, pendingViewTransition = false }, artist, options = {}) {
+async function shownGalleryCheck({ headings, cards = 1, hidden = false, view, pendingViewTransition = false }, artist, options = {}, extra = {}) {
   const { GalleryActions, readVisibleGalleryCoverReadiness } = await galleryActionsModule;
   let check;
   await GalleryActions.prototype.waitForSelectedArtistGallery.call({
@@ -42,7 +42,7 @@ async function shownGalleryCheck({ headings, cards = 1, hidden = false, view, pe
       },
       waitForPageCondition: async (callback, _options, selectors) => {
         assert.equal(callback, readVisibleGalleryCoverReadiness, 'the covers wait\'s own reader decides what is shown');
-        check = () => callback(selectors);
+        check = () => callback({ ...selectors, ...extra });
       },
     },
   }, artist, { requireShownGallery: true, ...options });
@@ -98,6 +98,38 @@ test('the shown-gallery check fails while a view load is pending or when the app
   assert.equal(await shownGalleryCheck({ headings: [A, 'Fixture Artist B'], view: { selected_artist: 'Fixture Artist B' } }, A), false);
   assert.equal(await shownGalleryCheck({ headings: [A], view: { selected_artist: A }, pendingViewTransition: true }, A), false);
   assert.equal(await shownGalleryCheck({ headings: [A], view: undefined }, A), false);
+});
+
+test('a shown-gallery wait that times out says which condition did not hold', async () => {
+  const { GalleryActions, readVisibleGalleryCoverReadiness } = await galleryActionsModule;
+  const failed = { scrollerShown: true, visibleCards: 4, headingShown: true, loadPending: false, appliedArtist: '', appliedQuery: '' };
+  const galleryPage = {
+    artistHeadingSelector: 'heading', galleryScrollSelector: 'scroller', albumCard: {},
+    waitForPageCondition: async () => { throw new Error('Timeout 1ms exceeded.'); },
+    page: { evaluate: async (callback, selectors) => {
+      assert.equal(callback, readVisibleGalleryCoverReadiness);
+      assert.equal(selectors.snapshot, true);
+      return failed;
+    } },
+  };
+  await assert.rejects(
+    GalleryActions.prototype.waitForSelectedArtistGallery.call({ galleryPage }, A, { requireShownGallery: true, timeout: 1 }),
+    (error) => {
+      assert.match(error.message, /^The shown gallery of "Fixture Artist A" was not reached: the app's applied view is not this artist \(artist "", query ""\)\. /u);
+      assert.match(error.message, /"visibleCards":4/u);
+      assert.match(error.cause.message, /Timeout/u);
+      return true;
+    },
+  );
+  Object.assign(failed, { scrollerShown: false, visibleCards: 0, headingShown: false, loadPending: true, appliedArtist: A });
+  await assert.rejects(
+    GalleryActions.prototype.waitForSelectedArtistGallery.call({ galleryPage }, A, { requireShownGallery: true, timeout: 1 }),
+    /was not reached: the gallery is hidden; no album card is visible in it; the artist's heading has no box; a view load is pending\. /u,
+  );
+  // The snapshot the message is built from is the reader's own.
+  assert.deepEqual(await shownGalleryCheck({ headings: [A], cards: 2, view: { selected_artist: A, query: '' } }, A, {}, { snapshot: true }), {
+    scrollerShown: true, visibleCards: 2, headingShown: true, loadPending: false, appliedArtist: A, appliedQuery: '',
+  });
 });
 
 test('a clock that ends on the selected artist\'s gallery asks for the shown gallery or the exclusive one', () => {

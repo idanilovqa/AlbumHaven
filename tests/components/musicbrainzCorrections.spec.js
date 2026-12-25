@@ -714,13 +714,14 @@ for (const phone of [false, true]) {
       return parent;
     });
 
-    // The list's spacers hold each unmounted row's place at the mounted rows' height.
+    // The list's spacers hold each unmounted row's place at the mounted rows' height: that of a row after a row
+    // (the first mounted row has no rule above it, so it is 1 px shorter than every row an unmounted one stands for).
     const strideOf = (kind) => page.evaluate((name) => {
       const body = document.querySelector(`#edits-queue-${name} .compact-data-table-body`);
       const rows = [...body.querySelectorAll('[data-edits-queue-row]')];
       const after = body.querySelector('[data-problematic-virtual-spacer="after"]').getBoundingClientRect().height;
       const count = editsQueue.pages[`applied:${name}`].rows.length - Number(body.dataset.problematicVirtualEnd);
-      return { stride: rows[0].getBoundingClientRect().height, spacer: after / count };
+      return { stride: rows[1].getBoundingClientRect().height, spacer: after / count };
     }, kind);
     const { stride, spacer } = await strideOf('case');
     expect(Math.abs(spacer - stride)).toBeLessThan(0.5);

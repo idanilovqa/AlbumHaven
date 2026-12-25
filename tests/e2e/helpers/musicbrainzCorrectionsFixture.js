@@ -90,12 +90,20 @@ repository = MusicBrainzCorrectionsPostgresRepository(
 # over every album rescans a whole table once per album.
 with psycopg.connect(database_url, autocommit=True) as connection:
     connection.execute("analyze")
-repository.refresh()
-with psycopg.connect(database_url, autocommit=True) as connection:
-    connection.execute("analyze")
+# The application's own compare, 500 albums a call: left to its marks it takes ten albums a transaction, 1,450
+# of them. The marks of the albums compared here are then spent.
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
-    # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (idempotent;
-    # no tracks or files added): an applied album gets five automatic track-title case changes (one more for most),
+    matched_ids = [row["id"] for row in connection.execute(
+        "select id from library.local_albums where library_id = %s and album_key = any(%s) order by id",
+        (library_id, [row["album_key"] for row in rows])).fetchall()]
+for start in range(0, len(matched_ids), 500):
+    repository.refresh(album_ids=matched_ids[start:start + 500])
+with psycopg.connect(database_url, row_factory=dict_row) as connection:
+    connection.execute(
+        "delete from library.musicbrainz_correction_refresh_marks where album_id = any(%s)", (matched_ids,))
+with psycopg.connect(database_url, row_factory=dict_row) as connection:
+    # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (anew on a
+    # reused fixture; no tracks or files added): an applied album gets five automatic track-title case changes (one more for most),
     # a waiting album four track titles to review (a fifth for some).
     song_rows = (
         "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
@@ -104,10 +112,11 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         "        %(kind)s::text, %(mode)s::text"
         " from library.local_album_musicbrainz_corrections stored cross join generate_series(%(first)s::int, %(last)s::int) n"
         " where stored.album_key like 's4-correction::%%'"
-        "   and substr(stored.album_key, 16)::int between %(from)s::int and %(to)s::int"
-        "   and not exists (select 1 from library.local_album_musicbrainz_correction_rows held"
-        "                   where held.library_id = stored.library_id and held.album_key = stored.album_key"
-        "                     and held.field = 'title' and held.track_number = n)")
+        "   and substr(stored.album_key, 16)::int between %(from)s::int and %(to)s::int")
+    # Idempotent: the synthetic albums' song rows are written anew.
+    connection.execute(
+        "delete from library.local_album_musicbrainz_correction_rows"
+        " where album_key like 's4-correction::%%' and track_number > 0")
     applied = {"current": "track ", "proposed": "Track ", "kind": "case", "mode": "auto"}
     waiting = {"current": "Trakc ", "proposed": "Track ", "kind": "track_title", "mode": "review"}
     connection.execute(song_rows, {**applied, "first": 1, "last": 5, "from": 1, "to": applied_end})
@@ -125,10 +134,7 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " from library.local_album_musicbrainz_corrections stored cross join (values"
         "   (6, 'Track 6 - Coda', 'Track 6: Coda', 'punctuation'), (7, 'Track  7', 'Track 7', 'spacing'))"
         "   as short(n, current, proposed, kind)"
-        " where stored.album_key in ('s4-correction::00001', 's4-correction::00002', 's4-correction::00003')"
-        "   and not exists (select 1 from library.local_album_musicbrainz_correction_rows held"
-        "                   where held.library_id = stored.library_id and held.album_key = stored.album_key"
-        "                     and held.field = 'title' and held.track_number = short.n)")
+        " where stored.album_key in ('s4-correction::00001', 's4-correction::00002', 's4-correction::00003')")
     # Each album's totals, counted from its rows.
     connection.execute(
         "update library.local_album_musicbrainz_corrections stored"

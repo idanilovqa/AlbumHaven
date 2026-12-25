@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.219 - 2026-12-24
+
+- No change to the app. Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the existing search-during-scan case now also records how long a simple request takes during the scan.
+
 ## 0.12.218 - 2026-12-25
 
 - Library menu: an open menu keeps the rows it opened with until it closes, so a status update no longer changes a row under a click already on its way ("Go to Library Status Page" could become Full Rescan). A reopened menu shows the current state.

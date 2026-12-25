@@ -6353,6 +6353,7 @@ def main() -> None:
     provider_service: ProviderFixtureService | None = None
     original_failure: BaseException | None = None
     cleanup_failure: Exception | None = None
+    worker_supervisor = None
     database_preparation_started = False
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url)
     try:
@@ -6485,6 +6486,13 @@ def main() -> None:
             f"and provider fixtures on http://127.0.0.1:{provider_port}",
             flush=True,
         )
+        # Worker mode (ALBUM_HAVEN_BACKGROUND_MODE=worker): the worker runs beside web as it would under a
+        # production launcher, on this process's environment. It is this process's child in a kill-on-close
+        # job, so the runner's stop and its survivor check cover it. None in the default in-process mode.
+        from music_app.worker.supervisor import start_worker_supervisor
+
+        worker_log_path = temp_root / "background-worker.log"
+        worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)
         import uvicorn
 
         uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
@@ -6493,6 +6501,23 @@ def main() -> None:
         raise
     finally:
         _shutdown_timing("server-stopped")
+        if worker_supervisor is not None:
+            try:
+                # The runner allows this whole process 15 s to stop, so the worker gets 8 s. A worker still inside
+                # a full rescan may not exit in that time; the supervisor then kills it and its log is printed.
+                worker_exit = worker_supervisor.stop(timeout_seconds=8.0)
+                # One line in every run's log: whether the worker exited by itself (0) or had to be killed.
+                worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
+                print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
+                if worker_exit != 0:
+                    # The worker's own log names why; the temp root is removed below.
+                    log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+                    print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+            except Exception as cleanup_exc:
+                cleanup_failure = cleanup_exc
+                if original_failure is not None:
+                    print(f"Background worker cleanup failed: {cleanup_exc}", file=sys.stderr)
+            _shutdown_timing("worker-stopped")
         if provider_service is not None:
             try:
                 provider_service.stop()

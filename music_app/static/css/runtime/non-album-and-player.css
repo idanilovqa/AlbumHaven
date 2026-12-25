@@ -408,7 +408,7 @@ margin-top: 0;
 /* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
    the height of one without (U17); its pill list fits itself into the free width. */
 /* Pinned to the card's bottom, so the genres of a row's cards line up beside a taller card. */
-.chip-row:has(> .gallery-card__genre) { grid-template-columns: auto minmax(0, 1fr) auto; margin-top: auto; }
+.chip-row.chip-row--genres { grid-template-columns: auto minmax(0, 1fr) auto; margin-top: auto; }
 .gallery-card__genre {
 display: flex;
 min-width: 0;

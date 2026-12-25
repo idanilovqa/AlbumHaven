@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,10 +23,14 @@ function loadTestArtifacts() {
   ].join('\n');
   const declared = vm.runInNewContext(
     `${helpers}\n({${between('  testArtifacts: ', '\n  stepLogger:')}}).testArtifacts`,
-    { URL },
+    { URL, createHash },
   );
   const [fixture, options = {}] = Array.isArray(declared) ? declared : [declared];
-  return { fixture, options, formatRuntimeLogs: vm.runInNewContext(`${helpers}\nformatRuntimeLogs`, { URL }) };
+  const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, { URL, createHash });
+  return {
+    fixture, options, formatRuntimeLogs: helper('formatRuntimeLogs'),
+    stateChangePath: helper('stateChangePath'), NAME_PATH_PREFIXES: helper('NAME_PATH_PREFIXES'),
+  };
 }
 
 const ORIGIN = 'http://localhost:5000';
@@ -81,7 +86,8 @@ test('a failing test that asks for no step logger keeps its log, stack and scree
       page.emit('pageerror', new Error('boot failed'));
     },
   });
-  assert.deepEqual([...attachments.keys()].sort(), ['failure-screenshot.png', 'runtime-log.txt', 'stacktrace.txt']);
+  assert.deepEqual([...attachments.keys()].sort(), ['failure-screenshot.png', 'requests.txt', 'runtime-log.txt', 'stacktrace.txt']);
+  assert.equal(attachments.get('requests.txt'), 'No state-changing requests recorded.');
   assert.match(attachments.get('runtime-log.txt'), /console\/error: view data refused/);
   assert.match(attachments.get('runtime-log.txt'), /pageerror\/error: Error: boot failed/);
   assert.match(attachments.get('stacktrace.txt'), /the unreachable view never appeared/);
@@ -184,6 +190,78 @@ test('attached logs keep the path and the names of query parameters, never their
   assert.match(attachments.get('tab-2-runtime-log.txt'), /^Tab: http:\/\/localhost:5000\/albums\?artist&q\n/);
   // What a spec reads is untouched: performance specs match failed cover requests by their full address.
   assert.equal(collector.getRuntimeLogs().find((entry) => entry.kind === 'requestfailed').url, TOKEN_URL);
+});
+
+const response = (method, status, url) => ({ status: () => status, url: () => url, request: () => ({ method: () => method }) });
+
+test('a failing test keeps its state-changing requests: time, method, status and path, a successful one too', async () => {
+  const { attachments, collector } = await runTest({
+    failed: true,
+    body: async ({ context, page }) => {
+      const tab = standInPage(`${ORIGIN}/settings`);
+      context.emit('page', tab);
+      page.emit('response', response('GET', 200, `${ORIGIN}/view-data`));
+      page.emit('response', response('HEAD', 200, `${ORIGIN}/view-data`));
+      page.emit('response', response('OPTIONS', 204, `${ORIGIN}/view-data`));
+      page.emit('response', response('POST', 202, `${ORIGIN}/utilities/full-rescan?token=s3cret-value`));
+      page.emit('response', response('DELETE', 500, `${ORIGIN}/playlists/42`));
+      page.emit('response', response('POST', 200, 'https://provider.example/scrobble'));
+      tab.emit('response', response('POST', 202, `${ORIGIN}/utilities/full-rescan`));
+    },
+  });
+  const lines = attachments.get('requests.txt').split('\n');
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^\[\d{4}-[^\]]+Z\] POST 202 \/utilities\/full-rescan$/);
+  assert.match(lines[1], /^\[[^\]]+\] DELETE 500 \/playlists\/~[0-9a-f]{8}$/);
+  // The second start of the same action, in the other tab, under that tab's name.
+  assert.match(attachments.get('tab-2-requests.txt'), /^\[[^\]]+\] POST 202 \/utilities\/full-rescan$/);
+  // The log specs read gains nothing but what it had: the failed response.
+  assert.deepEqual(Array.from(collector.getRuntimeLogs(), (entry) => entry.kind), ['httpresponse']);
+});
+
+test('the request log is bounded on its own: 200 a tab, and console noise does not push a request out', async () => {
+  const { attachments } = await runTest({
+    failed: true,
+    body: async ({ page }) => {
+      page.emit('response', response('POST', 200, `${ORIGIN}/first`));
+      for (let line = 0; line < 250; line += 1) page.emit('console', consoleError(`line ${line}`));
+      assert.equal(listenerCount(page), 4, 'no listener of its own');
+    },
+  });
+  assert.match(attachments.get('requests.txt'), /POST 200 \/first$/);
+  const many = await runTest({
+    failed: true,
+    body: async ({ page }) => {
+      for (let index = 0; index < 250; index += 1) page.emit('response', response('PUT', 200, `${ORIGIN}/item/${index}`));
+    },
+  });
+  assert.equal(many.attachments.get('requests.txt').split('\n').length, 200);
+});
+
+test('a request path keeps its route words and never a name, an id or a query', () => {
+  const { stateChangePath } = loadTestArtifacts();
+  const hashed = /^~[0-9a-f]{8}$/;
+  assert.equal(stateChangePath(`${ORIGIN}/utilities/cover-lookup/start?q=Private`), '/utilities/cover-lookup/start');
+  const album = stateChangePath(`${ORIGIN}/api/library/albums/someband/somealbum/rescan`).split('/');
+  // A lower-case name inside an album key looks like a route word: everything between the prefix and the action is cut.
+  assert.deepEqual([album.slice(0, 4).join('/'), album.at(-1)], ['/api/library/albums', 'rescan']);
+  assert.ok(album.slice(4, -1).length === 2 && album.slice(4, -1).every((segment) => hashed.test(segment)));
+  const [, , ref, items, item] = stateChangePath(`${ORIGIN}/playlists/Road%20Trip/items/17`).split('/');
+  assert.match(ref, hashed);
+  assert.equal(items, 'items');
+  assert.match(item, hashed);
+  // The same target reads the same, so a repeated action on it shows.
+  assert.equal(stateChangePath(`${ORIGIN}/playlists/42`), stateChangePath(`${ORIGIN}/playlists/42?x=1`));
+});
+
+test('every state-changing route that carries a path of names is one the request log cuts', () => {
+  const { NAME_PATH_PREFIXES } = loadTestArtifacts();
+  const boundary = fs.readFileSync(path.join(repoRoot, 'music_app/services/private_route_boundary.py'), 'utf8');
+  const routes = [...boundary.matchAll(/"(POST|PUT|PATCH|DELETE)",\s*"([^"]*\{[a-z_]+:path\}[^"]*)"/g)].map((match) => match[2]);
+  assert.ok(routes.length >= 3, 'the route table still names its path-carrying routes');
+  for (const route of routes) {
+    assert.ok(NAME_PATH_PREFIXES.some((prefix) => route.startsWith(`${prefix}{`)), `${route}: add its prefix to NAME_PATH_PREFIXES`);
+  }
 });
 
 test('a fresh browser session formats its log through the same cut', () => {

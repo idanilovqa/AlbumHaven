@@ -79,7 +79,13 @@ for (const method of ['revertRuleContaining', 'beginRevertRuleContaining']) {
   test(`${method} binds the rule key before the first matching row can change`, async () => {
     const response = { ok: () => true };
     const events = [];
-    const stableRow = { waitFor: async () => events.push('exact-row-detached') };
+    const stableRow = {
+      waitFor: async () => events.push('exact-row-detached'),
+      evaluateHandle: async () => {
+        events.push('watch-exact-row');
+        return { evaluate: async () => { events.push('exact-row-detached'); return true; } };
+      },
+    };
     const matchingRow = {
       getAttribute: async name => { assert.equal(name, 'data-cdt-row-key'); return 'album-one::missing-cover'; },
       waitFor: async () => assert.fail('a text-filtered first row must not be observed after deletion'),
@@ -94,9 +100,52 @@ for (const method of ['revertRuleContaining', 'beginRevertRuleContaining']) {
     });
     const result = await actions[method]('Missing cover');
     if (result) await result.waitForAcknowledgement();
-    assert.deepEqual(events, ['open', 'confirm', 'exact-row-detached']);
+    // Only the order of calls moved: beginRevertRuleContaining starts watching the exact row before it confirms,
+    // because a refused revert can remove and restore the row before a wait that starts after the click first
+    // looks (run 51583333124). Both still require that exact row to leave.
+    assert.deepEqual(events, method === 'beginRevertRuleContaining'
+      ? ['open', 'watch-exact-row', 'confirm', 'exact-row-detached']
+      : ['open', 'confirm', 'exact-row-detached']);
   });
 }
+
+test('a rule row that left and came back before anyone asked still counts as removed, and one that stayed never does', async () => {
+  const rowFor = key => ({ getAttribute: name => (name === 'data-cdt-row-key' ? key : null) });
+  const row = rowFor('album-one::missing-cover');
+  let rows = [row, rowFor('another-rule')];
+  let changed;
+  let expire;
+  let watching = false;
+  const { Actions } = loadActions('utilityRulesActions.js', 'UtilityRulesActions', {
+    document: {
+      body: {},
+      querySelectorAll: selector => { assert.equal(selector, '.rule-rows'); return rows; },
+    },
+    MutationObserver: class {
+      constructor(callback) { changed = callback; }
+      observe() { watching = true; }
+      disconnect() { watching = false; }
+    },
+    setTimeout: callback => { expire = callback; return 1; },
+    clearTimeout: () => {},
+  });
+  const actions = new Actions({ exclusionRowsSelector: '.rule-rows' });
+  const inPage = { evaluateHandle: async (callback, argument) => callback(row, argument) };
+
+  const { removed } = await actions.observeRowRemoval(inPage);
+  assert.equal(watching, true, 'the page is watched from here, before the click');
+  rows = [rowFor('another-rule')];
+  changed();
+  rows = [rowFor('album-one::missing-cover'), rowFor('another-rule')];
+  assert.equal(await removed, true);
+  assert.equal(watching, false);
+
+  const { removed: neverRemoved } = await actions.observeRowRemoval(inPage);
+  changed();
+  expire();
+  assert.equal(await neverRemoved, false);
+  assert.equal(watching, false);
+});
 
 for (const pending of [false, true]) {
   test(`tag Apply preserves its approved ${pending ? 'enabled' : 'disabled grey'} consumer treatment and native state`, async () => {

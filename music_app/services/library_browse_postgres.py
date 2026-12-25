@@ -15734,12 +15734,22 @@ def _missing_albums_sql(
           -- Keyed from the named albums: each step's predicates match only its key's index, so the read
           -- stays with those albums without statistics. A library_id filter on the tracks would match a
           -- library_id-prefixed index that, unanalysed, looks as selective and walks every track.
+          -- One unique-key lookup per named album: as a single ``= any`` test the planner, unanalysed,
+          -- answered it from a library_id-prefixed index and read every album of the library. A key
+          -- named twice is looked up once. The lookups run only when some file is missing at all (one
+          -- read of the missing-files index, ordered so that index is the one read): with none, which is
+          -- the usual state, the named albums are not read.
           select scoped_album.library_id, scoped_album.id as album_id
           from bootstrap_context
-          join library.local_albums scoped_album
-            on scoped_album.library_id = bootstrap_context.library_id
-           and scoped_album.album_key = any(%(album_keys)s::text[])
-          where exists (
+          cross join (select distinct album_key from unnest(%(album_keys)s::text[]) as named(album_key)) wanted
+          cross join lateral (
+            select albums.library_id, albums.id from library.local_albums albums
+            where albums.library_id = bootstrap_context.library_id and albums.album_key = wanted.album_key
+            limit 1) scoped_album
+          where (
+            select any_stale.track_id from library.local_track_files any_stale
+            where any_stale.scan_cache_stale is true order by any_stale.track_id limit 1) is not null
+          and exists (
             select 1 from library.local_tracks stale_tracks
             join library.local_track_files stale_files
               on stale_files.track_id = stale_tracks.id and stale_files.scan_cache_stale is true

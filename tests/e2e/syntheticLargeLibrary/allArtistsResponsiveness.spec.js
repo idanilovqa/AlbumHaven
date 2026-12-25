@@ -37,6 +37,8 @@ const SEARCH_CASE_ID = 'FTC-SEARCH-NAV-003A';
 const LONG_REAL_APP_ROOT_WARM_TIMEOUT_MS = 240000;
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
 const SEARCH_QUERY = 'Ария';
+// A close over its target prints where its time went (trackModalActions.watchTimedClose).
+const ALBUM_CLOSE_TARGET_MS = 100;
 const ALBUM_DETAILS_BUDGETS = Object.freeze(Object.fromEntries([
   'albumDetailsShellMs',
   'albumDetailsOpenMs',
@@ -436,10 +438,9 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       });
 
       const summary = await trackModalActions.readSummary();
+      const albumClose = await trackModalActions.watchTimedClose({ targetMs: ALBUM_CLOSE_TARGET_MS });
       const closeMs = await measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        albumClose.clickClose,
         async () => {
           await trackModalActions.waitForClosed();
         },
@@ -453,6 +454,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           stableVisibleIndex,
         },
       });
+      await albumClose.finish('albumDetailsCloseMs', closeMs);
 
       const memory = await samplePeakMemory(page, { sampleCount: 3, delayMs: 250 });
       allArtistsLocalReport.recordMemoryCheckpoint({

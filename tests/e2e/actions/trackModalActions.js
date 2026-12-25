@@ -202,9 +202,18 @@ export class TrackModalActions {
       await imageRequests.idle();
       await this.waitForCloseControlSettled();
     } while (imageRequests.pending() || imageRequests.started() !== started);
+    return this.watchTimedClose({ targetMs, controlSelector: this.trackModal.closeButtonSelector });
+  }
+
+  // Watches a Close of Album Details without waiting for anything or changing what is timed. Returns the click to time,
+  // and finish(metric, closeMs), called once the clock has ended, which prints where a close over targetMs spent its
+  // time: when the dialog was hidden, the longest gap between two frames, and when the app's clean-up after it ended.
+  // Without a controlSelector it only notes each frame's time: no layout is read while the close is timed.
+  async watchTimedClose({ targetMs, controlSelector = '' }) {
     const breakdown = await observeInteractionBreakdown(this.trackModal.page, {
       hiddenSelector: this.trackModal.dialogSelector,
-      controlSelector: this.trackModal.closeButtonSelector,
+      controlSelector,
+      cleanupSelector: this.trackModal.titleSelector,
     });
     const click = {};
     return {
@@ -214,8 +223,10 @@ export class TrackModalActions {
         click.endedAt = Date.now();
       },
       async finish(metric, closeMs) {
-        const timeline = await breakdown.stop();
-        if (closeMs <= targetMs) return;
+        const slow = closeMs > targetMs;
+        // The app cleans up two frames after the hide: a slow close is read once that has happened.
+        const timeline = await breakdown.stop({ cleanupFrames: slow ? 30 : 0 });
+        if (!slow) return;
         console.log(`[album-close-breakdown] ${metric} ${closeMs} ms ${JSON.stringify({
           clickStartMs: click.startedAt - timeline.startedAtEpochMs,
           clickMs: click.endedAt - click.startedAt,

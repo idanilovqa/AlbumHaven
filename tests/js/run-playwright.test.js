@@ -4318,6 +4318,32 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
   ]);
 });
 
+test('stopManagedIsolatedApp fails a clean stop whose app had to kill its background worker', async () => {
+  const stopWith = (exitCode) => {
+    const child = createFakeChildProcess(5702);
+    child.exitCode = null;
+    child.albumHavenCreationIdentity = 'original-python';
+    const order = [];
+    return _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      async fetchHttpResponseCompleteFn() {
+        child.exitCode = exitCode;
+        child.emit('exit', exitCode);
+        return { ok: true, statusCode: 200, body: '{"shutdown":"requested"}' };
+      },
+      readProcessTreeIdentitiesFn() { return []; },
+      async waitForPortReleasedFn(port) { order.push(port); return true; },
+      timingWriteFn() { order.push('timing'); },
+    }).then((stop) => ({ stop, order }), (error) => ({ error, order }));
+  };
+  // 87 is the isolated app's exit code for a worker that did not exit by itself (isolatedLibraryApp.py).
+  const killed = await stopWith(87);
+  assert.match(killed.error.message, /background worker did not exit by itself/);
+  assert.deepEqual(killed.order, [4322, 4324, 'timing'], 'the ports are settled before the failure is raised');
+  // Any other exit code keeps its meaning: the stop itself was clean.
+  assert.equal((await stopWith(1)).stop, 'clean');
+  assert.equal((await stopWith(0)).stop, 'clean');
+});
+
 test('stopManagedIsolatedApp stops a started app cleanly, with one process snapshot and both ports at once', async () => {
   const child = createFakeChildProcess(5701);
   child.exitCode = null;

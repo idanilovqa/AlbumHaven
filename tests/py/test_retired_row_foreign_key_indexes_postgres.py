@@ -82,8 +82,8 @@ _SIZES = (2000, 4000, 8000)
 
 def _rows_read_retiring_one_artist(url, artists, delete=None):
     """Seeds ``artists`` artists that each hold an attention row, a finished enrichment job and a problem naming
-    that job, then deletes one of them and returns the rows that one delete read, by table. The deleted
-    artist's own problem names no job: a job a problem still names may not be deleted."""
+    that job, then deletes one of them in a new session and returns the rows that one delete read, by table.
+    The deleted artist's own problem names no job: a job a problem still names may not be deleted."""
     with isolatedPostgres._connect(url) as connection:
         library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
         have = connection.execute("select count(*) as total from library.local_artists where artist_key like 'retire-%'"
@@ -118,6 +118,10 @@ def _rows_read_retiring_one_artist(url, artists, delete=None):
                       "ops.metadata_enrichment_jobs", "library.metadata_enrichment_problems"):
             connection.execute(f"analyze {table}")
         connection.commit()
+    # A session of its own for the delete: pg_stat_xact_user_tables also shows the rows a session read in its
+    # earlier transactions until the server takes them over, at most once a second, so a seed quicker than
+    # that would be counted into the delete. A new session has read nothing, and plans the delete afresh.
+    with isolatedPostgres._connect(url) as connection:
         connection.execute(delete or "delete from library.local_artists where id = %(id)s", {"id": victim})
         read = {row["relation"]: int(row["read"]) for row in connection.execute("""
             select schemaname || '.' || relname as relation,

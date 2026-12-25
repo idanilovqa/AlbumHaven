@@ -1280,6 +1280,9 @@
         ]
       ]
     },
+    "library.user_titled_albums": {
+      "kind": "aggregate"
+    },
     "ops.background_jobs": {
       "kind": "ephemeral"
     },

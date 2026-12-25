@@ -61,6 +61,9 @@ def publisher_schema(retirement_database):
         separation = next(MIGRATIONS.glob("0464_*.sql")).read_text(encoding="utf-8")
         db.execute(re.search(r"create table if not exists library\.album_separation_due \(.*?\n\);", separation, re.S).group())
         db.execute("grant select, insert, update, delete on library.album_separation_due to album_haven_app")
+        # Every targeted publication reads the titles a user set for the albums it builds (user_titled_albums),
+        # live as 0494 defines the table; nothing here saves a title, so it stays empty.
+        db.execute(next(MIGRATIONS.glob("0494_*.sql")).read_text(encoding="utf-8"))
     return retirement_database
 
 @pytest.fixture

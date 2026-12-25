@@ -179,22 +179,29 @@ export async function waitForRootStartupSignal(galleryActions, navigationPanelAc
 export async function measureStartupSidebarHydration(galleryActions, navigationPanelActions) {
   await galleryActions.goto('/');
   const previewSidebarStart = Date.now();
-  const startupMode = await waitForRootStartupSignal(galleryActions, navigationPanelActions);
-  const previewSidebarMs = Date.now() - previewSidebarStart;
-  const previewSidebarCount = await navigationPanelActions.readSidebarArtistCount();
-  const previewVisibleAllArtistsCount = await navigationPanelActions.readAllArtistsVisibleCount();
-  const fullSidebarMsPromise = measureActionTime(
-    async () => {},
-    async () => navigationPanelActions.waitForSidebarFullyHydrated(),
+  // The full tree and its badge are timed from the start-up entry to their own arrival, on the page's clock: the
+  // look that sees the entry reads both ends too, and each end has a wait of its own already in the page, which
+  // stamps the first frame where it is there. All three are sent before any answers, so how long the page takes
+  // to answer the test while it starts up is in neither value. An end already there with the entry is 0.
+  const page = galleryActions.galleryPage.page;
+  const seenWith = (startupTree) => waitForLibraryStartupEntryVisible(
+    page, galleryActions, navigationPanelActions, { timeout: 60000, startupTree },
   );
-  const fullCountSynchronizedMsPromise = measureActionTime(
-    async () => {},
-    async () => navigationPanelActions.waitForSidebarAndAllArtistsCountSynchronized(),
-  );
-  const [fullSidebarMs, fullCountSynchronizedMs] = await Promise.all([
-    fullSidebarMsPromise,
-    fullCountSynchronizedMsPromise,
-  ]);
+  const previewSeen = seenWith(true).then(async (seen) => ({
+    entry: seen,
+    previewSidebarMs: Date.now() - previewSidebarStart,
+    previewSidebarCount: await navigationPanelActions.readSidebarArtistCount(),
+    previewVisibleAllArtistsCount: await navigationPanelActions.readAllArtistsVisibleCount(),
+  }));
+  const [
+    { entry, previewSidebarMs, previewSidebarCount, previewVisibleAllArtistsCount }, fullTree, countSynchronized,
+  ] = await Promise.all([previewSeen, seenWith('full-tree'), seenWith('all-artists-count')]);
+  const startupMode = String(entry?.startupMode || 'unknown');
+  const fullSidebarCompleteAtEntry = entry.fullTreeComplete === true;
+  const fullCountCompleteAtEntry = entry.allArtistsCountSynchronized === true;
+  const sinceEntryMs = (end) => Math.max(0, Math.round(end.seenAtMs - entry.seenAtMs));
+  const fullSidebarMs = fullSidebarCompleteAtEntry ? 0 : sinceEntryMs(fullTree);
+  const fullCountSynchronizedMs = fullCountCompleteAtEntry ? 0 : sinceEntryMs(countSynchronized);
   const fullSidebarArtistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
   const fullSidebarCount = fullSidebarArtistNames.length;
   const continuationBoundaryIndex = Math.max(50, previewSidebarCount);
@@ -219,10 +226,12 @@ export async function measureStartupSidebarHydration(galleryActions, navigationP
     previewSidebarCount,
     previewVisibleAllArtistsCount,
     fullSidebarMs,
+    fullSidebarCompleteAtEntry,
     fullSidebarCount,
     continuationBoundaryIndex,
     firstContinuationArtist,
     fullCountSynchronizedMs,
+    fullCountCompleteAtEntry,
     fullVisibleAllArtistsCount,
     firstAlbumsMs,
     firstAlbumsReadinessBefore,

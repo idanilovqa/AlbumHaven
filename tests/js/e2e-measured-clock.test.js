@@ -170,3 +170,36 @@ test('the artist-family search writes its settle passes too, and names no clock 
   assert.match(source, /key: 'measured-clock-probes',[\s\S]{0,200}details: \{ waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \} \}/u);
   assert.doesNotMatch(source, /clockProbes/u);
 });
+
+// A clock can also be wrong without a stepped wait: timed by the test process around a wait on the page, it reads
+// how long the page took to answer. The All Artists start-up ends are read on the page's clock instead.
+function startupHydrationClocks(source) {
+  const from = source.indexOf('export async function measureStartupSidebarHydration');
+  const body = source.slice(from, source.indexOf('\nexport ', from + 1));
+  return {
+    body,
+    timedByTheTestProcess: /measureActionTime\([\s\S]{0,120}?waitForSidebar(?:FullyHydrated|AndAllArtistsCountSynchronized)\(/u.test(body),
+    readOnThePage: /fullSidebarMs = [^\n]*sinceEntryMs\(/u.test(body) && /fullCountSynchronizedMs = [^\n]*sinceEntryMs\(/u.test(body)
+      && /end\.seenAtMs - entry\.seenAtMs/u.test(body),
+  };
+}
+
+test('the All Artists start-up ends are read on the page\'s clock, never timed by the test process around a page wait', () => {
+  const before = startupHydrationClocks(`
+export async function measureStartupSidebarHydration(galleryActions, navigationPanelActions) {
+  const fullSidebarMsPromise = measureActionTime(
+    async () => {},
+    async () => navigationPanelActions.waitForSidebarFullyHydrated(),
+  );
+}
+export function next() {}`);
+  assert.deepEqual([before.timedByTheTestProcess, before.readOnThePage], [true, false], 'the rule sees the old way');
+
+  const helper = require('node:fs').readFileSync(
+    path.join(__dirname, '..', 'e2e', 'helpers', 'allArtistsResponsivenessHelpers.js'), 'utf8',
+  );
+  const now = startupHydrationClocks(helper);
+  assert.ok(now.body.length > 200, 'the start-up measurement is still where this rule looks');
+  assert.deepEqual([now.timedByTheTestProcess, now.readOnThePage], [false, true]);
+  assert.deepEqual(steppedClockEnds(now.body), []);
+});

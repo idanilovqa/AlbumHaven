@@ -9208,3 +9208,19 @@ test('a resize at the top of the gallery renders its new layout once, and furthe
     'stabilize:visible-release',
   ]);
 });
+
+test('gallery cards and list rows leave the edition out, and two editions stay two cards', () => {
+  const { context } = createRuntimeContext();
+  const plain = { key: 'example band::quiet harbour::1994', name: 'Quiet Harbour', album_artist: 'Example Band', year: 1994 };
+  const tagged = { ...plain, key: 'example band::quiet harbour::1994::deluxe edition', edition: 'Deluxe Edition' };
+  const corrected = { ...plain, key: 'example band::quiet harbour (2011 remaster)::1994', name: 'Quiet Harbour (2011 Remaster)',
+    display_title: 'Quiet Harbour', display_edition: '2011 Remaster' };
+  const cards = [plain, tagged, corrected].map((album) => context.albumCardHtml(album));
+  const shown = (html) => html.replace(/<[^>]*>/g, ' ');
+  for (const card of cards) {
+    assert.match(shown(card), /Quiet Harbour/);
+    assert.doesNotMatch(shown(card), /Deluxe|Remaster/);
+  }
+  const identities = cards.map((card) => /data-gallery-card-key="([^"]+)"/.exec(card)[1]);
+  assert.equal(new Set(identities).size, 3, 'each edition keeps a card of its own');
+});

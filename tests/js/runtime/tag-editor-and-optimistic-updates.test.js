@@ -504,6 +504,20 @@ test('version tabs are the sole edition indicator while standalone editions reta
   );
 });
 
+test('the header tag shows the edition a corrected title lost before any file is written', () => {
+  const album = {
+    key: 'corrected', name: 'Quiet Harbour (Deluxe Edition)', display_title: 'Quiet Harbour', display_edition: 'Deluxe Edition',
+    album_artist: 'Example Band', year: 1994, release_type: 'ALBUM', cover_ref: 'C:\\Music\\Example\\cover.png', tracks: [],
+  };
+  const { context, elements } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:corrected-cover', cached: true }),
+  });
+  context.renderTrackModalRelease(album);
+  assert.match(elements.header.innerHTML, /album-details-header__tag">Deluxe Edition<\/span>/);
+  assert.doesNotMatch(elements.header.innerHTML, /Quiet Harbour \(Deluxe Edition\)/);
+});
+
 test('re-rendering an unchanged album keeps its header (and Close) in place', () => {
   // The summary render and the hydrated details usually build the same header;
   // rewriting it replaced Close under the pointer and a close click waited ~500 ms.

@@ -165,6 +165,7 @@ def _counted_app(runtime_url, counts, *, owner_account_id=7):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.musicbrainz_enrichment_api import MusicBrainzEnrichmentApiService
     from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
 
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}
 
@@ -177,6 +178,7 @@ def _counted_app(runtime_url, counts, *, owner_account_id=7):
     app.state.musicbrainz_enrichment_api_service = MusicBrainzEnrichmentApiService(
         repository, _VerifiedClient(),
         gallery_artist_names=PostgresLibraryBrowseRepository(config, connect=connect).canonical_gallery_artist_names,
+        albums=MusicBrainzReleaseIdentityPostgresRepository(config, connect=connect),
     )
     return app, repository
 

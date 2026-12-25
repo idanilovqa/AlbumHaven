@@ -52,9 +52,21 @@ class FakeClient:
         }}
 
 
-def service(repository=None, client=None):
+class FakeAlbums:
+    def __init__(self, error=None):
+        self.error = error
+        self.queued = []
+
+    def enqueue(self, **kwargs):
+        self.queued.append(kwargs)
+        if self.error:
+            raise self.error
+        return 1
+
+
+def service(repository=None, client=None, albums=None):
     return MusicBrainzEnrichmentApiService(
-        repository or FakeRepository(), client or FakeClient(), now=lambda: NOW,
+        repository or FakeRepository(), client or FakeClient(), now=lambda: NOW, albums=albums,
     )
 
 
@@ -115,6 +127,39 @@ def test_assignment_of_an_unverified_identifier_never_writes():
 
     assert result == {"assigned": False}
     assert not [call for call in repository.calls if call[0] == "assign"]
+
+
+def test_an_assigned_artists_albums_are_compared_again_at_once():
+    albums = FakeAlbums()
+
+    result = service(albums=albums).assign_manual_match(
+        local_artist_id=7, actor_account_id=3, artist_mbid=MBID,
+        evidence_summary="Selected by hand.", request_ref="req-1",
+    )
+
+    assert result == {"assigned": True}
+    assert albums.queued == [{"reason": "artist_identity_changed", "local_artist_id": 7, "observed_at": NOW,
+                              "force": True}]
+
+
+def test_a_refused_assignment_compares_no_album():
+    albums, refusing = FakeAlbums(), FakeRepository()
+    refusing.assign_manual_match = lambda **_kwargs: False
+
+    for repository, client in ((refusing, FakeClient()), (FakeRepository(), FakeClient("not_found"))):
+        assert service(repository, client, albums).assign_manual_match(
+            local_artist_id=7, actor_account_id=3, artist_mbid=MBID,
+            evidence_summary="Selected by hand.", request_ref="req-1",
+        ) == {"assigned": False}
+
+    assert albums.queued == []
+
+
+def test_an_assignment_stands_when_its_album_comparison_cannot_be_queued():
+    assert service(albums=FakeAlbums(RuntimeError("queue"))).assign_manual_match(
+        local_artist_id=7, actor_account_id=3, artist_mbid=MBID,
+        evidence_summary="Selected by hand.", request_ref="req-1",
+    ) == {"assigned": True}
 
 
 def test_retry_and_sync_schedule_idempotent_work():

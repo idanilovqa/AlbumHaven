@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
@@ -9,6 +10,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MusicBrainzEnrichmentPostgresRepository,
 )
 from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
+from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
 
 
 class MusicBrainzProviderUnavailable(RuntimeError):
@@ -30,10 +32,12 @@ class MusicBrainzEnrichmentApiService:
         gallery_artist_names: Callable[[list[str]], Mapping[str, str]] | None = None,
         now: Callable[[], datetime] | None = None,
         lookups=None,
+        albums=None,
     ) -> None:
         self._repository = repository
         self._client = client
         self._lookups = lookups
+        self._albums = albums
         self._gallery_artist_names = gallery_artist_names
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._scheduler = MusicBrainzEnrichmentScheduler(repository, now=self._now)
@@ -156,7 +160,20 @@ class MusicBrainzEnrichmentApiService:
             observed_at=self._now(),
             request_ref=request_ref,
         )
+        if assigned:
+            self._compare_albums(local_artist_id)
         return {"assigned": bool(assigned)}
+
+    def _compare_albums(self, local_artist_id: int) -> None:
+        """The artist's match was just decided: its albums are compared again, as after an automatic match."""
+        if self._albums is None:
+            return
+        try:
+            self._albums.enqueue(reason="artist_identity_changed", local_artist_id=local_artist_id,
+                                 observed_at=self._now(), force=True)
+        except Exception:
+            # The assignment is committed and stands without the comparison.
+            logging.getLogger(__name__).warning("The assigned artist's album comparison could not be queued.")
 
     # Artist matches made from album release credits, for a bulk review (one page, many at once).
 
@@ -195,4 +212,5 @@ def build_musicbrainz_enrichment_api_service(config: Mapping[str, object]) -> Mu
         ),
         gallery_artist_names=PostgresLibraryBrowseRepository(config).canonical_gallery_artist_names,
         lookups=MusicBrainzLookupQueuePostgresRepository(config),
+        albums=MusicBrainzReleaseIdentityPostgresRepository(config),
     )

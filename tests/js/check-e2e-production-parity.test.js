@@ -1084,6 +1084,11 @@ contractTest('an indirect write is a write in evaluate and in a polling callback
     'Object.assign(document.body, { hidden: true })',
     "Reflect.set(document, 'title', 'x')",
     'Object.setPrototypeOf(document.body, null)',
+    "Object.defineProperty(document, 'title', { value: 'x' })",
+    'Object.defineProperties(document.body, { hidden: { value: true } })',
+    "Reflect.defineProperty(document.body, 'hidden', { value: true })",
+    "document.body.__defineGetter__('hidden', () => true)",
+    "document.body.__defineSetter__('hidden', () => {})",
   ]) {
     assertRejected(scanSnippet('tests/e2e/poms/galleryPage.js', `
 // parity-check: allow-read-only-measurement-evaluate -- annotation must not permit an indirect write
@@ -1232,4 +1237,36 @@ const bytes = await image.evaluate(readBytes, displayedState);
     assertRejected(scan(body), ['behavior-driving-evaluate']);
     assert.equal(scan(body).violations.length, 1, label);
   }
+});
+
+contractTest('an element method replaced through a descriptor is a write, under the annotation and in a recorder too', () => {
+  const replaced = `
+// parity-check: allow-read-only-measurement-evaluate -- observe the measurements a restore makes
+await scroll.CALL((element, key) => {
+  const records = [];
+  const measure = element.getBoundingClientRect;
+  Object.defineProperty(element, 'getBoundingClientRect', {
+    configurable: true,
+    value(...args) {
+      const rect = measure.apply(this, args);
+      records.push(rect.width);
+      return rect;
+    },
+  });
+  return records;
+}, recordsKey);
+  `;
+  for (const call of ['evaluate', 'evaluateHandle']) {
+    const result = scanSnippet('tests/e2e/poms/mobileTouchFeedbackPage.js', replaced.replace('CALL', call));
+    assertRejected(result, ['behavior-driving-evaluate']);
+    assert.match(result.violations[0].message, /annotations cannot permit mutation/u);
+  }
+  assertRejected(scanSnippet('tests/e2e/poms/mobileTouchFeedbackPage.js', `
+// parity-check: allow-read-only-measurement-evaluate -- keep the records on the element
+await scroll.evaluateHandle((element, key) => {
+  const records = [];
+  Object.defineProperty(element, Symbol.for(key), { value: records });
+  return records;
+}, recordsKey);
+  `), ['behavior-driving-evaluate']);
 });

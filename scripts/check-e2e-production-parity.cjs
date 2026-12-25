@@ -555,8 +555,9 @@ const EVALUATE_BEHAVIOR_PATTERN = new RegExp([
   String.raw`\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\.[A-Za-z_$][\w$]*|\[[^\]]+\])+\s*(?:\+\+|--|=|\+=|-=|\*=|\/=|%=|&&=|\|\|=|\?\?=|&=|\|=|\^=|<<=|>>=|>>>=)(?!=|>)`,
   String.raw`\.(?:setProperty|removeProperty|play|pause|load|submit|requestSubmit|showModal|close)\s*\(`,
   // Writes that name no member: through a helper, a descriptor or a prototype.
-  String.raw`\bObject\.(?:assign|setPrototypeOf)\s*\(`,
-  String.raw`\bReflect\.(?:set|setPrototypeOf)\s*\(`,
+  String.raw`\bObject\.(?:assign|setPrototypeOf|definePropert(?:y|ies))\s*\(`,
+  String.raw`\bReflect\.(?:set|setPrototypeOf|defineProperty)\s*\(`,
+  String.raw`\.__define(?:Getter|Setter)__\s*\(`,
   String.raw`\b__proto__\b`,
 ].join('|'), 'i');
 

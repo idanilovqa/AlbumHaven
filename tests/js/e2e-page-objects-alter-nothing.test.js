@@ -4,22 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
-const pomsRoot = path.join(repoRoot, 'tests', 'e2e', 'poms');
 
-// A page object reads the app and drives it as a person does. It never defines or replaces a property of an
-// object the app owns: a wrapped function the app calls is a changed app, and what the case then sees is not
-// what a person gets.
-test('no page object defines or replaces a property in the page', () => {
-  const definesProperty = /\bObject\.definePropert(?:y|ies)\b|\bReflect\.(?:defineProperty|set)\b|__define[GS]etter__/;
-  const files = fs.readdirSync(pomsRoot, { recursive: true }).filter((file) => String(file).endsWith('.js'));
-  assert.ok(files.length >= 20, 'the page objects are still where this guard looks');
-  for (const file of files) {
-    const lines = fs.readFileSync(path.join(pomsRoot, String(file)), 'utf8').split(/\r?\n/);
-    const found = lines.flatMap((line, index) => (definesProperty.test(line) ? [`${file}:${index + 1}`] : []));
-    assert.deepEqual(found, [], 'a page object must not define a property in the page');
-  }
-});
-
+// A page object reads the app and drives it as a person does. That it never defines or replaces a property of
+// an object the app owns is held by the production parity check (scripts/check-e2e-production-parity.cjs), for
+// every evaluate body under tests/e2e; the tests here hold what this page object's own readers do.
 const loadPage = () => import('../e2e/poms/mobileTouchFeedbackPage.js').then((module) => module.MobileTouchFeedbackPage.prototype);
 
 // The gallery scroller as the watch sees it: a box, a style attribute on its grid container, and observers.
@@ -125,4 +113,28 @@ test('the Back case still judges what a person sees, and reports the watch and t
   ]) assert.match(body, outcome);
   assert.match(body, /finally \{[\s\S]*readHiddenGalleryPhase\(watch\)[\s\S]*readGalleryAnchorRestores\(\)/);
   assert.doesNotMatch(body, /recordHiddenGalleryRestores|readHiddenGalleryRestores/);
+});
+
+test('the restore read returns its fixed fields only, whatever else the app\'s event carries', async () => {
+  const page = await loadPage();
+  const event = (sequence) => ({
+    sequence, type: 'scroll-anchor-restored', from: 0, scrollTop: 700, offsetTop: 12, capturedScrollTop: 700,
+    phaseBefore: 0, phaseAfter: 53, sectionTop: 640, caller: 'restoreScrollAnchor < settle', epoch: 5,
+    // Names of what the person has on screen; they must not reach an annotation or a console line.
+    albumKey: 'fixture-artist/fixture-album', sectionOccurrenceKey: 'fixture-artist#2', artist: 'fixture-artist',
+  });
+  globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = { events: [event(7)], lastByType: { 'scroll-anchor-restored': event(6) } };
+  let restores;
+  try {
+    restores = await page.readGalleryAnchorRestores.call({ page: { evaluate: async (pageFunction) => pageFunction() } });
+  } finally {
+    delete globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  }
+  assert.deepEqual(restores.map((restore) => restore.sequence), [6, 7]);
+  for (const restore of restores) {
+    assert.deepEqual(Object.keys(restore).sort(), [
+      'caller', 'capturedScrollTop', 'epoch', 'from', 'offsetTop', 'phaseAfter', 'phaseBefore', 'scrollTop', 'sectionTop', 'sequence',
+    ]);
+  }
+  assert.doesNotMatch(JSON.stringify(restores), /fixture-artist|fixture-album|albumKey|sectionOccurrenceKey/u);
 });

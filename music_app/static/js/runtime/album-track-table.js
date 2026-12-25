@@ -96,10 +96,12 @@ function buildAlbumTrackCreditHtml(credit) {
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
 // credit shares its Play button's height; album-track-table.css).
-function applyAlbumTrackRows(root, trackRows) {
+// `albumPopularity`: the details' album_popularity, for the album's own Last.fm line.
+function applyAlbumTrackRows(root, trackRows, albumPopularity = null) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
   if (typeof applyTrackPreferences === 'function') applyTrackPreferences(root, trackRows);
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
+  applyAlbumTrackNumbers(root, byPath, albumPopularity);
   let credited = false;
   for (const row of root.querySelectorAll('[data-track-row-path]')) {
     const trackRow = byPath.get(row.getAttribute('data-track-row-path'));
@@ -114,6 +116,38 @@ function applyAlbumTrackRows(root, trackRows) {
     credited = true;
   }
   if (credited) syncAlbumTrackCreditMotion(root);
+}
+
+// A gallery copy has no plays or listens either: they are written into the cells the table already drew, and
+// the album's listens into its closing summary.
+function applyAlbumTrackNumbers(root, trackRowsByPath, albumPopularity) {
+  for (const row of root.querySelectorAll('[data-track-row-path]')) {
+    const stats = trackRowsByPath.get(row.getAttribute('data-track-row-path'))?.track_stats;
+    if (!stats) continue;
+    for (const [column, html] of [['plays', buildTrackPlaysHtml(stats)], ['listens', buildTrackListensHtml(stats)]]) {
+      const cell = row.querySelector(`[data-cdt-column="${column}"]`);
+      if (cell && html) cell.innerHTML = html;
+    }
+    const title = row.querySelector('.album-track-table__title');
+    const line = buildTrackListensHtml(stats, true);
+    if (!title || !line) continue;
+    title.querySelector('.album-track-table__listens-line')?.remove();
+    const after = title.querySelector('.album-track-table__mobile-meta');
+    if (after) after.insertAdjacentHTML('beforebegin', line);
+    else title.insertAdjacentHTML('beforeend', line);
+  }
+  const listens = albumPopularity?.is_visible ? Number(albumPopularity.scrobble_count) || 0 : 0;
+  const summary = [...root.querySelectorAll('.album-track-table__total')].pop();
+  if (!listens || !summary) return;
+  summary.querySelector('.album-track-table__album-listens')?.remove();
+  summary.insertAdjacentHTML('beforeend', buildAlbumListensLineHtml(listens, Boolean(albumPopularity.estimated)));
+}
+
+// Everyone's plays of the album on Last.fm; shown with the songs' listens (data-track-listens).
+function buildAlbumListensLineHtml(listens, estimated) {
+  return listens
+    ? `<div class="album-track-table__album-listens">Listens on Last.fm: ${estimated ? '~' : ''}${listens.toLocaleString('en-US')}</div>`
+    : '';
 }
 
 // Only a playing row carries the perimeter spectrum (album-track-table.css).
@@ -357,10 +391,6 @@ function buildAlbumTrackTableHtml(config = {}) {
   const totalLength = String(config.totalLength || '').trim();
   const mainLength = String(config.mainLength || '').trim();
   const bonusLength = String(config.bonusLength || '').trim();
-  // Everyone's plays of the album on Last.fm; shown with the songs' listens (data-track-listens).
-  const albumListens = Number(config.albumListens) || 0;
-  const albumListensDisplay = albumListens
-    ? `${config.albumListensEstimated ? '~' : ''}${albumListens.toLocaleString('en-US')}` : '';
   const summaryLine = (className, label, value) => (
     `<div class="${className}">${escapeHtml(label)}: ${escapeHtml(value)}</div>`
   );
@@ -386,8 +416,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     const label = groupLabel(group) || `CD ${groupIndex + 1}`;
     return length ? summaryBox([summaryLine('album-track-table__disc-total', `${label} Length`, length)]) : '';
   };
-  const listensLine = albumListensDisplay
-    ? summaryLine('album-track-table__album-listens', 'Listens on Last.fm', albumListensDisplay) : '';
+  const listensLine = buildAlbumListensLineHtml(Number(config.albumListens) || 0, Boolean(config.albumListensEstimated));
   const finalSummaryHtml = summaryBox(perDiscLengths ? [
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
     listensLine,

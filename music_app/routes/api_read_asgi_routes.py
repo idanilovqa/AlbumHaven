@@ -229,8 +229,8 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
     their own plays on every row, and never the owner's estimate mark or love note. One read by the songs'
     keys; the payload may be a shared cache entry, so changed rows are copied."""
     actor = request.state.current_actor
-    track_list_keys = _LOOSE_TRACK_LIST_KEYS if is_current_library_owner(actor) \
-        else _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
+    owner = is_current_library_owner(actor)
+    track_list_keys = _LOOSE_TRACK_LIST_KEYS if owner else _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
     refs: set[str] = set()
 
     def collect(value: object) -> None:
@@ -283,6 +283,13 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
                 rows = [for_member(row) for row in item]
                 if any(a is not b for a, b in zip(rows, item)):
                     changes[key] = rows
+            elif key == "tracks" and not owner and isinstance(item, list):
+                # The query's own value holds the owner's plays, estimate mark and love note.
+                if any(isinstance(row, dict) and "track_lastfm" in row for row in item):
+                    changes[key] = [
+                        {name: field for name, field in row.items() if name != "track_lastfm"}
+                        if isinstance(row, dict) else row for row in item
+                    ]
             elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
                 changes[key] = projected
         return {**value, **changes} if changes else value

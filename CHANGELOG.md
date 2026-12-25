@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.216 - 2026-12-24
+
+- No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: a scan's Full Rescan and cover-retry options travel with its job. Cover runs (Fetch Covers, the automatic batch after a scan or a library change, and Cancel) work in the worker on its own copy of the library; the server shows their progress and reloads covers from the worker's announcements. The server keeps no in-memory copy of the library; the status album count comes from the stored count.
+- Background worker: the MusicBrainz attention backfill, the MusicBrainz artist sync and the cover source identity pass run in the worker.
+
 ## 0.12.215 - 2026-12-24
 
 - Problematic Files: when a later page of the list fails to load, the list says "Unable to load problematic albums." under its last row instead of "Loading more results…", and shows the usual toast once. It asks again when you scroll at the end of the list or read the list again, never by itself.

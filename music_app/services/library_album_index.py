@@ -163,8 +163,19 @@ class LibraryAlbumIndex:
         return derived
 
 
+def holds_no_library_copy(library_state: Mapping[str, object]) -> bool:
+    """True for web's state while the worker runs the scans (worker mode): nothing loads a library copy into
+    it, so its writers keep none and every reader answers from Postgres. A copy only its saves filled would
+    hold single tracks of an album and answer for the whole of it."""
+    from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY
+
+    return library_state.get(SCAN_RUNS_IN_WORKER_KEY) is not None
+
+
 def publish_library_albums(library_state: dict[str, object], albums: list[object]) -> None:
     """Publish `albums` together with its index."""
+    if holds_no_library_copy(library_state):
+        return
     library_state[_INDEX_STATE_KEY] = LibraryAlbumIndex(albums)
     library_state["albums"] = albums
 
@@ -178,6 +189,8 @@ def replace_library_albums(
 ) -> None:
     """Republish the current list with `removed` replaced by `added`, deriving
     the index from the current one."""
+    if holds_no_library_copy(library_state):
+        return
     index = library_album_index(library_state).replaced(removed, added, sort_key=sort_key)
     library_state[_INDEX_STATE_KEY] = index
     library_state["albums"] = index.albums
@@ -196,6 +209,8 @@ def merge_file_cache_entries(
     if not isinstance(file_cache, dict):
         # Replacing it would silently drop every other track's entry.
         raise TypeError("The live library file cache is not a mapping; refusing to replace it.")
+    if holds_no_library_copy(library_state):
+        return {**file_cache, **entries}  # the caller's committed entries; nothing is kept
     if entries.keys() <= file_cache.keys():
         file_cache.update(entries)
     else:

@@ -87,6 +87,34 @@ def test_only_an_album_with_a_row_against_the_rules_is_marked(decided, source, f
     assert found == (0, ["rel-cedar"] if marked else [], (int(marked), marked))
 
 
+@pytest.mark.parametrize(("current", "proposed", "mode", "source", "certain", "marked"), [
+    ("Shore", "Shore (live)", "review", "musicbrainz", True, True),
+    ("Shore", "Shore (instrumental)", "review", "musicbrainz", True, True),
+    ("Берег", "Берег (ДЕМО)", "review", "musicbrainz", True, True),
+    ("Shore (live)", "Shore (live) (acoustic)", "review", "musicbrainz", True, True),
+    ("Shore", "Shore (live)", "review", "musicbrainz", False, False),
+    ("Shore", "Shore (live)", "review", "discogs", True, False),
+    ("Shore", "Shore (live)", "auto", "musicbrainz", True, False),
+    ("Shore", "Shore (radio edit)", "review", "musicbrainz", True, False),
+    ("Shore", "Shore (Deluxe Edition)", "review", "musicbrainz", True, False)])
+def test_a_waiting_title_that_adds_a_version_marker_is_marked_on_a_certain_match(
+        decided, current, proposed, mode, source, certain, marked):
+    key = "where album_key = 'rel-cedar'"
+    assert _run(
+        decided,
+        *(() if certain else (("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious',"
+                               f" uncertain_evidence = array['title'] {key}",),)),
+        (f"delete from library.local_album_musicbrainz_correction_rows {key}",),
+        ("insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature, correction_count,"
+         f" computed_at, source, discogs_release_id) select library_id, album_key, 's', 1, now(), %s, %s::bigint"
+         f" from library.local_albums {key} on conflict (library_id, album_key)"
+         " do update set source = excluded.source, discogs_release_id = excluded.discogs_release_id",
+         (source, 77 if source == "discogs" else None)),
+        ("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, current_value,"
+         " proposed_value, kind, mode) select library_id, album_key, 'title', %s, %s, 'edition_suffix', %s"
+         f" from library.local_albums {key}", (current, proposed, mode)))[1] == (["rel-cedar"] if marked else [])
+
+
 @pytest.mark.parametrize(("state", "marked"), [("release_group", ["rel-cedar"]), ("release", [])])
 def test_a_waiting_original_year_is_marked_only_for_a_release_group_alone(decided, state, marked):
     key = "where album_key = 'rel-cedar'"

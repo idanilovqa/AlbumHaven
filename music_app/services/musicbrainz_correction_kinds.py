@@ -21,7 +21,7 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.release_versions import album_loses_part, song_loses_part, with_version_words
+from music_app.services.release_versions import album_loses_part, song_loses_part, with_version_words, without_added_marker
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
     suite_heads, suite_key, suite_name_in, suite_title)
@@ -534,6 +534,15 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     return proposed
 
 
+def _only_adds_marker(current: object, proposed: str, local: Mapping[str, object] | None,
+                      remote: Mapping[str, object] | None) -> bool:
+    """Whether a song's new title adds a version marker ("(live)") to the old one, any other difference being one
+    that applies by itself, and the paired recording's length agrees."""
+    rest = without_added_marker(current, proposed)
+    return bool(rest) and remote is not None and track_length_agrees(dict(local or {}), dict(remote)) and (
+        not _differs(current, rest) or classify("title", current, rest) in _SPELLING_KINDS)
+
+
 def _rewrites(current: object, proposed: str) -> bool:
     return _differs(current, proposed) and is_proposable("title", current, proposed) \
         and classify("title", current, proposed) == "track_title"
@@ -913,6 +922,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra,
+                         "marker": field == "title" and kind is None and source == "musicbrainz"
+                         and _only_adds_marker(current, str(proposed).strip(), local, remote),
                          # Two tracks at one place: the row names its own.
                          **({"local_track_id": track_id} if track_id else {})})
 
@@ -1058,12 +1069,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     certain = bool(album["certain_match"]) if "certain_match" in album else perfect
     automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect else frozenset())
     for row in rows:
-        kept = row.pop("kept")
+        kept, marker = row.pop("kept"), row.pop("marker")
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
             # The original year is the release group's: known, it needs no certain release.
             row["mode"] = "auto" if (certain or row["field"] == "year" and album.get("group_known")) \
                 and not review_whole and not kept else "review"
+        elif marker and certain and not review_whole and not kept:
+            row.update(kind="edition_suffix", mode="auto")
         else:
             row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year

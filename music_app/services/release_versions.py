@@ -188,6 +188,32 @@ def _versions_named(title: object) -> set[str]:
     return {kind for kind, words in _KEPT_WORDS.items() if words.search(text)}
 
 
+# What else a marker's brackets may say that is no version: an edition, or a guest.
+_BESIDE_MARKER = re.compile(r"\b(?:remaster\w*|re-?issue\w*|deluxe|edition|anniversary|limited|bonus|expanded|feat|ft"
+                            r"|featuring)\b", re.IGNORECASE)
+
+
+def without_added_marker(current: object, proposed: str) -> str | None:
+    """``proposed`` without the closing brackets, or last words after a dash, that say it is a live, remixed, demo,
+    acoustic or instrumental version where the old title says none; None where it adds no such marker, adds other
+    words with it, or drops one the old title has."""
+    ours, theirs = _versions_named(current), _versions_named(proposed)
+    added = theirs - ours
+    if not added or ours - theirs or not added <= _ADDED_MARKERS:
+        return None
+    markers = [bracket for bracket in _BRACKETED.finditer(proposed) if _versions_named(bracket.group()) & added]
+    dash = list(_DASH.finditer(proposed))
+    if markers:
+        start, end = markers[0].start(), markers[-1].end()
+    elif dash:
+        start, end = dash[-1].start(), len(proposed)
+    else:
+        return None
+    if proposed[end:].strip() or _BESIDE_MARKER.search(proposed[start:end]) or added & _versions_named(proposed[:start]):
+        return None
+    return proposed[:start].strip()
+
+
 def with_version_words(current: object, proposed: str) -> str | None:
     """``proposed`` with the words of the old title naming its version that it dropped, as the old title writes them:
     its brackets ("Shore (Live)" for "Shore") or its last words after a dash. None where such a word is part of the
@@ -207,6 +233,9 @@ def with_version_words(current: object, proposed: str) -> str | None:
 
 # The versions whose songs are other performances or mixes of the plain ones, under the same titles.
 _OTHER_PERFORMANCES = frozenset({"live", "remix", "demo", "acoustic"})
+
+
+_ADDED_MARKERS = _OTHER_PERFORMANCES | {"instrumental"}
 
 
 def _performances(*titles: object) -> set[str]:

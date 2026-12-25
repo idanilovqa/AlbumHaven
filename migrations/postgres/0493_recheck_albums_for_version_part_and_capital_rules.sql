@@ -6,9 +6,9 @@
 --    certain decisions again by their version; the certain ones these rules can change are queued here, one
 --    album-release job per artist (or per album without one), never over an active job.
 -- 2. A title keeps the words naming its version and its part number and takes only the capitals its language
---    writes, no tag loses an accent, and a known release group's original year applies. Only an album with a stored
---    row that breaks one of these is marked to be compared again, as one run per library (0456), so the Edits Queue
---    shows how far it is.
+--    writes, no tag loses an accent, a known release group's original year applies, and so does a version marker the
+--    release's song has on a certain match. Only an album with a stored row that breaks one of these is
+--    marked to be compared again, as one run per library (0456), so the Edits Queue shows how far it is.
 -- Texts are read under one Unicode collation, so words and capitals beyond ASCII are recognised whatever the
 -- database's locale.
 -- Data only: jobs, marks and run rows are inserted; no decision, correction row or tag is changed here.
@@ -84,6 +84,17 @@ begin
         select 1 from library.local_album_musicbrainz_releases decision
         where decision.library_id = stored.library_id and decision.album_key = stored.album_key
           and decision.state = 'release_group')
+      -- A song's title that waits only to add a version marker on a certain match, which now applies.
+      or stored.field = 'title' and stored.mode = 'review' and corrections.source = 'musicbrainz' and exists (
+        select 1 from library.local_album_musicbrainz_releases decision
+        where decision.library_id = stored.library_id and decision.album_key = stored.album_key
+          and decision.state = 'release' and decision.certainty_tier is null)
+      and exists (
+        select 1 from unnest(array[
+          '\m(live|concert|vivo|концерт\w*|живой|живь[её]м)\M', '\m((re)?mix(es|ed)?|ремикс\w*|микс)\M', '\m(demos?|демо)\M',
+          '\m(acoustic|unplugged|акустик\w*|акустическ\w*)\M', '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр|караоке)\M'
+        ]) markers(marker)
+        where stored.proposed_value ~* markers.marker and stored.current_value !~* markers.marker)
       or stored.field in ('album', 'album_artist', 'title', 'artist')
       and stored.kind not in ('placeholder', 'sequence_title', 'suite_part', 'artist_rename')
       and (

@@ -10,7 +10,8 @@ from music_app.services.musicbrainz_release_identity import (
     _complete, _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
 from music_app.services.release_versions import (
-    album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words)
+    album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words,
+    without_added_marker)
 
 SONGS = ("Copper Lantern", "Quiet Harbour", "Seven Tides", "Paper Lighthouse")
 
@@ -178,6 +179,21 @@ def _compared(album_title, release_title, titles, listed, source="musicbrainz", 
 
 def _changes(*album, **details):
     return {(row["field"], row["track_number"]): row["proposed_value"] for row in _compared(*album, **details)["rows"]}
+
+
+@pytest.mark.parametrize(("tag", "source", "rest"), [
+    ("Shore", "Shore (live)", "Shore"), ("shore", "Shore (demo)", "Shore"), ("Shore", "Shore [Remix]", "Shore"),
+    ("Shore", "Shore - Acoustic", "Shore"), ("Shore", "Shore (Rowan Vale remix)", "Shore"),
+    ("Shore", "Shore (live acoustic)", "Shore"), ("Берег", "Берег (концертная версия)", "Берег"),
+    ("Shore (live)", "Shore (live) (acoustic)", "Shore (live)"),
+    # Another word added, none added, one lost, a word of the name itself, or an edition's or a guest's with it.
+    ("Shore", "Shore (radio edit)", None), ("Shore", "Shore (2011 remaster)", None), ("Shore", "Shore", None),
+    ("Shore (live)", "Shore", None), ("Shore (live)", "Shore (demo)", None), ("Shore", "Live at the Shore", None),
+    ("Shore", "Shore (live, 2011 remaster)", None), ("Shore", "Shore (live edit)", None),
+    ("Shore", "Shore (feat. Rowan Vale) (live)", "Shore (feat. Rowan Vale)"),
+    ("Shore", "Shore (live feat. Rowan Vale)", None), ("Shore", "Shore (live) (radio edit)", None)])
+def test_the_title_without_the_marker_a_source_adds(tag, source, rest):
+    assert without_added_marker(tag, source) == rest
 
 
 def test_the_comparison_keeps_version_words_and_parts_and_applies_the_rest():

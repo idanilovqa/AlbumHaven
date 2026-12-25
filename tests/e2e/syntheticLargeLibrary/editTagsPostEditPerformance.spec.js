@@ -643,6 +643,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       });
 
       let searchSubmittedAt = 0;
+      const searchSettlePasses = {};
       metrics.searchGalleryReadyMs = await stepLogger.step(
         'Measure post-edit search to the restored visible album',
         async () => {
@@ -660,7 +661,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           const response = await responsePromise;
           metrics.searchResponseMs = performance.now() - searchSubmittedAt;
           expect(response.ok(), 'Post-edit artist search response must succeed.').toBe(true);
-          await searchToolbarActions.waitForQuery(ARTIST, { timeout: 60000 });
+          await searchToolbarActions.waitForQuery(ARTIST, { timeout: 60000, passRecord: searchSettlePasses });
           await galleryActions.waitForSelectedArtistGallery(ARTIST, {
             queryValue: ARTIST,
             timeout: 60000,
@@ -804,7 +805,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       label: 'Slowest mean look at the end of a measured clock',
       timingMs: Math.max(...[clockProbes.tagEditorOpenMs, clockProbes.albumDetailsShellMs, clockProbes.artistJumpAlignedMs, clockProbes.rootContinuationCommittedMs]
         .flat().filter(Boolean).map((wait) => wait.meanProbeMs)),
-      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes },
+      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes, waitPasses: { searchGalleryReadyMs: searchSettlePasses } },
     });
     for (const [key, label] of [
       ['tagEditorOpenMs', 'Slowest Edit Tags editor open'],

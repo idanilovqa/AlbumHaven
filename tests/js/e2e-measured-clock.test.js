@@ -105,3 +105,27 @@ for (const specPath of FRAME_INTERVAL_SPECS) {
     );
   });
 }
+
+test('the search-settled wait counts its own passes when asked, with no page read for the counting', async () => {
+  const { SearchToolbar } = await import(pathToFileURL(path.join(__dirname, '..', 'e2e', 'poms', 'searchToolbar.js')).href);
+  // A view request stays in flight: every pass ends before any page read, so a page is never touched.
+  const toolbar = { productionViewObserver: { read: () => ({ activeRequestCount: 1, pendingPayloadReadCount: 0 }) } };
+  const passRecord = {};
+  await assert.rejects(
+    SearchToolbar.prototype.waitForQuerySettled.call(toolbar, 'query', { timeout: 120, passRecord }),
+    /Timed out after 120 ms waiting for settled search query/u,
+  );
+  assert.ok(passRecord.passes >= 2 && passRecord.passes <= 6, JSON.stringify(passRecord));
+  assert.equal(passRecord.waitingPasses, passRecord.passes);
+  assert.ok(passRecord.totalMs >= 100 && passRecord.totalMs < 400, JSON.stringify(passRecord));
+  // Unasked, the wait is as it was.
+  await assert.rejects(SearchToolbar.prototype.waitForQuerySettled.call(toolbar, 'query', { timeout: 30 }), /Timed out after 30 ms/u);
+});
+
+test('the Edit Tags post-edit search writes its settle passes beside the frame clocks, not among them', () => {
+  const source = require('node:fs').readFileSync(path.join(__dirname, '..', '..', FRAME_INTERVAL_SPECS[0]), 'utf8');
+  assert.match(source, /waitForQuery\(ARTIST, \{ timeout: 60000, passRecord: searchSettlePasses \}\)/u);
+  // clockProbes names the clocks taken once a frame; this clock is not one of them yet.
+  assert.match(source, /details: \{ intervalsMs: \[\.\.\.MEASURED_CLOCK_PROBE_INTERVALS_MS\], clockProbes, waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \} \}/u);
+  assert.doesNotMatch(source, /clockProbes\.searchGalleryReadyMs/u);
+});

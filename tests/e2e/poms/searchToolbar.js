@@ -783,6 +783,16 @@ export class SearchToolbar extends BasePage {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
     let lastObservedState = null;
+    // options.passRecord, when given, receives how many passes this wait made (and how many of them only waited
+    // for a request in flight) and how long it took: a clock that ends here can only end on a pass.
+    const passRecord = options.passRecord || null;
+    const startedAt = performance.now();
+    const recordPass = (waiting) => {
+      if (!passRecord) return;
+      passRecord.passes = (passRecord.passes || 0) + 1;
+      passRecord.waitingPasses = (passRecord.waitingPasses || 0) + (waiting ? 1 : 0);
+      passRecord.totalMs = performance.now() - startedAt;
+    };
     while (Date.now() <= deadline) {
       const initialObservation = this.productionViewObserver.read();
       if (initialObservation.latestFullPayloadError || initialObservation.latestGalleryPageError) {
@@ -796,6 +806,7 @@ export class SearchToolbar extends BasePage {
           pendingPayloadReadCount: initialObservation.pendingPayloadReadCount,
         };
         await new Promise((resolve) => setTimeout(resolve, 25));
+        recordPass(true);
         continue;
       }
       let bootstrapPayload = initialObservation.bootstrapPresenceEligible !== false
@@ -953,9 +964,11 @@ export class SearchToolbar extends BasePage {
         && !lastObservedState.activeLoader
         && !lastObservedState.startupHydrating
       ) {
+        recordPass(false);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
+      recordPass(false);
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for settled search query "${expected}". `

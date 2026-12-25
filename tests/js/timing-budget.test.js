@@ -210,3 +210,30 @@ test('strict continuity budgets reject grace, a separate ceiling, and page-ready
   assert.throws(() => evaluateTimingBudget(10, { ...pageReady, mode: 'strict-continuity', graceMs: 0,
     hardCeiling: pageReady.targetMaximum }), /continuity/);
 });
+
+test('a timing line always names what was measured: the label, or without one the budget\'s measure', async () => {
+  const { defineStrictContinuityBudget, evaluateTimingBudget, formatTimingBudgetOutcome, expectTimingBudget } = await import('../../tests/e2e/helpers/timingBudget.js');
+  const contract = { metricId: 'notification-history.drawerOpenMs', contractName: 'ci', targetMaximum: 350, graceMs: 200 };
+  for (const actual of [100, 400, 900, undefined]) {
+    const outcome = evaluateTimingBudget(actual, contract);
+    assert.match(formatTimingBudgetOutcome(undefined, outcome), /^(TARGET MET|GRACE USED|HARD FAIL): notification-history\.drawerOpenMs took /);
+    assert.match(formatTimingBudgetOutcome('', outcome), /: notification-history\.drawerOpenMs took /);
+    assert.match(formatTimingBudgetOutcome('drawer open', outcome), /: drawer open took /);
+    // A budget defined in a spec has no measure id; the line still reads as a sentence.
+    const local = evaluateTimingBudget(actual, { targetMaximum: 0, graceMs: 200 });
+    assert.match(formatTimingBudgetOutcome(undefined, local), /: the measured interaction took /);
+    assert.match(formatTimingBudgetOutcome(undefined, evaluateTimingBudget(actual, defineStrictContinuityBudget({ metricId: 'x.continuity.gapMs', targetMaximum: 50 }))), /: x\.continuity\.gapMs took /);
+  }
+  const messages = [];
+  const expect = (value, message) => { messages.push(message); return { toBeGreaterThanOrEqual() {}, toBeLessThanOrEqual() {} }; };
+  expectTimingBudget(expect, 900, contract);
+  assert.equal(messages.length, 2);
+  for (const message of messages) assert.doesNotMatch(message, /undefined/);
+});
+
+test('the notification history case labels every timing it judges', () => {
+  const spec = fs.readFileSync(path.join(__dirname, '../e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js'), 'utf8');
+  const calls = [...spec.matchAll(/expectTimingBudget\((expect(?:\.soft)?), ([^,]+), ([^,)]+)(, [^)]+)?\)/g)];
+  assert.equal(calls.length, 16);
+  for (const call of calls) assert.ok(call[4], `${call[0]} names what it measured`);
+});

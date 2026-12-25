@@ -1869,11 +1869,14 @@ function announceUnmeasuredTimeouts(targets) {
 }
 
 // Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
+// A hard-ceiling failure that a later attempt did not repeat: the target has failed, and the summary says which
+// attempt passed, so a reader can tell a value that comes and goes from one that stays.
 function announceHardCeilingRecovery(policyResult, attemptRecords) {
-  if (policyResult.finalStatus !== 'passed' || !policyResult.recoveryUsed) return;
-  announceInJobSummary(attemptRecords.slice(0, -1).map((record) => (
+  if (!policyResult.recoveryUsed || policyResult.primaryAttempt === null) return;
+  announceInJobSummary(attemptRecords.slice(0, policyResult.primaryAttempt - 1).map((record) => (
     `[performance-recovery] ${policyResult.target}: attempt ${record.attemptNumber} failed `
-    + `(${hardCeilingFailures(record.validationResults)}); passed on recovery attempt ${policyResult.attemptCount}`
+    + `(${hardCeilingFailures(record.validationResults)}); attempt ${policyResult.primaryAttempt} passed, `
+    + 'which is diagnosis only: the first attempt decides, and the target failed'
   )));
 }
 
@@ -3049,7 +3052,8 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       && shouldAutoRetryThresholdFailure(target, verificationGroup, attemptRecords.at(-1))
     ) {
       const attemptNumber = attemptRecords.length + 1;
-      console.log(`=== Performance recovery run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
+      // The target has already failed; this run only shows whether the failure repeats.
+      console.log(`=== Performance diagnosis run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
       attemptRecords.push(runSinglePerformanceAttempt(
         target, options, verificationGroup, attemptNumber, targetPorts,
       ));
@@ -3061,9 +3065,9 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
     classifyPerformanceAttempt(record, verificationGroup.selectedContract)
   ));
   const firstPassingIndex = classifications.findIndex((entry) => entry.outcome === 'passed');
-  const passed = forcedAttempts
-    ? classifications.every((entry) => entry.outcome === 'passed')
-    : classifications.at(-1).outcome === 'passed';
+  // The first attempt decides: a target passes only when every attempt passed. An attempt after a hard-ceiling
+  // failure is diagnosis, and its pass never turns the target green.
+  const passed = classifications.every((entry) => entry.outcome === 'passed');
   const policyResult = {
     schemaVersion: 1,
     target: targetName,

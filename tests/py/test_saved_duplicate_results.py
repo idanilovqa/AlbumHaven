@@ -538,3 +538,39 @@ def test_live_the_paged_root_gallery_cards_show_their_duplicate_markers(library)
     assert cards[library.key(first)].get("has_duplicate_files") is True
     assert cards[library.key(single)].get("has_duplicate_files") is False
     assert not any(card.get("duplicate_state_pending") for card in cards.values())
+
+
+def test_live_a_card_whose_album_waits_in_the_relation_journal_says_so_until_the_drain_and_no_other_does(library):
+    """FTC-TAGS-033 (PR Gates run 51655659793): a view read between a save's commit and the journal drain's
+    publication of its album showed the old cards, and nothing asked again. The card of a journaled album says
+    its state is settling, so the client asks again; cards of other albums, another artist's view included,
+    do not, however many other albums wait; after the drain none does."""
+    import psycopg
+
+    mine, sibling = library.album("One", "Mine"), library.album("Two", "Sibling")
+    elsewhere = library.album("Three", "Elsewhere")
+    elsewhere["album_artist"] = elsewhere["artist"] = "Other"
+    library.seed(mine, sibling, elsewhere)
+
+    def journal(statement, params=None):
+        with psycopg.connect(library.setup_url, autocommit=True) as connection:
+            connection.execute(statement, params)
+
+    def settling(artist):
+        payload = library.repository.build_selected_artist_payload(query_params={"artist": artist})
+        return {album["key"] for group in payload["artist_groups"] for album in group["albums"]
+                if album.get("duplicate_state_pending")}
+
+    journal("delete from library.local_relation_dirty_albums")
+    assert settling("Pair") == set() and settling("Other") == set()
+
+    # As the save's triggers journal its album, before the drain publishes it.
+    journal("""insert into library.local_relation_dirty_albums
+                 (library_id, album_id, album_keys, first_inventory_revision)
+               select albums.library_id, albums.id, array[albums.album_key], 0
+               from library.local_albums albums where albums.album_key = %s""", (library.key(mine),))
+    assert settling("Pair") == {library.key(mine)}
+    assert settling("Other") == set(), "another artist's albums wait: this view's cards do not ask again"
+
+    journal("delete from library.local_relation_dirty_albums")  # the drain acknowledged it
+    assert settling("Pair") == set()

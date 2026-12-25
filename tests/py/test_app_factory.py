@@ -263,7 +263,26 @@ def _run_asgi_http_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
     return run_asgi_request(app, "GET", path)
 
 
-def _run_asgi_lifespan(app) -> list[dict[str, object]]:
+def _hold_the_warm_up_thread_at_its_start(monkeypatch):
+    """Holds the warm-up thread at its first statement until the returned release is called (30 s at most), so
+    a test decides whether the lifespan's own start-up calls run before or after the thread's work."""
+    import music_app
+
+    released = threading.Event()
+    startup_timing = music_app._startup_timing
+
+    def held_at_start(logger, stage):
+        if stage == "warmup-started":
+            released.wait(30)
+        startup_timing(logger, stage)
+
+    monkeypatch.setattr(music_app, "_startup_timing", held_at_start)
+    return released.set
+
+
+def _run_asgi_lifespan(app, *, warm_up_finishes_first: bool = False) -> list[dict[str, object]]:
+    """With `warm_up_finishes_first`, shutdown is sent only once the warm-up thread has ended: the lifespan
+    never waits for that thread, so a test of what the thread did must."""
     async def call() -> list[dict[str, object]]:
         sent: list[dict[str, object]] = []
         events = iter(
@@ -274,7 +293,12 @@ def _run_asgi_lifespan(app) -> list[dict[str, object]]:
         )
 
         async def receive() -> dict[str, object]:
-            return next(events)
+            event = next(events)
+            if warm_up_finishes_first and event["type"] == "lifespan.shutdown":
+                worker = app.state.library_warmup_thread._worker
+                await asyncio.to_thread(worker.join, 30)
+                assert not worker.is_alive(), "the warm-up thread did not end"
+            return event
 
         async def send(message: dict[str, object]) -> None:
             sent.append(message)
@@ -503,11 +527,17 @@ def test_app_entrypoint_exports_fastapi_app(monkeypatch):
     assert isinstance(entrypoint.app, FastAPI)
 
 
-def test_create_asgi_app_lifespan_starts_retry_worker_and_shutdown(monkeypatch):
+@pytest.mark.parametrize("warm_up_runs_first", [True, False])
+def test_create_asgi_app_lifespan_starts_retry_worker_and_shutdown(monkeypatch, warm_up_runs_first):
+    """The lifespan starts the warm-up thread and goes on without waiting for it: its own calls come in their
+    order, and the thread's hydration happens once, before or after the retry worker starts."""
     from music_app import create_asgi_app
     from music_app.services import lastfm_retry, runtime_shutdown, state
 
     calls: list[tuple[str, object]] = []
+    release_warm_up = _hold_the_warm_up_thread_at_its_start(monkeypatch)
+    if warm_up_runs_first:
+        release_warm_up()
     monkeypatch.setattr(
         state,
         "hydrate_runtime_library_state_on_startup",
@@ -516,7 +546,7 @@ def test_create_asgi_app_lifespan_starts_retry_worker_and_shutdown(monkeypatch):
     monkeypatch.setattr(
         lastfm_retry,
         "start_lastfm_retry_worker",
-        lambda app: calls.append(("startup", app)),
+        lambda app: calls.append(("startup", app)) or release_warm_up(),
     )
     monkeypatch.setattr(
         lastfm_retry,
@@ -534,13 +564,15 @@ def test_create_asgi_app_lifespan_starts_retry_worker_and_shutdown(monkeypatch):
 
     assert calls == []
 
-    messages = _run_asgi_lifespan(asgi_app)
+    messages = _run_asgi_lifespan(asgi_app, warm_up_finishes_first=True)
 
     assert messages == [
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ]
-    assert [name for name, _runtime in calls] == ["hydrate", "startup", "stop", "shutdown"]
+    names = [name for name, _runtime in calls]
+    assert [name for name in names if name != "hydrate"] == ["startup", "stop", "shutdown"]
+    assert names.count("hydrate") == 1 and names.index("hydrate") < names.index("stop")
     for _name, runtime in calls:
         assert runtime.config is asgi_app.state.config
         assert runtime.logger is asgi_app.state.logger
@@ -1310,11 +1342,17 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 
-def test_create_asgi_app_lifespan_marks_empty_startup_scan_pending_without_starting_it(monkeypatch):
+@pytest.mark.parametrize("warm_up_runs_first", [True, False])
+def test_create_asgi_app_lifespan_marks_empty_startup_scan_pending_without_starting_it(monkeypatch, warm_up_runs_first):
+    """The warm-up thread marks the cold scan pending whether it hydrates before or after the lifespan's own
+    start-up calls; the lifespan does not wait for it."""
     from music_app import create_asgi_app
     from music_app.services import lastfm_retry, runtime_shutdown, state
 
     calls = []
+    release_warm_up = _hold_the_warm_up_thread_at_its_start(monkeypatch)
+    if warm_up_runs_first:
+        release_warm_up()
     monkeypatch.setattr(
         state,
         "hydrate_runtime_library_state_on_startup",
@@ -1327,17 +1365,21 @@ def test_create_asgi_app_lifespan_marks_empty_startup_scan_pending_without_start
             ("scan", library_state, config, logger, force, scan_mode)
         ),
     )
-    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda app: calls.append(("start", app)))
+    monkeypatch.setattr(
+        lastfm_retry, "start_lastfm_retry_worker", lambda app: calls.append(("start", app)) or release_warm_up(),
+    )
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda app: calls.append(("stop", app)))
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda app: calls.append(("shutdown", app)))
 
     asgi_app = create_asgi_app()
 
-    assert _run_asgi_lifespan(asgi_app) == [
+    assert _run_asgi_lifespan(asgi_app, warm_up_finishes_first=True) == [
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ]
-    assert [call[0] for call in calls] == ["hydrate", "start", "stop", "shutdown"]
+    names = [call[0] for call in calls]
+    assert [name for name in names if name != "hydrate"] == ["start", "stop", "shutdown"]
+    assert names.count("hydrate") == 1 and names.index("hydrate") < names.index("stop")
     assert asgi_app.state.library_state["cold_scan_pending"] is True
     assert asgi_app.state.library_state["cold_scan_handoff_status"] == "pending"
 

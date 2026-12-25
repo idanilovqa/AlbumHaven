@@ -26,6 +26,7 @@ import {
   partitionProblematicFilesRuntimeLogs,
   performanceTimingBudget,
   readCompletedResponseDurationMs,
+  slowestTimingOutcome,
   summarizeProblematicFilesDiagnostics,
 } from '../helpers/index.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -542,6 +543,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   test('FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing', async ({
     galleryActions,
     page,
+    problematicFilesSearchLocalReport,
     settingsModalAppBarActions,
     stepLogger,
     utilityProblematicFilesActions,
@@ -780,6 +782,15 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     } finally {
       await setProblematicCompleteListHeld(testInfo, false);
     }
+    // One row a measure, its slowest value, retained before the verdicts so a hard failure keeps its evidence.
+    const slowestSearch = slowestTimingOutcome(timings, SEARCH_BUDGET);
+    const slowestReenter = slowestTimingOutcome(timings, REENTER_BUDGET);
+    problematicFilesSearchLocalReport.setMetricsPayload({
+      slowestSearchMs: slowestSearch.actualMs, slowestReenterMs: slowestReenter.actualMs,
+    });
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(SEARCH_BUDGET.metricId, 'searchReadyMs', slowestSearch);
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);
+    problematicFilesSearchLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
   });
 

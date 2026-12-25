@@ -178,10 +178,11 @@ page errors: ${errors.join(' | ')}`); });
 
 // One opening restyles the gallery's cards whole once, as the page takes their place. Its other style passes reach a
 // few named parts of a card at most: a ":has() ... *" rule makes each of them restyle every element of every card.
-// Counted in elements, so a busy machine changes nothing.
+// Counted in elements, so a busy machine changes nothing; 100 rows are drawn in one piece, so none arrive later. Without genres or Latin titles on the cards the opening restyled 2132 elements.
+const RESTYLED_AT_MOST = 2150;
 test('opening Loose Tracks on a phone restyles whole gallery cards once', async ({ page, browser }) => {
   await page.setViewportSize(MOBILE);
-  const errors = await mountLooseTracksShell(page, Array.from({ length: 154 }, (_, index) => ({
+  const errors = await mountLooseTracksShell(page, Array.from({ length: 100 }, (_, index) => ({
     path: `/fixture/loose-${index}.flac`, title: `Loose track ${index}`, artist: `Fixture artist ${index % 40}`,
     year_label: '1999', duration_seconds: 180,
   })));
@@ -206,10 +207,8 @@ test('opening Loose Tracks on a phone restyles whole gallery cards once', async 
       .reduce((sum, event) => sum + (event.args?.elementCount || 0), 0) };
   };
   await restyled(0);
-  const bare = await restyled(0);
-  const full = await restyled(60);
-  expect(full.elements, 'the cards were drawn').toBeGreaterThan(600);
-  expect(full.restyled - bare.restyled, `elements restyled: ${bare.restyled} without cards, ${full.restyled} with ${full.elements} elements of cards`)
-    .toBeLessThanOrEqual(full.elements * 2.5);
+  const opening = await restyled(60);
+  expect(opening.elements, 'the cards were drawn').toBeGreaterThan(600);
+  expect(opening.restyled, `elements restyled beside ${opening.elements} elements of cards`).toBeLessThanOrEqual(RESTYLED_AT_MOST);
   expect(errors).toEqual([]);
 });

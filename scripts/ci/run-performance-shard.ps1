@@ -191,7 +191,7 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         blocking = $true
         runAttempt = $RunAttempt
         conclusion = $Conclusion
-        # The machine right before and right after this target's cases; absent until the target has run.
+        # The machine as this target's turn began and after its cases; absent until the target has run.
         machine = $machineSamples[$Target]
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
 }
@@ -598,6 +598,10 @@ try {
             }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
+        # The machine as this target's turn begins: after the restore, before the target's preparation, its app's
+        # start and every clock. The after-sample is taken once the runner has returned, with every clock read.
+        $machineBefore = Read-MachineSample
+        $machineAfter = $null
         $preferencesBefore = Get-WorkerPreferences
         if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }
         if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
@@ -607,8 +611,6 @@ try {
         $targetFailure = $null
         $targetPortFailure = $null
         $targetExitCode = 1
-        $machineBefore = $null
-        $machineAfter = $null
         try {
             $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
             if ($baseTarget -eq 'edit-tags-post-edit') {
@@ -629,7 +631,6 @@ try {
 
             # The runner restores a target's own starting state (cold-start) and keeps the login from its children.
             if ($env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) { $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $imageClonerUrl }
-            $machineBefore = Read-MachineSample
             try {
                 & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
                 $targetExitCode = $LASTEXITCODE

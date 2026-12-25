@@ -89,7 +89,7 @@ function runReportResults(runDirectory) {
   return results;
 }
 
-// The machine samples a run's performance jobs took right before and after each target's cases (ci-job.json beside
+// The machine samples a run's performance jobs took as each target's turn began and after its cases (ci-job.json beside
 // each result): { job: { model, targets: { target: { before, after } } } }. Kept with the run; nothing is judged or
 // scaled by them.
 function runMachines(runDirectory) {

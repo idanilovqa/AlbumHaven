@@ -23,10 +23,14 @@ test('the steady sample is the fastest of its rounds, with how far the rounds la
   });
 });
 
-test('a performance job samples its machine right before and right after each target\'s cases and keeps both', () => {
+test('a performance job samples its machine as each target\'s turn begins and after its cases, and keeps both', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8').replace(/\r\n/g, '\n');
   // Before: the last statement ahead of the runner. After: the first one once its exit code is kept.
-  assert.match(source, /\$machineBefore = Read-MachineSample\n\s+try \{\n\s+& \$nodePath \$performanceRunner /u);
+  // Before: as the target's turn begins, with the restore just done and before its preparation, its app's start
+  // and every clock. Never directly before the runner: a witness must not disturb what it witnesses.
+  assert.match(source, /\$restorePreparedDatabaseBeforeNextTarget = \$false\n\s+\}\n\s+# [^\n]+\n\s+# [^\n]+\n\s+\$machineBefore = Read-MachineSample\n\s+\$machineAfter = \$null\n\s+\$preferencesBefore = Get-WorkerPreferences/u);
+  assert.doesNotMatch(source, /\$machineBefore = Read-MachineSample\n\s+try \{\n\s+& \$nodePath \$performanceRunner /u);
+  assert.equal(source.match(/\$machineBefore = /gu).length, 1);
   assert.match(source, /\$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = \$null\n\s+\}\n\s+\$machineAfter = Read-MachineSample\n/u);
   assert.match(source, /\$machineSamples\[\$unitTarget\] = \[ordered\]@\{ before = \$machineBefore; after = \$machineAfter \}\n\s+Write-CiJob \$unitTarget \$conclusion/u);
   assert.match(source, /machine = \$machineSamples\[\$Target\]\n/u);

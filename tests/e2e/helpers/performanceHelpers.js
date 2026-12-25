@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { whileClockRuns } from './clockScope.js';
 
 const POSTGRES_LIBRARY_BROWSE_SOURCE_FIELDS = [
   'view_data_source',
@@ -408,10 +409,12 @@ export async function sampleMemoryPoint(page) {
 
 export async function measureActionTime(action, readyCheck = null) {
   const startedAt = Date.now();
-  await action();
-  if (readyCheck) {
-    await readyCheck();
-  }
+  await whileClockRuns(async () => {
+    await action();
+    if (readyCheck) {
+      await readyCheck();
+    }
+  });
   return Date.now() - startedAt;
 }
 
@@ -445,8 +448,10 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
     };
   });
   try {
-    await action();
-    if (readyCheck) await readyCheck();
+    await whileClockRuns(async () => {
+      await action();
+      if (readyCheck) await readyCheck();
+    });
     let durationMs = null;
     if (settle) {
       // parity-check: allow-read-only-measurement-evaluate -- take the ready time after two paint opportunities

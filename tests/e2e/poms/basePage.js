@@ -1,3 +1,5 @@
+import { clockIsRunning, waitAtEachFrame } from '../helpers/clockScope.js';
+
 const PRODUCTION_BOOTSTRAP_ASSIGNMENT_PATTERN = (
   /(?:^|[;\r\n])\s*window\.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__\s*=\s*/u
 );
@@ -54,6 +56,12 @@ export class BasePage {
   }
 
   async waitForVisible(locator, options = {}) {
+    if (clockIsRunning()) {
+      await waitAtEachFrame(this.page, () => locator.isVisible(), {
+        timeout: options.timeout, message: `Expected ${locator} to be visible`,
+      });
+      return;
+    }
     await locator.waitFor({
       state: 'visible',
       timeout: options.timeout,
@@ -61,6 +69,12 @@ export class BasePage {
   }
 
   async waitForHidden(locator, options = {}) {
+    if (clockIsRunning()) {
+      await waitAtEachFrame(this.page, async () => !await locator.isVisible(), {
+        timeout: options.timeout, message: `Expected ${locator} to be hidden`,
+      });
+      return;
+    }
     await locator.waitFor({
       state: 'hidden',
       timeout: options.timeout,

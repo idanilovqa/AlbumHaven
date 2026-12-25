@@ -82,6 +82,18 @@ def _finite_peak(value: float) -> float:
     return min(1.0, abs(value))
 
 
+class WaveformUnavailableError(RuntimeError):
+    """The decoder wrote more than the song's probed length allows, so no waveform can be drawn for it.
+
+    The usual cause is a VBR MP3 without a Xing or LAME header: its length is estimated from the first frame's
+    bitrate and can come out at a fraction of the real one (a 6 s song probed as 0.9 s, playback-media on PR
+    Gates, 2026-12-24). A corrupt or mislabelled file does the same.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("ffmpeg waveform aggregate output exceeded its bound")
+
+
 def _audio_duration_seconds(path: Path) -> float:
     from music_app.services.mp3_gapless import read_mp3_gapless_info
 
@@ -447,7 +459,7 @@ async def _build_with_warm_decoder(
             early_output.clear()
         folded.feed(output)
         if folded.chunks > folded.chunk_limit:
-            raise RuntimeError("ffmpeg waveform aggregate output exceeded its bound")
+            raise WaveformUnavailableError()
         now = time.monotonic()
         if progress is not None and folded.chunks and now - published_at >= PROGRESS_INTERVAL_SECONDS:
             published_at = now
@@ -654,7 +666,7 @@ async def _collect_aggregate_output(
                 break
             received += len(chunk)
             if received > limit:
-                raise RuntimeError("ffmpeg waveform aggregate output exceeded its bound")
+                raise WaveformUnavailableError()
             if on_output is None:
                 aggregate_output.extend(chunk)
             else:

@@ -51,6 +51,7 @@ export class SettingsShell {
   }
 
   async retain() {
+// parity-check: allow-read-only-measurement-evaluate -- holds the document to compare its identity later; reads nothing else
     const document = await this.page.evaluateHandle(() => window.document);
     const sidebar = await this.navigation.elementHandle();
     const geometry = await this.geometry();
@@ -68,6 +69,7 @@ export class SettingsShell {
 }
 
 export async function retainPlayingDocument(page, player) {
+// parity-check: allow-read-only-measurement-evaluate -- holds the document to compare its identity later; reads nothing else
   const document = await page.evaluateHandle(() => window.document);
   const playerElement = await player.elementHandle();
   return {

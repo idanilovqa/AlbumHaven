@@ -2639,6 +2639,30 @@ validatorTest('a failed shared reader and a failed isolated case rerun from the 
   }
 });
 
+test('the rerun line names the artifact to open by the job a reader looks at and the run\'s attempt', () => {
+  const { rerunEvidence } = loadValidator();
+  // A job runs two lanes and is not named after either: the lane's artifact is named with the job it belongs to.
+  assert.equal(
+    rerunEvidence({ invocation: 'wave-01-03', shard: 'functional-6', job: 'functional-job-13', attempt: '2' }),
+    'wave-01-03.zip (report.jsonl) in artifact functional-blob-functional-6-2, a lane of job functional-job-13',
+  );
+  // A local run has no job and no attempt.
+  assert.equal(
+    rerunEvidence({ invocation: 'wave-01-03', shard: 'functional-6' }),
+    'wave-01-03.zip (report.jsonl) in artifact functional-blob-functional-6-<run attempt>',
+  );
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rerun-evidence-plan-'));
+  const plan = path.join(directory, 'ci-plan.json');
+  fs.writeFileSync(plan, JSON.stringify({ jobs: [
+    { suite: 'browser', name: 'browser-job-1', lanes: [{ name: 'functional-6' }] },
+    { suite: 'functional', name: 'functional-job-13', lanes: [{ name: 'functional-13' }, { name: 'functional-6' }] },
+  ] }));
+  const { planJobOf } = loadValidator();
+  assert.equal(planJobOf([`--plan=${plan}`], 'functional-6'), 'functional-job-13');
+  assert.equal(planJobOf([`--plan=${plan}`], 'functional-1'), undefined);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
 validatorTest('the media restore before a rerun charges the failed attempt its media writes', () => {
   const validator = loadValidator();
   const strayPath = 'media/Another Artist/track.mp3';

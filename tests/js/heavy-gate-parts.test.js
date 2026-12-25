@@ -156,14 +156,25 @@ test('a lane job runs its lane of the run\'s plan, checked by its SHA-256, and p
   assert.match(steps, /@replay @part -ListFixtureProfiles\)\)/);
 });
 
-test('the verdict job carries the gate\'s name, needs every part, and proves every planned case ran exactly once', () => {
-  const verdict = job('verdict');
-  assert.match(verdict, /^ {4}name: "Gate: \$\{\{ matrix\.gate \}\}"\n/m);
-  assert.match(verdict, /^ {4}needs: \[plan, search, problematic-files, edit-tags\]\n {4}if: \$\{\{ always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.split != '\[\]' \}\}\n {4}runs-on: ubuntu-latest/m);
-  assert.match(verdict, /gate: \$\{\{ fromJSON\(needs\.plan\.outputs\.split\) \}\}/);
-  assert.match(verdict, /PARTS_RESULT: \$\{\{ needs\[matrix\.gate\]\.result \}\}/);
-  assert.match(verdict, /pattern: heavy-gate-blobs-\$\{\{ matrix\.gate \}\}-\*\n {10}path: \$\{\{ runner\.temp \}\}\/blobs\n {10}merge-multiple: true/);
-  assert.match(verdict, /node scripts\/ci\/heavy-gate-parts\.cjs verdict --gate "\$GATE" --result "\$PARTS_RESULT" --plan "\$RUNNER_TEMP\/gate-plan\/\$GATE\/ci-plan\.json" --blobs "\$RUNNER_TEMP\/blobs"/);
+test('each split gate has a verdict job of its own name that waits for that gate alone and proves every planned case ran exactly once', () => {
+  assert.equal(workflow.includes('\n  verdict:\n'), false, 'no verdict that waits for every split gate');
+  for (const gate of Object.keys(SPLIT_GATES)) {
+    const verdict = job(`${gate}-verdict`);
+    const output = gate.replace(/-/g, '_');
+    // A static name: a gate the run did not select shows as a skipped job under the gate's name.
+    assert.ok(verdict.includes(`\n    name: "Gate: ${gate}"\n`), gate);
+    // Its own gate only, so a fast gate's verdict does not wait for the slowest gate's lanes.
+    assert.ok(verdict.includes(`\n    needs: [plan, ${gate}]\n    if: \${{ always() && needs.plan.result == 'success' && needs.plan.outputs.${output} != '[]' }}\n    runs-on: ubuntu-latest\n`), gate);
+    assert.ok(verdict.includes(`\n    env:\n      GATE: ${gate}\n      PARTS_RESULT: \${{ needs.${gate}.result }}\n`), gate);
+    assert.doesNotMatch(verdict, /matrix/, gate);
+    assert.match(verdict, /\n {4}steps: [&*]verdict-steps\n/, gate);
+  }
+  // One step list for the three, written once.
+  assert.equal(workflow.match(/&verdict-steps/g).length, 1);
+  assert.equal(workflow.match(/\*verdict-steps/g).length, Object.keys(SPLIT_GATES).length - 1);
+  const steps = job(`${Object.keys(SPLIT_GATES)[0]}-verdict`);
+  assert.match(steps, /pattern: heavy-gate-blobs-\$\{\{ env\.GATE \}\}-\*\n {10}path: \$\{\{ runner\.temp \}\}\/blobs\n {10}merge-multiple: true/);
+  assert.match(steps, /node scripts\/ci\/heavy-gate-parts\.cjs verdict --gate "\$GATE" --result "\$PARTS_RESULT" --plan "\$RUNNER_TEMP\/gate-plan\/\$GATE\/ci-plan\.json" --blobs "\$RUNNER_TEMP\/blobs"/);
 });
 
 test('the verdict fails for a part that did not succeed and for a failed exactly-once proof over every lane of the plan', (t) => {

@@ -550,17 +550,18 @@ jobs:
     steps: *gate-steps
 
   # A split gate's verdict, under the gate's own name: the gate passed on the commit when this job succeeded.
-  verdict:
-    name: "Gate: ${{ matrix.gate }}"
-    needs: [plan, search, problematic-files, edit-tags]
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.split != '[]' }}
+  # One job a gate, each waiting for its own gate alone, so a fast gate's verdict does not wait for the
+  # slowest gate's lanes.
+  search-verdict:
+    name: "Gate: search"
+    needs: [plan, search]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.search != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        gate: ${{ fromJSON(needs.plan.outputs.split) }}
-    steps:
+    env:
+      GATE: search
+      PARTS_RESULT: ${{ needs.search.result }}
+    steps: &verdict-steps
       - name: Checkout tested ref
         uses: actions/checkout@v5
         with:
@@ -581,16 +582,35 @@ jobs:
       - name: Download every lane's blobs
         uses: actions/download-artifact@v4
         with:
-          pattern: heavy-gate-blobs-${{ matrix.gate }}-*
+          pattern: heavy-gate-blobs-${{ env.GATE }}-*
           path: ${{ runner.temp }}/blobs
           merge-multiple: true
 
       - name: Give the gate's verdict
         shell: bash
-        env:
-          GATE: ${{ matrix.gate }}
-          PARTS_RESULT: ${{ needs[matrix.gate].result }}
         run: node scripts/ci/heavy-gate-parts.cjs verdict --gate "$GATE" --result "$PARTS_RESULT" --plan "$RUNNER_TEMP/gate-plan/$GATE/ci-plan.json" --blobs "$RUNNER_TEMP/blobs"
+
+  problematic-files-verdict:
+    name: "Gate: problematic-files"
+    needs: [plan, problematic-files]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.problematic_files != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GATE: problematic-files
+      PARTS_RESULT: ${{ needs.problematic-files.result }}
+    steps: *verdict-steps
+
+  edit-tags-verdict:
+    name: "Gate: edit-tags"
+    needs: [plan, edit-tags]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.edit_tags != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GATE: edit-tags
+      PARTS_RESULT: ${{ needs.edit-tags.result }}
+    steps: *verdict-steps
 
   # The in-app update E2E that PR Gates runs once on its API 36 emulator, here repeated `repeat`
   # times on one emulator to diagnose a flake, never through a branch-local repeat workflow.

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services import postgres_connections
+from music_app.worker.announcement_parts import PartAssembler
 from music_app.worker import listener as listener_module
 from music_app.worker.runner import BackgroundRunner
 
@@ -189,7 +190,7 @@ def test_a_real_runner_ignores_a_stop_notice_without_a_warning(caplog):
     runner = SimpleNamespace(
         registry=SimpleNamespace(kinds={}), lanes={"maintenance": lane},
         announcements={"inventory": lambda message: pytest.fail("a stop notice is not an announcement")},
-        logger=logging.getLogger("test.worker.listener.runner"),
+        logger=logging.getLogger("test.worker.listener.runner"), _announcement_parts=PartAssembler(),
     )
     with caplog.at_level(logging.WARNING):
         BackgroundRunner.wake_kind(runner, listener_module.STOP_PAYLOAD)

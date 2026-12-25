@@ -105,12 +105,18 @@ def load_registry() -> Registry:
 
 def announce_to_web(connection, kind: str, **fields: object) -> None:
     """From a worker's job, in its transaction: tell web about a committed change (delivered at commit; one
-    statement). Web applies it through the announcement handler registered for `kind` (`build_runner`)."""
+    statement). Web applies it through the announcement handler registered for `kind` (`build_runner`). One too
+    large for a notification is sent as parts (announcement_parts), which web's runner puts together."""
     import json
 
+    from music_app.worker.announcement_parts import payloads
     from music_app.worker.listener import WEB_CHANNEL
 
-    connection.execute("select pg_notify(%s, %s)", (WEB_CHANNEL, json.dumps({"kind": kind, **fields})))
+    parts = payloads(json.dumps({"kind": kind, **fields}))
+    if len(parts) == 1:
+        connection.execute("select pg_notify(%s, %s)", (WEB_CHANNEL, parts[0]))
+    else:
+        connection.execute("select pg_notify(%s, part) from unnest(%s::text[]) as part", (WEB_CHANNEL, parts))
 
 
 def build_runner(

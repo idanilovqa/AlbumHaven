@@ -117469,14 +117469,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appCopy.spec.js",
-    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line or hides a control, and writes work once the account is confirmed",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line or hides a control, and writes work once the account is confirmed"
+      "IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed"
     ],
     "ownerApproval": "approved"
   },
@@ -117484,14 +117484,29 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appCopy.spec.js",
-    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line or hides a control, and writes work once the account is confirmed",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line or hides a control, and writes work once the account is confirmed"
+      "IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline"
     ],
     "ownerApproval": "approved"
   },

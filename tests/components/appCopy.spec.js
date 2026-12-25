@@ -161,14 +161,12 @@ const clientKeptOnDevice = page => page.evaluate(async () => (
 // Offline for the page and, checked, for the service worker too.
 const goOffline = async (context) => { await (await import('../e2e/helpers/instantReturnHelpers.js')).goOffline(context); };
 
-// Whether, in the Android app, writes wait for the account's confirmation: app-copy.js's own switch.
-const writesWaitForAccount = /const WRITES_WAIT_FOR_ACCOUNT = true;/.test(client);
-
 const editTags = page => page.locator('[data-open-tag-editor]');
 const offlineWords = page => page.locator('#app-copy-offline-notice .app-bar-offline__short .offline-notice__text');
 
-// Records, from before the page's first script: how often app-copy.js started, and every time the Offline
-// line or the rule that hides writes was on the page.
+// Records, from before the page's first script: how often app-copy.js started, every time the Offline line was
+// on the page, and every time writes were hidden after app-copy.js took over (before that the app's startup
+// screen covers the page).
 const watchStart = page => page.addInitScript(() => {
   let client;
   window.started = { clientRuns: 0, shown: [] };
@@ -177,7 +175,7 @@ const watchStart = page => page.addInitScript(() => {
   });
   new MutationObserver(() => {
     if (document.getElementById('app-copy-offline-notice')?.hidden === false) window.started.shown.push('line');
-    if (document.getElementById('capability-read-only')) window.started.shown.push('writes hidden');
+    if (client && document.getElementById('capability-read-only')) window.started.shown.push('writes hidden');
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
 });
 
@@ -480,7 +478,7 @@ test.describe('app copy service worker', () => {
   });
 
   for (const [kept, clientKept] of [['with app-copy.js kept', true], ['with app-copy.js missing from the copy', false]]) {
-    test(`IAR-010: an ordinary start from the copy ${kept} never shows the line or hides a control, and writes work once the account is confirmed`, async ({ page }) => {
+    test(`IAR-010: an ordinary start from the copy ${kept} never shows the line, and writes work before the account is confirmed`, async ({ page }) => {
       Object.assign(server, { controls: true, clientKept });
       await page.goto(`${server.origin}/`);
       await adoptShell(page);
@@ -492,19 +490,36 @@ test.describe('app copy service worker', () => {
 
       let answerAccount;
       server.accountGate = new Promise((resolve) => { answerAccount = resolve; });
+      const accountAnswered = page.waitForResponse(response => response.url().endsWith('/app-copy/account'));
       await page.reload();
       await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
       await expect(editTags(page)).toBeVisible();
       await editTags(page).click();
-      expect(await page.evaluate(() => window.edits || 0), 'a write before the account is confirmed').toBe(writesWaitForAccount ? 0 : 1);
+      expect(await page.evaluate(() => window.edits), 'the account check is not answered yet').toBe(1);
       answerAccount();
-      await expect.poll(async () => {
-        await editTags(page).click();
-        return page.evaluate(() => window.edits || 0);
-      }).toBeGreaterThan(0);
-
+      expect((await accountAnswered).status()).toBe(200);
+      await expect(editTags(page)).toBeVisible();
       expect(await page.evaluate(() => window.started)).toEqual({ clientRuns: 1, shown: [] });
       expect(server.clientServed - served).toBe(clientKept ? 0 : 1);
     });
   }
+
+  test('IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline', async ({ page, context }) => {
+    Object.assign(server, { controls: true, clientKept: false });
+    await page.goto(`${server.origin}/`);
+    await adoptShell(page);
+    await page.reload();
+    await expect.poll(() => copyCount(page)).toBe(1);
+    await goOffline(context);
+
+    await page.reload();
+    await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
+    expect(await page.evaluate(() => typeof window.AlbumHavenAppCopy), 'app-copy.js never ran').toBe('undefined');
+    await expect(offlineWords(page)).toBeVisible();
+    await expect(offlineWords(page)).toHaveText('Offline');
+    await expect(editTags(page)).toBeHidden();
+    // Hidden, and refused also when something else presses it.
+    await editTags(page).dispatchEvent('click');
+    expect(await page.evaluate(() => window.edits)).toBeUndefined();
+  });
 });

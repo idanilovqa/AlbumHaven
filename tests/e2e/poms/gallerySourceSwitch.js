@@ -57,6 +57,7 @@ export class GallerySourceSwitch {
   }
 
   async observeFramesWhileEnabling(source) {
+    // parity-check: allow-read-only-measurement-evaluate -- records what the gallery shows on each frame while a source is switched on; reads only
     const handle = await this.page.evaluateHandle(observeSourceSwitchFrames, { source });
     let finished = false;
     return { async finish() {

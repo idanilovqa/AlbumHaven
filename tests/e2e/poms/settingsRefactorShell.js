@@ -26,6 +26,7 @@ export function readProblematicSelectionEvidence(selectors) {
   };
   const detail = document.querySelector(selectors.detail);
   const rows = Array.from(detail?.querySelectorAll(selectors.trackRows) || []);
+  // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
   const selected = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;
   const converted = detail?.querySelector(selectors.converted);
   const empty = Array.from(detail?.querySelectorAll('.utility-detail-meta') || []).find(node => (

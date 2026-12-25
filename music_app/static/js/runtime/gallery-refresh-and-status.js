@@ -452,7 +452,6 @@ const COVER_COMPLETION_VIEW_REFRESH_RETRY_DELAYS_MS = Object.freeze([1000, 3000]
 const BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT = 2;
 const STATUS_POLL_FOREGROUND_IDLE_RETRY_DELAY_MS = 25;
 const STATUS_POLL_FOREGROUND_IDLE_MAX_WAIT_MS = 1200;
-const STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS = 100;
 let pendingSidebarRenderFrameId = 0;
 let libraryStatusAction = null;
 let statusReadRevision = 0;
@@ -533,10 +532,8 @@ function settleLibraryStatusAction(action) {
 function currentStatusPollDelay() {
   const status = state.status || {};
   const busy = status.scan_in_progress || status.relations_in_progress || status.covers_in_progress;
-  const statusMenu = document.getElementById('status-context-menu');
-  return busy && statusMenu && !statusMenu.hidden
-    ? STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS
-    : (busy ? 1000 : 3000);
+  // The same pace with the Library menu open: an open menu keeps its rows, so a faster read has no reader.
+  return busy ? 1000 : 3000;
 }
 
 function readViewStateRevision() {

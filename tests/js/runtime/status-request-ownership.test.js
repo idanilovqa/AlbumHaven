@@ -30,6 +30,8 @@ function harness() {
   let timerId = 0;
   let now = 1000;
   const indicator = element(), primary = element(), cover = element(), scanPage = element(), menu = element();
+  // Nobody opened the menu: a closed menu follows the status, an open one keeps its rows until it closes.
+  menu.hidden = true;
   menu.querySelector = selector => ({
     '[data-status-role="scan-action"]': primary,
     '[data-status-role="cover-action"]': cover,
@@ -446,7 +448,7 @@ test('idle observations cannot clear pending startup before HTTP acceptance', as
   expectBusy(h);
   startRequest.resolve({ ok: true }); await starting;
   expectBusy(h);
-  assert.deepEqual([...h.timers.values()].map(timer => timer.delay), [100]);
+  assert.deepEqual([...h.timers.values()].map(timer => timer.delay), [250]); // a starting scan's cadence with the menu closed
 });
 
 test('a running read taken before cancellation acknowledgement cannot resurrect the cancelled scan', async () => {
@@ -525,9 +527,10 @@ test('an old foreground-idle wait cannot replace a new scan start poll', async (
   assert.deepEqual([...h.timers.values()].map(timer => timer.delay), [250]);
 });
 
-test('current observations retain the existing idle, busy, and visible-menu cadences', async () => {
+// An open menu keeps its rows, so no faster read has a reader: it polls at the closed menu's pace.
+test('current observations keep the idle and busy cadences, with the menu closed or open', async () => {
   const h = harness();
-  for (const [busy, menuHidden, expectedDelay] of [[false, true, 3000], [true, true, 1000], [true, false, 100]]) {
+  for (const [busy, menuHidden, expectedDelay] of [[false, true, 3000], [true, true, 1000], [true, false, 1000]]) {
     h.menu.hidden = menuHidden;
     const reading = h.ctx.pollStatus();
     h.requests.at(-1).resolve(h.status(busy)); await reading;

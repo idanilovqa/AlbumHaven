@@ -4356,7 +4356,8 @@ function ensureStatusContextMenu() {
   // An existing unsigned menu already holds the base actions; only a
   // capability change that adds or removes MusicBrainz sync re-renders it.
   const renderedSignature = menu.dataset.statusActionSignature ?? 'full-rescan|fetch-covers|go-to-scan-page';
-  if (renderedSignature !== actionSignature) {
+  // An open menu keeps its rows (see syncStatusContextMenu); the next opening renders the change.
+  if (renderedSignature !== actionSignature && menu.hidden !== false) {
     menu.innerHTML = actions.map(([role, action, label]) => ButtonComponent.renderButton({
       label, className: 'gallery-menu-action',
       attributes: { 'data-status-role': role, 'data-status-action': action },
@@ -4467,6 +4468,13 @@ function syncStatusContextMenu() {
       disabled: Boolean(state.status?.musicbrainz_sync_in_progress),
     });
   }
+  // An open menu keeps the rows it opened with until it closes, so nothing
+  // changes under the pointer: which rows are shown, each row's label and action, and whether it is enabled.
+  // A status update once turned "Go to Library Status Page" into Full Rescan under a click (FTC-LIBROOTS-023).
+  // Only the MusicBrainz row above still follows its own run: the click that starts it leaves the menu open.
+  // A row that is out of date is answered where it acts (triggerLibraryRefresh refuses a second scan; the
+  // server refuses one too). Every opening passes through here while the menu is still hidden.
+  if (menu.hidden === false) return menu;
   if (primaryButton) {
     const scanPageVisible = Boolean(state.ui?.scanPageReturnContext);
     const primaryAction = resolvePrimaryStatusContextAction(state.status || {}, { scanPageVisible });
@@ -30531,7 +30539,6 @@ const COVER_COMPLETION_VIEW_REFRESH_RETRY_DELAYS_MS = Object.freeze([1000, 3000]
 const BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT = 2;
 const STATUS_POLL_FOREGROUND_IDLE_RETRY_DELAY_MS = 25;
 const STATUS_POLL_FOREGROUND_IDLE_MAX_WAIT_MS = 1200;
-const STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS = 100;
 let pendingSidebarRenderFrameId = 0;
 let libraryStatusAction = null;
 let statusReadRevision = 0;
@@ -30612,10 +30619,8 @@ function settleLibraryStatusAction(action) {
 function currentStatusPollDelay() {
   const status = state.status || {};
   const busy = status.scan_in_progress || status.relations_in_progress || status.covers_in_progress;
-  const statusMenu = document.getElementById('status-context-menu');
-  return busy && statusMenu && !statusMenu.hidden
-    ? STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS
-    : (busy ? 1000 : 3000);
+  // The same pace with the Library menu open: an open menu keeps its rows, so a faster read has no reader.
+  return busy ? 1000 : 3000;
 }
 
 function readViewStateRevision() {
@@ -47145,6 +47150,11 @@ async function performAlbumMove(album, action, options = {}) {
 }
 
 async function fetchUnsuccessfulAlbumCovers() {
+  // An open Library menu keeps its rows, so this row can outlive the idle library it was shown for.
+  if (state.status?.covers_in_progress) {
+    showToast('Album cover scan is already running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(true);
   statusAction.coverPreparation = true;
@@ -47240,6 +47250,11 @@ async function fetchUnsuccessfulAlbumCovers() {
 }
 
 async function cancelAlbumCoverScan() {
+  // An open Library menu keeps its rows, so this row can outlive the cover scan it was shown for.
+  if (!state.status?.covers_in_progress) {
+    showToast('No album cover scan is running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(false);
   let cancellationStatus = null;

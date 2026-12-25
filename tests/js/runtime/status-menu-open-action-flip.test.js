@@ -26,6 +26,13 @@ const clickBranches = galleryEventsSource.slice(
   galleryEventsSource.indexOf("const artistProblemAction = event.target.closest('[data-open-musicbrainz-artist-problem]');"),
 );
 
+// The app's own cover actions, which answer a click on a cover row that is out of date.
+const coverSource = read('music_app/static/js/runtime/utility-loaders-and-cover-lookup.js');
+const coverActionsSource = coverSource.slice(
+  coverSource.indexOf('async function fetchUnsuccessfulAlbumCovers('),
+  coverSource.indexOf('\nasync function loadUtilityRules('),
+);
+
 function button(role, action, label) {
   const attributes = new Map([['data-status-role', role], ['data-status-action', action]]);
   return {
@@ -41,7 +48,7 @@ function button(role, action, label) {
 
 const ROLES = ['scan-action', 'cover-action', 'musicbrainz-sync', 'scan-page'];
 
-function loadOpenMenu(status, { realFullRescan = false } = {}) {
+function loadOpenMenu(status, { realFullRescan = false, realCoverActions = false } = {}) {
   const buttons = {
     'scan-action': button('scan-action', 'full-rescan', 'Full Rescan'),
     'cover-action': button('cover-action', 'fetch-covers', 'Fetch Album Covers'),
@@ -76,10 +83,15 @@ function loadOpenMenu(status, { realFullRescan = false } = {}) {
     fetchUnsuccessfulAlbumCovers() { started.push('fetch covers'); },
     showToast(message) { toasts.push(message); },
     fetch(url) { requests.push(url); return new Promise(() => {}); },
+    claimLibraryStatusAction: () => ({}),
+    settleLibraryStatusAction: () => true,
+    scheduleStatusPoll() {},
+    console: { log() {}, error() {} },
   };
   vm.createContext(context);
   vm.runInContext(statusSource, context, { filename: 'status-ui-helpers.js' });
   if (realFullRescan) vm.runInContext(triggerLibraryRefreshSource, context, { filename: 'gallery-refresh-and-status.js' });
+  if (realCoverActions) vm.runInContext(coverActionsSource, context, { filename: 'utility-loaders-and-cover-lookup.js' });
   vm.runInContext(
     `function clickStatusMenuButton(event) {\n${clickBranches}\n}`, context, { filename: 'bootstrap-gallery-event-handlers.js' },
   );
@@ -190,6 +202,43 @@ test('a scan that starts by itself under an open idle menu: Full Rescan stays, a
   run.click(fullRescan);
   assert.deepEqual(run.toasts, ['Library scan is already running.']);
   assert.deepEqual(run.requests, [], 'no refresh request is sent');
+});
+
+test('a cover run that starts by itself under an open idle menu: Fetch Album Covers stays, and its click says a run is on', () => {
+  const run = loadOpenMenu(IDLE, { realCoverActions: true });
+  const fetchCovers = run.buttons['cover-action'];
+
+  run.statusUpdate({ ...COVERS_CANCELABLE, covers_processed: 7, covers_total: 20 });
+  assert.equal(fetchCovers.textContent, 'Fetch Album Covers');
+  assert.equal(fetchCovers.disabled, false);
+
+  run.click(fetchCovers);
+  assert.deepEqual(run.toasts, ['Album cover scan is already running.']);
+  assert.deepEqual(run.requests, [], 'no second fetch is asked for');
+  assert.equal(run.context.state.status.covers_processed, 7, 'the running scan\'s shown progress is left alone');
+});
+
+test('a cover run that ends under an open busy menu: Cancel stays, and its click says nothing is running', () => {
+  const run = loadOpenMenu(COVERS_CANCELABLE, { realCoverActions: true });
+  const cancel = run.buttons['cover-action'];
+  assert.equal(cancel.textContent, 'Cancel Album Cover Scan');
+
+  run.statusUpdate({ ...IDLE, covers_outcome: 'completed' });
+  assert.equal(cancel.textContent, 'Cancel Album Cover Scan');
+  assert.equal(cancel.disabled, false);
+
+  run.click(cancel);
+  assert.deepEqual(run.toasts, ['No album cover scan is running.']);
+  assert.deepEqual(run.requests, [], 'nothing is cancelled');
+  assert.equal(run.context.state.status.covers_outcome, 'completed');
+});
+
+test('a running cover scan is still cancelled from a menu that shows it', () => {
+  const run = loadOpenMenu(COVERS_CANCELABLE, { realCoverActions: true });
+
+  run.click(run.buttons['cover-action']);
+  assert.deepEqual(run.requests, ['/utilities/cancel-cover-scan']);
+  assert.deepEqual(run.toasts, []);
 });
 
 test('the MusicBrainz row still goes busy under the user\'s own click in the open menu, and free again after it', async () => {

@@ -44843,6 +44843,11 @@ async function performAlbumMove(album, action, options = {}) {
 }
 
 async function fetchUnsuccessfulAlbumCovers() {
+  // An open Library menu keeps its rows, so this row can outlive the idle library it was shown for.
+  if (state.status?.covers_in_progress) {
+    showToast('Album cover scan is already running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(true);
   statusAction.coverPreparation = true;
@@ -44938,6 +44943,11 @@ async function fetchUnsuccessfulAlbumCovers() {
 }
 
 async function cancelAlbumCoverScan() {
+  // An open Library menu keeps its rows, so this row can outlive the cover scan it was shown for.
+  if (!state.status?.covers_in_progress) {
+    showToast('No album cover scan is running.', 'info', 2200);
+    return false;
+  }
   const previousStatus = { ...state.status };
   const statusAction = claimLibraryStatusAction(false);
   let cancellationStatus = null;

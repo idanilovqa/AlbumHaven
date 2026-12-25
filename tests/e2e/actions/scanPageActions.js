@@ -57,6 +57,16 @@ export class ScanPageActions {
     await this.waitForDedicatedPageVisible();
   }
 
+  // While the library is busy the menu's first button opens the status page, and a status update to idle turns
+  // that same button into Full Rescan under a click already on its way (FTC-LIBROOTS-023, 2026-12-24). A case
+  // that wants the status page after its own scan waits for the menu to show an idle library and clicks the
+  // separate status-page button: late or early, that click opens the status page or does nothing.
+  async openStatusPageFromIdleMenu(options = {}) {
+    await this.scanPage.expectMenuShowsIdleLibrary({ timeout: options.timeout || 120000 });
+    await this.scanPage.statusPageMenuButton.click();
+    await this.waitForDedicatedPageVisible();
+  }
+
   async backToLibrary() {
     await this.scanPage.backButton.click();
     await this.waitForDedicatedPageHidden();

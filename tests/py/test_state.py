@@ -6786,7 +6786,7 @@ def test_startup_persistence_recovery_runs_the_credit_repair_and_survives_its_fa
                         lambda _app: None)
     monkeypatch.setattr(state_module, "_migrate_startup_album_exclusions", lambda _app: None)
 
-    def failing_repair(app):
+    def failing_repair(app, _seen=None):
         assert app is runtime
         raise RuntimeError("database unavailable")
 

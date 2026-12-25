@@ -629,13 +629,17 @@ async def status(request: Request) -> JSONResponse:
 
     try:
         payload["background"] = await run_in_threadpool(background_status, _app_config(request))
+        mark_request_step("status_background_read")
     except Exception as error:
+        mark_request_step("status_background_read")
         await log_caught_off_event_loop(
             logging.getLogger(__name__).warning, "Background work status is unavailable", error=error)
+        mark_request_step("status_background_warning_logged")
         payload["background"] = None
     # In process, this process counts the catch-up; in worker mode its job row does.
     catch_up = gallery_membership_catch_up.progress(_app_config(request)) or job_progress(
         payload["background"], gallery_membership_catch_up.CATCH_UP_JOB_KIND, "albums_done", "albums_total")
+    mark_request_step("status_catch_up_read")
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up
         payload.update({
@@ -664,6 +668,7 @@ async def status(request: Request) -> JSONResponse:
         _project_library_watch_health_for_request,
         request,
     )
+    mark_request_step("status_watcher_health_read")
     health = payload["watcher_health"]
     health["warning_token"] = warning_token(health)
     health["dismissed"] = False
@@ -688,6 +693,7 @@ async def status(request: Request) -> JSONResponse:
             )
         except Exception:
             logging.getLogger(__name__).warning('Operational history revision is unavailable')
+    mark_request_step("status_history_revision_read")
     payload["database_identity"] = await run_in_threadpool(
         _load_application_database_identity_status,
         request,

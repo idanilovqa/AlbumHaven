@@ -42791,31 +42791,36 @@ function mountAlertsAppearanceEditor(detail) {
     return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
   }
 
-  // What scrolls a list that does not scroll itself.
-  function scrollHostOf(list) {
-    for (let node = list.parentElement; node; node = node.parentElement) {
-      if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
-    }
-    return list.ownerDocument?.scrollingElement || null;
-  }
-
   // Whether the user has scrolled past `node`: it starts above what they see (`visibleTop`, or the scroller's own
   // top) and less than `least` of it, not one full row, is left in view.
-  function isScrolledPast(node, scrollHost, { visibleTop = 0, least = 0 } = {}) {
-    if (!scrollHost) return false;
-    const edge = Math.max(0, scrollHost.getBoundingClientRect().top, Number(visibleTop) || 0);
+  function isScrolledPast(node, scroller, { visibleTop = 0, least = 0 } = {}) {
+    const edge = Math.max(0, scroller.getBoundingClientRect().top, Number(visibleTop) || 0);
     const box = node.getBoundingClientRect();
     return box.height > 0 && box.top < edge && box.bottom < edge + least;
   }
 
+  // What `node` scrolls down in, once it is scrolled down: a table that only scrolls sideways reads as a scroller
+  // by its style alone.
+  function scrolledDown(node) {
+    let scroller = node.parentElement;
+    while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+    return scroller;
+  }
+
   // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
-  // `node` grew or shrank. The scroller anchors on nothing (see create), so the browser does not do this.
-  function keepPlaceBelow(node, scrollHost, change, options) {
-    const past = isScrolledPast(node, scrollHost, options);
-    const height = past ? node.getBoundingClientRect().height : 0;
-    change(past);
-    const grown = past ? node.getBoundingClientRect().height - height : 0;
-    if (grown) scrollHost.scrollTop += grown;
+  // `node` grew or shrank.
+  function keepPlaceBelow(node, change, options) {
+    const scroller = scrolledDown(node);
+    const past = Boolean(scroller) && isScrolledPast(node, scroller, options);
+    if (!past) {
+      change(false);
+      return;
+    }
+    const top = scroller.scrollTop;
+    const height = node.getBoundingClientRect().height;
+    change(true);
+    const grown = node.getBoundingClientRect().height - height;
+    if (grown) scroller.scrollTop = top + grown;
   }
 
   function create({
@@ -42839,6 +42844,8 @@ function mountAlertsAppearanceEditor(detail) {
 
     let items = [];
     let selectedKey = '';
+    // Rows that arrived while what follows the list was on screen: they wait for the next scroll (see render).
+    let heldItems = null;
     let frame = 0;
     let scrolledSincePass = false;
     let disposed = false;
@@ -42874,7 +42881,13 @@ function mountAlertsAppearanceEditor(detail) {
     // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
     // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
     // screen when rows arrive at the list's end.
-    const scrollHost = scrollsItself ? null : scrollHostOf(list);
+    const scrollHost = (() => {
+      if (scrollsItself) return null;
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+      }
+      return list.ownerDocument?.scrollingElement || null;
+    })();
     const markScrollHost = () => {
       if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
         scrollHost.setAttribute('data-problematic-virtual-host', '');
@@ -42899,10 +42912,22 @@ function mountAlertsAppearanceEditor(detail) {
 
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
+    // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
+    const endInView = () => {
+      if (scrollsItself || !scrolledDown(list)) return false;
+      const { bottom } = list.getBoundingClientRect();
+      return bottom > 0 && bottom < Number(global.innerHeight);
+    };
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
-    const renderNow = () => keepPlaceBelow(list, forcedOffset === null ? scrollHost : null,
-      (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+    const renderNow = () => {
+      if (heldItems && (scrolledSincePass || forcedOffset !== null || !endInView())) {
+        items = heldItems;
+        heldItems = null;
+      }
+      if (scrollsItself || forcedOffset !== null) renderPass(2, false);
+      else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+    };
     const renderPass = (remeasures, past) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
@@ -42986,7 +43011,7 @@ function mountAlertsAppearanceEditor(detail) {
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (!past && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      if (!past && !heldItems && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -43003,6 +43028,10 @@ function mountAlertsAppearanceEditor(detail) {
     resizeObserver?.observe(list);
 
     const reveal = (key) => {
+      if (heldItems) {
+        items = heldItems;
+        heldItems = null;
+      }
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
       const stride = getStride();
@@ -43029,7 +43058,14 @@ function mountAlertsAppearanceEditor(detail) {
       schedule();
     };
 
-    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '' } = {}) => {
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While the end is on screen they
+    // wait for the next scroll, so a heading below never moves away from under the pointer.
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
+      if (ahead && endInView()) {
+        heldItems = nextItems;
+        return;
+      }
+      heldItems = null;
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
@@ -43087,7 +43123,7 @@ function mountAlertsAppearanceEditor(detail) {
     return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, readAheadExtent, scrollHostOf };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, readAheadExtent };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -60057,8 +60093,8 @@ const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
-function loadEditsQueueKindMore(kind) {
-  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true })));
+function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
+  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true, ahead })));
 }
 
 // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
@@ -60096,7 +60132,7 @@ function mountEditsQueueList(key) {
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
         .filter((kind) => !editsQueue.target?.kinds.includes(kind));
-      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
+      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind, { ahead: true }); });
     },
   });
   editsQueue.lists.set(key, list);
@@ -60110,13 +60146,15 @@ function editsQueueListRows(key) {
 }
 
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
-function renderEditsQueueKind(kind) {
+function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const detail = getUtilityModalElements().detail;
   const key = editsQueue.view === 'flat' ? 'flat' : kind;
   const list = editsQueue.lists.get(key);
   if (list) {
-    list.render(editsQueueListRows(key), '');
+    // Rows read ahead at the end of the page's last list have nothing below to push.
+    const last = key === 'flat' || (editsQueue.kinds?.at(-1)?.kind === kind && !editsQueue.lookups?.length);
+    list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
     flashEditsQueueFoundRow();
@@ -60130,9 +60168,7 @@ function renderEditsQueueKind(kind) {
     return;
   }
   // A kind opened, then scrolled past before its first page arrived.
-  const section = slot.closest('[data-edits-queue-kind-group]');
-  const api = editsQueueVirtualList();
-  api.keepPlaceBelow(section, api.scrollHostOf(section), () => {
+  editsQueueVirtualList().keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });
@@ -60576,7 +60612,7 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
@@ -60591,7 +60627,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = 
       if ((editsQueue.pages[key] || null) !== previous) return;
       editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
-      renderEditsQueueKind(kind);
+      renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
   editsQueue.pageReads.set(key, read);

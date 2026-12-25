@@ -739,8 +739,8 @@ const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
-function loadEditsQueueKindMore(kind) {
-  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true })));
+function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
+  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true, ahead })));
 }
 
 // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
@@ -778,7 +778,7 @@ function mountEditsQueueList(key) {
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
         .filter((kind) => !editsQueue.target?.kinds.includes(kind));
-      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
+      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind, { ahead: true }); });
     },
   });
   editsQueue.lists.set(key, list);
@@ -792,13 +792,15 @@ function editsQueueListRows(key) {
 }
 
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
-function renderEditsQueueKind(kind) {
+function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const detail = getUtilityModalElements().detail;
   const key = editsQueue.view === 'flat' ? 'flat' : kind;
   const list = editsQueue.lists.get(key);
   if (list) {
-    list.render(editsQueueListRows(key), '');
+    // Rows read ahead at the end of the page's last list have nothing below to push.
+    const last = key === 'flat' || (editsQueue.kinds?.at(-1)?.kind === kind && !editsQueue.lookups?.length);
+    list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
     flashEditsQueueFoundRow();
@@ -812,9 +814,7 @@ function renderEditsQueueKind(kind) {
     return;
   }
   // A kind opened, then scrolled past before its first page arrived.
-  const section = slot.closest('[data-edits-queue-kind-group]');
-  const api = editsQueueVirtualList();
-  api.keepPlaceBelow(section, api.scrollHostOf(section), () => {
+  editsQueueVirtualList().keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });
@@ -1258,7 +1258,7 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
@@ -1273,7 +1273,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = 
       if ((editsQueue.pages[key] || null) !== previous) return;
       editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
-      renderEditsQueueKind(kind);
+      renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
   editsQueue.pageReads.set(key, read);

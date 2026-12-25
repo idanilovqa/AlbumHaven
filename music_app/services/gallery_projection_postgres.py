@@ -894,6 +894,12 @@ def _queue(config, key, action, *, trailing=False, allow_shared=False):
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared) or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
         return None
     from music_app.services.cache import _CACHE_WRITE_EXECUTOR
+    from music_app.services.runtime_shutdown import runtime_shutdown_requested
+    if runtime_shutdown_requested():
+        # The executor takes no work once the app stops (a cover run in flight ends by queueing its drain). No
+        # slot is taken and nothing is lost: the albums stay journaled and the next start replays the journal.
+        _LOGGER.info("Gallery projection %s not queued: the app is stopping; the journal keeps its albums", key)
+        return None
     identity = (config["ALBUM_HAVEN_APP_DATABASE_URL"], key)
     with _PENDING_LOCK:
         if identity in _PENDING:

@@ -42791,6 +42791,33 @@ function mountAlertsAppearanceEditor(detail) {
     return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
   }
 
+  // What scrolls a list that does not scroll itself.
+  function scrollHostOf(list) {
+    for (let node = list.parentElement; node; node = node.parentElement) {
+      if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
+    }
+    return list.ownerDocument?.scrollingElement || null;
+  }
+
+  // Whether the user has scrolled past `node`: it starts above what they see (`visibleTop`, or the scroller's own
+  // top) and less than `least` of it, not one full row, is left in view.
+  function isScrolledPast(node, scrollHost, { visibleTop = 0, least = 0 } = {}) {
+    if (!scrollHost) return false;
+    const edge = Math.max(0, scrollHost.getBoundingClientRect().top, Number(visibleTop) || 0);
+    const box = node.getBoundingClientRect();
+    return box.height > 0 && box.top < edge && box.bottom < edge + least;
+  }
+
+  // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
+  // `node` grew or shrank. The scroller anchors on nothing (see create), so the browser does not do this.
+  function keepPlaceBelow(node, scrollHost, change, options) {
+    const past = isScrolledPast(node, scrollHost, options);
+    const height = past ? node.getBoundingClientRect().height : 0;
+    change(past);
+    const grown = past ? node.getBoundingClientRect().height - height : 0;
+    if (grown) scrollHost.scrollTop += grown;
+  }
+
   function create({
     list,
     renderRow,
@@ -42803,6 +42830,8 @@ function mountAlertsAppearanceEditor(detail) {
     overscan = DEFAULT_OVERSCAN,
     // Called after each render with the rendered end and the row count (paging ahead).
     onRangeRendered = null,
+    // Where the rows come into view when something is pinned over the scroller's top: its bottom edge.
+    visibleTop = null,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -42845,13 +42874,7 @@ function mountAlertsAppearanceEditor(detail) {
     // What scrolls a list that does not scroll itself. Its rows mount, unmount and arrive as it moves, so that
     // scroller may not anchor its scroll on anything (the list's stylesheet): anchored, it shifts the rows on
     // screen when rows arrive at the list's end.
-    const scrollHost = (() => {
-      if (scrollsItself) return null;
-      for (let node = list.parentElement; node; node = node.parentElement) {
-        if (/auto|scroll/.test(global.getComputedStyle?.(node)?.overflowY || '')) return node;
-      }
-      return list.ownerDocument?.scrollingElement || null;
-    })();
+    const scrollHost = scrollsItself ? null : scrollHostOf(list);
     const markScrollHost = () => {
       if (scrollHost && !scrollHost.hasAttribute('data-problematic-virtual-host')) {
         scrollHost.setAttribute('data-problematic-virtual-host', '');
@@ -42876,8 +42899,11 @@ function mountAlertsAppearanceEditor(detail) {
 
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
-    const renderNow = () => renderPass(2);
-    const renderPass = (remeasures) => {
+    // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
+    // read once its end is back in view.
+    const renderNow = () => keepPlaceBelow(list, forcedOffset === null ? scrollHost : null,
+      (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+    const renderPass = (remeasures, past) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
@@ -42953,14 +42979,14 @@ function mountAlertsAppearanceEditor(detail) {
       if (remeasures > 0) {
         const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
         if (settled.start !== range.start || settled.end !== range.end) {
-          renderPass(remeasures - 1);
+          renderPass(remeasures - 1, past);
           return;
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      if (!past && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -43061,7 +43087,7 @@ function mountAlertsAppearanceEditor(detail) {
     return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, readAheadExtent, scrollHostOf };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -59859,6 +59885,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
 
 // Long lists mount only the rows near the screen (the shared virtualized list); without it every row is written.
 const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
+// The controls stay pinned over the top of the list: the rows come into view below them.
+const editsQueueVisibleTop = () => getUtilityModalElements().detail?.querySelector?.('.edits-queue-controls')
+  ?.getBoundingClientRect().bottom || 0;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
@@ -60058,6 +60087,7 @@ function mountEditsQueueList(key) {
     list: body,
     rowStride,
     renderRow,
+    visibleTop: editsQueueVisibleTop,
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
@@ -60099,8 +60129,13 @@ function renderEditsQueueKind(kind) {
     renderUtilityEditsQueue();
     return;
   }
-  slot.outerHTML = buildEditsQueueKindTableHtml(group);
-  mountEditsQueueList(kind);
+  // A kind opened, then scrolled past before its first page arrived.
+  const section = slot.closest('[data-edits-queue-kind-group]');
+  const api = editsQueueVirtualList();
+  api.keepPlaceBelow(section, api.scrollHostOf(section), () => {
+    slot.outerHTML = buildEditsQueueKindTableHtml(group);
+    mountEditsQueueList(kind);
+  }, { visibleTop: editsQueueVisibleTop() });
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }

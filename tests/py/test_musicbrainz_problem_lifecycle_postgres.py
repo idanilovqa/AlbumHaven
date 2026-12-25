@@ -1375,8 +1375,8 @@ def test_counting_one_artist_reads_its_own_albums_in_a_library_without_statistic
         after = _album_and_track_reads(connection)
         read = {kind: after[kind] - before[kind] for kind in after}
         print("one artist's count read", read)
-        assert 0 < read["table_rows"] <= 6, f"One artist with two albums and one track read {read}."
-        assert read["index_entries"] <= 6, f"One artist with two albums and one track read {read}."
+        assert 0 < read["table_rows"] <= 3, f"One artist with two albums and one track read {read}."
+        assert read["index_entries"] <= 3, f"One artist with two albums and one track read {read}."
         assert _attention_counts(connection, artist["id"]) == {"album_count": 2, "present_album_count": 1}
 
 
@@ -1395,8 +1395,8 @@ def test_a_track_added_to_an_artist_of_many_albums_reads_its_own_albums_once_wit
         after = _album_and_track_reads(connection)
         read = {kind: after[kind] - before[kind] for kind in after}
         print("one added track read", read)
-        # 2,000 albums and 2,000 tracks, with room for the insert's other triggers. Walking the library's index for
+        # 2,000 albums, 2,000 tracks and 5 reads by the rest of the insert. Walking the library's index for
         # every album would read millions of entries.
-        assert 0 < read["table_rows"] <= 3 * 4000, f"One added track read {read}."
-        assert read["index_entries"] <= 3 * 4000, f"One added track read {read}."
+        assert 0 < read["table_rows"] <= 4005, f"One added track read {read}."
+        assert read["index_entries"] <= 4005, f"One added track read {read}."
         assert _attention_counts(connection, artist["id"]) == {"album_count": 2000, "present_album_count": 2000}

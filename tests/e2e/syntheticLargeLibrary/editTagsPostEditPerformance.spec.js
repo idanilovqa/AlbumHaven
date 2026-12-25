@@ -11,7 +11,10 @@ import {
   performanceTimingBudget,
 } from '../helpers/index.js';
 import { MEASURED_CLOCK_PROBE_INTERVALS_MS, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
-import { interactionDisturbance, startMainThreadTaskWatch, stopMainThreadTaskWatch } from '../helpers/interactionDisturbance.js';
+import {
+  interactionDisturbance, lastForcedCollectionEndedAtMs, startMainThreadTaskWatch, stopMainThreadTaskWatch,
+} from '../helpers/interactionDisturbance.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
 import {
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
@@ -162,14 +165,9 @@ async function observeEditTagPosts(page, operation) {
   }
 }
 
-// When the last forced collection ended, on the test's clock (null: none yet). The retention samples force one
-// between the repeated saves, shortly before the next editor open is timed.
-let lastForcedCollectionEndedAtMs = null;
-
+// The retention samples force a collection between the repeated saves, shortly before the next editor open is timed.
 async function sampleRendererRetention(cdp, phase) {
-  await cdp.send('HeapProfiler.enable');
-  await cdp.send('HeapProfiler.collectGarbage');
-  lastForcedCollectionEndedAtMs = performance.now();
+  await collectGarbage(cdp);
   const [heap, dom] = await Promise.all([
     cdp.send('Runtime.getHeapUsage'),
     cdp.send('Memory.getDOMCounters'),
@@ -209,7 +207,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         startedAtMs,
         endedAtMs,
         bodyReads: coverLookupActions.imageBodyReads,
-        collectionEndedAtMs: lastForcedCollectionEndedAtMs,
+        collectionEndedAtMs: lastForcedCollectionEndedAtMs(),
       });
     };
     const retentionSamples = [];

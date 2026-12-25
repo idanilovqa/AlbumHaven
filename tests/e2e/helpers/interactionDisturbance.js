@@ -61,3 +61,54 @@ export function interactionDisturbance({ seen, startedAtMs, endedAtMs, bodyReads
     collectionEndedBeforeStartMs: collectionEndedAtMs === null ? null : round(startedAtMs - collectionEndedAtMs),
   };
 }
+
+// The forced garbage collections of one test and the clocks timed around them. Kept in the test's own process and
+// written with its report (rawMetrics.clockDisturbances); nothing here is judged, and noting takes no page call.
+const disturbances = { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [] };
+// A test without a performance report never drains its list: it is kept short instead of growing with the run.
+const KEPT_NOTES = 2000;
+const keep = (list, note) => {
+  if (list.length >= KEPT_NOTES) list.shift();
+  list.push(note);
+};
+
+// Called by every place that forces a collection, right after it.
+export function noteForcedCollectionEnd() {
+  disturbances.lastCollectionEndedAtMs = performance.now();
+  disturbances.forcedCollections += 1;
+}
+
+export const lastForcedCollectionEndedAtMs = () => disturbances.lastCollectionEndedAtMs;
+
+// How long ago the last forced collection ended (null: none in this test yet).
+export function sinceForcedCollectionEndMs() {
+  return disturbances.lastCollectionEndedAtMs === null ? null : round(performance.now() - disturbances.lastCollectionEndedAtMs);
+}
+
+// A clock a shared helper timed: { kind, collectionEndedBeforeStartMs, durationMs, ... }.
+export function noteMeasuredClock(clock) {
+  keep(disturbances.clocks, clock);
+}
+
+// A timing checkpoint as it is written. It knows its value, not its clock's start: the time from the collection's
+// end to this moment, less the value, is the most the collection can have ended before that start (it is less by
+// whatever passed between the clock's end and this call, and negative when a collection ran after the start).
+export function noteTimingCheckpoint(key, timingMs) {
+  const sinceMs = sinceForcedCollectionEndMs();
+  keep(disturbances.checkpoints, {
+    key,
+    timingMs,
+    collectionEndedBeforeStartAtMostMs: sinceMs === null || !Number.isFinite(timingMs) ? null : round(sinceMs - timingMs),
+  });
+}
+
+export function resetClockDisturbances() {
+  Object.assign(disturbances, { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [] });
+}
+
+// The test's list, for its report; the next test starts empty.
+export function drainClockDisturbances() {
+  const { forcedCollections, clocks, checkpoints } = disturbances;
+  resetClockDisturbances();
+  return { forcedCollections, clocks, checkpoints };
+}

@@ -328,14 +328,20 @@ def test_checked_in_measurement_records_the_measuring_test_under_the_gate(tmp_pa
         budgets=contract["budgets"],
         growth=(growth["metric"], growth["largeMinusSmallMax"]),
     )
-    # A measurement against an explicit registry is never evidence.
+    # A measurement against a registry of its own is never evidence: its counts are kept under a mark the gate skips.
     _registered_pair()
     # The line names the measured operations and their counts at each cardinality.
     zero = {metric: 0 for metric in dict.fromkeys([*contract["budgets"], growth["metric"]])}
+    test = "test_checked_in_measurement_records_the_measuring_test_under_the_gate"
     assert [json.loads(line) for line in evidence.read_text(encoding="utf-8").splitlines()] == [{
         "id": contract["id"],
-        "test": "test_checked_in_measurement_records_the_measuring_test_under_the_gate",
+        "test": test,
         "counts": {str(contract["cardinalities"]["small"]): zero, str(contract["cardinalities"]["production"]): zero},
+    }, {
+        "id": "py:routes/example.py#items",
+        "test": test,
+        "counts": {"20": {"sql_statements": 1}, "1000": {"sql_statements": 1}},
+        "focused": True,
     }]
 
 

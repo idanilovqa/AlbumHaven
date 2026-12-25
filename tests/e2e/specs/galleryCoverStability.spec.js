@@ -11,6 +11,8 @@ import {
   readPagePerformanceNow,
   temporarilyMakeJosephCoverUnavailable,
 } from '../helpers/galleryCoverStabilityHelpers.js';
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { readImageSize } from '../helpers/imageHeaderSize.js';
 import {
   expectTimingBudget,
   formatTimingBudgetOutcome,
@@ -367,15 +369,21 @@ test('FTC-PLAYER-010 keeps player artwork decoded and limits its full-art view t
     expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
   });
 
-  await stepLogger.step('Verify the player cover decoded from the same production album artwork', async () => {
-    const playerCover = await globalPlayerActions.waitForDecodedCover();
+  await stepLogger.step('Verify the player cover shows the same production album artwork as an image', async () => {
+    // The page: the app shows this address on a rendered button and its own load of it has a body.
+    const playerCover = await globalPlayerActions.waitForLoadedCover();
     expect(playerCover.hidden).toBe(false);
     expect(playerCover.width).toBeGreaterThan(0);
     expect(playerCover.height).toBeGreaterThan(0);
-    expect(playerCover.naturalWidth).toBeGreaterThan(0);
-    expect(playerCover.naturalHeight).toBeGreaterThan(0);
+    expect(playerCover.loadedBodyBytes).toBeGreaterThan(0);
     const playerCoverUrl = new URL(playerCover.sourceUrl);
     expect(playerCoverUrl.pathname).toBe(expectedCoverPathname);
+    // Outside the page, and only after the page was read: the bytes at that address are an image of positive size.
+    const coverResponse = await authenticatedPageGet(page, playerCover.sourceUrl);
+    expect(coverResponse.status(), 'The player cover address must answer the signed-in test request.').toBe(200);
+    const coverImage = readImageSize(await coverResponse.body());
+    expect(coverImage.width).toBeGreaterThan(0);
+    expect(coverImage.height).toBeGreaterThan(0);
   });
 
   await stepLogger.step('Restore the multi-album artist gallery before opening the player artwork', async () => {

@@ -43,17 +43,24 @@ export class AppBarActions {
     }).toBe(true);
   }
 
+  // An open menu keeps the rows it opened with until it closes: one that does not show the
+  // expected row is closed and opened again, since waiting on it would wait for ever.
+  async reopenStatusMenu() {
+    await this.dismissStatusMenu();
+    await this.openStatusMenu();
+  }
+
+  /** The first row's label on the menu the caller opened; a menu that shows another label is reopened. */
   async waitForScanActionLabel(expectedLabel, options = {}) {
-    await this.appBar.waitForPageCondition((selectors) => {
-      const button = document.querySelector(selectors.scanActionButtonSelector);
-      if (!(button instanceof HTMLElement)) return false;
-      return (button.textContent || '').trim() === selectors.expectedLabel;
+    await expect.poll(async () => {
+      const label = String(await this.readScanActionLabel() || '').trim();
+      if (label !== expectedLabel) await this.reopenStatusMenu();
+      return label;
     }, {
       timeout: options.timeout || 10000,
-    }, {
-      scanActionButtonSelector: this.appBar.scanActionButtonSelector,
-      expectedLabel,
-    });
+      intervals: [100, 250, 500],
+      message: `Expected the scan status menu to offer ${expectedLabel}`,
+    }).toBe(expectedLabel);
   }
 
   async readScanActionLabel() {
@@ -65,7 +72,10 @@ export class AppBarActions {
     // clicking that sends no rescan, and the caller then waited for one until the test timed out.
     await expect.poll(async () => {
       await this.openStatusMenu();
-      return this.appBar.scanActionButton.getAttribute('data-status-action');
+      const action = await this.appBar.scanActionButton.getAttribute('data-status-action');
+      // The open menu keeps its rows: the next look needs a newly opened one.
+      if (action !== 'full-rescan') await this.dismissStatusMenu();
+      return action;
     }, {
       timeout: 120000,
       intervals: [250, 500, 1000],
@@ -78,24 +88,23 @@ export class AppBarActions {
     await this.appBar.scanIndicator.click();
   }
 
+  /** A shown, enabled "Cancel Album Cover Scan" row; a menu opened before the cover run began is reopened. */
   async expectActiveCoverScanAction(options = {}) {
-    await this.appBar.waitForPageCondition((selectors) => {
-      const button = document.querySelector(selectors.coverActionButtonSelector);
-      if (!(button instanceof HTMLButtonElement)) return false;
-      const bounds = button.getBoundingClientRect();
-      return !button.hidden
-        && bounds.width > 0
-        && bounds.height > 0
-        && !button.disabled
-        && (button.textContent || '').trim() === selectors.expectedLabel
-        && button.getAttribute('data-status-action') === selectors.expectedAction;
+    const button = this.appBar.coverActionButton;
+    await expect.poll(async () => {
+      const row = {
+        shown: await button.isVisible(),
+        enabled: await button.isEnabled(),
+        label: String(await button.textContent() || '').trim(),
+        action: await button.getAttribute('data-status-action'),
+      };
+      if (row.action !== 'cancel-cover-scan') await this.reopenStatusMenu();
+      return row;
     }, {
       timeout: options.timeout || 10000,
-    }, {
-      coverActionButtonSelector: this.appBar.coverActionButtonSelector,
-      expectedLabel: 'Cancel Album Cover Scan',
-      expectedAction: 'cancel-cover-scan',
-    });
+      intervals: [250, 500, 1000],
+      message: 'Expected the scan status menu to offer Cancel Album Cover Scan',
+    }).toEqual({ shown: true, enabled: true, label: 'Cancel Album Cover Scan', action: 'cancel-cover-scan' });
   }
 
   async triggerRepeatedIncrementalScanAndExpectAlreadyRunning(options = {}) {

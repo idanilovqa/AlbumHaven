@@ -2589,3 +2589,40 @@ def test_the_newest_song_of_each_client_stays_bounded():
 
     asyncio.run(scenario())
 
+
+
+def test_decoder_output_past_its_bound_is_named_as_an_unavailable_waveform(tmp_path, monkeypatch):
+    """Playback-media, 2026-12-24: a VBR MP3 without a Xing header probes as a fraction of its length, so the
+    decoder writes several times the expected records. The route answers that as "no waveform"; every other
+    decoder failure stays a plain RuntimeError."""
+    async def scenario() -> None:
+        payload = b"x" * ((MAX_AGGREGATE_OUTPUT_BYTES_PER_BIN * BIN_COUNT) + 1)
+        monkeypatch.setattr(
+            waveform_peaks, "start_child_process", _process_factory(FakeProcess(stdout=FakeStream(payload)), []),
+        )
+        monkeypatch.setattr(waveform_peaks, "_audio_duration_seconds", lambda _path: 60.0, raising=False)
+
+        with pytest.raises(waveform_peaks.WaveformUnavailableError, match="aggregate output exceeded"):
+            await build_waveform_peaks(
+                (tmp_path / "headerless-vbr.mp3").resolve(), bins=BIN_COUNT, cancel_event=asyncio.Event(),
+            )
+
+    asyncio.run(scenario())
+    assert issubclass(waveform_peaks.WaveformUnavailableError, RuntimeError)
+
+
+def test_a_started_decoder_past_twice_the_probed_length_is_named_as_an_unavailable_waveform(tmp_path, monkeypatch):
+    async def scenario() -> None:
+        # A quarter second probed, sixty 50 ms chunks decoded: far past twice the probed length plus the bins.
+        decoder = WarmDecoder(_chunk_payload([(0.5, 0.5)] * 60))
+        monkeypatch.setattr(waveform_peaks, "resolve_ffmpeg_executable", lambda: "ffmpeg")
+        monkeypatch.setattr(waveform_peaks, "_audio_duration_seconds", lambda _path: 0.25)
+        track = tmp_path / "headerless-vbr.mp3"
+        track.write_bytes(b"mp3")
+
+        with pytest.raises(waveform_peaks.WaveformUnavailableError, match="aggregate output exceeded"):
+            await build_waveform_peaks(
+                track, bins=4, cancel_event=asyncio.Event(), current=True, decoders=OneDecoderPool(decoder),
+            )
+
+    asyncio.run(scenario())

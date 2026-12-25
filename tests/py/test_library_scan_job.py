@@ -240,7 +240,7 @@ def test_the_worker_scan_announces_its_progress_and_web_owned_callbacks(monkeypa
 
     monkeypatch.setattr(state_service, "_refresh_library_worker", scan)
     queued = []
-    monkeypatch.setattr(library_watch_worker, "queue_recovery_after_scan",
+    monkeypatch.setattr(library_watch_worker, "recover_after_scan",
                         lambda _config, **fields: queued.append(fields))
     context = _Context({"force": True, "scan_mode": "manual_full_rescan"})
 

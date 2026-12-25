@@ -270,13 +270,28 @@ def watching_here() -> bool:
     return _WATCHING is not None
 
 
-def queue_recovery_after_scan(config: Mapping[str, object], *, scan_mode: object, scan_started_at: object,
-                              observed_root_ids) -> int:
-    """The scan's end in worker mode: one row for the worker that watches (one statement). Two scans ending
-    close together leave one waiting row, with the later scan's fields."""
+def watcher_configured(config: Mapping[str, object]) -> bool:
+    """Whether a worker with the watch lane hosts a watcher for this configuration: not without a database,
+    and not in a browse-only install. It says what is meant to run, not whether a worker runs it right now."""
+    return bool(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) and not config.get(
+        "SHARED_LIBRARY_BROWSE_ONLY")
+
+
+def recover_after_scan(config: Mapping[str, object], *, scan_mode: object, scan_started_at: object,
+                       observed_root_ids) -> None:
+    """The scan's end in worker mode. Where a watcher is configured: one row for the worker that watches (one
+    statement; two scans ending close together leave one waiting row, with the later scan's fields), and the
+    problems stay until that worker has re-armed. Where none is configured there is nothing to re-arm and no
+    worker would ever claim the row: the problems the scan resolved are cleared here, as in process."""
+    if not watcher_configured(config):
+        from music_app.services.library_watch_health import LibraryWatchHealthService, PostgresLibraryWatchHealthStore
+
+        LibraryWatchHealthService(PostgresLibraryWatchHealthStore(config)).clear_after_scan(
+            scan_mode=scan_mode, scan_started_at=scan_started_at, observed_root_ids=set(observed_root_ids or ()))
+        return
     from music_app.worker import enqueue
 
-    return enqueue(config, WATCH_RECOVER_JOB_KIND, dedupe_key="recover", payload={
+    enqueue(config, WATCH_RECOVER_JOB_KIND, dedupe_key="recover", payload={
         "scan_mode": str(scan_mode or ""), "scan_started_at": float(scan_started_at or 0),
         "observed_root_ids": sorted(map(str, observed_root_ids or ())),
     })
@@ -298,10 +313,6 @@ def run_recover_job(context: Any) -> None:
 
 
 def build_worker_library_watch(runner) -> WorkerLibraryWatch | None:
-    """The hosted service's factory: none without a database, or in a browse-only install."""
+    """The hosted service's factory: none where no watcher is meant to run."""
     config = runner.config
-    if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
-        return None
-    if config.get("SHARED_LIBRARY_BROWSE_ONLY"):
-        return None
-    return WorkerLibraryWatch(config, logger=runner.logger)
+    return WorkerLibraryWatch(config, logger=runner.logger) if watcher_configured(config) else None

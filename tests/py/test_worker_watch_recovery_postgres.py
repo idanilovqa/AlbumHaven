@@ -150,7 +150,7 @@ def test_live_a_recovery_whose_re_arm_fails_keeps_the_problem_recorded(watching)
     _problem(watching, 0)
     RecordingEventSource.start_error = OSError("the root cannot be attached")
 
-    library_watch_worker.queue_recovery_after_scan(
+    library_watch_worker.recover_after_scan(
         watching.fixture.config, scan_mode="manual_full_rescan", scan_started_at=time.time() + 5,
         observed_root_ids={root["id"] for root in watching.fixture.roots})
 
@@ -158,8 +158,9 @@ def test_live_a_recovery_whose_re_arm_fails_keeps_the_problem_recorded(watching)
     [job] = _recover_jobs(watching)
     assert job["state"] == "retry_wait", "the failed recovery is retried, not dropped"
     assert "replace_roots" in worker_source.calls
-    # The page keeps today's "needs attention" for the root: nothing was cleared.
-    assert _problem_roots(watching) == [watching.fixture.roots[0]["id"]]
+    # The page keeps today's "needs attention" for the root: nothing was cleared. (The watcher that cannot
+    # start may record problems of its own for other roots meanwhile; those are not this test's.)
+    assert watching.fixture.roots[0]["id"] in _problem_roots(watching)
 
 
 def test_live_a_late_recovery_leaves_the_problems_recorded_after_its_scan_started(watching):
@@ -170,7 +171,7 @@ def test_live_a_late_recovery_leaves_the_problems_recorded_after_its_scan_starte
     time.sleep(1.1)
     _problem(watching, 1)  # recorded after that scan started: a later scan's finding
 
-    library_watch_worker.queue_recovery_after_scan(
+    library_watch_worker.recover_after_scan(
         watching.fixture.config, scan_mode="manual_full_rescan", scan_started_at=scan_started_at,
         observed_root_ids={root["id"] for root in watching.fixture.roots})
 
@@ -184,11 +185,10 @@ def test_live_two_scan_ends_leave_one_waiting_recovery_and_a_handed_back_one_run
     config = watching.fixture.config
     roots = {root["id"] for root in watching.fixture.roots}
     # Nobody watches yet: both scan ends wait as one row, with the later scan's fields.
-    first = library_watch_worker.queue_recovery_after_scan(config, scan_mode="manual_full_rescan",
+    library_watch_worker.recover_after_scan(config, scan_mode="manual_full_rescan",
                                                            scan_started_at=10.0, observed_root_ids=roots)
-    second = library_watch_worker.queue_recovery_after_scan(config, scan_mode="manual_full_rescan",
+    library_watch_worker.recover_after_scan(config, scan_mode="manual_full_rescan",
                                                             scan_started_at=20.0, observed_root_ids=roots)
-    assert first == second
     [job] = _recover_jobs(watching)
     assert (job["state"], job["attempts"], job["payload"]["scan_started_at"]) == ("queued", 0, 20.0)
 
@@ -206,6 +206,20 @@ def test_live_two_scan_ends_leave_one_waiting_recovery_and_a_handed_back_one_run
     assert worker_source.calls.count("replace_roots") == 1
     [job] = _recover_jobs(watching)
     assert (job["state"], job["attempts"]) == ("succeeded", 1)
+
+
+def test_live_where_no_watcher_is_configured_the_scan_end_clears_the_problem_and_queues_nothing(watching):
+    """A browse-only install hosts no watcher anywhere: nothing could claim a recovery, so the scan's end
+    clears what it resolved, as in process."""
+    config = {**watching.fixture.config, "SHARED_LIBRARY_BROWSE_ONLY": True}
+    _problem(watching, 0)
+
+    library_watch_worker.recover_after_scan(
+        config, scan_mode="manual_full_rescan", scan_started_at=time.time() + 5,
+        observed_root_ids={root["id"] for root in watching.fixture.roots})
+
+    assert _problem_roots(watching) == []
+    assert _recover_jobs(watching) == []
 
 
 RECOVER = "py:services/library_watch_worker.py#run_recover_job"

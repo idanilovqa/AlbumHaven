@@ -196,10 +196,10 @@ def _worker_config(config: Mapping[str, object]) -> dict[str, object]:
 
     def recover_watch_health(*, scan_mode: str, scan_started_at: float, observed_root_ids) -> int:
         # The watcher runs in a worker (this one or another): the recovery is its job, not web's.
-        from music_app.services.library_watch_worker import queue_recovery_after_scan
+        from music_app.services.library_watch_worker import recover_after_scan
 
-        queue_recovery_after_scan(worker_config, scan_mode=scan_mode, scan_started_at=scan_started_at,
-                                  observed_root_ids=observed_root_ids)
+        recover_after_scan(worker_config, scan_mode=scan_mode, scan_started_at=scan_started_at,
+                           observed_root_ids=observed_root_ids)
         return 0
 
     worker_config["_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"] = recover_watch_health

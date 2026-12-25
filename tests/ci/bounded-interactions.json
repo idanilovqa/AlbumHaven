@@ -19825,6 +19825,22 @@
       "rollback": "The recovery reads the configured roots and re-arms one watcher; work per library track would make sql_statements grow with the library and fail this contract. Reverting the job kind removes the entry."
     },
     {
+      "id": "py:services/library_watch_worker.py#watcher_configured",
+      "action": "Run watcher watcher_configured",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watcher_configured:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:services/library_watch_worker.py#watching_here",
       "action": "Answer whether this process holds the running library watcher (one in-memory read, asked before each claim)",
       "entrypoints": [

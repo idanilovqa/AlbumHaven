@@ -136,19 +136,57 @@ def test_the_scan_end_queues_the_recovery_in_one_statement(monkeypatch):
 
     monkeypatch.setattr(worker, "job_store", lambda _config: JobStore(lambda: Connection()))
 
-    job_id = library_watch_worker.queue_recovery_after_scan(
-        {}, scan_mode="manual_full_rescan", scan_started_at=50, observed_root_ids={"main", "hoard"})
+    library_watch_worker.recover_after_scan(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}, scan_mode="manual_full_rescan", scan_started_at=50,
+        observed_root_ids={"main", "hoard"})
 
-    assert job_id == 7
     [(sql, params)] = statements
     assert sql.startswith("insert into ops.background_jobs") and "on conflict (kind, dedupe_key)" in sql
     assert params[0] == library_watch_worker.WATCH_RECOVER_JOB_KIND and params[1] == "recover"
     assert '"observed_root_ids":["hoard","main"]' in params[2] and '"scan_started_at":50.0' in params[2]
 
 
+@pytest.mark.parametrize("config", [
+    {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture", "SHARED_LIBRARY_BROWSE_ONLY": True},
+    {},
+], ids=["browse-only install", "no database"])
+def test_where_no_watcher_is_configured_the_scan_end_clears_the_problems_itself_and_queues_nothing(monkeypatch, config):
+    import music_app.worker as worker
+    from music_app.services import library_watch_health
+
+    cleared = []
+    monkeypatch.setattr(worker, "enqueue", lambda *_a, **_k: pytest.fail("no worker would ever claim this row"))
+    monkeypatch.setattr(library_watch_health, "PostgresLibraryWatchHealthStore", lambda stored: stored)
+    monkeypatch.setattr(library_watch_health, "LibraryWatchHealthService", lambda _store: SimpleNamespace(
+        clear_after_scan=lambda **fields: cleared.append(fields)))
+
+    assert library_watch_worker.watcher_configured(config) is False
+    assert library_watch_worker.build_worker_library_watch(SimpleNamespace(config=config, logger=None)) is None
+    library_watch_worker.recover_after_scan(config, scan_mode="manual_full_rescan", scan_started_at=50.0,
+                                            observed_root_ids=["main"])
+
+    assert cleared == [{"scan_mode": "manual_full_rescan", "scan_started_at": 50.0, "observed_root_ids": {"main"}}]
+
+
+def test_a_configured_watcher_with_no_worker_running_still_queues_the_recovery(monkeypatch):
+    """The scan end goes by the configuration, never by whether a worker watches right now."""
+    import music_app.worker as worker
+
+    queued = []
+    monkeypatch.setattr(library_watch_worker, "_WATCHING", None)
+    monkeypatch.setattr(worker, "enqueue", lambda _config, kind, **options: queued.append((kind, options["dedupe_key"])))
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}
+
+    assert library_watch_worker.watcher_configured(config) is True
+    library_watch_worker.recover_after_scan(config, scan_mode="manual_full_rescan", scan_started_at=50.0,
+                                            observed_root_ids=["main"])
+
+    assert queued == [(library_watch_worker.WATCH_RECOVER_JOB_KIND, "recover")]
+
+
 def test_in_process_the_recovery_is_the_same_three_steps_in_the_same_order_and_queues_nothing(monkeypatch):
     parts = Parts()
-    monkeypatch.setattr(library_watch_worker, "queue_recovery_after_scan",
+    monkeypatch.setattr(library_watch_worker, "recover_after_scan",
                         lambda *_a, **_k: pytest.fail("in-process mode queues no recovery job"))
 
     cleared = library_watch_host.recover_library_watch_after_manual_scan(

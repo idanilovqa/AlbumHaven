@@ -19177,6 +19177,54 @@
       "proof": "static"
     },
     {
+      "id": "py:services/lastfm_catalogue_refresh.py#start_web_catalogue_schedule",
+      "action": "Run scheduler start_web_catalogue_schedule",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#start_web_catalogue_schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_store.py#hold_refresh",
+      "action": "Run refresh hold_refresh",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_store.py#hold_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_store.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_store.py#refresh_hold",
+      "action": "Run refresh refresh_hold",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_store.py#refresh_hold:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_store.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/lastfm_history_import.py#run_import_job",
       "action": "Import an account's Last.fm history and loved songs in the worker: page by page from its state row, the first run matching every play once (a backfill with progress on the job row), later runs matching only the artists newly played or gained",
       "entrypoints": [

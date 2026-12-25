@@ -84,6 +84,8 @@ function collectVersions(profile, options = {}) {
     imageioFfmpeg: ffmpeg.package,
     ffmpeg: ffmpeg.version,
     ffmpegExecutable: ffmpeg.executable,
+    // GitHub's name for the runner image family, such as win25; absent off its runners.
+    runnerImage: env.ImageOS,
   };
 }
 

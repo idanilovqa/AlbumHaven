@@ -11,12 +11,8 @@
 //   - the case checks no time limit. A measured case always runs. (Neither PR Gates' functional lanes nor a heavy gate's
 //     set PLAYWRIGHT_PERFORMANCE_CONTRACT, so both run a functional case under the `local` timing contract.)
 // The identity of a case is its config, project, spec file and title (plan-functional-suite.cjs functionalUnit).
-//
-//   node scripts/ci/proven-cases.cjs --run <PR Gates run> --ref <tested commit> --gates search,edit-tags [--json <file>]
-//     prints what each gate would take over and run, by name; it changes nothing. Reads GitHub through `gh`.
+// scripts/ci/heavy-gate-proof.cjs reads the run from GitHub and plans what is left.
 
-const { execFileSync } = require('node:child_process');
-const fs = require('node:fs');
 const path = require('node:path');
 
 const { SPLIT_GATES } = require('./heavy-gate-parts.cjs');
@@ -109,6 +105,7 @@ function checkRun(run, runId, tested) {
   const own = (repository) => repository?.full_name === tested.repository;
   if (run.id !== runId || !own(run.repository) || !own(run.head_repository)) throw new Error('it is not a run of this repository\'s own branch');
   if (run.path !== WORKFLOW || run.event !== 'pull_request') throw new Error(`it is not a pull request run of ${WORKFLOW}`);
+  if (run.conclusion === 'cancelled') throw new Error('it was cancelled');
   if (run.head_sha !== tested.sha) throw new Error(`it tested ${run.head_sha}, not ${tested.sha}`);
 }
 
@@ -119,24 +116,30 @@ function jobRefusal(executions) {
   return bad ? `ended as ${bad.conclusion || bad.status} in attempt ${bad.run_attempt}` : null;
 }
 
+// The run's jobs, artifacts and plan, once it is shown to have tested exactly this commit and tree. `api` reads GitHub:
+// run(id), jobs(id) of every attempt, artifacts(id), archive(artifact) and commit(sha).
+function openRun(api, runId, tested) {
+  checkRun(api.run(runId), runId, tested);
+  const jobs = api.jobs(runId);
+  const artifacts = api.artifacts(runId).filter((artifact) => !artifact.expired);
+  const archive = (name) => zipEntries(api.archive(only(artifacts.filter((artifact) => artifact.name === name), `artifact ${name}`)));
+  const plan = JSON.parse(archive('ci-plan').get('ci-plan.json'));
+  if (plan.runId !== String(runId)) throw new Error('its plan was made by another run');
+  const merge = api.commit(plan.headSha);
+  if (merge.tree.sha !== tested.tree || !merge.parents.some((parent) => parent.sha === tested.sha)) {
+    throw new Error('its jobs checked out a tree that is not the tested commit\'s');
+  }
+  return { jobs, archive, plan };
+}
+
 /**
  * What the run proves: `cases` maps a case's unit to its proof or to the reason it is none, and `error` says why the
- * whole run proves nothing. `api` reads GitHub: run(id), jobs(id) of every attempt, artifacts(id), archive(artifact)
- * and commit(sha). `tested` is the commit under test: { repository, sha, tree, readSource(file) }.
+ * whole run proves nothing. `tested` is the commit under test: { repository, sha, tree, readSource(file) }.
  */
 function collectProof(api, runId, tested) {
   const cases = new Map();
   try {
-    checkRun(api.run(runId), runId, tested);
-    const jobs = api.jobs(runId);
-    const artifacts = api.artifacts(runId).filter((artifact) => !artifact.expired);
-    const archive = (name) => zipEntries(api.archive(only(artifacts.filter((artifact) => artifact.name === name), `artifact ${name}`)));
-    const plan = JSON.parse(archive('ci-plan').get('ci-plan.json'));
-    if (plan.runId !== String(runId)) throw new Error('its plan was made by another run');
-    const merge = api.commit(plan.headSha);
-    if (merge.tree.sha !== tested.tree || !merge.parents.some((parent) => parent.sha === tested.sha)) {
-      throw new Error('its jobs checked out a tree that is not the tested commit\'s');
-    }
+    const { jobs, archive, plan } = openRun(api, runId, tested);
     for (const job of plan.jobs.filter((entry) => entry.suite === 'functional')) {
       const refusal = jobRefusal(jobs.filter((execution) => execution.name === `E2E: ${job.name}`));
       for (const lane of job.lanes) {
@@ -189,42 +192,4 @@ function gateCases(gate, registry) {
   return registry.cases.filter((owned) => (kind === '--suite' ? owned.suite === name : functionalCaseAreas(owned).includes(name)));
 }
 
-function githubApi(repository, gh = (args) => execFileSync('gh', args, { maxBuffer: 512 * 1024 * 1024 })) {
-  const get = (endpoint) => JSON.parse(gh(['api', `repos/${repository}/${endpoint}`]));
-  const pages = (endpoint, key) => JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repository}/${endpoint}`])).flatMap((page) => page[key]);
-  return {
-    run: (id) => get(`actions/runs/${id}`),
-    jobs: (id) => pages(`actions/runs/${id}/jobs?filter=all&per_page=100`, 'jobs'),
-    artifacts: (id) => pages(`actions/runs/${id}/artifacts?per_page=100`, 'artifacts'),
-    commit: (sha) => get(`git/commits/${sha}`),
-    archive: (artifact) => gh(['api', `repos/${repository}/actions/artifacts/${artifact.id}/zip`]),
-  };
-}
-
-function main(argv = process.argv.slice(2)) {
-  const argument = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
-  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-  const sha = git('rev-parse', '--verify', `${argument('--ref')}^{commit}`).trim();
-  const sources = new Map();
-  const readSource = (file) => {
-    if (!sources.has(file)) sources.set(file, git('show', `${sha}:${file}`));
-    return sources.get(file);
-  };
-  const repository = argument('--repository') || process.env.GITHUB_REPOSITORY;
-  const proof = collectProof(githubApi(repository), Number(argument('--run')), {
-    repository, sha, tree: git('rev-parse', `${sha}^{tree}`).trim(), readSource,
-  });
-  const registry = JSON.parse(readSource('tests/ci/functional-shards.json'));
-  const gates = Object.fromEntries(argument('--gates').split(',').map((gate) => [gate, splitCases(gateCases(gate, registry), proof)]));
-  for (const [gate, { taken, run }] of Object.entries(gates)) {
-    process.stdout.write(`${gate}: ${taken.length} cases proven by run ${proof.runId}, ${run.length} to run\n`);
-    for (const entry of taken) process.stdout.write(`  proven in ${entry.job}: ${entry.unit}\n`);
-    for (const entry of run) process.stdout.write(`  runs (${entry.reason}): ${entry.unit}\n`);
-  }
-  if (argument('--json')) fs.writeFileSync(argument('--json'), `${JSON.stringify(gates, null, 2)}\n`, 'utf8');
-  return 0;
-}
-
-module.exports = { collectProof, gateCases, splitCases, timeLimit };
-
-if (require.main === module) process.exitCode = main();
+module.exports = { WORKFLOW, checkRun, collectProof, gateCases, jobRefusal, openRun, splitCases, timeLimit };

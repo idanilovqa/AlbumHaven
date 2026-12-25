@@ -73,6 +73,7 @@ test('Windows manifest verifies the complete pinned CI toolchain and FFmpeg prov
       PLAYWRIGHT_PYTHON: 'python-for-tests',
       PGBIN: path.join(tools.root, 'postgres-bin'),
       DATABASE_APP_URL: 'postgresql://ci.invalid/app',
+      ImageOS: 'win25',
     },
     execFileSyncFn: fakeExecutor(tools),
   });
@@ -84,6 +85,7 @@ test('Windows manifest verifies the complete pinned CI toolchain and FFmpeg prov
   assert.equal(manifest.imageioFfmpeg, EXPECTED.imageioFfmpeg);
   assert.equal(manifest.ffmpeg, EXPECTED.ffmpeg);
   assert.equal(manifest.ffmpegExecutable, tools.ffmpegPath);
+  assert.equal(manifest.runnerImage, 'win25');
 });
 
 test('Windows manifest validates the caller-selected local PostgreSQL major', (t) => {

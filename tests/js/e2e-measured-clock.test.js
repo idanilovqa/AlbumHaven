@@ -161,7 +161,7 @@ test('a first artist clicked from All Artists is not ready while the All Artists
   assert.equal(await selectedArtistGalleryCheck(ownGallery, 'Fixture Artist A', { timeout: 1, requireExclusiveView: true }), true);
 
   const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'coldStartFirstPage.spec.js'), 'utf8');
-  assert.match(source, /waitForSelectedArtistGallery\(firstArtist, \{ requireExclusiveView: true, timeout: 120000 \}\)/u);
+  assert.match(source, /waitForSelectedArtistGallery\(firstArtist, \{ requireShownGallery: true, timeout: 120000 \}\)/u);
 });
 
 test('the artist-family search writes its settle passes too, and names no clock as taken once a frame', () => {

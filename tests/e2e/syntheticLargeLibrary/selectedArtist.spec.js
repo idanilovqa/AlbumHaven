@@ -267,7 +267,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
           },
           async () => {
             await navigationPanelActions.waitForSidebarSelection(selectedArtist, { timeout: 120000 });
-            await galleryActions.waitForSelectedArtistGallery(selectedArtist, { timeout: 120000 });
+            await galleryActions.waitForSelectedArtistGallery(selectedArtist, { requireShownGallery: true, timeout: 120000 });
             await galleryActions.waitForVisibleGalleryCoversLoaded({
               minimumCount: 1,
               timeout: 120000,

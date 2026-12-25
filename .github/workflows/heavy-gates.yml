@@ -349,6 +349,7 @@ jobs:
           $failed = @()
           for ($repetition = 1; $repetition -le $repeat; $repetition++) {
             Write-Host "::group::Repetition $repetition of $repeat"
+            $env:ALBUM_HAVEN_REPETITION = "$repetition"
             pwsh -NoProfile -Command { param($Selection) & .\scripts\run-regression-gate.ps1 -Gate focused @Selection -PostgresMajor 17; exit $LASTEXITCODE } -args $selection
             $result = if ($LASTEXITCODE -eq 0) { "passed" } else { "failed (exit $LASTEXITCODE)" }
             Write-Host "::endgroup::"

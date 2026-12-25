@@ -8,6 +8,7 @@ import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { evaluateTimingBudget, selectedPerformanceContractName } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
+import { withKeptSteps, withPageWakes } from '../helpers/pageLateWakes.js';
 import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
 
 import {
@@ -882,6 +883,8 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
 export const test = base.extend({
   // A performance case times what the page does; an image body read for every response would run inside its clocks.
   coverImageEvidence: ['on-demand', { option: true }],
+  page: async ({ page }, use) => withPageWakes(page, use),
+  stepLogger: async ({ stepLogger }, use) => withKeptSteps(stepLogger, use),
   performanceQuarantine: [async ({}, use, testInfo) => {
     const quarantined = findQuarantinedCase(testInfo);
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');

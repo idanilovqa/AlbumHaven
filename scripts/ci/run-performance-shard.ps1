@@ -180,6 +180,42 @@ function Read-MachineSample {
     try { return (& $nodePath (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs') --steady | ConvertFrom-Json) } catch { return $null }
 }
 
+# The late-wake recorder of each attempt (scripts/ci/late-wakes.cjs). Not yet shown to leave the clocks alone, so only
+# a hosted repeat runs it: on, off, off, on through its repetitions, one machine giving both sides of each pair.
+function Get-LateWakeParts {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:ALBUM_HAVEN_REPETITION) { return '' }
+    if (([int]$env:ALBUM_HAVEN_REPETITION % 4) -in 0, 1) { return 'process,app,page' }
+    return ''
+}
+$env:ALBUM_HAVEN_LATE_WAKES = Get-LateWakeParts
+
+# How the library a target starts on came to be and when it was ready, for each attempt's record.
+function Set-LibraryReady([string]$State) {
+    $env:ALBUM_HAVEN_PERFORMANCE_LIBRARY = $State
+    $env:ALBUM_HAVEN_PERFORMANCE_LIBRARY_READY_AT = [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+# What runs in the background right now: the virus scanner's processor time so far and the vacuums and analyzes in
+# progress. Measurement only, two numbers; one that cannot be read is null.
+function Read-BackgroundSample {
+    $scanner = $null
+    try {
+        # Get-Process gives no processor time for this guarded process; CIM does, in 100 ns units. No scanner, no number.
+        $process = Get-CimInstance Win32_Process -Filter "Name='MsMpEng.exe'" -Property KernelModeTime, UserModeTime -ErrorAction Stop
+        if ($process) { $scanner = [Math]::Round(($process.KernelModeTime + $process.UserModeTime) / 1e7, 1) }
+    } catch { }
+    $vacuums = $null
+    try {
+        # The login's address without its password: psql reads that from PGPASSFILE.
+        $database = [Uri]$env:DATABASE_MIGRATOR_URL
+        $login = [Uri]::UnescapeDataString($database.UserInfo.Split(':')[0])
+        $psql = Join-Path $Pgbin 'psql.exe'
+        $count = & $psql -X -w -At -h $database.Host -p $database.Port -U $login -d $database.AbsolutePath.TrimStart('/') -c 'select (select count(*) from pg_stat_progress_vacuum) + (select count(*) from pg_stat_progress_analyze)' 2>$null
+        if ($LASTEXITCODE -eq 0) { $vacuums = [int]$count }
+    } catch { }
+    return [ordered]@{ at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); scannerCpuSeconds = $scanner; vacuumsRunning = $vacuums }
+}
+
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
@@ -193,6 +229,7 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         conclusion = $Conclusion
         # The machine as this target's turn began and after its cases; absent until the target has run.
         machine = $machineSamples[$Target]
+        background = $backgroundSamples[$Target]
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
 }
 
@@ -537,6 +574,7 @@ $processCleanupFailureExitCode = 2
 $processCleanupFailed = $false
 $targetPortCleanupFailed = $false
 $machineSamples = @{}
+$backgroundSamples = @{}
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
 try {
@@ -582,6 +620,7 @@ try {
     }
 
     Prepare-PerformanceFixture
+    Set-LibraryReady $script:imageCase
 
     $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
     foreach ($target in $targetNames) {
@@ -594,6 +633,7 @@ try {
             if ($selfRestoringTargets -notcontains $baseTarget) {
                 $restoreClock = [Diagnostics.Stopwatch]::StartNew()
                 Restore-PerformanceDatabase
+                Set-LibraryReady 'restored-between-targets'
                 $restoreSeconds.Add([Math]::Round($restoreClock.Elapsed.TotalSeconds, 1))
             }
             $restorePreparedDatabaseBeforeNextTarget = $false
@@ -604,6 +644,8 @@ try {
         $machineAfter = $null
         $preferencesBefore = Get-WorkerPreferences
         if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }
+        $backgroundBefore = Read-BackgroundSample
+        $backgroundAfter = $null
         if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
         $targetClock = [Diagnostics.Stopwatch]::StartNew()
@@ -638,6 +680,7 @@ try {
                 $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
             }
             $machineAfter = Read-MachineSample
+            $backgroundAfter = Read-BackgroundSample
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
             }
@@ -664,6 +707,7 @@ try {
                     $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
                 if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
                 $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
+                $backgroundSamples[$unitTarget] = [ordered]@{ before = $backgroundBefore; after = $backgroundAfter }
                 $machineSamples[$unitTarget] = [ordered]@{ before = $machineBefore; after = $machineAfter }
                 Write-CiJob $unitTarget $conclusion
                 # A shared-app batch shares its span equally among its members.

@@ -22,6 +22,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const { appStartWitness } = require('./ci/app-start-witness.cjs');
+const lateWakes = require('./ci/late-wakes.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -2477,6 +2478,10 @@ function runPerformanceAttempt(
   // A prepared shard holds the pre-built state; the cold-start target restores its own on every attempt.
   if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
+    if (target.fixtureMode === PRELOADED_RELEASE_FIXTURE_MODE) {
+      attemptEnv.ALBUM_HAVEN_PERFORMANCE_LIBRARY = 'restored-for-attempt';
+      attemptEnv.ALBUM_HAVEN_PERFORMANCE_LIBRARY_READY_AT = String(Date.now());
+    }
   }
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
   if (lastRunPath) {
@@ -2484,14 +2489,24 @@ function runPerformanceAttempt(
   }
   // The tee streams each line, timestamped, to this process's stdout (descriptor 3) while
   // the attempt runs; the captured output below is only parsed, never printed again.
-  const result = childProcess.spawnSync(process.execPath, [progressTeePath, runnerPath, ...attemptRunnerArgs], {
-    cwd: repoRoot,
-    env: attemptEnv,
-    encoding: 'utf8',
-    maxBuffer: PERFORMANCE_CHILD_MAX_BUFFER_BYTES,
-    stdio: ['ignore', 'pipe', 'pipe', 1],
-    windowsHide: true,
-  });
+  const watch = lateWakes.start(attemptEnv);
+  Object.assign(attemptEnv, watch.env);
+  const startedAt = Date.now();
+  let result;
+  let seen;
+  try {
+    result = childProcess.spawnSync(process.execPath, [progressTeePath, runnerPath, ...attemptRunnerArgs], {
+      cwd: repoRoot,
+      env: attemptEnv,
+      encoding: 'utf8',
+      maxBuffer: PERFORMANCE_CHILD_MAX_BUFFER_BYTES,
+      stdio: ['ignore', 'pipe', 'pipe', 1],
+      windowsHide: true,
+    });
+  } finally {
+    seen = watch.finish();
+  }
+  const attemptRecord = lateWakes.attemptRecord({ attempt: attemptNumber, startedAt, endedAt: Date.now(), seen, env: attemptEnv });
   if (result.error) {
     throw result.error;
   }
@@ -2505,6 +2520,7 @@ function runPerformanceAttempt(
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
   }
+  if (artifactDir) fs.writeFileSync(path.join(artifactDir, 'attempt-record.json'), `${JSON.stringify(attemptRecord)}\n`);
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir

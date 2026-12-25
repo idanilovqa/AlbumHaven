@@ -208,7 +208,7 @@ test('a functional rerun blob reaches the report beside its failed attempt, and 
   assert.match(markdown, /\| playwright: albumTagRename\.spec\.js › Rename › keeps the destination \| 1 \| none \| no \| no \|/u);
 });
 
-test('a hard-ceiling failure that passed on a recovery run is named, with every ceiling it broke', () => {
+test('a hard-ceiling failure that passed on a later attempt is named as a failure, with every ceiling it broke', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flake-report-recovery-'));
   const artifact = 'performance-result-cover-lookup-1';
   const attempt = (attemptNumber, outcome) => ({
@@ -226,20 +226,21 @@ test('a hard-ceiling failure that passed on a recovery run is named, with every 
   write(root, `${artifact}/attempt-1/case/error-context.md`, '- Name: coverLookup.spec.js >> opens\n');
   const read = () => buildReport(collectRunResults(root), { tests: {} }, { runId: '9', branch: 'mine' });
 
-  writePolicy('passed', [attempt(1, 'hard-fail'), attempt(2, 'hard-fail'), attempt(3, 'passed')]);
+  writePolicy('failed', [attempt(1, 'hard-fail'), attempt(2, 'hard-fail'), attempt(3, 'passed')]);
   const recovered = read();
   assert.deepEqual(recovered.failing.map((entry) => [entry.identity, entry.passedOnRecovery]), [
     ['performance: cover-lookup', true], ['playwright: coverLookup.spec.js › opens', true],
   ]);
   const markdown = toMarkdown(recovered);
-  assert.match(markdown, /that passed on a recovery run: 1\.\*\*/u);
+  assert.match(markdown, /that passed on a later attempt: 1\.\*\* These targets failed: the first attempt decides\./u);
+  assert.doesNotMatch(markdown, /count as passed/u);
   assert.match(markdown, /- cover-lookup \(attempt 1\): reopenAllCardsShownMs 348 ms over its 300 ms hard ceiling; then reopenAllCardsShownMs 301 ms/u);
 
   // A target its recovery runs did not save is an ordinary failure.
   writePolicy('failed', [attempt(1, 'hard-fail'), attempt(2, 'hard-fail')]);
   const failed = read();
   assert.deepEqual(failed.failing.map((entry) => entry.passedOnRecovery), [false, false]);
-  assert.doesNotMatch(toMarkdown(failed), /passed on a recovery run/u);
+  assert.doesNotMatch(toMarkdown(failed), /passed on a later attempt/u);
 });
 
 test('writes the report files and the step summary without failing on test failures', () => {

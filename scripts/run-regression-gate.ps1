@@ -205,6 +205,8 @@ if ($Gate -eq 'bounded-interactions') {
     if (-not $packageScripts.'test:bounded-interactions') {
         throw 'This ref has no test:bounded-interactions script; the bounded-interaction gate is not available here.'
     }
+    # The stages' JUnit files, kept where the hosted run's results artifact picks them up.
+    $env:BOUNDED_INTERACTION_REPORTS = Join-Path $repositoryRoot 'test-results\regression-gates\bounded-interactions'
     Invoke-Checked { & npm run test:bounded-interactions } 'npm run test:bounded-interactions'
     Complete-Gate
 }

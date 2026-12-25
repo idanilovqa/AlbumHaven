@@ -163,3 +163,10 @@ test('a first artist clicked from All Artists is not ready while the All Artists
   const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'coldStartFirstPage.spec.js'), 'utf8');
   assert.match(source, /waitForSelectedArtistGallery\(firstArtist, \{ requireExclusiveView: true, timeout: 120000 \}\)/u);
 });
+
+test('the artist-family search writes its settle passes too, and names no clock as taken once a frame', () => {
+  const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'artistFamilyResponsiveness.spec.js'), 'utf8');
+  assert.match(source, /waitForQuery\(SEARCH_QUERY, \{ timeout: 120000, passRecord: searchSettlePasses \}\)/u);
+  assert.match(source, /key: 'measured-clock-probes',[\s\S]{0,200}details: \{ waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \} \}/u);
+  assert.doesNotMatch(source, /clockProbes/u);
+});

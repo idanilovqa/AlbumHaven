@@ -42820,11 +42820,22 @@ function mountAlertsAppearanceEditor(detail) {
     const height = node.getBoundingClientRect().height;
     change(true);
     const grown = node.getBoundingClientRect().height - height;
-    if (grown) scroller.scrollTop = top + grown;
+    if (!grown) return;
+    // The kept room is a height of the whole page: what grew above the screen would use it up.
+    if (keptRoom?.scroller === scroller) {
+      keptRoom.top += grown;
+      setKeptRoom(keptRoom.height + grown);
+    }
+    scroller.scrollTop = top + grown;
   }
 
   // The room below what is on screen that a section closing at the page's end would take away (see keepRoomBelow).
   let keptRoom = null;
+
+  function setKeptRoom(height) {
+    keptRoom.height = height;
+    keptRoom.content.style.minHeight = `${Math.max(0, height)}px`;
+  }
 
   // Before a section inside `content` closes: the page keeps its height down to what is on screen now, so the
   // browser has no reason to pull the clicked heading and the rows above it down. As the user scrolls up, the room
@@ -42833,15 +42844,15 @@ function mountAlertsAppearanceEditor(detail) {
     const scroller = scrolledDown(content);
     if (!scroller) return;
     const below = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-    keptRoom = { content, scroller, top: scroller.scrollTop, height: content.getBoundingClientRect().height - below };
-    content.style.minHeight = `${keptRoom.height}px`;
+    keptRoom = { content, scroller, top: scroller.scrollTop };
+    setKeptRoom(content.getBoundingClientRect().height - below);
   }
 
   function trimKeptRoom() {
     if (!keptRoom || keptRoom.scroller.scrollTop >= keptRoom.top) return;
-    keptRoom.height -= keptRoom.top - keptRoom.scroller.scrollTop;
+    const { top } = keptRoom;
     keptRoom.top = keptRoom.scroller.scrollTop;
-    keptRoom.content.style.minHeight = `${Math.max(0, keptRoom.height)}px`;
+    setKeptRoom(keptRoom.height - (top - keptRoom.top));
     if (keptRoom.height <= 0 || !keptRoom.content.isConnected) keptRoom = null;
   }
 
@@ -42866,8 +42877,14 @@ function mountAlertsAppearanceEditor(detail) {
 
     let items = [];
     let selectedKey = '';
-    // Rows that arrived while what follows the list was on screen: they wait for the next scroll (see render).
+    // Whether the list's end stays as it is while it is on screen (see holdEnd), and the rows that wait for that.
+    let endHeld = false;
     let heldItems = null;
+    const releaseEnd = () => {
+      endHeld = false;
+      if (heldItems) items = heldItems;
+      heldItems = null;
+    };
     let frame = 0;
     let scrolledSincePass = false;
     let disposed = false;
@@ -42944,10 +42961,7 @@ function mountAlertsAppearanceEditor(detail) {
     // read once its end is back in view.
     const renderNow = () => {
       trimKeptRoom();
-      if (heldItems && (scrolledSincePass || forcedOffset !== null || !endInView())) {
-        items = heldItems;
-        heldItems = null;
-      }
+      if (endHeld && !endInView()) releaseEnd();
       if (scrollsItself || forcedOffset !== null) renderPass(2, false);
       else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
     };
@@ -43034,8 +43048,7 @@ function mountAlertsAppearanceEditor(detail) {
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      const loaded = (heldItems || items).length;
-      if (!past && loaded && loaded <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      if (!past && !heldItems && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -43052,10 +43065,7 @@ function mountAlertsAppearanceEditor(detail) {
     resizeObserver?.observe(list);
 
     const reveal = (key) => {
-      if (heldItems) {
-        items = heldItems;
-        heldItems = null;
-      }
+      releaseEnd();
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
       const stride = getStride();
@@ -43082,15 +43092,17 @@ function mountAlertsAppearanceEditor(detail) {
       schedule();
     };
 
-    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While the end is on screen they
-    // wait for the next scroll, so a heading below never moves away from under the pointer.
+    // The user clicked something below the list: it may not move because rows arrive. Rows read ahead wait until
+    // the list's end has left the screen.
+    const holdEnd = () => { if (endInView()) endHeld = true; };
+
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for.
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
-      if (ahead && endInView()) {
+      if (ahead && endHeld && endInView()) {
         heldItems = nextItems;
-        schedule();
         return;
       }
-      heldItems = null;
+      releaseEnd();
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
@@ -43145,7 +43157,7 @@ function mountAlertsAppearanceEditor(detail) {
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();
 
-    return { render, reveal, sync, dispose };
+    return { render, reveal, sync, holdEnd, dispose };
   }
 
   global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent };
@@ -60105,10 +60117,13 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
-  // Closing a kind never moves its heading, also at the page's end.
+  // A clicked heading stays where it is: rows arriving above it wait, and closing its kind at the page's end leaves
+  // the kind's room.
   tables.addEventListener?.('click', (event) => {
     const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
-    if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+    if (!heading) return;
+    editsQueue.lists.forEach((list) => list.holdEnd());
+    if (heading.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });

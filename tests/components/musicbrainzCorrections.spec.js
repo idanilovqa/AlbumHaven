@@ -1014,7 +1014,7 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
   expect(await waiting(), 'nothing more was asked while past').toBe(0);
 
   // The long kind ends on screen, the next kind's heading below it: a heading clicked while a page arrives stays
-  // where it was clicked, as do the long kind's rows. The page's rows show from the next scroll on.
+  // where it was clicked, as do the long kind's rows. The page's rows show once the long kind's end left the screen.
   await placeAt(-6);
   await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
   row = await firstRowInView();
@@ -1030,17 +1030,24 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
     expect(Math.abs((await next.boundingBox()).y - nextTop), `the next kind ${step}: its heading`).toBeLessThanOrEqual(1);
   }
   expect(await caseHeight(), 'the arrived rows wait').toBe(height);
-  // With its end on screen it reads ahead what the next screens need, no more.
-  const readSoFar = await rowsRead();
-  for (let page = 0; page < 6 && await waiting(); page += 1) {
-    await nextPageArrives();
-    await settled();
-  }
-  expect(await waiting(), 'the reading ahead ends by itself').toBe(0);
-  expect(await rowsRead() - readSoFar).toBeLessThanOrEqual(200);
-  expect(await caseHeight(), 'and its rows still wait').toBe(height);
-  await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop += 40; });
-  await expect.poll(caseHeight, 'the next scroll lists them').toBeGreaterThan(height + 1000);
+  expect(await waiting(), 'and no further page is asked meanwhile').toBe(0);
+  await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop -= window.innerHeight; });
+  await expect.poll(caseHeight, 'its end off the screen, they are listed').toBeGreaterThan(height + 1000);
+
+  // The last kind closes near the page's end, and a page arrives above the screen: the room it leaves is not used up.
+  await placeAt(-6);
+  await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
+  const last = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+  await last.evaluate((summary) => {
+    const scroller = document.querySelector('#utility-problematic-detail');
+    scroller.scrollTop += summary.getBoundingClientRect().top - 500;
+  });
+  await settled();
+  row = await firstRowInView();
+  const lastTop = (await last.boundingBox()).y;
+  expect(await rowStrayed(page, row, async () => { await last.click(); await nextPageArrives(); }),
+    'the last kind closed as a page arrives above').toBeLessThanOrEqual(1);
+  expect(Math.abs((await last.boundingBox()).y - lastTop), 'and its heading').toBeLessThanOrEqual(1);
 });
 
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off

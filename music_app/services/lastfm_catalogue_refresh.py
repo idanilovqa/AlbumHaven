@@ -218,8 +218,8 @@ def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count:
         # way once read. A name alone never joins a page to an artist here.
         store.link_artists_of(connection, page_id, totals.mbid)
         other_names = store.page_ids(connection, store.musicbrainz_names(connection, page_id, MUSICBRAINZ_NAMES))
-        store.set_reason(connection, "library", sorted(set(other_names.values()) - {page_id}), *REASONS["library"],
-                         replace=False)
+        if other_pages := sorted(set(other_names.values()) - {page_id}):
+            store.set_reason(connection, "library", other_pages, *REASONS["library"], replace=False)
     # A play asks for one read; the next play asks again, a day later at the earliest.
     store.drop_reason(connection, page_id, "played")
     store.finish_page(connection, page_id, full=True)

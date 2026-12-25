@@ -656,3 +656,12 @@ def test_plays_follow_a_song_whose_title_or_artist_was_edited_and_only_that_arti
     # Nothing changed since: nothing is matched again.
     _run(library)
     assert len(matched) == 1
+    # A renamed album and a renamed artist are noted the same way, each for its own artist.
+    with library.owner_connect() as connection:
+        connection.execute("update library.local_albums set title = 'Tempest' where library_id = %s and title = 'Storm'",
+                           (library.library_id,))
+        connection.execute("update library.local_artists set name = 'Northern Light' where library_id = %s "
+                           "and name = 'Northern Lights'", (library.library_id,))
+        connection.commit()
+    _run(library)
+    assert [len(artist_ids) for artist_ids in matched] == [1, 2]

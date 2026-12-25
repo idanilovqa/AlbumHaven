@@ -6505,8 +6505,12 @@ def main() -> None:
         _shutdown_timing("server-stopped")
         if worker_supervisor is not None:
             try:
-                # The runner allows this whole process 15 s to stop; a scan hands its job back well inside 8.
+                # The runner allows this whole process 15 s to stop, so the worker gets 8 s. A worker still inside
+                # a full rescan may not exit in that time; the supervisor then kills it and its log is printed.
                 worker_exit = worker_supervisor.stop(timeout_seconds=8.0)
+                # One line in every run's log: whether the worker exited by itself (0) or had to be killed.
+                worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
+                print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
                 if worker_exit != 0:
                     # The worker's own log names why; the temp root is removed below.
                     log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]

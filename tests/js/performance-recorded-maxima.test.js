@@ -236,6 +236,125 @@ test('a measure with too few runs or a listed exception keeps its ceiling, with 
   assert.equal(recorded.unjudged('b.closeMs', maxima.measures['b.closeMs'], rules), 'two speeds, not diagnosed');
 });
 
+test('only the newest runs of the window are recorded, whatever order they are given in', () => {
+  assert.deepEqual(recorded.windowOfRuns(['30', '9', '100', '20'], { windowRuns: 3 }), { runs: ['20', '30', '100'], dropped: ['9'] });
+  assert.deepEqual(recorded.windowOfRuns(['30', '9', '30'], { windowRuns: 3 }), { runs: ['9', '30'], dropped: [] });
+  assert.equal(readJson(recorded.RULES_PATH).windowRuns, 10);
+});
+
+test('a limit never goes up when the runs that made it drop out of the window', () => {
+  const contract = '{ "a.openMs": { "ci": { "targetMs": 100, "graceMs": 80, "hardCeilingMs": 180 } } }';
+  const slower = { measures: { 'a.openMs': { values: { 11: 170, 12: 175 }, maximumMs: 175 } } };
+  assert.deepEqual(recorded.lowerContractText(contract, slower, RULES), { text: contract, changes: [] });
+  const bytes = { byteMeasures: { 'a.peakBytes': { values: { 11: 900, 12: 950 }, maximumBytes: 950 } } };
+  assert.deepEqual(recorded.loweredByteCeilings({ 'a.peakBytes': 1000 }, bytes, RULES), { 'a.peakBytes': 1000 });
+});
+
+test('a speed-up counts only the runs whose head contains its commit, and waits for enough of them', () => {
+  const commit = 'c'.repeat(40);
+  const rules = { ...RULES, byteReports: { reportA: 'a' }, speedUps: {
+    'a.openMs': { commit, reason: 'the gallery is read once' }, 'a.peakBytes': { commit, reason: 'smaller rows' },
+  } };
+  const results = (openMs) => [{ metricId: 'a.openMs', actual: openMs }, { metricId: 'b.closeMs', actual: 30 }];
+  const runs = { 1: results(400), 2: results(390), 3: results(100), 4: results(110) };
+  const contains = (upTo) => (run, asked) => { assert.equal(asked, commit); return Number(run) >= 3 && Number(run) <= upTo; };
+  const contract = { 'a.openMs': budget(600), 'b.closeMs': budget(80) };
+
+  const { 4: _last, ...three } = runs;
+  const waiting = recorded.maximaFromRuns(three, rules, contains(3));
+  assert.deepEqual(waiting, {
+    'a.openMs': { values: { 3: 100 }, maximumMs: 100, speedUp: commit, valuesBeforeSpeedUp: { 1: 400, 2: 390 } },
+    'b.closeMs': { values: { 1: 30, 2: 30, 3: 30 }, maximumMs: 30 },
+  });
+  assert.equal(recorded.unjudged('a.openMs', waiting['a.openMs'], rules), 'waiting for 1 more run that contains cccccccccccc: the gallery is read once');
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: waiting }, rules), []);
+
+  const enough = recorded.maximaFromRuns(runs, rules, contains(4));
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: enough }, rules), [
+    'a.openMs: ceiling 600 ms is above 165 ms (recorded maximum 110 ms, margin 1.5, room 50 ms)',
+  ]);
+
+  // The same for a byte measure; while it waits it keeps the ceiling it has.
+  const byteRuns = { 1: [{ report: 'reportA', key: 'peakBytes', actual: 400 }], 3: [{ report: 'reportA', key: 'peakBytes', actual: 100 }] };
+  const byteMeasures = recorded.byteMaximaFromRuns(byteRuns, rules, contains(4));
+  assert.deepEqual(byteMeasures, { 'a.peakBytes': { values: { 3: 100 }, maximumBytes: 100, speedUp: commit, valuesBeforeSpeedUp: { 1: 400 } } });
+  assert.deepEqual(recorded.byteCeilingErrors({ 'a.peakBytes': 600 }, { byteMeasures }, rules), []);
+  assert.deepEqual(recorded.loweredByteCeilings({ 'a.peakBytes': 600 }, { byteMeasures }, rules), { 'a.peakBytes': 600 });
+});
+
+test('a speed-up named after the runs were recorded asks for them to be recorded again', () => {
+  const commit = 'c'.repeat(40);
+  const facts = { event: 'push', headBranch: 'main', headSha: 'f'.repeat(40), onMain: true };
+  const maxima = (measure) => ({ runs: ['1', '2'], runFacts: { 1: facts, 2: facts }, measures: { 'a.openMs': measure }, byteMeasures: {} });
+  const rules = { ...RULES, speedUps: { 'a.openMs': { commit, reason: 'faster' } } };
+  assert.deepEqual(recorded.recordedRunErrors(maxima({ values: { 1: 400, 2: 100 }, maximumMs: 400 }), rules), [
+    `a.openMs: the recorded file does not separate the runs before its speed-up ${commit}: record the runs again`,
+  ]);
+  // A value from before the speed-up is held by its run, not lacking.
+  assert.deepEqual(recorded.recordedRunErrors(maxima({ values: { 2: 100 }, maximumMs: 100, speedUp: commit, valuesBeforeSpeedUp: { 1: 400 } }), rules), []);
+  assert.deepEqual(recorded.recordedRunErrors(maxima({ values: { 1: 100 }, maximumMs: 100, speedUp: commit, valuesBeforeSpeedUp: { 2: 400 } }), rules), []);
+});
+
+test('a measure whose newest five runs are all clearly under the older ones is listed with the limit it would get', () => {
+  const runs = ['1', '2', '3', '4', '5', '6', '7', '8'];
+  const facts = Object.fromEntries(runs.map((run) => [run, { headSha: run.repeat(40) }]));
+  const values = (...list) => Object.fromEntries(list.map((value, index) => [runs[index], value]));
+  const measure = (...list) => ({ values: values(...list), maximumMs: Math.max(...list) });
+  const maxima = { runs, runFacts: facts, measures: {
+    'a.fasterMs': measure(400, 420, 390, 200, 210, 190, 205, 199),
+    'a.oneSlowMs': measure(400, 420, 390, 200, 210, 395, 205, 199),
+    'a.slightlyMs': measure(400, 420, 390, 380, 385, 379, 381, 370),
+    'a.tightMs': measure(400, 420, 390, 200, 210, 190, 205, 199),
+    'a.slowerMs': measure(200, 210, 190, 400, 420, 390, 401, 402),
+    'a.fewMs': measure(400, 200, 210, 190, 205, 199),
+  }, byteMeasures: { 'a.peakBytes': { values: values(900, 910, 905, 500, 501, 502, 503, 504), maximumBytes: 910 } } };
+  const contract = Object.fromEntries(Object.keys(maxima.measures).map((id) => [id, budget(id === 'a.tightMs' ? 300 : 630)]));
+  const rules = { ...RULES, minimumRuns: 5 };
+  assert.deepEqual(recorded.unannouncedSpeedUps(contract, { 'a.peakBytes': 1365 }, maxima, rules), [
+    { metricId: 'a.fasterMs', unit: 'ms', olderMinimum: 390, newestMaximum: 210, ceiling: 630, wouldBe: 315, after: '3'.repeat(40), firstRun: '4', firstHead: '4'.repeat(40) },
+    { metricId: 'a.peakBytes', unit: 'bytes', olderMinimum: 900, newestMaximum: 504, ceiling: 1365, wouldBe: 756, after: '3'.repeat(40), firstRun: '4', firstHead: '4'.repeat(40) },
+  ]);
+  assert.equal(recorded.formatUnannouncedSpeedUps([]), 'No measure became clearly faster or smaller in its newest runs.\n');
+  assert.equal(recorded.formatUnannouncedSpeedUps(recorded.unannouncedSpeedUps(contract, {}, { ...maxima, byteMeasures: {} }, rules)), [
+    '1 measure became clearly faster or smaller in its newest runs. If that is a real change, name its commit in speedUps (tests/ci/performance-limit-rules.json) and record again:',
+    'a.fasterMs: at least 390 ms before, at most 210 ms since run 4; its limit would go from 630 to 315 ms; the change is after 333333333333, up to 444444444444',
+    '',
+  ].join('\n'));
+});
+
+test('the limits report puts every ceiling beside the slowest recent value, widest first, and marks the ones above the rule', () => {
+  const contract = { 'a.wideMs': budget(900), 'a.tightMs': budget(600), 'a.shortMs': budget(61), 'a.twoSpeedsMs': budget(500), 'a.newMs': budget(700) };
+  const maxima = { runs: ['1', '2'], measures: {
+    'a.wideMs': { values: { 1: 300, 2: 290 }, maximumMs: 300 },
+    'a.tightMs': { values: { 1: 400, 2: 390 }, maximumMs: 400 },
+    'a.shortMs': { values: { 1: 11, 2: 10 }, maximumMs: 11 },
+    'a.twoSpeedsMs': { values: { 1: 40, 2: 100 }, maximumMs: 100 },
+  }, byteMeasures: { 'a.peakBytes': { values: { 1: 1000, 2: 900 }, maximumBytes: 1000 } } };
+  const rules = { ...RULES, exceptions: { 'a.twoSpeedsMs': { reason: 'two speeds' } } };
+  const rows = recorded.limitRows(contract, { 'a.peakBytes': 1600 }, maxima, rules);
+  assert.deepEqual(rows.map(({ metricId, ratio, allowed, wide, note }) => ({ metricId, ratio, allowed, wide, note })), [
+    { metricId: 'a.shortMs', ratio: 5.55, allowed: 61, wide: false, note: null },
+    { metricId: 'a.twoSpeedsMs', ratio: 5, allowed: 150, wide: true, note: 'two speeds' },
+    { metricId: 'a.wideMs', ratio: 3, allowed: 450, wide: true, note: null },
+    { metricId: 'a.peakBytes', ratio: 1.6, allowed: 1500, wide: true, note: null },
+    { metricId: 'a.tightMs', ratio: 1.5, allowed: 600, wide: false, note: null },
+    { metricId: 'a.newMs', ratio: null, allowed: null, wide: false, note: 'no recorded value counts for it' },
+  ]);
+  assert.equal(recorded.formatLimits(rows, maxima), [
+    '## Limits beside the slowest recorded value', '',
+    '6 limits, 2 recorded runs (1 to 2). 3 are above the rule (marked), 1 has no recorded value. Report only.', '',
+    '| | measure | slowest | limit | ratio | the rule allows | why it is not lowered |',
+    '|---|---|---|---|---|---|---|',
+    '| | a.shortMs | 11 ms | 61 ms | 5.55 | 61 ms | |',
+    '| WIDE | a.twoSpeedsMs | 100 ms | 500 ms | 5 | 150 ms | two speeds |',
+    '| WIDE | a.wideMs | 300 ms | 900 ms | 3 | 450 ms | |',
+    '| WIDE | a.peakBytes | 1000 bytes | 1600 bytes | 1.6 | 1500 bytes | |',
+    '| | a.tightMs | 400 ms | 600 ms | 1.5 | 600 ms | |',
+    '| | a.newMs | | 700 ms | | | no recorded value counts for it |',
+    '',
+  ].join('\n'));
+});
+
 test('a budget above its limit is lowered to it; one within it, and the local contract, stay as they are', () => {
   const today = { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 };
   assert.deepEqual(recorded.loweredBudget(today, 11, RULES), { targetMs: 15, graceMs: 46, hardCeilingMs: 61 });
@@ -278,12 +397,14 @@ test('no checked-in "ci" ceiling is above its limit over the recorded maximum', 
   }
   // A run named as from before a method change is a recorded run, and its values are not in the measure's history.
   assert.deepEqual(recorded.recordedRunErrors(maxima, rules), []);
-  for (const [run, { measures }] of Object.entries(rules.absentMeasures)) {
+  // A named run is a recorded one, or one that has left the window since.
+  const leftWindow = (run) => Number(run) < Number(maxima.runs[0]);
+  for (const [run, { measures }] of Object.entries(rules.absentMeasures).filter(([named]) => !leftWindow(named))) {
     assert.ok(maxima.runs.includes(run), `${run} of absentMeasures is not a recorded run`);
     assert.deepEqual(measures.filter((metricId) => !maxima.measures[metricId] || run in maxima.measures[metricId].values), [], run);
   }
   for (const [metricId, { runsBefore }] of Object.entries(rules.methodChanges)) {
-    assert.deepEqual(runsBefore.filter((run) => !maxima.runs.includes(run)), [], metricId);
+    assert.deepEqual(runsBefore.filter((run) => !maxima.runs.includes(run) && !leftWindow(run)), [], metricId);
     assert.deepEqual(runsBefore.filter((run) => run in maxima.measures[metricId].values), [], metricId);
   }
   assert.deepEqual(recorded.ceilingErrors(contract, maxima, rules), []);
@@ -349,6 +470,8 @@ test('the Cloud Verification Gate reports the measures that left TARGET MET from
   assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.flake_report\.conclusion != 'skipped' \}\}/);
   assert.match(step, /continue-on-error: true/);
   assert.match(step, /node scripts\/ci\/performance-recorded-maxima\.cjs report\s+--artifacts "\$RUNNER_TEMP\/flake-report-inputs"\s+--summary "\$GITHUB_STEP_SUMMARY"/);
+  // Every run's summary, a release's included, also carries every limit beside its slowest recorded value.
+  assert.match(step, /&& node scripts\/ci\/performance-recorded-maxima\.cjs limits\s+--summary "\$GITHUB_STEP_SUMMARY"/);
 });
 
 // Byte ceilings. The benchmarks' own ceilings (tests/e2e/helpers/syntheticPerformanceBenchmark.js) were measured on a

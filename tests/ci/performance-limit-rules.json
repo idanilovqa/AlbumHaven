@@ -11,6 +11,8 @@
   "utilityRulesLocal": "utility-rules-local-managed-chrome"
  },
  "byteReportsReason": "A byte result names its report, not its benchmark: these are the benchmarks (tests/e2e/helpers/syntheticPerformanceBenchmark.js) whose byte ceilings the \"ci\" contract lowers (tests/ci/performance-byte-ceilings.json), 1.5 times exactly. The idle-memory target's two byte limits come from its fixture and are not judged.",
+ "windowRuns": 10,
+ "windowRunsReason": "Only the newest recorded runs count, so a value from before a speed-up does not hold a limit wide. A limit never goes up when old runs drop out.",
  "minimumRuns": 5,
  "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
  "excludedRuns": {

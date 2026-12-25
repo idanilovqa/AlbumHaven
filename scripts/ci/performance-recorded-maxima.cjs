@@ -12,7 +12,10 @@
 // it more than once (two cases, or a retried attempt) counts by its slowest passing value. Only a full run of main
 // is recorded: a push to main, or a pull request's run whose head is on main (read against origin/main, so fetch
 // first), holding every measure the runs before it held unless the rules name the absence (absentMeasures). The
-// file keeps each run's event, branch, head and measure count (runFacts).
+// file keeps each run's event, branch, head and measure count (runFacts). Of the runs given, the newest `windowRuns`
+// count and the others are left out, so a value from before a speed-up does not hold a limit wide for good. A measure
+// the rules name in speedUps counts only the runs whose head contains the named commit; the others are kept beside it.
+// record also lists each measure whose newest runs are all clearly under its older ones: a speed-up nobody named.
 // The rule does not read a run's tier: a run that holds every measure on a head that is on main is a complete
 // performance run of main's code, whatever pipeline tier produced it.
 //   node scripts/ci/performance-recorded-maxima.cjs check
@@ -31,6 +34,9 @@
 //   node scripts/ci/performance-recorded-maxima.cjs report --artifacts <dir> [--summary <file>]
 // writes the measures of the run whose artifacts <dir> holds that left TARGET MET, each with its value in the last
 // recorded run and its recorded maximum (the Cloud Verification Gate's summary). It only reports and exits 0.
+//   node scripts/ci/performance-recorded-maxima.cjs limits [--summary <file>]
+// writes every "ci" limit beside the slowest (or largest) value that counts for it, widest first, and marks each one
+// above what the rule allows, with the reason when the rule does not lower it. It only reports and exits 0.
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -164,14 +170,38 @@ function formatLeftTargetMet(rows, maxima) {
   ].join('\n')}\n`;
 }
 
+// The newest `windowRuns` of the given runs, oldest first (a run id grows with time), and the ones left out.
+function windowOfRuns(given, rules) {
+  const sorted = [...new Set(given)].sort((a, b) => Number(a) - Number(b));
+  return { runs: sorted.slice(-rules.windowRuns), dropped: sorted.slice(0, -rules.windowRuns) };
+}
+
+// Keeps the values a measure's named speed-up makes old apart from the ones that count.
+function speedUpSplitter(rules, contains) {
+  const before = {};
+  return {
+    // Where a run's value belongs when its head does not contain the measure's speed-up; null when it counts.
+    valuesBefore(metricId, run) {
+      const speedUp = rules.speedUps?.[metricId];
+      return speedUp && !contains(run, speedUp.commit) ? (before[metricId] ||= {}) : null;
+    },
+    metricIds: () => Object.keys(before),
+    fields: (metricId) => (rules.speedUps?.[metricId]
+      ? { speedUp: rules.speedUps[metricId].commit, ...(before[metricId] ? { valuesBeforeSpeedUp: before[metricId] } : {}) } : {}),
+  };
+}
+
 // resultsByRun: { runId: [{ metricId, actual }] } in the order the runs were given. A rule's excludedRuns leaves a
 // measure's values from those runs out (a known regression period). A rule's methodChanges names a measure that is
 // now taken another way: a value counts only when its own run says it was taken the new way (newMethod); every
 // other value is kept beside the measure (valuesBeforeMethodChange) and counts for nothing, so the measure starts
-// a new history and has no maximum until such a run records one.
-function maximaFromRuns(resultsByRun, rules) {
+// a new history and has no maximum until such a run records one. A rule's speedUps names the commit that made a measure
+// faster: a value counts only when its run's head contains it (contains(run, commit)), the others are kept beside the
+// measure (valuesBeforeSpeedUp).
+function maximaFromRuns(resultsByRun, rules, contains) {
   const measures = {};
   const before = {};
+  const speedUps = speedUpSplitter(rules, contains);
   const recordedOnly = new Set();
   for (const [run, results] of Object.entries(resultsByRun)) {
     for (const { metricId, actual, newMethod, recordedOnly: unjudgedInItsRun } of results) {
@@ -179,16 +209,17 @@ function maximaFromRuns(resultsByRun, rules) {
       if (rules.excludedRuns?.[metricId]?.runs.includes(run)) continue;
       const values = rules.methodChanges?.[metricId] && !newMethod
         ? (before[metricId] ||= {})
-        : (measures[metricId] ||= {});
+        : speedUps.valuesBefore(metricId, run) || (measures[metricId] ||= {});
       values[run] = Math.max(values[run] ?? 0, round(actual));
     }
   }
-  return Object.fromEntries([...new Set([...Object.keys(measures), ...Object.keys(before)])].sort().map((metricId) => {
+  return Object.fromEntries([...new Set([...Object.keys(measures), ...Object.keys(before), ...speedUps.metricIds()])].sort().map((metricId) => {
     const values = measures[metricId] || {};
     return [metricId, {
       values,
       maximumMs: Object.keys(values).length ? Math.max(...Object.values(values)) : null,
       ...(before[metricId] ? { valuesBeforeMethodChange: before[metricId] } : {}),
+      ...speedUps.fields(metricId),
       ...(recordedOnly.has(metricId) ? { recordedOnly: true } : {}),
     }];
   }));
@@ -196,18 +227,23 @@ function maximaFromRuns(resultsByRun, rules) {
 
 // byteResultsByRun: { runId: [{ report, key, actual }] }. A byte measure is named after its benchmark, which the
 // rules give for its report (byteReports); other reports' byte rows are not benchmark ceilings and are left out.
-function byteMaximaFromRuns(byteResultsByRun, rules) {
+function byteMaximaFromRuns(byteResultsByRun, rules, contains) {
   const measures = {};
+  const speedUps = speedUpSplitter(rules, contains);
   for (const [run, results] of Object.entries(byteResultsByRun)) {
     for (const { report, key, actual } of results) {
       if (!rules.byteReports[report]) continue;
-      const values = (measures[`${rules.byteReports[report]}.${key}`] ||= {});
+      const metricId = `${rules.byteReports[report]}.${key}`;
+      const values = speedUps.valuesBefore(metricId, run) || (measures[metricId] ||= {});
       values[run] = Math.max(values[run] ?? 0, actual);
     }
   }
-  return Object.fromEntries(Object.keys(measures).sort().map((metricId) => [metricId, {
-    values: measures[metricId], maximumBytes: Math.max(...Object.values(measures[metricId])),
-  }]));
+  return Object.fromEntries([...new Set([...Object.keys(measures), ...speedUps.metricIds()])].sort().map((metricId) => {
+    const values = measures[metricId] || {};
+    return [metricId, {
+      values, maximumBytes: Object.keys(values).length ? Math.max(...Object.values(values)) : null, ...speedUps.fields(metricId),
+    }];
+  }));
 }
 
 const allowedCeilingBytes = (maximumBytes, rules) => Math.ceil(maximumBytes * rules.margin);
@@ -231,11 +267,14 @@ function byteCeilingErrors(ceilings, maxima, rules) {
   return errors;
 }
 
-// The ceilings file's content: each judged byte measure at its limit, or at today's ceiling when that is lower.
+// The ceilings file's content: each judged byte measure at its limit, or at today's ceiling when that is lower. A
+// recorded measure without the runs to judge it keeps today's.
 function loweredByteCeilings(today, maxima, rules) {
-  return Object.fromEntries(judgedByteMeasures(maxima, rules).map(([metricId, measure]) => [
-    metricId, Math.min(today[metricId] ?? Infinity, allowedCeilingBytes(measure.maximumBytes, rules)),
-  ]));
+  const judged = new Set(judgedByteMeasures(maxima, rules).map(([metricId]) => metricId));
+  return Object.fromEntries(Object.entries(maxima.byteMeasures)
+    .filter(([metricId]) => judged.has(metricId) || today[metricId] !== undefined)
+    .map(([metricId, measure]) => [metricId, judged.has(metricId)
+      ? Math.min(today[metricId] ?? Infinity, allowedCeilingBytes(measure.maximumBytes, rules)) : today[metricId]]));
 }
 
 // The highest ceiling the rule allows a measure: margin times its recorded maximum, and at least minimumRoomMs
@@ -251,6 +290,11 @@ function unjudged(metricId, measure, rules) {
   if (rules.heldFromLowering?.ids.includes(metricId)) return rules.heldFromLowering.reason;
   const runs = Object.keys(measure.values).length;
   if (runs >= rules.minimumRuns) return null;
+  const speedUp = rules.speedUps?.[metricId];
+  if (speedUp) {
+    const missing = rules.minimumRuns - runs;
+    return `waiting for ${missing} more run${missing === 1 ? '' : 's'} that contain${missing === 1 ? 's' : ''} ${speedUp.commit.slice(0, 12)}: ${speedUp.reason}`;
+  }
   const changed = rules.methodChanges?.[metricId];
   return changed
     ? `${runs} recorded runs since its measuring method changed, under ${rules.minimumRuns}: ${changed.reason}`
@@ -386,6 +430,74 @@ function formatLeaveOneOut(maxima, rules) {
   ].join('\n')}`;
 }
 
+// Every limit of the contract and of the byte ceilings beside the slowest (largest) value that counts for it, widest
+// first; `wide` when it is above what the rule allows, `note` when the rule does not judge it.
+function limitRows(contract, byteCeilings, maxima, rules) {
+  const row = (metricId, unit, ceiling, measure, maximum, allowed) => (maximum == null
+    ? { metricId, unit, ceiling, maximum: null, ratio: null, allowed: null, wide: false, note: (measure && unjudged(metricId, measure, rules)) || 'no recorded value counts for it' }
+    : { metricId, unit, ceiling, maximum, ratio: Math.round((ceiling / maximum) * 100) / 100, allowed: allowed(maximum, rules), wide: ceiling > allowed(maximum, rules), note: unjudged(metricId, measure, rules) });
+  return [
+    ...Object.entries(contract).filter(([, budgets]) => budgets[CONTRACT_NAME]).map(([metricId, budgets]) => row(
+      metricId, 'ms', budgets[CONTRACT_NAME].hardCeilingMs, maxima.measures[metricId], maxima.measures[metricId]?.maximumMs, allowedCeilingMs)),
+    ...Object.entries(byteCeilings).map(([metricId, ceiling]) => row(
+      metricId, 'bytes', ceiling, maxima.byteMeasures[metricId], maxima.byteMeasures[metricId]?.maximumBytes, allowedCeilingBytes)),
+  ].sort((a, b) => (b.maximum ? b.ceiling / b.maximum : 0) - (a.maximum ? a.ceiling / a.maximum : 0) || a.metricId.localeCompare(b.metricId));
+}
+
+function formatLimits(rows, maxima) {
+  const wide = rows.filter((row) => row.wide).length;
+  const without = rows.filter((row) => row.maximum === null).length;
+  const cell = (text) => (text === null ? '|' : ` ${text} |`);
+  const amount = (value, unit) => (value === null ? null : `${value} ${unit}`);
+  return [
+    '## Limits beside the slowest recorded value', '',
+    `${rows.length} limits, ${maxima.runs.length} recorded runs (${maxima.runs[0]} to ${maxima.runs.at(-1)}). ${wide} ${wide === 1 ? 'is' : 'are'} above the rule (marked), `
+      + `${without} ${without === 1 ? 'has' : 'have'} no recorded value. Report only.`, '',
+    '| | measure | slowest | limit | ratio | the rule allows | why it is not lowered |',
+    '|---|---|---|---|---|---|---|',
+    ...rows.map((row) => `|${[row.wide ? 'WIDE' : null, row.metricId, amount(row.maximum, row.unit), amount(row.ceiling, row.unit), row.ratio,
+      amount(row.allowed, row.unit), row.note].map((text) => cell(text).replace(/^\|$/u, ' |')).join('')}`),
+    '',
+  ].join('\n');
+}
+
+// A measure is clearly faster when the slowest of its newest runs is at least a tenth under the fastest of its older
+// ones; three older runs at the least, so one odd run is not a "before".
+const CLEARLY_UNDER = 0.9;
+const MINIMUM_OLDER_RUNS = 3;
+
+// Every measure whose newest `minimumRuns` counted runs are all clearly under all its older ones and whose limit would
+// come down if only they counted, with the two heads the change lies between.
+function unannouncedSpeedUps(contract, byteCeilings, maxima, rules) {
+  const found = (metricId, unit, measure, ceiling, allowed) => {
+    const runs = maxima.runs.filter((run) => run in measure.values);
+    const newest = runs.slice(-rules.minimumRuns);
+    const older = runs.slice(0, -rules.minimumRuns);
+    if (ceiling === undefined || older.length < MINIMUM_OLDER_RUNS) return [];
+    const newestMaximum = Math.max(...newest.map((run) => measure.values[run]));
+    const olderMinimum = Math.min(...older.map((run) => measure.values[run]));
+    const wouldBe = allowed(newestMaximum, rules);
+    if (newestMaximum > olderMinimum * CLEARLY_UNDER || wouldBe >= ceiling) return [];
+    return [{ metricId, unit, olderMinimum, newestMaximum, ceiling, wouldBe, after: maxima.runFacts[older.at(-1)].headSha,
+      firstRun: newest[0], firstHead: maxima.runFacts[newest[0]].headSha }];
+  };
+  return [
+    ...Object.entries(maxima.measures).flatMap(([id, measure]) => found(id, 'ms', measure, contract[id]?.[CONTRACT_NAME]?.hardCeilingMs, allowedCeilingMs)),
+    ...Object.entries(maxima.byteMeasures).flatMap(([id, measure]) => found(id, 'bytes', measure, byteCeilings[id], allowedCeilingBytes)),
+  ];
+}
+
+function formatUnannouncedSpeedUps(found) {
+  if (!found.length) return 'No measure became clearly faster or smaller in its newest runs.\n';
+  return [
+    `${found.length} measure${found.length === 1 ? '' : 's'} became clearly faster or smaller in ${found.length === 1 ? 'its' : 'their'} newest runs. `
+      + 'If that is a real change, name its commit in speedUps (tests/ci/performance-limit-rules.json) and record again:',
+    ...found.map((entry) => `${entry.metricId}: at least ${entry.olderMinimum} ${entry.unit} before, at most ${entry.newestMaximum} ${entry.unit} since run ${entry.firstRun}; `
+      + `its limit would go from ${entry.ceiling} to ${entry.wouldBe} ${entry.unit}; the change is after ${entry.after.slice(0, 12)}, up to ${entry.firstHead.slice(0, 12)}`),
+    '',
+  ].join('\n');
+}
+
 // Why a run may not be recorded, or null: the recorded runs are full runs of main.
 function runRefusal(facts) {
   if (!facts) return 'its event, branch and head are not recorded';
@@ -403,7 +515,7 @@ function recordedRunErrors(maxima, rules) {
     const refusal = runRefusal(maxima.runFacts?.[run]);
     if (refusal) errors.push(`run ${run} may not be recorded: ${refusal}`);
     const held = Object.entries(maxima.measures).filter(([metricId, measure]) => run in measure.values
-      || run in (measure.valuesBeforeMethodChange || {}) || rules.excludedRuns?.[metricId]?.runs.includes(run))
+      || run in (measure.valuesBeforeMethodChange || {}) || run in (measure.valuesBeforeSpeedUp || {}) || rules.excludedRuns?.[metricId]?.runs.includes(run))
       .map(([metricId]) => metricId);
     const named = rules.absentMeasures?.[run]?.measures || [];
     for (const metricId of [...seen].filter((id) => !held.includes(id) && !named.includes(id)).sort()) {
@@ -411,6 +523,12 @@ function recordedRunErrors(maxima, rules) {
         + '(name the absence in absentMeasures with its reason, or leave the run out)');
     }
     for (const metricId of held) seen.add(metricId);
+  }
+  for (const [metricId, { commit }] of Object.entries(rules.speedUps || {})) {
+    const measure = maxima.measures[metricId] || maxima.byteMeasures[metricId];
+    if (measure && measure.speedUp !== commit) {
+      errors.push(`${metricId}: the recorded file does not separate the runs before its speed-up ${commit}: record the runs again`);
+    }
   }
   return errors;
 }
@@ -422,8 +540,17 @@ function readRunFacts(run) {
   return { event, headBranch, headSha, onMain };
 }
 
-function record({ runs, artifacts }) {
+// Whether a run's head contains a commit. A commit this clone does not hold is an error, not a "no".
+function headContains(commit, headSha) {
+  const { status } = childProcess.spawnSync('git', ['merge-base', '--is-ancestor', commit, headSha], { cwd: ROOT });
+  if (status !== 0 && status !== 1) throw new Error(`git cannot say whether ${headSha} contains ${commit}: fetch both first`);
+  return status === 0;
+}
+
+function record({ runs: given, artifacts }) {
   const rules = readJson(RULES_PATH);
+  const { runs, dropped } = windowOfRuns(given, rules);
+  if (dropped.length) console.log(`left out, older than the newest ${rules.windowRuns} runs: ${dropped.join(', ')}`);
   const runFacts = {};
   const resultsByRun = {};
   const byteResultsByRun = {};
@@ -440,14 +567,15 @@ function record({ runs, artifacts }) {
     const machines = runMachines(directory);
     if (Object.keys(machines).length) runFacts[run].machines = machines;
   }
+  const contains = (run, commit) => headContains(commit, runFacts[run].headSha);
   const payload = {
     purpose: 'The slowest passing value of every measured "ci" time budget, and the largest of every benchmark byte measure, in the recorded full runs. Generated; do not edit.',
     command: COMMAND,
     contract: CONTRACT_NAME,
     runs,
     runFacts,
-    measures: maximaFromRuns(resultsByRun, rules),
-    byteMeasures: byteMaximaFromRuns(byteResultsByRun, rules),
+    measures: maximaFromRuns(resultsByRun, rules, contains),
+    byteMeasures: byteMaximaFromRuns(byteResultsByRun, rules, contains),
   };
   const errors = recordedRunErrors(payload, rules);
   if (errors.length) throw new Error(`nothing written:\n${errors.join('\n')}`);
@@ -462,7 +590,9 @@ function main(argv) {
     const runs = String(option('--runs') || '').split(',').map((run) => run.trim()).filter(Boolean);
     if (!runs.length) throw new Error(`usage: ${COMMAND} [--artifacts <dir>]`);
     const payload = record({ runs, artifacts: option('--artifacts') || fs.mkdtempSync(path.join(os.tmpdir(), 'performance-maxima-')) });
-    console.log(`${Object.keys(payload.measures).length} measures from ${runs.length} runs written to ${path.relative(ROOT, MAXIMA_PATH)}`);
+    console.log(`${Object.keys(payload.measures).length} measures from ${payload.runs.length} runs written to ${path.relative(ROOT, MAXIMA_PATH)}`);
+    process.stdout.write(formatUnannouncedSpeedUps(unannouncedSpeedUps(
+      timesContract.loadPerformanceTimesContract(), readJson(BYTE_CEILINGS_PATH).ceilings, payload, readJson(RULES_PATH))));
     return 0;
   }
   if (command === 'check') {
@@ -508,7 +638,14 @@ function main(argv) {
     else process.stdout.write(text);
     return 0;
   }
-  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower|replay|report');
+  if (command === 'limits') {
+    const maxima = readJson(MAXIMA_PATH);
+    const text = formatLimits(limitRows(timesContract.loadPerformanceTimesContract(), readJson(BYTE_CEILINGS_PATH).ceilings, maxima, readJson(RULES_PATH)), maxima);
+    if (option('--summary')) fs.appendFileSync(option('--summary'), `\n${text}`, 'utf8');
+    else process.stdout.write(text);
+    return 0;
+  }
+  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower|replay|report|limits');
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
@@ -516,4 +653,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
   formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged, runRefusal, recordedRunErrors, runMachines,
+  windowOfRuns, limitRows, formatLimits, unannouncedSpeedUps, formatUnannouncedSpeedUps,
 };

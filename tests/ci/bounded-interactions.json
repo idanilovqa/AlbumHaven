@@ -17554,7 +17554,7 @@
       },
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
-      "rollback": "Live Postgres, reads of every write counted from a rolled-back rerun: PUT /{id}/match writes the remote artist, its aliases, country and tags, the match, job completion, assertion, audit and problem of one artist by key. Reverting changes no read; this contract fails if one grows with the library."
+      "rollback": "Live Postgres, reads of every write counted from a rolled-back rerun: PUT /{id}/match writes the remote artist, its aliases, country and tags, the match, job completion, assertion, audit, problem and album comparison job of one artist by key. Reverting changes no read; this contract fails if one grows with the library."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#dismiss_lookup_batch",

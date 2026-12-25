@@ -438,6 +438,7 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
             FakeCursor(),
             FakeCursor(),
             FakeCursor(row={"assigned": True}),
+            FakeCursor(),
         ]
     )
 
@@ -469,6 +470,18 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
     assert "update library.local_artist_musicbrainz_album_credit_matches" in combined_sql
     assert "app.security_audit_events" in combined_sql
     assert connection.calls[-1][1]["actor_account_id"] == 9
+    # Last, in the same transaction: the artist's albums are compared again under the assigned match.
+    assert "'musicbrainz_album_releases'" in connection.calls[-1][0] and "do update" in connection.calls[-1][0]
+
+
+def test_a_refused_manual_assignment_compares_no_album():
+    connection = FakeConnection([FakeCursor() for _ in range(6)] + [FakeCursor(row={"assigned": False})])
+
+    assert repository_for(connection).assign_manual_match(
+        local_artist_id=41, actor_account_id=9, artist={"mbid": ARTIST_MBID, "canonical_name": "Example Band"},
+        confidence=1, evidence_summary="Selected by hand.", observed_at=NOW, request_ref="request-88",
+    ) is False
+    assert not [sql for sql, _params in connection.calls if "insert into ops.metadata_enrichment_jobs" in sql]
 
 
 def test_projection_refresh_is_complete_guarded_atomic_and_preserves_match_ownership():

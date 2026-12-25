@@ -232,6 +232,8 @@ export async function createMusicBrainzIdentityFixture() {
      */
     async undecidedAlbum(sourceArtist, name, album, owners, suggestions) {
       const artist = await renameArtistAlbum(sourceArtist, name, album);
+      // A band's "(Sweden)" is read by the artist's key, which follows its name.
+      await sql(`update library.local_artists set artist_key = ${literal(name.toLowerCase())} where id = ${artist.artist}`);
       for (const owner of owners) await upsertMusicBrainzArtist(owner);
       await writeMatch(artist, { state: 'per_album' });
       await sql(`insert into library.local_album_artist_suggestions (library_id, album_key, artist_mbid, found_count,
@@ -565,9 +567,10 @@ export const DISCOGS_STAND_IN = Object.freeze({
   header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['Rock', 'Folk Rock'] },
   corrections: {
     artist: RARITY, album: 'Sparse Title Edit Fixture', release: 9100801,
-    local: STAND_IN_SONGS,
-    // Track 1 differs only in case (applies by itself); track 2 is a new title (waits for approval).
-    tracks: ['lantern keeper', 'Harbour Lantern Song', ...STAND_IN_SONGS.slice(2)],
+    // Track 1's tag lacks the capitals its language writes (applies by itself); track 2 is a new title (waits for
+    // approval); track 3's capitals are Discogs's own slip (nothing is proposed).
+    local: ['lantern keeper', ...STAND_IN_SONGS.slice(1)],
+    tracks: ['Lantern Keeper', 'Harbour Lantern Song', 'tide table', ...STAND_IN_SONGS.slice(3)],
   },
 });
 

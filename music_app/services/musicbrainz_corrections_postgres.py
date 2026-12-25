@@ -146,10 +146,12 @@ _DISCOGS_RELEASE = f"""left join lateral (
       select discogs.id, discogs.title, discogs.tracks, discogs.artists
       from integration.discogs_releases discogs
       where discogs.id = {discogs_release_id_sql("albums")}
-        and not exists (select 1 from library.local_album_musicbrainz_releases musicbrainz
-                        where musicbrainz.library_id = albums.library_id and musicbrainz.album_key = albums.album_key
-                          and musicbrainz.state = 'release'
-                          and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals))
+        -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
+        -- decision of the table once and look the album up in that.
+        and not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
+                          where musicbrainz.library_id = albums.library_id
+                            and musicbrainz.album_key = albums.album_key and musicbrainz.state = 'release'
+                            and not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals)), false)
     ) discogs on true"""
 # The confirmed artist rename (0443) of an album its decision lists, by the album's key: it compares a listed
 # undecided album too, and no album the decision leaves off.
@@ -1803,6 +1805,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                                                "root_path",
                                                "root_id", "album_title", "year", "release_mbid",
                                                "release_group_mbid")},
+                # The stored root's own key: a written sheet keeps it (0496).
+                "library_root_id": found.get("library_root_id"),
                 # The format a converted file's parts are made in: its approval's, else the library's choice.
                 "format": found.get("approved_format") or found.get("setting_format"),
                 "approved": {key: found.get(key) for key in ("approved_starts", "file_size_bytes", "file_mtime_ns")}

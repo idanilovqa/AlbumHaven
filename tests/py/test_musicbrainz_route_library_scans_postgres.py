@@ -477,12 +477,14 @@ def _written_cue(library) -> None:
     sheet.write_bytes(content)
     library.execute(
         "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
-        " content_sha256, tracks, written_at) values (%s, %s, %s, %s, %s, %s, %s, now())"
+        " content_sha256, tracks, library_root_id, written_at)"
+        " values (%s, %s, %s, %s, %s, %s, %s,"
+        "         (select library_root_id from library.local_track_files where private_path = %s), now())"
         " on conflict (library_id, album_key, cue_path) do nothing",
         library.library_id, library.one_file_key, str(sheet), library.one_file, content,
         hashlib.sha256(content).hexdigest(), json.dumps([
             {"disc_number": 1, "track_number": number, "title": f"Part {number}", "artist": "", "length_ms": 200_000}
-            for number in (1, 2, 3)]))
+            for number in (1, 2, 3)]), library.one_file)
 
 
 def _undo_cue(library) -> None:

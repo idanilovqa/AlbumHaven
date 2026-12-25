@@ -71,6 +71,27 @@ def stop_library_watch_runtime(
                     stop_targeted_reconciliation(targeted_executor)
 
 
+def catch_up_timing_line(root_id: str, result: object, seconds: float) -> str:
+    """One line for a root's whole-root catch-up: how it ended, what it covered and where its time went.
+    Built from what the pass already measured (its ``timings``); a pass that was cut has none."""
+    timings = dict(getattr(result, "timings", None) or ())
+    build = timings.get("persist.targeted.build_rows", 0.0)
+    stored = timings.get("persist.targeted.prepare", 0.0) + timings.get("persist.targeted.membership_context", 0.0)
+    phases = (
+        ("files_read_s", timings.get("expand_and_reserve_ms", 0.0) + timings.get("read_ms", 0.0)),
+        ("stored_entries_s", stored),
+        ("album_build_s", build),
+        ("write_s", timings.get("persist_ms", 0.0) - stored - build),
+        ("after_commit_s", timings.get("after_commit_ms", 0.0)),
+    )
+    return (
+        f"Library watcher catch-up root={root_id} health={getattr(result, 'health', None)} "
+        f"files={len(getattr(result, 'active_track_paths', None) or ())} "
+        f"albums={len(getattr(result, 'affected_album_keys', None) or ())} seconds={seconds:.1f}"
+        + "".join(f" {name}={value / 1000:.1f}" for name, value in phases if timings)
+    )
+
+
 def stop_targeted_reconciliation(targeted_executor) -> None:
     from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
 
@@ -568,6 +589,7 @@ class LibraryWatchHost:
                 )
                 unavailable.add(root_id)
                 continue
+            catch_up_started = time.monotonic()
             while True:
                 result = targeted_reconciler.reconcile(
                     TargetedReconciliationRequest(
@@ -586,6 +608,7 @@ class LibraryWatchHost:
                 if getattr(result, "health", None) != "deferred":
                     break
                 self._wait_for_scan()
+            runtime.logger.info(catch_up_timing_line(root_id, result, time.monotonic() - catch_up_started))
             if getattr(result, "health", None) != "healthy":
                 runtime.logger.warning(
                     "Library watcher catch-up failed for root %s (%s).",

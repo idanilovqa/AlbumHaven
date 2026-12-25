@@ -140,7 +140,10 @@ _COVER_OUTCOME_BATCH_SQL = """
                             when jsonb_typeof(tasks.metadata #> '{source_payload,track_paths}') = 'array'
                             then tasks.metadata #> '{source_payload,track_paths}'
                             else '[]'::jsonb end) as saved(private_path)
-                join library.local_track_files as files on files.private_path = saved.private_path)))
+                -- By the unique index on the path, then the track by its key: a path of another library keeps nothing.
+                join library.local_track_files as files on files.private_path = saved.private_path
+                join library.local_tracks as tracks on tracks.id = files.track_id
+                 and tracks.library_id = %(library_id)s)))
       returning tasks.id
     )
     select (select max(id) from batch) as last_id, (select count(*) from batch) as checked,

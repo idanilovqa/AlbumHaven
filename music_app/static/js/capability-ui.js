@@ -42,11 +42,14 @@
       || policy.coverProviderGroups.includes(candidate?.lookup_group)));
     const isCurrentLibraryOwner = () => Boolean(policy?.currentLibraryOwner);
     // The device copy (app-copy.js) hides permitted writes the same way as denied
-    // ones until the server answers.
+    // ones until the server answers. [shown]: they are refused but stay visible.
     const readOnlySelectors = policy ? policy.readOnlySelectors.join(',\n') : '';
+    let readOnly = false;
     let readOnlyStyle = null;
-    const setReadOnly = (on) => {
-      if (Boolean(on) === Boolean(readOnlyStyle) || !readOnlySelectors) return;
+    const setReadOnly = (on, { shown = false } = {}) => {
+      if (!readOnlySelectors) return;
+      readOnly = Boolean(on);
+      if ((readOnly && !shown) === Boolean(readOnlyStyle)) return;
       if (readOnlyStyle) {
         readOnlyStyle.remove();
         readOnlyStyle = null;
@@ -68,7 +71,7 @@
       // synthetic activation of a hidden control; the server remains decisive.
       document.addEventListener('click', (event) => {
         const target = event.target;
-        if ((denied && target?.closest?.(denied)) || (readOnlyStyle && target?.closest?.(readOnlySelectors))) {
+        if ((denied && target?.closest?.(denied)) || (readOnly && target?.closest?.(readOnlySelectors))) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }

@@ -51,6 +51,8 @@
     const answerListeners = [];
     let shell = null;
     let readOnly = false;
+    // The page refuses writes from its start (inline/app-copy-offline-line.js) until the account is confirmed.
+    let refusedFromStart = startedFromCopy;
     // The runtime's one reachability state: a failed request or probe, a silent playback socket, or
     // the device going offline.
     let serverUnreachable = false;
@@ -162,8 +164,9 @@
 
     function setReadOnly(on) {
       if (!on) showNotice(false);
-      if (readOnly === on) return;
+      if (readOnly === on && (on || !refusedFromStart)) return;
       readOnly = on;
+      if (!on) refusedFromStart = false;
       capabilities()?.setReadOnly?.(on);
     }
 

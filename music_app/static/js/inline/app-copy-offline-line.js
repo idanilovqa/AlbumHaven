@@ -13,6 +13,31 @@
   const RETRY_DELAY_MS = 2000;
   const CHECK_TIMEOUT_MS = 3000;
 
+  // Any page from the copy starts read-only here, before app-copy.js, whose request can fail; only that
+  // script, once the account is confirmed, ends it. In the Android app, which opens every page from the copy,
+  // the refused writes stay shown. If the script has not run by DOMContentLoaded, the line shows.
+  function startReadOnly({ document, navigator, capabilities, appCopy }) {
+    const marker = document.querySelector('meta[name=album-haven-app-copy]');
+    if (marker?.getAttribute('content') !== 'cache') return false;
+    const ui = capabilities();
+    ui?.setReadOnly?.(true, { shown: ui.isAndroidShell() });
+    document.addEventListener('DOMContentLoaded', () => {
+      if (appCopy()) return;
+      ui?.setReadOnly?.(true);
+      const notice = document.getElementById('app-copy-offline-notice');
+      if (!notice) return;
+      if (navigator.onLine === false) {
+        notice.setAttribute('data-reason', 'offline');
+        for (const length of ['full', 'short']) {
+          const text = notice.querySelector(`.app-bar-offline__${length} .offline-notice__text`);
+          if (text) text.textContent = notice.getAttribute(`data-offline-${length}`);
+        }
+      }
+      notice.hidden = false;
+    });
+    return true;
+  }
+
   // Returns whether the page is such a copy (and is being watched).
   function watchOfflineLine({ document, fetch, setTimeout, clearTimeout, appCopy }) {
     const marker = document.querySelector('meta[name=album-haven-app-copy]');
@@ -44,14 +69,18 @@
     return true;
   }
 
-  if (typeof module === 'object' && module.exports) module.exports = { watchOfflineLine };
+  if (typeof module === 'object' && module.exports) module.exports = { startReadOnly, watchOfflineLine };
   else if (root.document) {
+    const appCopy = () => root.AlbumHavenAppCopy;
+    startReadOnly({
+      document: root.document, navigator: root.navigator, capabilities: () => root.AlbumHavenCapabilities, appCopy,
+    });
     watchOfflineLine({
       document: root.document,
       fetch: (...args) => root.fetch(...args),
       setTimeout: root.setTimeout.bind(root),
       clearTimeout: root.clearTimeout.bind(root),
-      appCopy: () => root.AlbumHavenAppCopy,
+      appCopy,
     });
   }
 }(typeof window === 'object' ? window : globalThis));

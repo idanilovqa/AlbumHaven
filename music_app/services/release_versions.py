@@ -188,9 +188,9 @@ def _versions_named(title: object) -> set[str]:
     return {kind for kind, words in _KEPT_WORDS.items() if words.search(text)}
 
 
-# What else a marker's brackets may say that is no version: an edition, or a guest.
+# What a marker's brackets may say that is never added by itself: an edition, a guest, or a version the rule leaves out.
 _BESIDE_MARKER = re.compile(r"\b(?:remaster\w*|re-?issue\w*|deluxe|edition|anniversary|limited|bonus|expanded|feat|ft"
-                            r"|featuring)\b", re.IGNORECASE)
+                            r"|featuring|karaoke|караоке|vivo)\b", re.IGNORECASE)
 
 
 def without_added_marker(current: object, proposed: str) -> str | None:

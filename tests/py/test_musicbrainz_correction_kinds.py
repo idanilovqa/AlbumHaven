@@ -900,6 +900,26 @@ def test_an_added_marker_waits_on_an_uncertain_match_from_discogs_after_undo_and
     assert [row[2] for row in _marked("Sail Out", listed, **options)] == ["review"]
 
 
+@pytest.mark.parametrize(("marker", "other_length", "mode"), [
+    ("instrumental", 200_000, "review"), ("instrumental", 290_000, "review"), ("instrumental", None, "review"),
+    ("2013 remix", 201_000, "review"), ("demo", None, "review"), ("live", 290_000, "auto")])
+def test_a_marker_waits_where_another_disc_of_the_release_holds_the_song_without_it(marker, other_length, mode):
+    # An instrumental take is as long as the vocal one, so its marker waits whatever the other's length.
+    names = [f"Harbour {name}" for name in ("North", "South", "East", "West")]
+    built = _album(["Sail Out", *names], [f"Sail Out ({marker})", *names], pairing=ORDER_EXACT)
+    for track in built["tracks"]:
+        track["duration_seconds"] = 200
+    for track in built["media"][0]["tracks"]:
+        track["length"] = 200_000
+    built["media"].append({"position": 2, "tracks": [{"position": 1, "title": "Sail Out", "length": other_length}]})
+    assert [row[2:] for row in _rows({"certain_match": True, **built}) if row[:2] == ("title", 1)] == [
+        (f"Sail Out ({marker})", "edition_suffix", mode)]
+
+
+def test_a_marker_never_brings_another_part_number_with_it():
+    assert [row[2] for row in _marked("Quiet Harbour", "Quiet Harbour II (live)")] == ["review"]
+
+
 def test_an_added_marker_needs_the_pairing_to_hold():
     # A length that does not agree proposes none, and one beside a corrected spelling waits.
     assert _marked("Sail Out", "Sail Out (live)", lengths=(200, 290_000)) == []

@@ -21,7 +21,8 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.release_versions import album_loses_part, song_loses_part, with_version_words, without_added_marker
+from music_app.services.release_versions import (
+    album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
     suite_heads, suite_key, suite_name_in, suite_title)
@@ -535,12 +536,20 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
 
 
 def _only_adds_marker(current: object, proposed: str, local: Mapping[str, object] | None,
-                      remote: Mapping[str, object] | None) -> bool:
+                      remote: Mapping[str, object] | None,
+                      listed: Mapping[str, list[Mapping[str, object]]]) -> bool:
     """Whether a song's new title adds a version marker ("(live)") to the old one, any other difference being one
-    that applies by itself, and the paired recording's length agrees."""
+    that applies by itself, and the file is that version: the paired recording's length agrees, and no disc of the
+    release (``listed``: its tracks by their title's letters) holds the song unmarked at a length that agrees too (an
+    instrumental's at any: both takes last as long)."""
     rest = without_added_marker(current, proposed)
-    return bool(rest) and remote is not None and track_length_agrees(dict(local or {}), dict(remote)) and (
-        not _differs(current, rest) or classify("title", current, rest) in _SPELLING_KINDS)
+    if not rest or remote is None or not track_length_agrees(dict(local or {}), dict(remote)) \
+            or _differs(current, rest) and (classify("title", current, rest) not in _SPELLING_KINDS
+                                            or part_numbers(current) != part_numbers(rest)):
+        return False
+    instrumental = is_instrumental({"title": proposed})
+    return not any(instrumental or not track.get("length") or track_length_agrees(dict(local or {}), dict(track))
+                   for track in listed.get(plain_letters(rest), ()))
 
 
 def _rewrites(current: object, proposed: str) -> bool:
@@ -871,6 +880,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 
+    listed: dict[str, list[Mapping[str, object]]] = {}
+    for medium in album.get("media") or []:
+        for track in medium.get("tracks") or []:
+            listed.setdefault(plain_letters(str(track.get("title") or "")), []).append(track)
+
     shared = shared_places(album)
     untagged = untagged_disc([local.get("disc_number") for local in album.get("tracks") or ()])
 
@@ -923,7 +937,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra,
                          "marker": field == "title" and kind is None and source == "musicbrainz"
-                         and _only_adds_marker(current, str(proposed).strip(), local, remote),
+                         and _only_adds_marker(
+                             current, str(proposed).strip(), local, remote, listed),
                          # Two tracks at one place: the row names its own.
                          **({"local_track_id": track_id} if track_id else {})})
 

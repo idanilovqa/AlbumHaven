@@ -91,8 +91,8 @@ begin
           and decision.state = 'release' and decision.certainty_tier is null)
       and exists (
         select 1 from unnest(array[
-          '\m(live|concert|vivo|концерт\w*|живой|живь[её]м)\M', '\m((re)?mix(es|ed)?|ремикс\w*|микс)\M', '\m(demos?|демо)\M',
-          '\m(acoustic|unplugged|акустик\w*|акустическ\w*)\M', '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр|караоке)\M'
+          '\m(live|concert|концерт\w*|живой|живь[её]м)\M', '\m((re)?mix(es|ed)?|ремикс\w*|микс)\M', '\m(demos?|демо)\M',
+          '\m(acoustic|unplugged|акустик\w*|акустическ\w*)\M', '\m(instrumentals?|instr?|инструментал\w*|инстр)\M'
         ]) markers(marker)
         where stored.proposed_value ~* markers.marker and stored.current_value !~* markers.marker)
       or stored.field in ('album', 'album_artist', 'title', 'artist')

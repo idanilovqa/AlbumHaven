@@ -189,6 +189,7 @@ def _changes(*album, **details):
     # Another word added, none added, one lost, a word of the name itself, or an edition's or a guest's with it.
     ("Shore", "Shore (radio edit)", None), ("Shore", "Shore (2011 remaster)", None), ("Shore", "Shore", None),
     ("Shore (live)", "Shore", None), ("Shore (live)", "Shore (demo)", None), ("Shore", "Live at the Shore", None),
+    ("Shore", "Shore (karaoke)", None), ("Shore", "Shore (en vivo)", None),
     ("Shore", "Shore (live, 2011 remaster)", None), ("Shore", "Shore (live edit)", None),
     ("Shore", "Shore (feat. Rowan Vale) (live)", "Shore (feat. Rowan Vale)"),
     ("Shore", "Shore (live feat. Rowan Vale)", None), ("Shore", "Shore (live) (radio edit)", None)])

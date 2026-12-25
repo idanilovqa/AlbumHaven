@@ -5,9 +5,43 @@ function exactNormalizedText(value) {
   return new RegExp(`^\\s*${escaped.replace(/\\s+/g, '\\s+')}\\s*$`, 'u');
 }
 
-// Runs in the page. Measures the alert's bounds against independently hit-tested actionable controls;
-// given its message selector, instead returns a live list that a read-only observer fills with the
-// message and measurement of each presentation, taken when the alert is visible on its required surface.
+// Runs in the page and only reads. Measures the alert's bounds against independently hit-tested actionable controls.
+export function measureRepairAlert(alert) {
+  const bounds = alert.getBoundingClientRect();
+  const overlaps = [];
+  const selector = 'button, a[href], input:not([type="hidden"]), select, textarea, summary, [contenteditable="true"], [tabindex]:not([tabindex="-1"]), [data-loop-range-surface], [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"]';
+  for (const control of document.querySelectorAll(selector)) {
+    if (alert.contains(control) || control.matches(':disabled')
+      || control.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]')) continue;
+    const style = getComputedStyle(control);
+    if (style.visibility !== 'visible' || Number(style.opacity) === 0) continue;
+    const rect = control.getBoundingClientRect();
+    const left = Math.max(0, bounds.left, rect.left);
+    const right = Math.min(innerWidth, bounds.right, rect.right);
+    const top = Math.max(0, bounds.top, rect.top);
+    const bottom = Math.min(innerHeight, bounds.bottom, rect.bottom);
+    if (right <= left || bottom <= top) continue;
+    const hit = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2)
+      .find((element) => !alert.contains(element));
+    if (hit && (hit === control || control.contains(hit))) {
+      overlaps.push(control.getAttribute('aria-label') || control.textContent.trim() || control.tagName);
+    }
+  }
+  // Shown as Playwright judges visibility, read in the same evaluation as its placement.
+  const rendered = bounds.width > 0 && bounds.height > 0
+    && getComputedStyle(alert).visibility === 'visible';
+  return {
+    rendered,
+    withinViewport: rendered
+      && bounds.left >= 0 && bounds.top >= 0
+      && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+    overlaps,
+  };
+}
+
+// Runs in the page. Returns a live list that a read-only observer fills with the message and measurement of each
+// presentation, taken when the alert is visible on its required surface. A function sent to the page travels
+// alone, so its measurement is the body of measureRepairAlert again; a test holds the two to the same text.
 export function inspectRepairAlert(alert, options) {
   const measure = () => {
     const bounds = alert.getBoundingClientRect();
@@ -41,7 +75,6 @@ export function inspectRepairAlert(alert, options) {
       overlaps,
     };
   };
-  if (!options) return measure();
   const messageSelector = typeof options === 'string' ? options : options.messageSelector;
   const requiresSurface = typeof options !== 'string' && Boolean(options.surfaceSelector);
   const surface = !requiresSurface
@@ -206,7 +239,7 @@ export class TagEditor extends BasePage {
 
   async readRepairAlertOverlap() {
     // parity-check: allow-read-only-measurement-evaluate -- measure notification bounds against independently hit-tested actionable controls
-    return this.repairAlert.evaluate(inspectRepairAlert);
+    return this.repairAlert.evaluate(measureRepairAlert);
   }
 
   // True once the current alert has been put on screen (or has already closed again).

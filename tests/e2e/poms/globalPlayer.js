@@ -20,8 +20,9 @@ export function readPlayerCoverLoadCheckpoint(button) {
   }
 
   const backgroundImage = String(getComputedStyle(button).backgroundImage || '');
-  const sourceMatch = /^url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)$/.exec(backgroundImage.trim());
-  const source = String(sourceMatch?.[1] ?? sourceMatch?.[2] ?? sourceMatch?.[3] ?? '').trim();
+  const address = /^url\((.*)\)$/.exec(backgroundImage.trim())?.[1] ?? '';
+  const quoted = address.startsWith('"') || address.startsWith("'");
+  const source = (quoted ? address.slice(1, -1) : address).trim();
   if (!source) {
     throw new Error('Player cover background does not contain an artwork URL.');
   }

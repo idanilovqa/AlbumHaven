@@ -1094,3 +1094,142 @@ await page.waitForFunction(() => { ${body}; return true; });
     `), ['behavior-driving-poll']);
   }
 });
+
+contractTest('a function passed by name is judged by its body: declared in the file, or imported from tests/e2e', () => {
+  const ANNOTATION = '// parity-check: allow-read-only-measurement-evaluate -- reads the shown state';
+  const scan = (source, files = {}) => loadChecker().scanSource({
+    filePath: 'tests/e2e/poms/galleryPage.js',
+    source,
+    readSource: (relativePath) => files[relativePath] || '',
+  });
+  const clean = 'function readShown(element) { return { shown: !element.hidden, box: element.getBoundingClientRect() }; }';
+
+  assert.deepEqual(scan(`${clean}\n${ANNOTATION}\nreturn locator.evaluate(readShown);`).violations, []);
+  assert.deepEqual(scan(`${ANNOTATION}\nconst value = await locator.evaluate(readShown, options);\n${clean}`).violations, [], 'declared after the call');
+  assert.deepEqual(scan(`await page.waitForFunction(readShown, element);\n${clean}`).violations, []);
+
+  for (const [label, declaration] of [
+    ['a declaration before the call', 'function readShown(element) { element.hidden = true; return 1; }'],
+    ['an async declaration', 'async function readShown(element) { element.click(); return 1; }'],
+    ['an arrow kept in a constant', 'const readShown = (element) => { element.scrollIntoView(); return 1; };'],
+    ['a function expression', 'const readShown = function (element) { document.title = "x"; return 1; };'],
+    ['a write through its own parameter', 'function readShown(list) { list.items.push(1); return 1; }'],
+    ['an image of its own that loads an address', 'async function readShown(url) { const image = new Image(); image.src = url; await image.decode(); return image.naturalWidth; }'],
+  ]) {
+    assertRejected(scan(`${declaration}\n${ANNOTATION}\nreturn locator.evaluate(readShown);`), ['behavior-driving-evaluate']);
+    assert.equal(
+      scan(`${ANNOTATION}\nreturn locator.evaluate(readShown);\n${declaration}`).violations.length,
+      1,
+      `${label}, declared after the call`,
+    );
+    assertRejected(scan(`${declaration}\nawait page.waitForFunction(readShown);`), ['behavior-driving-poll']);
+  }
+
+  const importing = (specifier) => `import { ${specifier} } from '../helpers/shownState.js';\n${ANNOTATION}\nreturn locator.evaluate(readShown);`;
+  const helper = 'tests/e2e/helpers/shownState.js';
+  assert.deepEqual(scan(importing('readShown'), { [helper]: `export ${clean}` }).violations, []);
+  assertRejected(
+    scan(importing('readShown'), { [helper]: 'export function readShown(element) { element.remove(); }' }),
+    ['behavior-driving-evaluate'],
+  );
+  assertRejected(
+    scan(importing('writeShown as readShown'), { [helper]: `export ${clean}\nexport const writeShown = (element) => { element.hidden = true; };` }),
+    ['behavior-driving-evaluate'],
+  );
+  assertRejected(
+    scan(`import { readShown } from '../helpers/shownState.js';\nawait page.waitForPageCondition(readShown);`, {
+      [helper]: 'export function readShown() { localStorage.setItem("a", "b"); return true; }',
+    }),
+    ['behavior-driving-poll'],
+  );
+});
+
+contractTest('a function the check cannot read needs the annotation to say so', () => {
+  const scan = (source, files = {}) => loadChecker().scanSource({
+    filePath: 'tests/e2e/poms/galleryPage.js',
+    source,
+    readSource: (relativePath) => files[relativePath] || '',
+  });
+  const PLAIN = '// parity-check: allow-read-only-measurement-evaluate -- install the sampler';
+  const DYNAMIC = '// parity-check: allow-read-only-measurement-evaluate -- dynamic function: the caller passes a sampler declared beside it; each is judged where it is sent';
+  const call = 'async function start(page, recorder) {\n  ANNOTATION\n  return page.evaluateHandle(recorder);\n}';
+
+  const unannotated = scan(call.replace('ANNOTATION', PLAIN));
+  assertRejected(unannotated, ['behavior-driving-evaluate']);
+  assert.match(unannotated.violations[0].message, /dynamic function/u);
+  assert.deepEqual(scan(call.replace('ANNOTATION', DYNAMIC)).violations, []);
+
+  const poll = 'async function waitFor(page, callback) {\n  ANNOTATION\n  await page.waitForFunction(callback);\n}';
+  assertRejected(scan(poll.replace('ANNOTATION', '')), ['behavior-driving-poll']);
+  assertRejected(scan(poll.replace('ANNOTATION', PLAIN)), ['behavior-driving-poll']);
+  assert.deepEqual(scan(poll.replace('ANNOTATION', DYNAMIC)).violations, []);
+
+  for (const [label, source, files] of [
+    ['an import from outside tests/e2e', `import { readShown } from '../../../scripts/shown.cjs';\n${PLAIN}\nreturn page.evaluate(readShown);`, { 'scripts/shown.cjs': 'function readShown() { return 1; }' }],
+    ['an import whose file does not declare it', `import { readShown } from '../helpers/shownState.js';\n${PLAIN}\nreturn page.evaluate(readShown);`, { 'tests/e2e/helpers/shownState.js': "export { readShown } from './other.js';" }],
+    ['an import of a file that is not there', `import { readShown } from '../helpers/shownState.js';\n${PLAIN}\nreturn page.evaluate(readShown);`, {}],
+    ['a value some call returned', `const readShown = pickReader(kind);\n${PLAIN}\nreturn page.evaluate(readShown);`, {}],
+  ]) {
+    assert.equal(scan(source, files).violations.length, 1, label);
+  }
+
+  assert.deepEqual(
+    scan(`const expression = '(' + clauses.join(' && ') + ')';\n${PLAIN}\nreturn page.evaluate(expression);`).violations,
+    [],
+    'an expression kept as a string is not a function passed by name',
+  );
+
+  // The words do not excuse a write: a function that is found is still judged.
+  assertRejected(
+    scan(`function readShown(element) { element.hidden = true; }\n${DYNAMIC}\nreturn locator.evaluate(readShown);`),
+    ['behavior-driving-evaluate'],
+  );
+});
+
+contractTest('a record of its own is excused in a named function sent with evaluateHandle, not with evaluate', () => {
+  const scan = (call) => scanSnippet('tests/e2e/poms/galleryPage.js', `
+function record(alert) {
+  const list = [];
+  const observer = new MutationObserver(() => list.push(alert.className));
+  list.stop = () => observer.disconnect();
+  return list;
+}
+// parity-check: allow-read-only-measurement-evaluate -- observe the alert's class
+return alert.${call}(record);
+  `);
+  assert.deepEqual(scan('evaluateHandle').violations, []);
+  assertRejected(scan('evaluate'), ['behavior-driving-evaluate']);
+});
+
+contractTest('reading back a displayed image is a fetch only behind a guard that refuses every address a server could answer', () => {
+  const ANNOTATION = '// parity-check: allow-read-only-measurement-evaluate -- the displayed image\'s own bytes';
+  const GUARD = `const sourceUrl = new URL(expected.currentSrc);
+  if (sourceUrl.protocol !== 'data:'
+      && (sourceUrl.protocol !== 'blob:' || sourceUrl.origin !== location.origin)) {
+    throw new Error('Not a browser-owned address.');
+  }`;
+  const FETCH = "const response = await fetch(expected.currentSrc, { mode: 'same-origin' });";
+  const scan = (body) => scanSnippet('tests/e2e/actions/coverLookupActions.js', `
+export async function readBytes(element, expected) {
+  ${body}
+  return Array.from(new Uint8Array(await response.arrayBuffer()));
+}
+${ANNOTATION}
+const bytes = await image.evaluate(readBytes, displayedState);
+  `);
+
+  assert.deepEqual(scan(`${GUARD}\n  ${FETCH}`).violations, []);
+  for (const [label, body] of [
+    ['no guard', FETCH],
+    ['the guard after the fetch', `${FETCH}\n  ${GUARD}`],
+    ['a guard that lets http through', `${GUARD.replace("!== 'blob:' ||", "!== 'blob:' && sourceUrl.protocol !== 'http:' ||")}\n  ${FETCH}`],
+    ['a guard without the origin of a blob', `${GUARD.replace(" || sourceUrl.origin !== location.origin", '')}\n  ${FETCH}`],
+    ['a guard that only logs', `${GUARD.replace('throw new Error', 'console.warn')}\n  ${FETCH}`],
+    ['a guard on another address', `${GUARD.replace('expected.currentSrc', 'expected.otherSrc')}\n  ${FETCH}`],
+    ['a second fetch of another address', `${GUARD}\n  ${FETCH}\n  await fetch('/cover/1');`],
+    ['a fetch that may follow to a server', `${GUARD}\n  ${FETCH.replace(", { mode: 'same-origin' }", '')}`],
+  ]) {
+    assertRejected(scan(body), ['behavior-driving-evaluate']);
+    assert.equal(scan(body).violations.length, 1, label);
+  }
+});

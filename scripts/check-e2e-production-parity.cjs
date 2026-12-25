@@ -398,8 +398,8 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function evaluateMutatesCallbackParameter(callSource) {
-  return evaluateCallbackParameterNames(callSource).some((parameterName) => {
+function evaluateMutatesCallbackParameter(callSource, parameterNames = evaluateCallbackParameterNames(callSource)) {
+  return parameterNames.some((parameterName) => {
     const root = escapeRegExp(parameterName);
     return new RegExp(
       String.raw`\b${root}(?:(?:\?\.)?\.[A-Za-z_$][\w$]*|\[[^\]]+\])*\.(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|add|set|delete|clear)\s*\(`,
@@ -467,6 +467,76 @@ function pollingCallbackSource(source, callSource, callIndex) {
   if (!firstArgument) return callSource;
   const declarationSource = localCallbackDeclarationSource(source, firstArgument[1], callIndex);
   return declarationSource ? `${callSource}\n${declarationSource}` : callSource;
+}
+
+// A function passed by name (`.evaluate(readState)`) is judged by its body, as a callback written in place is.
+// Found: a function declared in the same file, before or after the call, and one imported by name from a file
+// under tests/e2e (one step, no re-exports). A name that is neither (a parameter, a computed value) is a function
+// this check cannot read, and the call needs its annotation to say so.
+const FUNCTION_INITIALISER = String.raw`(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)`;
+
+function namedFirstArgument(callSource) {
+  const openIndex = callSource.indexOf('(');
+  const name = openIndex === -1 ? null : callSource.slice(openIndex + 1).match(/^\s*([A-Za-z_$][\w$]*)\s*(?:,|\))/);
+  return name ? name[1] : '';
+}
+
+function declaredFunctionSource(source, name, callIndex) {
+  const escapedName = escapeRegExp(name);
+  const declared = new RegExp(
+    String.raw`\b(?:async\s+)?function\s+${escapedName}\s*\(|\b(?:const|let|var)\s+${escapedName}\s*=\s*${FUNCTION_INITIALISER}`,
+  );
+  if (!declared.test(source)) return '';
+  return localCallbackDeclarationSource(source, name, callIndex) || localCallbackDeclarationSource(source, name, source.length);
+}
+
+function importedFunctionSource(source, name, filePath, readSource) {
+  for (const statement of source.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*(['"])(\.[^'"]+)\2/g)) {
+    for (const specifier of statement[1].split(',')) {
+      const [original, alias] = specifier.trim().split(/\s+as\s+/);
+      if ((alias || original) !== name) continue;
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(filePath), statement[3]));
+      if (!target.startsWith('tests/e2e/')) return '';
+      const imported = readSource(target);
+      return imported ? declaredFunctionSource(String(imported), original, imported.length) : '';
+    }
+  }
+  return '';
+}
+
+function namedFunctionParameterNames(functionSource) {
+  const declaration = /^(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(\s*([A-Za-z_$][\w$]*)/.exec(functionSource);
+  return declaration ? [declaration[1]] : evaluateCallbackParameterNames(functionSource);
+}
+
+// What a call that passes its function by name is judged by: `found` is the function's source, or empty when the
+// name is a local expression written as a string (then the older reading of it applies); `unreadable` says the
+// name is nothing this check can read: a parameter, an import it cannot follow, a value some call returned.
+function namedFunction(source, callSource, callIndex, filePath, readSource) {
+  const name = namedFirstArgument(callSource);
+  if (!name) return { found: '', unreadable: false };
+  const found = declaredFunctionSource(source, name, callIndex) || importedFunctionSource(source, name, filePath, readSource);
+  const expressionString = new RegExp(String.raw`\b(?:const|let|var)\s+${escapeRegExp(name)}\s*=\s*['"\x60]`);
+  return { found, unreadable: !found && !expressionString.test(source.slice(0, callIndex)) };
+}
+
+const UNREADABLE_FUNCTION_ANNOTATION = String.raw`allow-read-only-measurement-evaluate --[^\n]*dynamic function`;
+const UNREADABLE_FUNCTION_MESSAGE = 'The function passed by name is not declared in this file or imported from tests/e2e; '
+  + 'the read-only annotation must say "dynamic function", where it comes from and that its definition sites are judged.';
+
+// A displayed image's own bytes may be read back with fetch only where the same function has first refused every
+// address that is not a data: URL or a blob: URL of the page's own origin, so the request can never reach a server.
+const BROWSER_OWNED_URL_GUARD = /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+URL\(\s*([A-Za-z_$][\w$.]*)\s*\)\s*;\s*if\s*\(\s*\1\.protocol\s*!==\s*'data:'\s*&&\s*\(\s*\1\.protocol\s*!==\s*'blob:'\s*\|\|\s*\1\.origin\s*!==\s*location\.origin\s*\)\s*\)\s*\{\s*throw\b/;
+
+function withoutBrowserOwnedFetch(functionSource) {
+  const guard = BROWSER_OWNED_URL_GUARD.exec(functionSource);
+  if (!guard) return functionSource;
+  const guardedFrom = guard.index + guard[0].length;
+  const guardedFetch = new RegExp(
+    String.raw`\bfetch\s*\(\s*${escapeRegExp(guard[2])}\s*,\s*\{\s*mode:\s*'same-origin'\s*\}\s*\)`,
+    'g',
+  );
+  return functionSource.replace(guardedFetch, (text, offset) => (offset > guardedFrom ? text.replace(/[^\n]/g, ' ') : text));
 }
 
 const EVALUATE_BEHAVIOR_PATTERN = new RegExp([
@@ -571,7 +641,7 @@ function approvedProductionSearchSafetyRouteRange(relativePath, text) {
   return { start: routeMatch.index, end: routeMatch.index + callSource.length };
 }
 
-function scanSource({ filePath, source }) {
+function scanSource({ filePath, source, readSource = () => '' }) {
   const relativePath = normalizedPath(filePath);
   const text = String(source || '');
   const violations = [];
@@ -681,14 +751,21 @@ function scanSource({ filePath, source }) {
     for (const match of text.matchAll(/\.(?:evaluate|evaluateAll|evaluateHandle|\$eval|\$\$eval)\s*\(/g)) {
       const callSource = matchingCallSource(text, match.index);
       if (isServiceWorkerOutageProbe(text, match.index, callSource)) continue;
+      const passed = namedFunction(text, callSource, match.index, relativePath, readSource);
       const measured = withoutMeasuringCanvasSetup(callSource);
-      const judged = match[0].startsWith('.evaluateHandle') ? withoutRecorderWrites(measured) : measured;
-      if (EVALUATE_BEHAVIOR_PATTERN.test(judged) || evaluateMutatesCallbackParameter(callSource)) {
+      const judgedCall = match[0].startsWith('.evaluateHandle') ? withoutRecorderWrites(measured) : measured;
+      const measuredFunction = withoutBrowserOwnedFetch(withoutMeasuringCanvasSetup(passed.found));
+      const judgedFunction = match[0].startsWith('.evaluateHandle') ? withoutRecorderWrites(measuredFunction) : measuredFunction;
+      if (EVALUATE_BEHAVIOR_PATTERN.test(judgedCall) || evaluateMutatesCallbackParameter(callSource)
+        || EVALUATE_BEHAVIOR_PATTERN.test(judgedFunction)
+        || evaluateMutatesCallbackParameter(passed.found, namedFunctionParameterNames(passed.found))) {
         add(
           'behavior-driving-evaluate',
           match,
           'Browser evaluate must remain read-only; annotations cannot permit mutation or interaction.',
         );
+      } else if (passed.unreadable && !hasNearbyAnnotation(text, match.index, UNREADABLE_FUNCTION_ANNOTATION)) {
+        add('behavior-driving-evaluate', match, UNREADABLE_FUNCTION_MESSAGE);
       } else if (!hasNearbyAnnotation(text, match.index, 'allow-read-only-measurement-evaluate')) {
         add('behavior-driving-evaluate', match, 'Browser evaluate requires a read-only measurement annotation.');
       }
@@ -696,13 +773,19 @@ function scanSource({ filePath, source }) {
 
     for (const match of text.matchAll(/\.(?:waitForFunction|waitForPageCondition)\s*\(/g)) {
       const callSource = matchingCallSource(text, match.index);
-      const callbackSource = pollingCallbackSource(text, callSource, match.index);
-      if (EVALUATE_BEHAVIOR_PATTERN.test(callbackSource) || evaluateMutatesCallbackParameter(callbackSource)) {
+      const passed = namedFunction(text, callSource, match.index, relativePath, readSource);
+      const callbackSource = passed.found
+        ? `${callSource}\n${withoutBrowserOwnedFetch(passed.found)}`
+        : pollingCallbackSource(text, callSource, match.index);
+      if (EVALUATE_BEHAVIOR_PATTERN.test(callbackSource) || evaluateMutatesCallbackParameter(callbackSource)
+        || evaluateMutatesCallbackParameter(passed.found, namedFunctionParameterNames(passed.found))) {
         add(
           'behavior-driving-poll',
           match,
           'Browser polling callbacks must remain read-only and must not mutate or interact with the application.',
         );
+      } else if (passed.unreadable && !hasNearbyAnnotation(text, match.index, UNREADABLE_FUNCTION_ANNOTATION)) {
+        add('behavior-driving-poll', match, UNREADABLE_FUNCTION_MESSAGE);
       }
     }
 
@@ -794,6 +877,13 @@ function scanSource({ filePath, source }) {
 function scanRepo(root) {
   const resolvedRoot = path.resolve(root || process.cwd());
   const violations = [];
+  const readSource = (relativePath) => {
+    try {
+      return fs.readFileSync(path.join(resolvedRoot, relativePath), 'utf8');
+    } catch {
+      return '';
+    }
+  };
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (entry.isDirectory() && IGNORED_DIRECTORIES.has(entry.name)) continue;
@@ -802,7 +892,7 @@ function scanRepo(root) {
         visit(absolutePath);
       } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name))) {
         const filePath = normalizedPath(path.relative(resolvedRoot, absolutePath));
-        violations.push(...scanSource({ filePath, source: fs.readFileSync(absolutePath, 'utf8') }).violations);
+        violations.push(...scanSource({ filePath, source: fs.readFileSync(absolutePath, 'utf8'), readSource }).violations);
       }
     }
   };

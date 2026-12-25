@@ -69,6 +69,9 @@
   const HIDDEN_OFFLINE_LINE = /(<[^>]*\bid="app-copy-offline-notice"[^>]*?)\s+hidden(?=[\s>])/;
   // The page's own app-copy.js as its template loads it, and text no inline script may hold.
   const CLIENT_TAG = /<script src="(\/static\/js\/app-copy\.js\?v=[^"]+)" defer><\/script>/;
+  const CLIENT_PATH = '/static/js/app-copy.js';
+  // On a kept page: its app-copy.js is inside it, or was not kept, so an ordinary start shows it as stored.
+  const CLIENT_SETTLED_HEADER = 'X-Album-Haven-App-Copy-Client';
   const ENDS_INLINE_SCRIPT = /<\/script|<!--/i;
   const SIGN_IN_PAGES = /^\/(?:login|accept-invitation|password-reset|password-recovery)(?:\/|$)/;
   const SIGN_IN_POSTS = new Set(['/login', '/logout']);
@@ -185,8 +188,6 @@
       coverQueue = quietly(run);
       return run;
     };
-    // The app-copy.js last handed over inside a kept page (keptClient). A version names one text.
-    let handedOver = { url: '', text: '' };
     // Raised by every forget: a page or cover fetched before it is never stored after it.
     let generation = 0;
     // When a reachability check last found the server down; 0 once the server answers one.
@@ -316,6 +317,31 @@
       }
     }
 
+    // [html] with the kept app-copy.js of its own build in place of that script's tag, so the page never
+    // depends on a request for it. As an inline module it runs once, in the tag's deferred place. The tag
+    // stays when the script is not kept or cannot stand inside a page.
+    async function withClient(cache, html) {
+      const tag = CLIENT_TAG.exec(html);
+      const kept = tag ? await cache.match(new URL(tag[1], origin).href).catch(() => null) : null;
+      const client = kept ? await kept.text() : '';
+      if (!client || ENDS_INLINE_SCRIPT.test(client)) return html;
+      return html.replace(tag[0], () => `<script type="module">${client}</script>`);
+    }
+
+    const putPage = (cache, key, html) => cache.put(new URL(key, origin).href, new Response(html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', [CLIENT_SETTLED_HEADER]: '1' },
+    }));
+
+    // The app-copy.js of build [version] was just kept: the pages of that build kept before it get it now,
+    // once per build, so showing one never costs more than reading it.
+    async function settlePages(cache, version) {
+      const { pages } = await readMeta(cache);
+      for (const key of Object.keys(pages).filter(kept => pages[kept].version === version)) {
+        const page = await cache.match(new URL(key, origin).href);
+        if (page) await putPage(cache, key, await withClient(cache, await page.text()));
+      }
+    }
+
     // [page.running]: the page is the one starting now, so its version's assets stay while it runs.
     // [page.beside]: Home kept beside the saved view, which stays the last view.
     // True when this page started the copy.
@@ -336,9 +362,7 @@
         started = !target;
         const cache = target ? target.cache : await caches.open(CACHE_PREFIX + account);
         const key = pageKey(url);
-        await cache.put(new URL(key, origin).href, new Response(html, {
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        }));
+        await putPage(cache, key, await withClient(cache, html));
         const meta = await readMeta(cache);
         const version = response.headers.get(VERSION_HEADER) || '';
         const expiresAt = Number(response.headers.get(EXPIRES_HEADER)) || undefined;
@@ -430,31 +454,18 @@
       return null;
     }
 
-    // The kept app-copy.js at [url], '' when it is not kept or cannot stand inside a page. Read from the
-    // cache once per build while the worker runs.
-    async function keptClient(cache, url) {
-      if (handedOver.url === url) return handedOver.text;
-      const kept = await cache.match(url).catch(() => null);
-      if (!kept) return '';
-      const text = await kept.text();
-      handedOver = { url, text: ENDS_INLINE_SCRIPT.test(text) ? '' : text };
-      return handedOver.text;
-    }
-
-    // [copy] as it is shown: with each of [attributes]="1" on its copy marker, for the page to read
-    // (app-copy.js), and with the app-copy.js of its own build in place of that script's tag, so the page
-    // never depends on a request for it. As an inline module it runs once, in the tag's deferred place.
-    // A copy shown because the server gave no answer also arrives with its Offline line shown: a script
-    // still loaded by tag may be held behind that server, and the line never waits for one (the page's
-    // inline app-copy-offline-line.js takes it away again at the server's first answer).
+    // [copy] as it is shown: as stored, or with each of [attributes]="1" on its copy marker, for the page to
+    // read (app-copy.js). A copy shown because the server gave no answer also arrives with its Offline line
+    // shown: a script still loaded by tag may be held behind that server, and the line never waits for one
+    // (the page's inline app-copy-offline-line.js takes it away again at the server's first answer). A page
+    // kept by an earlier worker gets its app-copy.js here.
     async function keptAnswer(cache, copy, ...attributes) {
+      const settled = copy.headers.has(CLIENT_SETTLED_HEADER);
+      if (settled && !attributes.length) return copy;
       let html = await copy.text();
       if (attributes.length) html = html.replace(COPY_MARKER, [COPY_MARKER, ...attributes.map(name => `${name}="1"`)].join(' '));
       if (attributes.includes('data-unanswered')) html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
-      const tag = CLIENT_TAG.exec(html);
-      const client = tag ? await keptClient(cache, new URL(tag[1], origin).href) : '';
-      if (client) html = html.replace(tag[0], () => `<script type="module">${client}</script>`);
-      return new Response(html, { headers: copy.headers });
+      return new Response(settled ? html : await withClient(cache, html), { headers: copy.headers });
     }
 
     // A browser waits for the server, however slow, while it can answer: a slow connection is not
@@ -573,6 +584,7 @@
       await written(url.href, exclusive(async () => {
         if (fetchedIn !== generation) return;
         await cache.put(request, kept);
+        if (url.pathname === CLIENT_PATH) await settlePages(cache, url.searchParams.get('v'));
         if (url.pathname.startsWith('/static/') && url.searchParams.has('v')) (await listedIndex())?.assets.add(url.href);
       }));
     }

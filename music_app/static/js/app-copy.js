@@ -30,6 +30,9 @@
   // How long the server must stay unreachable before the line shows: a brief network drop, which
   // playback and loading ride out, never flashes it.
   const OFFLINE_NOTICE_GRACE_MS = 10000;
+  // In the Android app, whether a page from the copy refuses writes until its account is confirmed (true), or
+  // only until this script runs (false). A browser always waits for the account.
+  const WRITES_WAIT_FOR_ACCOUNT = true;
   // A gateway answering for a server it got no answer from (502, its own 503 page, 504, 520-530);
   // the app's own 503 is JSON. As isGatewayFailure in pending-projection-fetch.js.
   const isGatewayFailure = (response) => {
@@ -39,7 +42,7 @@
 
   function createAppCopyClient({
     document, window, navigator, location, fetch, setTimeout, clearTimeout, capabilities, MessageChannel,
-    now = Date.now,
+    now = Date.now, writesWaitForAccount = WRITES_WAIT_FOR_ACCOUNT,
   }) {
     const marker = document.querySelector('meta[name="album-haven-app-copy"]');
     const startedFromCopy = marker?.getAttribute('content') === 'cache';
@@ -277,6 +280,10 @@
     if (startedFromCopy && inBrowser) {
       setReadOnly(true);
       if (navigator.onLine === false || unanswered) showNotice(true);
+    }
+    if (startedFromCopy && !inBrowser && !writesWaitForAccount) {
+      refusedFromStart = false;
+      capabilities()?.setReadOnly?.(false);
     }
     if (startedFromCopy) void confirmAccount();
 

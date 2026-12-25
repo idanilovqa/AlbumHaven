@@ -135,6 +135,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-source-switch',
     'loose-tracks-open',
     'search-during-scan',
+    'presses-during-scan-worker',
   ],
   'library-browse': [
     'all-artists',
@@ -806,6 +807,26 @@ PERFORMANCE_TARGETS['search-during-scan'] = {
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Presses during a scan: the same full rescan with the server in worker mode. The managed
+// app starts its worker process itself (tests/e2e/support/isolatedLibraryApp.py) and stops it with its own stop.
+PERFORMANCE_TARGETS['presses-during-scan-worker'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'A trivial signed-in read sampled at a fixed interval, and the same visible searches, while the worker process runs a full rescan started from the status menu.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/pressesDuringScanWorkerPerformance.spec.js',
+  grep: 'FTC-SCAN-PRESSES-001P',
+  aliasNames: ['presses-during-scan-worker'],
+  reportId: 'pressesDuringScanWorkerLocal',
+  casePattern: 'FTC-SCAN-PRESSES-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+    ALBUM_HAVEN_BACKGROUND_MODE: 'worker',
   },
 };
 

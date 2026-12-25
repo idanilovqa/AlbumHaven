@@ -137,7 +137,8 @@ $databaseMutatingTargets = @(
     # Seeds its loose tracks before its app starts (Add-PerformanceFixtureScenario).
     'loose-tracks-open',
     # A full rescan of the logical-only fixture marks its unmaterialized files missing.
-    'search-during-scan'
+    'search-during-scan',
+    'presses-during-scan-worker'
 )
 # Targets that reload their own fixture state on every attempt (fixtureState in run-performance-playwright.cjs).
 # A shard restore just before one of them would be a second full reload of the same database (P9-PERFTEST-008).

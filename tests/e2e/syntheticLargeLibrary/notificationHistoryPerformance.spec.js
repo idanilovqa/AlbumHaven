@@ -158,6 +158,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
         )
       ));
+      notificationHistoryLocalReport.recordMeasuredTiming(DRAWER_BUDGET, 'drawerOpenMs', drawerOpen.durationMs);
       expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET, 'notification drawer open');
       expectTimingBudget(expect, drawerOpen.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification drawer long task');
 
@@ -186,6 +187,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ).toBeGreaterThan(previousCount);
           const durationMs = performance.now() - startedAt;
           paginationTimings.push(durationMs);
+          notificationHistoryLocalReport.recordMeasuredTiming(PAGE_BUDGET, 'paginationMaximumMs', Math.max(...paginationTimings));
           expectTimingBudget(expect, durationMs, PAGE_BUDGET, 'notification history page');
 
           notification = await readNotificationState(coverLookupActions.coverLookup);
@@ -274,6 +276,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         )
       ));
+      notificationHistoryLocalReport.recordMeasuredTiming(SEARCH_BUDGET, 'searchGalleryReadyMs', search.durationMs);
       expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET, 'post-notification search gallery ready');
       expectTimingBudget(expect, search.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification search long task');
 
@@ -297,6 +300,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         ),
       );
+      notificationHistoryLocalReport.recordMeasuredTiming(TREE_BUDGET, 'treeGalleryReadyMs', treeSelection.durationMs);
       expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET, 'post-notification tree selection gallery ready');
       expectTimingBudget(expect, treeSelection.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification tree selection long task');
 
@@ -354,6 +358,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
         ),
       );
+      notificationHistoryLocalReport.recordMeasuredTiming(COVER_LOOKUP_BUDGET, 'coverLookupModalReadyMs', notificationCoverLookup.durationMs);
       expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');
       expectTimingBudget(expect, notificationCoverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification Cover Lookup long task');
       await coverLookupActions.closeModal();
@@ -381,6 +386,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => coverLookupActions.waitForModalReady(),
         ),
       );
+      notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_COVER_LOOKUP_BUDGET, 'galleryCoverLookupModalReadyMs', coverLookup.durationMs);
       expectTimingBudget(expect, coverLookup.durationMs, GALLERY_COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');
       expectTimingBudget(expect, coverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'gallery Cover Lookup long task');
       await coverLookupActions.closeModal();
@@ -413,6 +419,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ),
         ),
       );
+      notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_SCROLL_BUDGET, 'galleryScrollMs', galleryScroll.durationMs);
       expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');
       expectTimingBudget(expect, galleryScroll.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification gallery scroll long task');
 

@@ -449,3 +449,73 @@ test('the gallery Cover Lookup of the notification history case is a row of its 
   assert.deepEqual(times[id], times['notification-history.coverLookupModalReadyMs']);
   assert.deepEqual(times[id].ci, { targetMs: 1000, graceMs: 400, hardCeilingMs: 1400 });
 });
+
+// A hard judgement that throws ends the case before its rows are written. The measure is noted the moment it is
+// measured, in memory and with no work in the page, and judged on the next line as before: the failure is the same
+// line, moment and budget, and the number it failed with is already in the report.
+test('a measure of the notification history case is noted before its hard judgement, never judged later or softly instead', () => {
+  const path = require('node:path');
+  const spec = fs.readFileSync(path.resolve(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'notificationHistoryPerformance.spec.js'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const judged = [
+    ["expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET, 'notification drawer open');", "notificationHistoryLocalReport.recordMeasuredTiming(DRAWER_BUDGET, 'drawerOpenMs', drawerOpen.durationMs);"],
+    ["expectTimingBudget(expect, durationMs, PAGE_BUDGET, 'notification history page');", "notificationHistoryLocalReport.recordMeasuredTiming(PAGE_BUDGET, 'paginationMaximumMs', Math.max(...paginationTimings));"],
+    ["expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET, 'post-notification search gallery ready');", "notificationHistoryLocalReport.recordMeasuredTiming(SEARCH_BUDGET, 'searchGalleryReadyMs', search.durationMs);"],
+    ["expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET, 'post-notification tree selection gallery ready');", "notificationHistoryLocalReport.recordMeasuredTiming(TREE_BUDGET, 'treeGalleryReadyMs', treeSelection.durationMs);"],
+    ["expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');", "notificationHistoryLocalReport.recordMeasuredTiming(COVER_LOOKUP_BUDGET, 'coverLookupModalReadyMs', notificationCoverLookup.durationMs);"],
+    ["expectTimingBudget(expect, coverLookup.durationMs, GALLERY_COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');", "notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_COVER_LOOKUP_BUDGET, 'galleryCoverLookupModalReadyMs', coverLookup.durationMs);"],
+    ["expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');", "notificationHistoryLocalReport.recordMeasuredTiming(GALLERY_SCROLL_BUDGET, 'galleryScrollMs', galleryScroll.durationMs);"]
+  ];
+  for (const [judgement, note] of judged) {
+    const at = spec.indexOf(judgement);
+    assert.ok(at > 0 && spec.indexOf(judgement, at + 1) === -1, `judged once, hard: ${judgement}`);
+    const before = spec.slice(0, at).trimEnd().split('\n').at(-1).trim();
+    assert.equal(before, note, 'the line before the judgement notes the same value under the same budget');
+  }
+});
+
+test('timings noted before a failure reach the report apart from a completed case\'s rows', async () => {
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { evaluateTimingBudget } = await import('../e2e/helpers/timingBudget.js');
+  const fixtures = fs.readFileSync(path.resolve(__dirname, '..', 'e2e', 'support', 'performanceFixtures.js'), 'utf8').replace(/\r\n/g, '\n');
+  const from = fixtures.indexOf('async function useSyntheticPerformanceReportFixture(');
+  const source = fixtures.slice(from, fixtures.indexOf('\nexport const test = base.extend(', from));
+  const run = async (body) => {
+    const published = [];
+    const fixture = vm.runInNewContext(`(${source})`, {
+      evaluateTimingBudget,
+      sampleMemoryPoint: async () => ({}),
+      createPerformanceCheckpointRecorder: () => ({ checkpoints: [], recordTimingCheckpoint: () => {}, recordTextCheckpoint: () => {} }),
+    });
+    const config = { runLabel: 'r', reportId: 'report', caseId: 'case', title: 't', intro: 'i', buildSummaryCards: () => [], expectedTimingMetricIds: ['m.a', 'm.b'] };
+    let failure = null;
+    await fixture({ page: {}, performanceReport: { publishRun: (run) => published.push(run) } }, async (report) => {
+      // Playwright runs a fixture's teardown after a body that threw.
+      try { await body(report); } catch (error) { failure = error; }
+    }, config);
+    return { rawMetrics: published[0].rawMetrics, failure };
+  };
+  const budget = (metricId) => ({ metricId, contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 });
+  const failed = await run(async (report) => {
+    report.recordMeasuredTiming(budget('m.a'), 'aMs', 80);
+    report.recordMeasuredTiming(budget('m.b'), 'bMaximumMs', 120);
+    // A running maximum replaces its earlier note: one row a measure.
+    assert.equal(report.recordMeasuredTiming(budget('m.b'), 'bMaximumMs', 400).passed, false);
+    throw new Error('hard ceiling');
+  });
+  assert.match(failed.failure.message, /hard ceiling/);
+  assert.equal(failed.rawMetrics.benchmarkValidation, undefined, 'an unfinished case never publishes its rows as complete');
+  assert.deepEqual(JSON.parse(JSON.stringify(failed.rawMetrics.timingsBeforeFailure)), [
+    { key: 'aMs', metricId: 'm.a', contractName: 'ci', units: 'ms', actual: 80, targetMaximum: 100, graceMs: 50, hardCeiling: 150, performanceStatus: 'target-met', passed: true },
+    { key: 'bMaximumMs', metricId: 'm.b', contractName: 'ci', units: 'ms', actual: 400, targetMaximum: 100, graceMs: 50, hardCeiling: 150, performanceStatus: 'hard-fail', passed: false },
+  ]);
+  const complete = await run(async (report) => {
+    report.recordMeasuredTiming(budget('m.a'), 'aMs', 80);
+    report.recordTerminalTimingOutcome('m.a', 'aMs', evaluateTimingBudget(80, budget('m.a')));
+    report.recordTerminalTimingOutcome('m.b', 'bMaximumMs', evaluateTimingBudget(120, budget('m.b')));
+    report.recordContractCompletion();
+  });
+  assert.equal(complete.rawMetrics.timingsBeforeFailure, undefined);
+  assert.deepEqual(Array.from(complete.rawMetrics.benchmarkValidation.results, (row) => row.metricId), ['m.a', 'm.b']);
+});

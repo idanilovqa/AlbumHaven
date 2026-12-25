@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
-import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
+import { evaluateTimingBudget, selectedPerformanceContractName } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
 
 import {
@@ -744,7 +744,14 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
   const recorder = createPerformanceCheckpointRecorder(config.runLabel);
   let metricsPayload = null;
   const terminalTimingOutcomes = [];
+  // What a case notes the moment it measures, before a hard judgement that may end it: one row a measure.
+  const measuredTimings = new Map();
   let contractComplete = false;
+  const timingRow = ({ metricId, key, outcome }) => ({
+    key, metricId, contractName: outcome.contractName,
+    units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
+    graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
+  });
 
   await use({
     get checkpoints() {
@@ -804,6 +811,13 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
     recordTerminalTimingOutcome(metricId, key, outcome) {
       terminalTimingOutcomes.push({ metricId, key, outcome });
     },
+    // In memory only and nothing in the page, so it can sit between two measured steps. A later note of the same
+    // measure (a running maximum) replaces the earlier one.
+    recordMeasuredTiming(budget, key, timingMs) {
+      const outcome = evaluateTimingBudget(timingMs, budget);
+      measuredTimings.set(budget.metricId, { metricId: budget.metricId, key, outcome });
+      return outcome;
+    },
     recordContractCompletion() {
       contractComplete = true;
     },
@@ -821,14 +835,22 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
         expectedMetricIds,
-        results: terminalTimingOutcomes.map(({ metricId, key, outcome }) => ({
-          key, metricId, contractName: outcome.contractName,
-          units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
-          graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
-          allowedMaximum: outcome.hardCeiling, performanceStatus: outcome.status,
-          passed: outcome.passed,
+        results: terminalTimingOutcomes.map((timing) => ({
+          ...timingRow(timing),
+          allowedMaximum: timing.outcome.hardCeiling, performanceStatus: timing.outcome.status,
+          passed: timing.outcome.passed,
         })),
       },
+    };
+  } else if (measuredTimings.size > 0) {
+    // The case ended before its contract was complete (a hard judgement threw). This teardown still runs and still
+    // publishes the run, so what was measured up to the failure is in the report: under a name of its own, never as
+    // benchmarkValidation, whose rows are a complete case's and the only ones a recorded maximum is taken from.
+    metricsPayload = {
+      ...(metricsPayload || {}),
+      timingsBeforeFailure: [...measuredTimings.values()].map((timing) => ({
+        ...timingRow(timing), performanceStatus: timing.outcome.status, passed: timing.outcome.passed,
+      })),
     };
   }
 

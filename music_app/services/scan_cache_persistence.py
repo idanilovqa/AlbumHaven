@@ -151,6 +151,17 @@ _ALBUM_COVER_METADATA_FIELDS = (
 _ORDERED_COVER_IDENTITY_EDIT_FIELDS = frozenset(
     {"album", "artist", "album_artist", "year", "edition", "exception_type"}
 )
+@contextmanager
+def _commit_timed(transaction: Any) -> Iterator[Any]:
+    """The transaction's own block, with the COMMIT that leaving it makes (deferred triggers included) in the
+    save's "commit" stage."""
+    with ExitStack() as leaving:
+        connection = leaving.enter_context(transaction)
+        yield connection
+        with persistence_stage("commit"):
+            leaving.close()
+
+
 class SaveTransactionHook:
     """A structural save's ``before_commit`` with work that must come first in the same transaction: right after
     the save takes its inventory lock, before any track moves or any album is retired."""
@@ -2610,7 +2621,8 @@ class PostgresScanCacheAdapter:
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
-                commit_guard(connection.commit)
+                with persistence_stage("commit"):
+                    commit_guard(connection.commit)
 
         persistence_result: dict[str, object] = {
             "album_rows_updated": 0,
@@ -2759,7 +2771,8 @@ class PostgresScanCacheAdapter:
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
-                commit_guard(connection.commit)
+                with persistence_stage("commit"):
+                    commit_guard(connection.commit)
 
         persistence_result: dict[str, object] = {
             "album_rows_updated": 1,
@@ -2812,16 +2825,19 @@ class PostgresScanCacheAdapter:
                 # The user's own save set these titles: the typo rule never joins them again (0494).
                 from music_app.services.user_titled_albums import record_titles_set_by_a_save
 
-                record_titles_set_by_a_save(connection, previous_file_entries, updated_file_entries,
-                                            account_id=_edit_save_actor.get())
+                with persistence_stage("titles"):
+                    record_titles_set_by_a_save(connection, previous_file_entries, updated_file_entries,
+                                                account_id=_edit_save_actor.get())
             if caller_before_commit is not None:
-                caller_before_commit(connection)
+                with persistence_stage("hook"):
+                    caller_before_commit(connection)
 
-        with self._connect_to_database() as connection:
+        with _commit_timed(self._connect_to_database()) as connection:
             with persistence_stage("inventory_lock_wait"):
                 _take_inventory_lock_for_a_save(connection)
             if isinstance(caller_before_commit, SaveTransactionHook):
-                caller_before_commit.after_inventory_lock(connection)
+                with persistence_stage("hook"):
+                    caller_before_commit.after_inventory_lock(connection)
             with persistence_stage("edit_grouping"):
                 _partition_edited_physical_copies(connection, changed_paths, previous_file_entries,
                                                  updated_file_entries, apply=True)
@@ -2866,7 +2882,10 @@ class PostgresScanCacheAdapter:
                     inherited_destination_ids.add(int(result["destination_album_id"]))
             for rebind in cover_lookup_rebinds:
                 connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
-            retire_vacated_local_albums(connection, vacated_album_moves)
+            # Every move is given, as an album's tracks may have gone to several; none is, where no group emptied an
+            # album. A group whose tracks leave for Loose Tracks does not say whether it did.
+            if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
+                retire_vacated_local_albums(connection, vacated_album_moves)
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3383,19 +3402,19 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
-            if source_album_id and source_album_id != destination_album_id:
-                # Tracks joined another album: the row they emptied goes, unless it holds a user decision; its
-                # ratings and artist identity move with the tracks first (the scan's rule, in this transaction).
-                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
-                # every destination is known (a split carries nothing).
-                if vacated_album_moves is None:
-                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
-                else:
-                    vacated_album_moves.append((source_album_id, destination_album_id))
             retired_album_keys = _retired_album_keys(connection, {
                 **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
                 **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
             })
+            if source_album_id and source_album_id != destination_album_id:
+                # Tracks joined another album: the row they emptied goes; its ratings and artist identity move with
+                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs nothing.
+                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
+                # every destination is known (a split carries nothing).
+                if vacated_album_moves is not None:
+                    vacated_album_moves.append((source_album_id, destination_album_id))
+                elif source_album_key in retired_album_keys:
+                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:

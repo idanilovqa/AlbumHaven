@@ -495,6 +495,22 @@ def test_live_edit_tags_blanking_an_album_tag_retires_the_emptied_row(watcher_re
     assert source_id not in {album["id"] for album in _albums(fixture)}
 
 
+def test_live_edit_tags_blanking_one_tracks_album_tag_keeps_the_album_and_its_rating(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    tracks = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*tracks)
+    (source,) = _albums(fixture)
+    _apply_state(fixture, source, _USER_STATE["explicit_rating"])
+
+    _edit_album_tag(fixture, tracks[:1], "")
+
+    assert source["id"] in {album["id"] for album in _albums(fixture)}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        ratings = connection.execute("select rating from app.album_ratings where album_key = %s",
+                                     (source["album_key"],)).fetchall()
+    assert [row["rating"] for row in ratings] == [8]
+
+
 def _empty_rows_left_by_earlier_code(fixture):
     """Two albums whose tracks are gone and one that keeps them, as rows written before saves retired them."""
     fixture.seed(*_two_track_album(fixture, "Quiet Harbour", "Quiet Harbour"),

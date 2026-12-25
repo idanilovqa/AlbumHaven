@@ -3739,6 +3739,27 @@ def test_structural_album_tag_save_runs_reconciliation_before_transaction_exit(m
     assert reconciliation_indexes[-1] < connection.exit_executed_count
 
 
+@pytest.mark.parametrize("emptied", [False, True])
+def test_a_save_runs_the_retirement_only_for_an_album_it_emptied(monkeypatch, emptied):
+    # A move that leaves songs behind pays no statement for retiring the album they stay on; the read that names the
+    # emptied albums for open pages decides it, so an emptied album still goes in the same save.
+    _paths, previous, updated = _entries()
+
+    class Connection(StructuralTagEditConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            return FakeCursor([{"album_id": 40}]) if emptied and "candidate(album_id)" in sql else cursor
+
+    connection = Connection({**_successful_result(), "source_album_id": 40, "source_album_key": "artist::old album",
+                             "source_album_track_file_count": 2 if emptied else 9})
+    result = _persist_album_rename(_adapter(monkeypatch, connection), previous, updated)
+
+    statements = [_normalized_sql(sql) for sql, _params in connection.executed]
+    assert any("as move(album_id" in sql for sql in statements) is emptied
+    assert sum("candidate(album_id)" in sql for sql in statements) == 1
+    assert result.get("retired_album_keys") == (["artist::old album"] if emptied else None)
+
+
 def test_postgres_album_rename_prevalidation_allows_existing_destination(monkeypatch):
     _paths, previous, updated = _entries()
     connection = StructuralTagEditConnection(_successful_result())

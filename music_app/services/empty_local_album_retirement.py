@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from music_app.services.edit_tag_timings import persistence_stage
+
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
 # them all, the owner's choices on it included; a move carries ratings and the artist
 # identity to the successor first (below). The live contract test checks that no foreign key is missing here.
@@ -86,13 +88,13 @@ RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = """not exists (
 HOLDS_ALBUM_IDENTITY_SQL = f"not ({RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL})"
 
 
-# State a move carries to the successor row: its table, the columns that identify one row beside the album,
-# the value, and the columns copied.
+# State a move carries to the successor row: its table, the name that says an album holds some, the columns that
+# identify one row beside the album, the value, and the columns copied.
 _RATING_COPY = ("provenance", "created_at", "updated_at", "metadata")
 _CARRIED_TABLES = (
-    ("app.album_ratings", ("account_id",), "rating", _RATING_COPY),
-    ("app.album_disc_ratings", ("account_id", "disc_key"), "rating", _RATING_COPY),
-    ("library.local_album_artist_identities", (), "artist_mbid",
+    ("app.album_ratings", "holds_album_rating", ("account_id",), "rating", _RATING_COPY),
+    ("app.album_disc_ratings", "holds_disc_rating", ("account_id", "disc_key"), "rating", _RATING_COPY),
+    ("library.local_album_artist_identities", "holds_artist_identity", (), "artist_mbid",
      ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
 )
 # Vacated rows (alias `album`) with no track left, with their single successor row (alias `successor`),
@@ -104,6 +106,14 @@ _VACATED_ALBUMS_SQL = f"""
     left join library.local_albums as successor on successor.id = move.successor_id
     where {RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL}
 """
+
+
+# The albums a move emptied, and which state each holds: one read, all that a move which left tracks behind costs.
+_EMPTIED_ALBUMS_SQL = "select " + ", ".join(
+    f"exists (select 1 from {table} as state where state.library_id = album.library_id"
+    f" and state.album_key = album.album_key) as {holds}"
+    for table, holds, *_carried in _CARRIED_TABLES
+) + _VACATED_ALBUMS_SQL
 
 
 # The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to several albums
@@ -156,6 +166,7 @@ def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> N
         append_many(connection, library_id, logged)
 
 
+@persistence_stage("vacated_albums")
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
@@ -166,6 +177,9 @@ def retire_vacated_local_albums(
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
+
+    One statement when no album was emptied; for an emptied one two, and one more for each kind of state it holds,
+    with one for its ratings to be logged: six at most (an album rating, a disc rating and an artist identity).
     """
     successors: dict[int, set[int | None]] = {}
     for album_id, successor_id in moves:
@@ -180,8 +194,14 @@ def retire_vacated_local_albums(
             for targets in (successors[album_id] for album_id in album_ids)
         ],
     }
-    _log_dropped_ratings(connection, parameters)
-    for table, keys, value, copied in _CARRIED_TABLES:
+    emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
+    if not emptied:
+        return
+    if any(row["holds_album_rating"] or row["holds_disc_rating"] for row in emptied):
+        _log_dropped_ratings(connection, parameters)
+    for table, holds, keys, value, copied in _CARRIED_TABLES:
+        if not any(row[holds] for row in emptied):
+            continue
         columns = ", ".join((*keys, value, *copied))
         source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))
         conflict_columns = "".join(f", {key}" for key in keys)

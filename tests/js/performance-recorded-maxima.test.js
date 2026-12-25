@@ -589,3 +589,39 @@ test('two cases that publish one measure in a run end as that run\'s single maxi
   assert.deepEqual(maxima[metricId], { values: { 501: 133.2 }, maximumMs: 133.2 });
   fs.rmSync(directory, { recursive: true, force: true });
 });
+
+// The Edit Tags post-edit case judged five values hard under budgets written in the spec, with no measure id, so no
+// run recorded them. The same numbers are now measures of the contract, noted before each judgement.
+test('the Edit Tags post-edit case notes and reports the five values it judges hard, under the budgets it had', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const spec = read('e2e', 'syntheticLargeLibrary', 'editTagsPostEditPerformance.spec.js');
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const times = JSON.parse(read('ci', 'performance-times.json'));
+  const had = {
+    concurrentProbeMaximumMs: [800, 400], saveCommitMs: [600, 300], saveGalleryPatchMs: [200, 200],
+    typoSaveResponseToSavedMs: [100, 200], saveResponseToSavedMaximumMs: [100, 200],
+  };
+  const block = fixtures.slice(fixtures.indexOf('  editTagsPostEditLocalReport: async ('));
+  const declared = block.slice(0, block.indexOf('\n  },\n'));
+  for (const [key, [targetMs, graceMs]] of Object.entries(had)) {
+    const triplet = { targetMs, graceMs, hardCeilingMs: targetMs + graceMs };
+    assert.deepEqual(times[`edit-tags-post-edit.${key}`], { local: triplet, ci: triplet }, key);
+    assert.ok(declared.includes(`'edit-tags-post-edit.${key}'`), `${key} is a declared row`);
+    assert.ok(spec.includes(`['${key}', `), `${key} is written as a row`);
+  }
+  assert.doesNotMatch(spec, /defineTimingBudget/, 'no budget of the case is written in the spec');
+  // Each hard judgement is still there, once, and the statement before it notes the value it judges.
+  const judged = [
+    ['for (const probe of exactIncidentProbes) {', "judged.concurrentProbeMaximumMs = editTagsPostEditLocalReport.recordMeasuredTiming(\n          CONCURRENT_PROBE_BUDGET, 'concurrentProbeMaximumMs', metrics.exactIncidentProbeMaxMs);"],
+    ["expectTimingBudget(\n          expect,\n          result.payload.phase_timings_ms?.postgres_commit,\n          SAVE_COMMIT_BUDGET,", "judged.saveCommitMs = editTagsPostEditLocalReport.recordMeasuredTiming(\n          SAVE_COMMIT_BUDGET, 'saveCommitMs', result.payload.phase_timings_ms?.postgres_commit);"],
+    ["expectTimingBudget(\n          expect,\n          commitStages['relation_publication.gallery_membership'],\n          SAVE_GALLERY_PATCH_BUDGET,", "judged.saveGalleryPatchMs = editTagsPostEditLocalReport.recordMeasuredTiming(\n          SAVE_GALLERY_PATCH_BUDGET, 'saveGalleryPatchMs', commitStages['relation_publication.gallery_membership']);"],
+    ["expectTimingBudget(\n          expect,\n          result.postSaveTimeline.responseToSavedMs,\n          TYPO_RESPONSE_TO_SAVED_BUDGET,", "judged.typoSaveResponseToSavedMs = editTagsPostEditLocalReport.recordMeasuredTiming(\n          TYPO_RESPONSE_TO_SAVED_BUDGET, 'typoSaveResponseToSavedMs', result.postSaveTimeline.responseToSavedMs);"],
+    ["expectTimingBudget(\n            expect,\n            result.postSaveTimeline.responseToSavedMs,\n            RESPONSE_TO_SAVED_BUDGET,", "judged.saveResponseToSavedMaximumMs = editTagsPostEditLocalReport.recordMeasuredTiming(\n            RESPONSE_TO_SAVED_BUDGET, 'saveResponseToSavedMaximumMs', Math.max(...responseToSavedTimingsMs));"],
+  ];
+  for (const [judgement, note] of judged) {
+    const at = spec.indexOf(judgement);
+    assert.ok(at > 0 && spec.indexOf(judgement, at + 1) === -1, `judged once, hard: ${judgement}`);
+    assert.ok(spec.slice(0, at).trimEnd().endsWith(note), `noted just before: ${judgement}`);
+  }
+});

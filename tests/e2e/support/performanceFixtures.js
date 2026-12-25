@@ -1374,6 +1374,11 @@ export const test = base.extend({
         'edit-tags-post-edit.albumDetailsCoverMs',
         'edit-tags-post-edit.artistJumpAlignedMs',
         'edit-tags-post-edit.rootContinuationCommittedMs',
+        'edit-tags-post-edit.concurrentProbeMaximumMs',
+        'edit-tags-post-edit.saveCommitMs',
+        'edit-tags-post-edit.saveGalleryPatchMs',
+        'edit-tags-post-edit.typoSaveResponseToSavedMs',
+        'edit-tags-post-edit.saveResponseToSavedMaximumMs',
       ],
     });
   },

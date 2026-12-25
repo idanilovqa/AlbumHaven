@@ -6984,7 +6984,8 @@ test('Edit Tags duration gates use the shared timing-budget helper', () => {
     functionalSpec,
     /expectTimingBudget\(\s*expect,\s*Math\.max\(0, lateMedianMs - earlyMedianMs\)/,
   );
-  assert.match(performanceSpec, /defineTimingBudget/);
+  // Its budgets are measures of the timing contract, resolved through the same helper module.
+  assert.match(performanceSpec, /CONCURRENT_PROBE_BUDGET = performanceTimingBudget\('edit-tags-post-edit\.concurrentProbeMaximumMs'\)/);
   assert.match(
     performanceSpec,
     /expectTimingBudget\(\s*expect,\s*probe\.durationMs,\s*CONCURRENT_PROBE_BUDGET/,

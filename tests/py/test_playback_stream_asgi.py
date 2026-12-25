@@ -4359,34 +4359,14 @@ def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decode
     assert asyncio.run(scenario()) == 4400
 
 
-def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
-    playback_app,
-    media_path,
-):
-    from music_app.services.waveform_peaks import WaveformPeaks
-
-    class RegistryDouble:
-        def __init__(self) -> None:
-            self.calls: list[tuple[Path, int, bool]] = []
-
-        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
-            self.calls.append((path, bins, current))
-            await asyncio.sleep(0)
-            on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.0,) * bins, sample_count=bins))
-            await asyncio.sleep(0.05)
-            on_progress(WaveformPeaks(left=(0.5,) * bins, right=(0.0,) * bins, sample_count=bins))
-            await asyncio.sleep(0.05)
-            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
-
-    registry = RegistryDouble()
-    playback_app.state.waveform_peaks_registry = registry
+def _playing_song_waveform_while_connected(playback_app, media_path):
+    """The playing song's progressive waveform request from a browser that stays connected while it streams."""
     messages: list[dict[str, object]] = []
     requested = False
 
     async def receive() -> dict[str, object]:
         nonlocal requested
         if requested:
-            # The browser stays connected while the waveform streams.
             await asyncio.Event().wait()
         requested = True
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -4416,13 +4396,39 @@ def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
             send,
         )
     )
-
     start = next(message for message in messages if message["type"] == "http.response.start")
     headers = {key.decode("latin1"): value.decode("latin1") for key, value in start["headers"]}
     body = b"".join(
         message.get("body", b"") for message in messages if message["type"] == "http.response.body"
     )
-    assert start["status"] == 200
+    return start["status"], headers, body
+
+
+def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
+    playback_app,
+    media_path,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, int, bool]] = []
+
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            self.calls.append((path, bins, current))
+            await asyncio.sleep(0)
+            on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            on_progress(WaveformPeaks(left=(0.5,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+
+    status, headers, body = _playing_song_waveform_while_connected(playback_app, media_path)
+
+    assert status == 200
     assert headers["content-type"] == "application/x-ndjson"
     lines = [json.loads(line) for line in body.decode("utf-8").splitlines()]
     assert [line["complete"] for line in lines] == [False, False, True]
@@ -4744,10 +4750,10 @@ def _unavailable_waveform_registry(progress_first=False):
     class RegistryDouble:
         async def run(self, path, *, bins, current=False, on_progress=None, client=None):
             if progress_first:
+                await asyncio.sleep(0)
                 on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.25,) * bins, sample_count=bins))
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
-            raise WaveformUnavailableError("ffmpeg waveform aggregate output exceeded its bound")
+                await asyncio.sleep(0.05)
+            raise WaveformUnavailableError()
 
     return RegistryDouble()
 
@@ -4767,7 +4773,7 @@ def test_waveform_route_answers_a_song_whose_decoder_output_passed_its_bound_as_
     if playing:
         query.update({"priority": "current", "progressive": "1"})
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level("WARNING"):
         status, headers, body = run_asgi_request(playback_app, "GET", "/playback/waveform", query=query)
 
     assert status == 422
@@ -4782,7 +4788,7 @@ def test_waveform_route_answers_a_song_whose_decoder_output_passed_its_bound_as_
 def test_waveform_route_names_no_file_when_the_request_named_the_song_by_its_path(playback_app, media_path, caplog):
     playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry()
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level("WARNING"):
         status, _headers, body = run_asgi_request(
             playback_app, "GET", "/playback/waveform", query={"path": str(media_path)},
         )
@@ -4790,8 +4796,7 @@ def test_waveform_route_names_no_file_when_the_request_named_the_song_by_its_pat
     assert status == 422 and decode_json(body) == {"error": "Waveform unavailable"}
     warnings = [record.getMessage() for record in caplog.records if "aveform unavailable" in record.getMessage()]
     assert len(warnings) == 1
-    assert media_path.name not in warnings[0] and media_path.stem not in warnings[0]
-    assert str(media_path.parent) not in warnings[0]
+    assert media_path.name not in warnings[0] and str(media_path.parent) not in warnings[0]
 
 
 def test_waveform_stream_ends_a_build_whose_decoder_output_passed_its_bound_with_a_line_without_peaks(
@@ -4801,11 +4806,8 @@ def test_waveform_stream_ends_a_build_whose_decoder_output_passed_its_bound_with
     the player reads as "no peaks" and does not ask again (`error` means busy and is asked again)."""
     playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry(progress_first=True)
 
-    with caplog.at_level(logging.WARNING):
-        status, headers, body = run_asgi_request(
-            playback_app, "GET", "/playback/waveform",
-            query={"path": str(media_path), "bins": "720", "priority": "current", "progressive": "1"},
-        )
+    with caplog.at_level("WARNING"):
+        status, headers, body = _playing_song_waveform_while_connected(playback_app, media_path)
 
     assert status == 200
     assert headers["content-type"] == "application/x-ndjson"

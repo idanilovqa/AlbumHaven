@@ -53,6 +53,7 @@ from music_app.services.track_references import track_path_for_actor
 from music_app.services.waveform_peaks import (
     WAVEFORM_ANALYZER_VERSION,
     WaveformPeaksBusyError,
+    WaveformUnavailableError,
 )
 from music_app.services.policy_asgi import require_action
 
@@ -274,7 +275,7 @@ async def playback_waveform(
         # The account is the session's; the client id only tells that account's players apart.
         actor = getattr(request.state, "current_actor", None)
         client = (getattr(actor, "account_id", None), client_id[:MAX_CLIENT_ID_CHARACTERS])
-        return await _progressive_waveform_response(request, resolved_path, bins, client)
+        return await _progressive_waveform_response(request, resolved_path, bins, client, requested_track)
 
     peaks_task = asyncio.create_task(
         request.app.state.waveform_peaks_registry.run(
@@ -299,6 +300,8 @@ async def playback_waveform(
         peaks = await peaks_task
     except WaveformPeaksBusyError as error:
         return JSONResponse({"error": str(error)}, status_code=429)
+    except WaveformUnavailableError:
+        return _waveform_unavailable_response(requested_track)
     finally:
         if not peaks_task.done():
             peaks_task.cancel()
@@ -328,6 +331,21 @@ async def playback_waveform(
     return JSONResponse(_peaks_payload(peaks))
 
 
+def _log_waveform_unavailable(track_reference: str) -> None:
+    # The song is named by the reference the request gave, never by its file: logs hold no media paths.
+    _LOGGER.warning(
+        "Waveform unavailable: the decoder wrote more than the song's probed length allows (track %s).",
+        track_reference or "not named by a reference",
+    )
+
+
+def _waveform_unavailable_response(track_reference: str) -> Response:
+    """No waveform can be drawn for this song. The player reads any answer that is not OK, 429 or 503 as "no
+    peaks" and does not ask again; this was an unhandled error (500) before."""
+    _log_waveform_unavailable(track_reference)
+    return JSONResponse({"error": "Waveform unavailable"}, status_code=422)
+
+
 def _peaks_payload(peaks: Any, **extra: object) -> dict[str, object]:
     return {
         "left": list(peaks.left),
@@ -338,7 +356,7 @@ def _peaks_payload(peaks: Any, **extra: object) -> dict[str, object]:
 
 
 async def _progressive_waveform_response(
-    request: Request, path: Path, bins: int, client: tuple[object, str]
+    request: Request, path: Path, bins: int, client: tuple[object, str], track_reference: str = ""
 ) -> Response:
     """Answer the playing song's peaks, streaming the waveform built so far while it builds.
 
@@ -396,6 +414,8 @@ async def _progressive_waveform_response(
             return JSONResponse(_peaks_payload(peaks_task.result()))
         except WaveformPeaksBusyError as error:
             return JSONResponse({"error": str(error)}, status_code=429)
+        except WaveformUnavailableError:
+            return _waveform_unavailable_response(track_reference)
 
     async def lines():
         try:
@@ -408,6 +428,11 @@ async def _progressive_waveform_response(
                 final = _peaks_payload(peaks_task.result(), complete=True)
             except WaveformPeaksBusyError as error:
                 final = {"error": str(error)}
+            except WaveformUnavailableError:
+                # The stream's status is sent. A last line with neither peaks nor `error` reads as "no peaks"
+                # in the player, which then stops asking; `error` would read as busy and be asked again.
+                _log_waveform_unavailable(track_reference)
+                final = {"unavailable": True}
             yield (json.dumps(final) + "\n").encode()
         finally:
             # A disconnect closes the stream; the build then waits briefly to be rejoined.
@@ -1788,6 +1813,9 @@ class _PlaybackPcmConnection:
                 if close_code is not None:
                     try:
                         await self._websocket.close(code=close_code)
+                    except WebSocketDisconnect:
+                        # The client had already dropped the socket: there is nothing left to close.
+                        pass
                     except Exception as error:
                         failures.append(error)
             finally:

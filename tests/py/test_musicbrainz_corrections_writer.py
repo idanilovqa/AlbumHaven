@@ -1150,3 +1150,62 @@ def test_a_file_whose_sheet_cannot_be_written_stops_every_cut_of_its_album_with_
     assert steps.calls == [("write_cue", 1, False), ("write_cue", 3, False)]
     assert [event for event, _album, _entry in logged] == ["cue_sheet_write", "musicbrainz_write_failed"]
     assert logged[-1][2]["reason"] == reason
+
+
+def _edition_album(*rows, **extra):
+    return {**ALBUM, "album_title": "Quiet Harbour (Deluxe Edition)", "edition": None, "year": 1994, "rows": list(rows), **extra}
+
+
+DROPPED = _row("album", "Quiet Harbour", current="Quiet Harbour (Deluxe Edition)")
+MOVED = _row("edition", "Deluxe Edition", current="")
+
+
+def test_a_title_and_its_edition_are_written_in_one_save_whichever_was_picked():
+    from music_app.services.musicbrainz_corrections_write import with_edition_rows
+
+    album = _edition_album(DROPPED, MOVED, _row("album_artist", "Fixture Band"))
+    for picked in ([DROPPED], [MOVED]):
+        updates, count = album_updates(album, with_edition_rows(album, picked))
+        assert count == 2
+        assert list(updates.values()) == [{"album": "Quiet Harbour", "edition": "Deluxe Edition"}] * 2
+    other = [_row("album_artist", "Fixture Band")]
+    assert with_edition_rows(album, other) == other and with_edition_rows(album, None) is None
+
+
+def test_a_title_never_loses_an_edition_its_tag_does_not_say():
+    from music_app.services.musicbrainz_corrections_write import written_identity
+
+    with pytest.raises(AlbumNotWritable, match="Deluxe Edition"):
+        written_identity(_edition_album(DROPPED))
+    with pytest.raises(AlbumNotWritable, match="Deluxe Edition"):
+        written_identity(_edition_album(DROPPED, edition="2011 Remaster"))
+    assert written_identity(_edition_album(DROPPED, edition="deluxe edition")) == {
+        "title": "Quiet Harbour", "edition": "deluxe edition", "year": 1994}
+    assert written_identity(_edition_album(DROPPED, MOVED, _row("year", "1987", current="1994"))) == {
+        "title": "Quiet Harbour", "edition": "Deluxe Edition", "year": 1987}
+    assert written_identity(_edition_album(_row("title", "Lantern Song", 1, 2))) is None, "no album field changes"
+    assert written_identity(_edition_album(_row("year", "1987"), album_title="Quiet Harbour")) is None, "no edition"
+
+
+def test_an_album_that_would_take_another_editions_place_is_not_written(monkeypatch, saves, logged):
+    asked = []
+
+    class Editions(Repository):
+        taken = True
+
+        def other_edition_holds(self, **identity):
+            asked.append(identity)
+            return self.taken
+
+    repository = Editions({"lumor": _edition_album(DROPPED, MOVED)})
+    writer = _writer(monkeypatch, repository)
+
+    _run(writer, actor_account_id=7, total_rows=2)
+    assert saves == [] and writer.progress()["failed"] == 1
+    assert asked == [{"album_key": "lumor", "title": "Quiet Harbour", "edition": "Deluxe Edition", "year": 1994}]
+    assert [event for event, _album, _entry in logged] == ["musicbrainz_write_failed"]
+
+    repository.taken = False
+    _run(writer, actor_account_id=7, total_rows=2)
+    assert [set(map(tuple, map(dict.items, payload["updates"].values()))) for payload, _scope in saves] == [
+        {(("album", "Quiet Harbour"), ("edition", "Deluxe Edition"))}]

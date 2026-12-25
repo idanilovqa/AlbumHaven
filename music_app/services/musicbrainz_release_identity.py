@@ -1138,12 +1138,14 @@ _DISC_NUMBER = re.compile(r"\b(?:disc|disk|cd)\s*(\d{1,2})\b", re.IGNORECASE)
 
 def named_edition_disc(album: dict[str, object],
                        editions: list[dict[str, object]]) -> tuple[dict[str, object], int] | None:
-    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)"), from the group's browse: an
+    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)", or "X (Disc 2)" with that edition
+    tag), from the group's browse: an
     edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
     lengths). Named exactly first, then the earliest. A specific edition is the album's, not the group's
     original (matcher 12); None when the title names none or no such disc fits."""
     title = str(album.get("title") or "")
-    names = {fold(inner) for inner in _BRACKETED.findall(title) if _EDITION_WORDS.search(inner)}
+    named = [*_BRACKETED.findall(title), *str(album.get("edition") or "").split(",")]
+    names = {fold(inner) for inner in named if _EDITION_WORDS.search(inner)}
     disc = _DISC_NUMBER.search(title)
     if not names or not disc:
         return None

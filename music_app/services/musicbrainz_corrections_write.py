@@ -12,14 +12,17 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 
+from music_app.services.edition_title_normalization import split_edition, with_edition
 from music_app.services.cue_corrections import EDITABLE_METADATA_FIELDS as CUE_TRACK_FIELDS
 # An album in one file: its CUE sheet and split rows are file steps of their own (musicbrainz_one_file_steps).
 from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
 
 # A correction row's field as the Edit Tags field it writes.
-TAG_FIELDS = {"album": "album", "album_artist": "album_artist", "title": "title", "artist": "artist",
+TAG_FIELDS = {"album": "album", "edition": "edition", "album_artist": "album_artist", "title": "title", "artist": "artist",
               "year": "year", "track_number": "track_number", "disc_number": "disc_number",
               "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
+# An edition leaves the title only for the edition tag.
+_TITLE_FIELDS = ("album", "edition")
 # The bonus-disc item's row: applied by musicbrainz_bonus_disc_apply, never as a tag of its own.
 BONUS_DISC_FIELD = "bonus_disc"
 # A picked row is named by its change (the Edits Queue's row identity).
@@ -38,6 +41,40 @@ class AlbumNotWritable(ValueError):
 
 def row_identity(row: Mapping[str, object]) -> tuple[object, ...]:
     return tuple(row.get(name) for name in ROW_IDENTITY)
+
+
+def with_edition_rows(album: Mapping[str, object],
+                      picked: list[Mapping[str, object]] | None) -> list[Mapping[str, object]] | None:
+    """The picked rows, where one is the album's title or edition with the other: they are written together."""
+    if picked is None or not any(row.get("field") in _TITLE_FIELDS for row in picked):
+        return picked
+    chosen = {row_identity(row) for row in picked}
+    return [*picked, *(row for row in album.get("rows") or ()
+                       if row["field"] in _TITLE_FIELDS and row_identity(row) not in chosen)]
+
+
+def written_identity(album: Mapping[str, object],
+                     picked: Iterable[Mapping[str, object]] | None = None) -> dict[str, object] | None:
+    """The title, edition and year the album has once its rows are written, where a row changes one of them and it
+    then names an edition; else None. A title that loses its edition while the tag does not say it is refused."""
+    wanted = None if picked is None else {row_identity(row) for row in picked}
+    rows = {row["field"]: row for row in album.get("rows") or ()
+            if row["field"] in (*_TITLE_FIELDS, "year") and not int(row["track_number"] or 0)
+            and (wanted is None or row_identity(row) in wanted)}
+    if not rows:
+        return None
+    edition = str(rows["edition"]["proposed_value"] if "edition" in rows else album.get("edition") or "")
+    if "album" in rows:
+        title = str(rows["album"]["proposed_value"])
+        lost = split_edition(rows["album"]["current_value"], known=title)[1]
+        if lost and not split_edition(title)[1] and with_edition(edition, lost) != edition:
+            raise AlbumNotWritable(f"The album's title would lose its edition ({lost}).")
+    else:
+        title = str(album.get("album_title") or "")
+    if not edition:
+        return None
+    year = rows["year"]["proposed_value"] if "year" in rows else album.get("year")
+    return {"title": title, "edition": edition, "year": int(year) if year else None}
 
 
 def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, object]] | None = None, *,

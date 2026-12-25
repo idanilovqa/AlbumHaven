@@ -238,7 +238,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                             case when matches.state = 'matched' then matches.artist_mbid end)::text as artist_mbid,
                    remote.canonical_name,
                    json_agg(json_build_object(
-                     'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
+                     'id', albums.id, 'title', albums.title, 'edition', albums.metadata ->> 'edition',
+                     'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'filename_evidence', case when evidence.id is not null then json_build_object(

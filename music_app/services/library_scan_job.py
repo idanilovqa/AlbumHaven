@@ -244,7 +244,14 @@ def run_scan_job(context: Any) -> None:
     logger = context.logger
     payload = context.payload or {}
     force = bool(payload.get("force"))
-    library_state = _hydrated_library_state(config, logger)
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
+
+    try:
+        # The load reads the whole scan cache in pages; a stopping worker does not wait for the rest of them.
+        with stoppable_snapshot_read(context.stop_requested):
+            library_state = _hydrated_library_state(config, logger)
+    except ScanCacheReadStopped:
+        raise JobStopped() from None  # nothing was started or written: the scan runs at the worker's next start
     # The scan's cover lookup outlives its job: its fields reach web through the cover announcer.
     from music_app.services.worker_library import announce_cover_state
 

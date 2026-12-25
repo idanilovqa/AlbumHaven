@@ -105,6 +105,26 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
 # A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
 _SNAPSHOT_PAGE_ROWS = 5_000
+
+
+class ScanCacheReadStopped(RuntimeError):
+    """The whole read of the scan cache was asked to stop between two pages; it returns nothing."""
+
+
+# Whom the read asks, on the thread that set it (`stoppable_snapshot_read`); None: nobody, it reads to the end.
+_read_stop: ContextVar[Callable[[], bool] | None] = ContextVar("scan_cache_read_stop", default=None)
+
+
+@contextmanager
+def stoppable_snapshot_read(stop_requested: Callable[[], bool]) -> Iterator[None]:
+    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page
+    (one call, no statement) and raises `ScanCacheReadStopped` once it answers True. A scan uses it so that a
+    stop or a Cancel does not wait for the rest of a read whose result is thrown away."""
+    token = _read_stop.set(stop_requested)
+    try:
+        yield
+    finally:
+        _read_stop.reset(token)
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -646,6 +666,8 @@ class PostgresScanCacheAdapter:
     def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         try:
             return self.load_snapshot_strict(root_identity)
+        except ScanCacheReadStopped:
+            raise  # a stop is not a read error
         except Exception as exc:
             return {}, 0.0, {}, 0.0, f"Could not read Postgres scan cache: {exc}"
 
@@ -1790,6 +1812,7 @@ class PostgresScanCacheAdapter:
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
             started, pages, paused = perf_counter(), 0, 0.0
+            stop_requested = _read_stop.get()
             while True:
                 pages += 1
                 rows = connection.execute(_load_file_entry_page_sql(), {
@@ -1803,6 +1826,8 @@ class PostgresScanCacheAdapter:
                     break
                 after = str(_row_mapping(rows[-1]).get("private_path") or "")
                 paused += foreground_requests.step_aside()
+                if stop_requested is not None and stop_requested():
+                    raise ScanCacheReadStopped()
             _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
                          pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 

@@ -347,3 +347,28 @@ class _FakeDatabase:
                 pass
 
         return Connection()
+
+
+def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(monkeypatch):
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    from music_app.worker.runner import JobStopped
+
+    database = _FakeDatabase(job_state="running")
+    monkeypatch.setattr(library_scan_job, "_connection", database.connection)
+    asked_with = []
+
+    def load(_config, _logger):
+        asked_with.append(_read_stop.get())  # the read is told whom to ask
+        raise ScanCacheReadStopped()
+
+    monkeypatch.setattr(library_scan_job, "_hydrated_library_state", load)
+    monkeypatch.setattr(state_service, "_refresh_library_worker",
+                        lambda *_a, **_k: pytest.fail("a job stopped while loading starts no scan"))
+    context = _Context({"force": True})
+
+    with pytest.raises(JobStopped):
+        library_scan_job.run_scan_job(context)
+
+    assert asked_with == [context.stop_requested]
+    assert database.announced == [], "nothing was announced for a scan that never started"
+

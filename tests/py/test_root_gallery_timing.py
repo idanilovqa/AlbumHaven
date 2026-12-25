@@ -42,6 +42,8 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
             calls.append(sql)
             if sql in (browse._root_gallery_membership_sql(), browse._root_gallery_page_rows_sql()):
                 result = rows
+            elif sql == browse._PAGE_ARTIST_FACTS_SQL:
+                result = []
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:

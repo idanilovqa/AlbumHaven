@@ -28,7 +28,7 @@ from typing import Any
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
-from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
+from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
 from music_app.services.postgres_connections import pooled_connection
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.track_transliteration import latin_form_language
@@ -138,7 +138,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             track[_TRACK_FIELDS[field]] = proposed
 
 
-_PAYLOAD_SQL = """
+# By the index on (library_id, album_key): named without its library, an album costs a read of every album (PG 17).
+_PAYLOAD_SQL = _active_library_cte() + """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
            latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
            """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists,
@@ -158,7 +159,8 @@ _PAYLOAD_SQL = """
           or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
     left join library.local_album_latin_titles latin
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
-    where albums.album_key = any(%(album_keys)s::text[])
+    where albums.library_id = (select library_id from active_library)
+      and albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
            or albums.corrected_release_year is not null
            or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null

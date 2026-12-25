@@ -50,6 +50,9 @@ class JobKind:
     handler: Callable[["JobContext"], None]
     max_attempts: int = 5
     retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS
+    # Asked before each claim: a kind only one process can serve (it holds what the job acts on) is claimed
+    # only while this returns True. None: any worker with the lane.
+    claimable: Callable[[], bool] | None = None
 
     def retry_delay(self, attempts: int) -> float:
         delays = self.retry_delays or _DEFAULT_RETRY_DELAYS
@@ -152,7 +155,10 @@ class Lane:
             job = None
             if runner.may_claim():
                 try:
-                    job = runner.store.claim(self.kinds, runner.instance_id, lease_seconds=LEASE_SECONDS)
+                    job = runner.store.claim(
+                        [name for name, kind in self.kinds.items() if kind.claimable is None or kind.claimable()],
+                        runner.instance_id, lease_seconds=LEASE_SECONDS,
+                    )
                 except Exception:
                     runner.logger.warning("Background lane %s could not claim a job.", self.name, exc_info=True)
             if job is None:

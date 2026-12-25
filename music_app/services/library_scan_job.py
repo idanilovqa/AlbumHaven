@@ -27,7 +27,6 @@ SCAN_JOB_KIND = "library.scan"
 SCAN_RUNS_IN_WORKER_KEY = "_scan_runs_in_worker"
 SCAN_STATE_ANNOUNCEMENT = "scan_state"
 SCAN_MUSICBRAINZ_ANNOUNCEMENT = "scan_musicbrainz"
-SCAN_WATCH_RECOVERY_ANNOUNCEMENT = "scan_watch_recovery"
 SCAN_RELATION_CATCH_UP_ANNOUNCEMENT = "scan_relation_catch_up"
 SYNC_SECONDS = 1.0
 RECONNECT_SECONDS = 5.0
@@ -137,12 +136,6 @@ def web_announcements(library_state: dict[str, object], config: Mapping[str, obj
         if scheduler is not None:
             scheduler.schedule(str(message.get("reason") or "periodic_scan"))
 
-    def watch_recovery(message: Mapping[str, object]) -> None:
-        recover = config.get("_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK")
-        if callable(recover):
-            recover(scan_mode=str(message.get("scan_mode") or ""), scan_started_at=float(message.get("scan_started_at") or 0),
-                    observed_root_ids=set(message.get("observed_root_ids") or ()))
-
     def relation_catch_up(_message: Mapping[str, object]) -> None:
         from music_app.services.state import request_relation_catch_up_for_state
 
@@ -151,7 +144,6 @@ def web_announcements(library_state: dict[str, object], config: Mapping[str, obj
     return {
         SCAN_STATE_ANNOUNCEMENT: scan_state,
         SCAN_MUSICBRAINZ_ANNOUNCEMENT: musicbrainz,
-        SCAN_WATCH_RECOVERY_ANNOUNCEMENT: watch_recovery,
         SCAN_RELATION_CATCH_UP_ANNOUNCEMENT: relation_catch_up,
     }
 
@@ -203,8 +195,11 @@ def _worker_config(config: Mapping[str, object]) -> dict[str, object]:
     worker_config["_MUSICBRAINZ_ENRICHMENT_SCHEDULER"] = _MusicBrainzAnnouncer(worker_config)
 
     def recover_watch_health(*, scan_mode: str, scan_started_at: float, observed_root_ids) -> int:
-        _announce(worker_config, SCAN_WATCH_RECOVERY_ANNOUNCEMENT, scan_mode=scan_mode,
-                  scan_started_at=float(scan_started_at or 0), observed_root_ids=sorted(map(str, observed_root_ids or ())))
+        # The watcher runs in a worker (this one or another): the recovery is its job, not web's.
+        from music_app.services.library_watch_worker import recover_after_scan
+
+        recover_after_scan(worker_config, scan_mode=scan_mode, scan_started_at=scan_started_at,
+                           observed_root_ids=observed_root_ids)
         return 0
 
     worker_config["_LIBRARY_WATCH_MANUAL_RECOVERY_CALLBACK"] = recover_watch_health

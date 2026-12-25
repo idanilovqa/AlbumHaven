@@ -567,6 +567,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
 
 // Long lists mount only the rows near the screen (the shared virtualized list); without it every row is written.
 const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
+// The controls stay pinned over the top of the list: the rows come into view below them.
+const editsQueueVisibleTop = () => getUtilityModalElements().detail?.querySelector?.('.edits-queue-controls')
+  ?.getBoundingClientRect().bottom || 0;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
@@ -723,6 +726,11 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
+  // Closing a kind never moves its heading, also at the page's end.
+  tables.addEventListener?.('click', (event) => {
+    const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
+    if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+  });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
   bindEditsQueueMoveLines(tables);
@@ -736,8 +744,8 @@ const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
-function loadEditsQueueKindMore(kind) {
-  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true })));
+function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
+  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true, ahead })));
 }
 
 // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
@@ -766,15 +774,16 @@ function mountEditsQueueList(key) {
     list: body,
     rowStride,
     renderRow,
+    visibleTop: editsQueueVisibleTop,
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
-      if (body.getBoundingClientRect().top > window.innerHeight) return;
+      if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
         .filter((kind) => !editsQueue.target?.kinds.includes(kind));
-      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
+      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind, { ahead: true }); });
     },
   });
   editsQueue.lists.set(key, list);
@@ -788,27 +797,33 @@ function editsQueueListRows(key) {
 }
 
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
-function renderEditsQueueKind(kind) {
+function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const detail = getUtilityModalElements().detail;
   const key = editsQueue.view === 'flat' ? 'flat' : kind;
   const list = editsQueue.lists.get(key);
   if (list) {
-    list.render(editsQueueListRows(key), '');
+    // Rows read ahead at the end of the page's last list have nothing below to push.
+    const last = key === 'flat' || (editsQueue.kinds?.at(-1)?.kind === kind && !editsQueue.lookups?.length);
+    list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
     flashEditsQueueFoundRow();
     return;
   }
   const group = editsQueueGroup(kind);
-  const slot = key === 'flat' || !group || !editsQueueVirtualList() ? null
+  const api = editsQueueVirtualList();
+  const slot = key === 'flat' || !group || !api ? null
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
     renderUtilityEditsQueue();
     return;
   }
-  slot.outerHTML = buildEditsQueueKindTableHtml(group);
-  mountEditsQueueList(kind);
+  // A kind opened, then scrolled past before its first page arrived.
+  api.keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
+    slot.outerHTML = buildEditsQueueKindTableHtml(group);
+    mountEditsQueueList(kind);
+  }, { visibleTop: editsQueueVisibleTop() });
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }
@@ -1249,7 +1264,7 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
@@ -1264,7 +1279,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = 
       if ((editsQueue.pages[key] || null) !== previous) return;
       editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
-      renderEditsQueueKind(kind);
+      renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
   editsQueue.pageReads.set(key, read);

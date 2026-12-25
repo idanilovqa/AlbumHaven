@@ -77553,6 +77553,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: a page arriving in a long kind the user scrolled past never moves what is on screen, and it reads no further until its end is back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-passed-kind-page-stays"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R27: long kinds mount only rows near the screen and keep their place as pages arrive",
     "profile": null,
     "setupScope": "suite",
@@ -84389,6 +84404,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "loose-track-navigation-cycles-bounded",
+      "loose-track-rendering-responsiveness"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksNavigationCycles.spec.js",
+    "case": "opening Loose Tracks on a phone restyles whole gallery cards once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
       "loose-track-rendering-responsiveness"
     ],
     "ownerApproval": "approved"
@@ -115223,6 +115253,34 @@
     }
   },
   {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/pressesDuringScanWorkerPerformance.spec.js",
+    "case": "FTC-SCAN-PRESSES-001P synthetic-large presses during a full rescan in the worker process › a trivial read and a search stay fast while the worker process runs a full rescan",
+    "profile": "synthetic-large-library",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "large-library:full-rescan-in-worker-process"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "worker-process-ready-in-worker-mode",
+      "scan-runs-as-worker-job",
+      "trivial-read-p95-within-50-ms",
+      "trivial-read-max-within-250-ms",
+      "scan-search-first-result-within-budget",
+      "scan-running-when-samples-end",
+      "no-main-thread-task-over-freeze-guard"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-scan-presses-001p"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneCoverLookupSheet.functional.spec.js",
@@ -119173,6 +119231,261 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "reduced-motion-keeps-the-ordered-cover-stack-static"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a redraw with the same buttons keeps them on the page, hovered and fully shown",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-redraw-with-the-same-buttons-keeps-them-on-the-page-hovered-and-fully-shown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once, on the album as it is after the save",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-on-the-album-as-it-is-after-the-save"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a really changed cover is shown, with the buttons kept",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-really-changed-cover-is-shown-with-the-buttons-kept"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album whose cover goes keeps its buttons over the empty artbox",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-whose-cover-goes-keeps-its-buttons-over-the-empty-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a new automatic cover is announced on the button, again after the last one was seen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-new-automatic-cover-is-announced-on-the-button-again-after-the-last-one-was-seen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "another album gets its own buttons",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "another-album-gets-its-own-buttons"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a stack of covers keeps the buttons, and its arrow still moves one cover a click",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-stack-of-covers-keeps-the-buttons-and-its-arrow-still-moves-one-cover-a-click"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "one cover that becomes a stack, and a stack that becomes one cover, show one set of buttons",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one-cover-that-becomes-a-stack-and-a-stack-that-becomes-one-cover-show-one-set-of-buttons"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back on the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-on-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone classic layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-classic-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone classic layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-classic-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone compact layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-compact-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone compact layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-compact-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "the buttons follow a switch between the phone stacked_bar layout and the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-buttons-follow-a-switch-between-the-phone-stacked-bar-layout-and-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "the buttons follow a switch between the phone editorial_canvas layout and the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-buttons-follow-a-switch-between-the-phone-editorial-canvas-layout-and-the-desktop"
     ],
     "ownerApproval": "approved"
   },

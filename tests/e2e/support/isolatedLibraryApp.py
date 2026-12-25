@@ -44,6 +44,9 @@ def _shutdown_timing(step: str) -> None:
     print(f"[isolated-app-shutdown] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
 
 ROOT = Path(__file__).resolve().parents[3]
+# This process's exit code when its background worker did not exit by itself within its stop time and was
+# killed (scripts/run-playwright.cjs reads it after a clean stop).
+WORKER_KILLED_EXIT_CODE = 87
 PROVIDER_FIXTURE_POLL_SECONDS = 0.05
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
 APPROVED_COVER_METADATA_PATH = ROOT / "tests" / "e2e" / "fixtures" / "approvedCoverFixtures.json"
@@ -6327,6 +6330,21 @@ def assert_production_runtime_configuration(
         )
 
 
+def end_stop(original_failure: BaseException | None, cleanup_failure: BaseException | None, *,
+             worker_killed: bool) -> None:
+    """The last step of this process's stop, inside the `finally` of `main`. A requested shutdown arrives as
+    SystemExit(0) (`install_shutdown_handlers`), so that is a stop without a failure; any other exception is
+    the failure and keeps propagating. Without one, a failed cleanup is raised, and otherwise a worker that
+    had to be killed ends the process with WORKER_KILLED_EXIT_CODE, on which the runner fails the run."""
+    requested = isinstance(original_failure, SystemExit) and original_failure.code in (0, None)
+    if original_failure is not None and not requested:
+        return
+    if cleanup_failure is not None and original_failure is None:
+        raise cleanup_failure
+    if worker_killed:
+        sys.exit(WORKER_KILLED_EXIT_CODE)
+
+
 def install_shutdown_handlers() -> None:
     def handle_shutdown(_signum: int, _frame: Any) -> None:
         raise SystemExit(0)
@@ -6412,6 +6430,8 @@ def main() -> None:
     provider_service: ProviderFixtureService | None = None
     original_failure: BaseException | None = None
     cleanup_failure: Exception | None = None
+    worker_supervisor = None
+    worker_killed = False
     database_preparation_started = False
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url)
     try:
@@ -6544,6 +6564,13 @@ def main() -> None:
             f"and provider fixtures on http://127.0.0.1:{provider_port}",
             flush=True,
         )
+        # Worker mode (ALBUM_HAVEN_BACKGROUND_MODE=worker): the worker runs beside web as it would under a
+        # production launcher, on this process's environment. It is this process's child in a kill-on-close
+        # job, so the runner's stop and its survivor check cover it. None in the default in-process mode.
+        from music_app.worker.supervisor import start_worker_supervisor
+
+        worker_log_path = temp_root / "background-worker.log"
+        worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)
         import uvicorn
 
         uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
@@ -6552,6 +6579,24 @@ def main() -> None:
         raise
     finally:
         _shutdown_timing("server-stopped")
+        if worker_supervisor is not None:
+            try:
+                # The runner allows this whole process 15 s to stop, so the worker gets 8 s. A worker still inside
+                # a full rescan may not exit in that time; the supervisor then kills it and its log is printed.
+                worker_exit = worker_supervisor.stop(timeout_seconds=8.0)
+                # One line in every run's log: whether the worker exited by itself (0) or had to be killed.
+                worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
+                print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
+                worker_killed = worker_exit != 0
+                if worker_exit != 0:
+                    # The worker's own log names why; the temp root is removed below.
+                    log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+                    print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+            except Exception as cleanup_exc:
+                cleanup_failure = cleanup_exc
+                if original_failure is not None:
+                    print(f"Background worker cleanup failed: {cleanup_exc}", file=sys.stderr)
+            _shutdown_timing("worker-stopped")
         if provider_service is not None:
             try:
                 provider_service.stop()
@@ -6579,8 +6624,7 @@ def main() -> None:
             if original_failure is not None:
                 print(f"Isolated database lock cleanup failed: {cleanup_exc}", file=sys.stderr)
         _shutdown_timing("lock-released")
-        if original_failure is None and cleanup_failure is not None:
-            raise cleanup_failure
+        end_stop(original_failure, cleanup_failure, worker_killed=worker_killed)
 
 
 if __name__ == "__main__":

@@ -744,10 +744,32 @@
         "music_app/services/private_track_search.py",
         "music_app/services/library_browse_postgres.py",
         "music_app/static/js/runtime/gallery-refresh-and-status.js",
-        "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js"
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanSteps.js",
+        "tests/e2e/helpers/pressSampler.js"
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "music_app/worker/__init__.py",
+        "music_app/worker/__main__.py",
+        "music_app/worker/kinds.py",
+        "music_app/worker/runner.py",
+        "music_app/worker/jobs.py",
+        "music_app/worker/status.py",
+        "music_app/worker/supervisor.py",
+        "music_app/services/library_scan_job.py",
+        "music_app/services/worker_library.py",
+        "tests/e2e/syntheticLargeLibrary/pressesDuringScanWorkerPerformance.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanSteps.js",
+        "tests/e2e/helpers/pressSampler.js",
+        "tests/e2e/helpers/backgroundWorkStatus.js"
+      ],
+      "targets": [
+        "presses-during-scan-worker"
       ]
     },
     {
@@ -813,7 +835,8 @@
         "edit-tags-api-consecutive",
         "cold-start",
         "loose-tracks-open",
-        "search-during-scan"
+        "search-during-scan",
+        "presses-during-scan-worker"
       ]
     }
   ]

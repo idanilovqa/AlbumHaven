@@ -536,9 +536,10 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'gallery-source-switch',
       'loose-tracks-open',
       'search-during-scan',
+      'presses-during-scan-worker',
     ]
   );
-  assert.equal(targets.length, 35);
+  assert.equal(targets.length, 36);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -710,7 +711,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 25);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -2956,7 +2957,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 36);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2968,7 +2969,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(35).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(36).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -3226,7 +3227,7 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 36);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }

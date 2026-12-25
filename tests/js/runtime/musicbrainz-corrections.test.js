@@ -1982,3 +1982,14 @@ test('an undo while the queue is still being read marks that read outdated: show
   assert.equal(reads(), 4);
   assert.equal(queue('loading'), null);
 });
+
+// "x ~ * *" is tried on every element of the app, with every sibling of each of its ancestors.
+test('no stylesheet reaches every element after a sibling', () => {
+  const root = path.join(__dirname, '../../../music_app/static/css');
+  const broad = fs.readdirSync(root, { recursive: true }).filter(file => file.endsWith('.css')).flatMap((file) => {
+    const css = fs.readFileSync(path.join(root, file), 'utf8').replace(/\/\*[^]*?\*\//g, '');
+    return [...css.matchAll(/([^{};]+)\{/g)].flatMap(([, selectors]) => selectors.split(','))
+      .filter(selector => /[~+][^~+]*\s\*\s*$/.test(selector)).map(selector => `${file}: ${selector.trim()}`);
+  });
+  assert.deepEqual(broad, []);
+});

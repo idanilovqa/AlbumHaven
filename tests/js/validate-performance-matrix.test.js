@@ -26,7 +26,7 @@ const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
 // One row per fixture profile; the CI planner (scripts/ci/plan-ci.cjs) makes each run's jobs from them.
 const EXPECTED_SHARDS = [
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
-  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,series-tree-navigation,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,series-tree-navigation,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan,presses-during-scan-worker' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
   { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
@@ -122,9 +122,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 35 independently schedulable targets and 75 cases', () => {
-  assert.equal(contract.targets.length, 35);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 75);
+test('approved registry keeps 36 independently schedulable targets and 76 cases', () => {
+  assert.equal(contract.targets.length, 36);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 76);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -160,13 +160,13 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has six fixture profiles owning all 35 targets once, and each job reads its targets from the plan', () => {
+test('workflow has six fixture profiles owning all 36 targets once, and each job reads its targets from the plan', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
   const owned = rows.flatMap((row) => row.targets.split(','));
-  assert.equal(owned.length, 35);
-  assert.equal(new Set(owned).size, 35);
+  assert.equal(owned.length, 36);
+  assert.equal(new Set(owned).size, 36);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
   assert.ok(job.includes(`\n${MATRIX}\n`));
   assert.ok(readJob(workflow, 'e2e_performance_ci_wave3').includes(`\n${COPY_MATRIX}\n`));
@@ -183,7 +183,7 @@ test('workflow has six fixture profiles owning all 35 targets once, and each job
   assert.equal(
     rows.filter((row) => row.shard === 'synthetic-production-library')
       .reduce((count, row) => count + row.targets.split(',').length, 0),
-    14,
+    15,
     'the production-size profile owns every production-calibration target',
   );
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
@@ -213,7 +213,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /75 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /76 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;

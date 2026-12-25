@@ -25,6 +25,7 @@ from music_app.services.album_local_cover_integrity import (
 from music_app.services.album_local_membership import physical_album_folder, physical_album_folder_sql, physical_album_root
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
+from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
@@ -106,6 +107,26 @@ _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
 # A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
 _SNAPSHOT_PAGE_ROWS = 5_000
+
+
+class ScanCacheReadStopped(RuntimeError):
+    """The whole read of the scan cache was asked to stop between two pages; it returns nothing."""
+
+
+# Whom the read asks, on the thread that set it (`stoppable_snapshot_read`); None: nobody, it reads to the end.
+_read_stop: ContextVar[Callable[[], bool] | None] = ContextVar("scan_cache_read_stop", default=None)
+
+
+@contextmanager
+def stoppable_snapshot_read(stop_requested: Callable[[], bool]) -> Iterator[None]:
+    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page
+    (one call, no statement) and raises `ScanCacheReadStopped` once it answers True. A scan uses it so that a
+    stop or a Cancel does not wait for the rest of a read whose result is thrown away."""
+    token = _read_stop.set(stop_requested)
+    try:
+        yield
+    finally:
+        _read_stop.reset(token)
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -400,6 +421,7 @@ class ScanCacheAdapter(Protocol):
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
+        cancellation: Any = NO_CANCELLATION,
     ) -> dict[str, object] | None:
         ...
 
@@ -676,6 +698,8 @@ class PostgresScanCacheAdapter:
     def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         try:
             return self.load_snapshot_strict(root_identity)
+        except ScanCacheReadStopped:
+            raise  # a stop is not a read error
         except Exception as exc:
             return {}, 0.0, {}, 0.0, f"Could not read Postgres scan cache: {exc}"
 
@@ -1851,6 +1875,7 @@ class PostgresScanCacheAdapter:
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
             started, pages, paused = perf_counter(), 0, 0.0
+            stop_requested = _read_stop.get()
             while True:
                 pages += 1
                 rows = connection.execute(_load_file_entry_page_sql(), {
@@ -1864,6 +1889,8 @@ class PostgresScanCacheAdapter:
                     break
                 after = str(_row_mapping(rows[-1]).get("private_path") or "")
                 paused += foreground_requests.step_aside()
+                if stop_requested is not None and stop_requested():
+                    raise ScanCacheReadStopped()
             _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
                          pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 
@@ -3677,6 +3704,7 @@ class PostgresScanCacheAdapter:
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
+        cancellation: Any = NO_CANCELLATION,
     ) -> dict[str, object] | None:
         """Publish the snapshot; with publish_paths, only the albums those files belong to.
 
@@ -3689,7 +3717,10 @@ class PostgresScanCacheAdapter:
         repaired_cover_entries: dict[str, dict[str, object]] = {}
         deferred_missing_job = None
         newer_cover_selections: dict[str, dict[str, object]] = {}
-        with self._connect_to_database() as connection:
+        # A cancelled scan's publication is never committed (the commit guard). `cancellation` makes that end the
+        # work early: asked between the steps below, and its request ends the statement running on this connection.
+        with self._connect_to_database() as connection, cancellation.bound(connection):
+            cancellation.check()
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
             if (
@@ -3770,8 +3801,10 @@ class PostgresScanCacheAdapter:
             )
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+            cancellation.check()
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
+            cancellation.check()
             _ensure_bootstrap_context(connection)
             handed_now = library_file_changes.handed_off(connection, scanned_file_cache, config=self._config)
             if not handed_now.same(handed):
@@ -3855,6 +3888,7 @@ class PostgresScanCacheAdapter:
             # holds SHARE UPDATE EXCLUSIVE on them until this save commits: reads and row writes pass; see
             # BulkSaveStatistics for what would wait.
             statistics = BulkSaveStatistics(connection, len(track_rows), whole_snapshot=publish_paths is None)
+            cancellation.check()
             for part in statistics.parts(artist_rows):
                 _execute_pipeline_batches(connection, _upsert_local_artist_sql(), part)
             _execute_semantic_local_album_key_adoptions(
@@ -3878,6 +3912,7 @@ class PostgresScanCacheAdapter:
                 track_file_rows=track_file_rows,
             )
             _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
+            cancellation.check()
             for part in statistics.parts(album_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_sql(), part)
             track_paths_by_album: dict[str, list[str]] = {}
@@ -3908,7 +3943,9 @@ class PostgresScanCacheAdapter:
                     _synchronize_targeted_local_album_featured_artists_sql(),
                     {**featured_sync_params, "affected_album_keys": sorted({row["album_key"] for row in album_rows})},
                 )
+            cancellation.check()
             _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows, statistics.refresh)
+            cancellation.check()
             _execute_set_based_batches(
                 connection,
                 _upsert_local_track_file_sql(),
@@ -3940,6 +3977,7 @@ class PostgresScanCacheAdapter:
                     ).fetchall()
                     if (payload := _row_mapping(row)).get("private_path")
                 })
+            cancellation.check()
             if publish_paths is None:  # a cache update never marks files stale
                 unreachable_root_ids = list((unreachable_scope or {}).get("root_ids") or [])
                 missing_candidates = connection.execute(
@@ -3973,16 +4011,19 @@ class PostgresScanCacheAdapter:
             # published state is the decided one.
             from music_app.services.album_separation_drain import decide_own_marks
             decide_own_marks(connection, self._config)
+            cancellation.check()
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
             )
             source_fingerprint = relation_source_fingerprint(relation_source_rows)
+            cancellation.check()
             if rebuild_relation_projection:
                 relation_views = build_relation_views_from_postgres_rows(
                     self._config,
                     relation_source_rows,
                 )
+                cancellation.check()
                 if not relation_projection_structure_complete(relation_views):
                     raise RuntimeError(
                         "Relation projection builder returned an incomplete projection."
@@ -4049,6 +4090,7 @@ class PostgresScanCacheAdapter:
                 resolved_relations_last_built
             )
             snapshot_payload[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
+            cancellation.check()
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
                 replace_scoped_relation_projection(
@@ -4063,6 +4105,7 @@ class PostgresScanCacheAdapter:
             )
             if completes_root_change:
                 connection.execute(_clear_pending_root_change_sql(), {"root_identity": str(root_identity)})
+            cancellation.check()
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.gallery_projection_postgres import finish_full_relation_publication
                 finish_full_relation_publication(connection, self._config, deserialize_relation_views(relation_views_payload))
@@ -4082,6 +4125,9 @@ class PostgresScanCacheAdapter:
 
             _seed_missing_tag_ratings(connection, self._config, albums)
             prepare_publication_commit()
+            # From here a cancel request sends nothing: the commit guard alone decides, under the scan's own lock.
+            cancellation.check()
+            cancellation.unbind()
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
         if deferred_missing_job is not None:

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 
@@ -433,6 +434,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  // The list at rest: every page its end asked for has arrived, so nothing shows under its last row.
+  async waitForListAtRest(options = {}) {
+    await expect(this.utilityProblematicFilesTab.listFooter).toHaveCount(0, { timeout: options.timeout || 30000 });
+  }
+
   // Scrolls the paged list down with the wheel until its last page has loaded (no "Loading more results…"
   // under the last row) and its last row is in view; returns the count of rows the list holds.
   async scrollListToEnd(options = {}) {
@@ -671,6 +677,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const fileTypes = await this.utilityProblematicFilesTab.detailFileTypeChips.allTextContents();
     // parity-check: allow-read-only-measurement-evaluate -- expose the server summary count with the selected detail
     const issueCount = await this.utilityProblematicFilesTab.page.evaluate(() => (
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       typeof getSelectedProblematicAlbum === 'function'
         ? Number(getSelectedProblematicAlbum()?.issue_count)
         : Number.NaN
@@ -721,24 +728,53 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton).toBeEnabled();
   }
 
-  // The new tab must ask for exactly this MusicBrainz address and hold no handle back to the app.
-  // Whether musicbrainz.org answers is outside the app, so the page is not waited on to load.
+  // The link opens exactly one new tab, which asks for exactly this MusicBrainz address and holds no handle to the
+  // app. Whether and when musicbrainz.org answers is outside the app, so nothing here waits for it: Playwright's popup
+  // event and an ordinary click both do. The browser itself names the new tab and whether it can reach its opener.
   async openMusicBrainzPopup(control, expectedUrl) {
     const page = this.utilityProblematicFilesTab.page;
-    const opened = page.waitForEvent('popup');
-    const navigation = page.context().waitForEvent('request', {
-      predicate: (request) => request.isNavigationRequest() && request.url() === expectedUrl,
-      timeout: 60000,
-    });
-    await control.click();
-    const [popup, request] = await Promise.all([opened, navigation]);
-    expect(request.frame()).toBe(popup.mainFrame());
-    // Asked of the browser, not of the tab's page: that site may keep navigating, and a read inside it then never
-    // completes. Playwright's popup.opener() cannot tell: it names the app page for a noopener tab too.
-    const session = await page.context().newCDPSession(popup);
-    const { targetInfo } = await session.send('Target.getTargetInfo');
-    expect(targetInfo.canAccessOpener, 'the new tab holds no handle to the app').toBe(false);
-    await popup.close();
+    const context = page.context();
+    const pageSession = await context.newCDPSession(page);
+    const { targetInfo: app } = await pageSession.send('Target.getTargetInfo');
+    await pageSession.detach();
+    const browserSession = await context.browser().newBrowserCDPSession();
+    const tabs = new Map();
+    const contextEvents = [];
+    const appRequests = new Set();
+    const onTarget = ({ targetInfo }) => {
+      if (targetInfo.openerId !== app.targetId) return;
+      tabs.set(targetInfo.targetId, tabs.get(targetInfo.targetId) !== false && targetInfo.canAccessOpener === false);
+    };
+    const onRequest = (request) => contextEvents.push({ request, answered: false });
+    const onResponse = (response) => contextEvents.push({ request: response.request(), answered: true });
+    const onAppRequest = (request) => appRequests.add(request);
+    // What the new tab asked for. Until the site answers, only the link can have made it ask for anything;
+    // afterwards the site may send its own tab anywhere.
+    const tabRequests = () => {
+      const events = contextEvents.filter(({ request }) => request.isNavigationRequest() && !appRequests.has(request));
+      const firstAnswer = events.findIndex(({ answered }) => answered);
+      return (firstAnswer < 0 ? events : events.slice(0, firstAnswer)).map(({ request }) => request.url());
+    };
+    browserSession.on('Target.targetCreated', onTarget);
+    browserSession.on('Target.targetInfoChanged', onTarget);
+    context.on('request', onRequest);
+    context.on('response', onResponse);
+    page.on('request', onAppRequest);
+    try {
+      await browserSession.send('Target.setDiscoverTargets', { discover: true });
+      await control.click({ noWaitAfter: true });
+      await expect.poll(() => tabs.size > 0 && tabRequests().length > 0, {
+        message: 'the link opens a new tab that asks for a page', timeout: 15000,
+      }).toBe(true);
+      for (const targetId of tabs.keys()) await browserSession.send('Target.closeTarget', { targetId });
+      expect(tabRequests(), 'the new tab asks for this address, once').toEqual([expectedUrl]);
+      expect([...tabs.values()], 'one new tab, with no handle to the app').toEqual([true]);
+    } finally {
+      context.off('request', onRequest);
+      context.off('response', onResponse);
+      page.off('request', onAppRequest);
+      await browserSession.detach();
+    }
   }
 
   async openEnteredMusicBrainzArtist(expectedUrl) {
@@ -816,6 +852,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && activeKey !== expected.key) {
         return false;
       }
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       const selectedAlbum = typeof getSelectedProblematicAlbum === 'function'
         ? getSelectedProblematicAlbum()
         : null;
@@ -1419,6 +1456,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     }
     await this.utilityProblematicFilesTab.activeListItem.scrollIntoViewIfNeeded();
     await this.utilityProblematicFilesTab.waitForSearchProjection(await this.readSearchQuery(), { requireSettledRange: true });
+    // parity-check: allow-read-only-measurement-evaluate -- records one snapshot of the list, its later mutation count and what it showed when the overlay appeared; listens only
     this.mutationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const list = document.querySelector(selectors.listSelector);
       const active = document.querySelector(selectors.activeSelector);
@@ -1486,7 +1524,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       };
       const overlayObserver = new MutationObserver(readWhileOverlaid);
       overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
-      return Object.assign(snapshot, { observer, overlayObserver });
+      snapshot.observer = observer;
+      snapshot.overlayObserver = overlayObserver;
+      snapshot.stop = () => {
+        observer.disconnect();
+        overlayObserver.disconnect();
+      };
+      return snapshot;
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       activeSelector: this.utilityProblematicFilesTab.activeListItemSelector,
@@ -1529,14 +1573,21 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       activeCount: await tab.activeListItem.count(),
       detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
     };
-    await this.mutationObservation?.dispose();
-    this.mutationObservation = null;
+    await this.stopMutationContinuityObservation();
     return result;
+  }
+
+  // Ends the observers prepareSelectedMutationContinuity started; call it in a finally.
+  async stopMutationContinuityObservation() {
+    const observation = this.mutationObservation;
+    this.mutationObservation = null;
+    await stopPageRecorder(observation);
   }
 
   // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
   // user sees is checked even when no render follows it.
   async startNavigationRenderObservation(options = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the selection, list window, detail text and overlay at each list or detail mutation; reads the selection by the app's getter
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {
@@ -1553,6 +1604,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
             .some(row => row.getAttribute('data-problematic-album-key') === selectedKey),
           detailMutation: mutations.some(mutation => ['childList', 'characterData'].includes(mutation.type)
             && (detail === mutation.target || detail?.contains(mutation.target))),
+          // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
           runtimeKey: String(typeof getSelectedProblematicAlbum === 'function'
             ? getSelectedProblematicAlbum()?.key || '' : ''),
           detailTitle: String(detail?.querySelector(selectors.detailTitleSelector)?.textContent || '').trim(),
@@ -1619,6 +1671,72 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
           detailContentRenders: records.filter((record) => record.detailRender && record.detailTitle).length,
         };
       },
+    };
+  }
+
+  // Records every Problematic Files list answer (its query, size, paging and which of `albumName`'s albums it
+  // holds) without touching the traffic, and on demand the page's list state: what a failed step needs to
+  // tell an answer that never came from one that came and was not drawn.
+  startListingObservation(albumName) {
+    const page = this.utilityProblematicFilesTab.page;
+    const answers = [];
+    const record = async (response) => {
+      const url = new URL(response.url());
+      if (url.pathname !== '/utilities/problematic-files') return;
+      const entry = { at: new Date().toISOString(), query: url.search, status: response.status() };
+      answers.push(entry);
+      try {
+        const data = await response.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        Object.assign(entry, {
+          items: items.length, has_more: data?.has_more, complete: data?.complete,
+          index_revision: data?.index_revision ?? null,
+          owned: items.filter((item) => String(item?.name || '').includes(albumName))
+            .map((item) => ({ name: item.name, reasons: item.problem_reasons || [] })),
+        });
+      } catch (error) {
+        entry.body = String(error?.message || error);
+      }
+    };
+    page.on('response', record);
+    return {
+      stop: () => page.off('response', record),
+      read: async () => ({
+        answers,
+        // parity-check: allow-read-only-measurement-evaluate -- read the page's listing state without changing it
+        page: await page.evaluate(({ name, listSelector, itemSelector }) => {
+          const utility = typeof state === 'undefined' ? {} : (state.utility || {});
+          const owned = (items) => (items || []).filter((item) => String(item?.name || '').includes(name))
+            .map((item) => item.name);
+          const list = document.querySelector(listSelector);
+          return {
+            activeTab: utility.activeTab,
+            loading: Boolean(utility.loading),
+            completeLoad: Boolean(utility.completeLoadPromise),
+            pageLoad: Boolean(utility.problematicPageLoadPromise),
+            filesComplete: utility.problematicFilesComplete,
+            hasMore: utility.problematicHasMore,
+            selectedProblemFilters: utility.selectedProblemFilters || [],
+            searchQuery: utility.searchQuery || '',
+            pendingQuery: utility.problematicServerSearchPendingQuery || '',
+            settledQuery: utility.problematicServerSearchSettledQuery || '',
+            cachedQueries: Object.keys(utility.problematicServerSearchCache || {}),
+            summaryToken: utility.problematicSummaryRequestToken,
+            searchToken: utility.problematicServerSearchRequestToken,
+            loadedRows: (utility.problematicFiles || []).length,
+            ownedLoaded: owned(utility.problematicFiles),
+            serverSearchRows: (utility.problematicServerSearchItems || []).length,
+            ownedServerSearch: owned(utility.problematicServerSearchItems),
+            listShown: Boolean(list && list.offsetParent !== null),
+            listRows: list ? list.querySelectorAll(itemSelector).length : null,
+            listText: list ? String(list.innerText || '').slice(0, 300) : null,
+          };
+        }, {
+          name: albumName,
+          listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
+          itemSelector: this.utilityProblematicFilesTab.listItemSelector,
+        }),
+      }),
     };
   }
 

@@ -256,6 +256,46 @@ def test_fetch_unsuccessful_covers_route_contract_only_reserves_the_batch_at_pro
     measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_d_asgi_routes.py#utilities_fetch_covers_unsuccessful"))
 
 
+def test_worker_fetch_covers_job_contract_only_reserves_the_batch_at_production_track_count(monkeypatch):
+    """Worker mode: the covers-lane job web queues for Utilities > Fetch covers reserves one batch on the worker's
+    library state and hands its preparation to the cover executor, whatever the library's size."""
+    from functools import partial
+
+    from music_app.services import cover_refresh_runtime as runtime
+    from music_app.services import state as state_service
+    from music_app.services import worker_library
+
+    executor = _CapturingExecutor()
+    monkeypatch.setattr(state_service, "_COVER_EXECUTOR", executor)
+    announcer = type("Announcer", (), {"announce_now": lambda self: None})()
+    monkeypatch.setattr(worker_library, "announce_cover_state", lambda _config, _logger=None: announcer)
+    context = type("Context", (), {"payload": {"force_search": True}, "config": {}, "logger": None})()
+
+    def run(track_count: int) -> OperationCounts:
+        counts = OperationCounts()
+        file_cache = _CountingFileCache({
+            f"/music/Artist {index:06d}/Album/01.mp3": {"album": "Album", "album_artist": f"Artist {index:06d}"}
+            for index in range(track_count)
+        })
+        file_cache.counts = counts
+        library_state = state_service.empty_library_state()
+        library_state.update({"file_cache": file_cache, "albums": [object()]})
+        monkeypatch.setattr(worker_library, "_STATE", library_state)
+        executor.submitted.clear()
+
+        worker_library.run_refresh_job(context)
+
+        ((job, _args),) = executor.submitted
+        assert isinstance(job, partial) and job.func is runtime.start_manual_cover_refresh
+        assert job.keywords["_reservation"][0] is library_state and job.keywords["force_search"] is True
+        assert library_state["covers_in_progress"] is True
+        assert counts.candidate_rows == 0, "the job walks no library entry"
+        counts.builder_calls = len(executor.submitted)
+        return counts
+
+    measure_scale_pair(run=run, **_registered("py:services/worker_library.py#run_refresh_job"))
+
+
 @pytest.mark.parametrize("interaction_id", [
     "py:services/cover_refresh_runtime.py#refresh_cover_artwork_request",
     # The whole-library pass context the background batch builds, and the builder it shares with Fetch cover.

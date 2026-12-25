@@ -74,6 +74,18 @@ test('performance timing contract fails closed for missing metrics and invalid t
       label,
     );
   }
+
+  // The "ci" contract's ceiling follows the recorded maximum, so its grace is whatever lies between target and
+  // ceiling: under 200 ms or over 400 ms loads, but it has to exist and the ceiling has to add up.
+  for (const ci of [{ targetMs: 15, graceMs: 46, hardCeilingMs: 61 }, { targetMs: 6150, graceMs: 3056, hardCeilingMs: 9206 }]) {
+    assert.doesNotThrow(() => loadPerformanceTimesContract({ contractPath: writeContract(t, { 'example.ready': validMetric({ ci }) }) }));
+  }
+  for (const ci of [{ targetMs: 61, graceMs: 0, hardCeilingMs: 61 }, { targetMs: 15, graceMs: 46, hardCeilingMs: 62 }]) {
+    assert.throws(
+      () => loadPerformanceTimesContract({ contractPath: writeContract(t, { 'example.ready': validMetric({ ci }) }) }),
+      /grace|ceiling/i,
+    );
+  }
 });
 
 test('checked-in timing authority contains the approved local and CI triplets', () => {
@@ -109,59 +121,59 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'utility-problematic-files-isolated-postgres.coldProblematicApiMs': {
       local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      ci: [280, 127, 407],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
       local: [500, 200, 700],
-      ci: [500, 200, 700],
+      ci: [450, 222, 672],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedEnterMs': {
       local: [175, 200, 375],
-      ci: [175, 200, 375],
+      ci: [80, 47, 127],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedExitMs': {
       local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      ci: [100, 47, 147],
     },
     'utility-problematic-files-isolated-postgres.problematicCachedReenterMs': {
       local: [1000, 200, 1200],
-      ci: [1000, 200, 1200],
+      ci: [130, 53, 183],
     },
     'playback-start.maximumStartMs': {
       local: [900, 200, 1100],
-      ci: [1800, 200, 2000],
+      ci: [1250, 606, 1856],
     },
     'app-open-all-artists.visibleUiReadyMs': {
       local: [2100, 400, 2500],
-      ci: [4600, 400, 5000],
+      ci: [1050, 482, 1532],
     },
     'search-browse.searchBrowseReadyMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [480, 230, 710],
     },
     'artist-family.treeNealSelectionMs': {
       local: [100, 200, 300],
-      ci: [100, 200, 300],
+      ci: [100, 94, 194],
     },
     'all-artists-local-managed-chrome.selectedArtistSelectionMs': {
       local: [100, 200, 300],
-      ci: [100, 200, 300],
+      ci: [100, 59, 159],
     },
     'all-artists.startupPreviewSidebarMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [680, 327, 1007],
     },
     'all-artists-local-managed-chrome.startupFullSidebarMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [110, 45, 155],
     },
     'all-artists-local-managed-chrome.startupFullAllArtistsCountMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [110, 46, 156],
     },
     'selected-artist.selectedArtistApiMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [430, 209, 639],
     },
     'selected-artist.coldSelectedGalleryMs': {
       local: [1100, 400, 1500],
@@ -169,31 +181,31 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.albumDetailsOpenMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [710, 345, 1055],
     },
     'selected-artist.tagEditorFocusMs': {
       local: [600, 300, 900],
-      ci: [600, 300, 900],
+      ci: [160, 77, 237],
     },
     'selected-artist.tagEditorTypingMs': {
       local: [600, 300, 900],
-      ci: [600, 300, 900],
+      ci: [380, 187, 567],
     },
     'selected-artist.tagEditorCancelMs': {
       local: [600, 300, 900],
-      ci: [600, 300, 900],
+      ci: [95, 48, 143],
     },
     'selected-artist.notificationDrawerOpenMs': {
       local: [500, 300, 800],
-      ci: [500, 300, 800],
+      ci: [170, 73, 243],
     },
     'selected-artist.notificationDrawerCloseMs': {
       local: [500, 300, 800],
-      ci: [500, 300, 800],
+      ci: [320, 155, 475],
     },
     'selected-artist.galleryReturnMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [480, 230, 710],
     },
     // P9-PERFTEST-004: selected-artist's own ids, thresholds identical to the all-artists ids it borrowed.
     'selected-artist.coldHomeMs': {
@@ -210,15 +222,15 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'notification-history.paginationMs': {
       local: [500, 200, 700],
-      ci: [500, 200, 700],
+      ci: [320, 154, 474],
     },
     'notification-history.searchGalleryReadyMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [400, 187, 587],
     },
     'notification-history.treeGalleryReadyMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [240, 108, 348],
     },
     'notification-history.coverLookupModalReadyMs': {
       local: [1000, 400, 1400],
@@ -226,27 +238,27 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'notification-history.galleryScrollMs': {
       local: [800, 400, 1200],
-      ci: [800, 400, 1200],
+      ci: [230, 103, 333],
     },
     'loose-tracks-open.libraryWideOpenMs': {
       local: [1600, 400, 2000],
-      ci: [1600, 400, 2000],
+      ci: [510, 246, 756],
     },
     'loose-tracks-open.libraryWideReopenMs': {
       local: [450, 200, 650],
-      ci: [450, 200, 650],
+      ci: [360, 170, 530],
     },
     'loose-tracks-open.artistOpenMs': {
       local: [350, 200, 550],
-      ci: [350, 200, 550],
+      ci: [260, 120, 380],
     },
     'loose-tracks-open.artistPhoneOpenMs': {
       local: [300, 200, 500],
-      ci: [300, 200, 500],
+      ci: [230, 109, 339],
     },
     'search-during-scan.idleSearchMs': {
       local: [550, 200, 750],
-      ci: [550, 200, 750],
+      ci: [500, 247, 747],
     },
     'search-during-scan.scanSearchMs': {
       local: [550, 200, 750],
@@ -255,19 +267,19 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     // The owner's during-scan search budget (12-01): an exact artist search during a full rescan.
     'search-during-scan.scanArtistSearchMs': {
       local: [1000, 400, 1400],
-      ci: [1000, 400, 1400],
+      ci: [920, 459, 1379],
     },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],
-      ci: [6000, 400, 6400],
+      ci: [1000, 494, 1494],
     },
     'scan-cached.startupReadyMs': {
       local: [3500, 400, 3900],
-      ci: [3500, 400, 3900],
+      ci: [2200, 1088, 3288],
     },
     'scan-add-album.uiUpdatedMs': {
       local: [40000, 400, 40400],
-      ci: [40000, 400, 40400],
+      ci: [6150, 3056, 9206],
     },
     // Owner-approved 2026-11-29: the cold first start after a deploy (FTC-GALLERY-STARTUP-008P).
     'cold-start.firstPageReadyMs': {
@@ -304,8 +316,8 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       contractName: 'ci',
       metricId: 'search-all-artists.allArtistsSelectionMs',
       targetMaximum: 100,
-      graceMs: 200,
-      hardCeiling: 300,
+      graceMs: 88,
+      hardCeiling: 188,
     },
   );
 });
@@ -335,22 +347,23 @@ test('every checked-in timing metric declares explicit local and CI contracts', 
   }
 });
 
-test('CI differs from local only for owner-approved environment-specific metrics', () => {
+// The "ci" budgets follow the recorded maxima (tests/js/performance-recorded-maxima.test.js), so they sit at or
+// under the "local" ones. Only an owner-approved environment-specific metric may allow CI more than local.
+test('CI allows more than local only for owner-approved environment-specific metrics', () => {
   const { loadPerformanceTimesContract } = loadAuthority();
   const contract = loadPerformanceTimesContract();
-  const differingMetricIds = Object.entries(contract)
-    .filter(([_metricId, entry]) => JSON.stringify(entry.local) !== JSON.stringify(entry.ci))
+  const looserMetricIds = Object.entries(contract)
+    .filter(([_metricId, entry]) => entry.ci.targetMs > entry.local.targetMs
+      || entry.ci.hardCeilingMs > entry.local.hardCeilingMs)
     .map(([metricId]) => metricId)
     .sort();
 
-  assert.deepEqual(differingMetricIds, [
-    'app-open-all-artists.visibleUiReadyMs',
-    'playback-start.maximumStartMs',
-  ].sort());
+  assert.deepEqual(looserMetricIds, ['playback-start.maximumStartMs']);
 });
 
-// Rule 69: a target below 1000 ms gets 200 ms grace, so its hard ceiling is the target plus 200 ms.
-test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace band in both contracts', () => {
+// Rule 69: a target below 1000 ms gets 200 ms grace, so its hard ceiling is the target plus 200 ms. The "ci"
+// budget of a measure is at most that, lowered to its recorded maximum.
+test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace band, and CI never more', () => {
   const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests', 'ci', 'performance-times.json'), 'utf8'));
   for (const [metricId, targetMs] of [
     ['edit-tags-split-merge.tagEditorOpenMs', 640],
@@ -358,12 +371,8 @@ test('sub-second Edit Tags and search jump-scroll budgets use the 200 ms grace b
     ['edit-tags-api-consecutive.statusProbeMs', 280],
     ['search-all-artists-local-managed-chrome.jumpScrollSettledMs', 550],
   ]) {
-    for (const contractName of ['local', 'ci']) {
-      assert.deepEqual(
-        contract[metricId][contractName],
-        { targetMs, graceMs: 200, hardCeilingMs: targetMs + 200 },
-        `${metricId}.${contractName}`,
-      );
-    }
+    assert.deepEqual(contract[metricId].local, { targetMs, graceMs: 200, hardCeilingMs: targetMs + 200 }, metricId);
+    assert.ok(contract[metricId].ci.targetMs <= targetMs, `${metricId}.ci target`);
+    assert.ok(contract[metricId].ci.hardCeilingMs <= targetMs + 200, `${metricId}.ci ceiling`);
   }
 });

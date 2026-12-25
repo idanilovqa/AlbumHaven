@@ -11,7 +11,7 @@ test('search gate forwards its isolated PostgreSQL port to both browser runners'
   assert.match(source, /\[ValidateRange\(1, 65535\)\]\[int\]\$PostgresPort = \$\(/u);
   assert.match(source, /if \(\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT\) \{ \[int\]\$env:ALBUM_HAVEN_TEST_POSTGRES_PORT \}/u);
   assert.match(source, /elseif \(\$env:GITHUB_ACTIONS -ceq 'true'\) \{ 5432 \} else \{ 0 \}/u);
-  assert.match(source, /& \$functionalRunner[^]*?-Cases \$searchCases[^]*?-PostgresPort \$PostgresPort/u);
+  assert.match(source, /& \$functionalRunner[^]*?-Suite gallery-search-visual[^]*?-PostgresPort \$PostgresPort/u);
   // powershell.exe -File binds only the first element of an array; later case titles become stray arguments.
   assert.doesNotMatch(source, /-File \$functionalRunner/u);
   assert.match(source, /& \$performanceRunner[^]*?-PostgresPort \$PostgresPort/u);
@@ -63,9 +63,9 @@ test('search regression gate keeps the complete required suite in one command', 
   assert.match(runner, /synthetic-performance-benchmark\.test\.js/u);
   assert.match(runner, /performance-change-impact\.test\.js/u);
   assert.match(runner, /searchInput\.spec\.js/u);
-  assert.match(runner, /foreach \(\$searchShard in \$searchContract\.shards\)/u);
-  assert.match(runner, /\$_\.suite -ceq 'gallery-search-visual'/u);
-  assert.match(runner, /-Shard \$searchShard/u);
+  // Every case of the suite, from the registry, planned into lanes; the runner proves each ran exactly once.
+  assert.match(runner, /& \$functionalRunner `\r?\n\s+-Suite gallery-search-visual /u);
+  assert.doesNotMatch(runner, /-Shard\b|\.shards\b/u, 'the gate names no shard of the old fixed assignment');
   assert.match(
     runner,
     /\$fixtureDistributionRoot\s*=\s*Split-Path -Parent \(Split-Path -Parent \(\[IO\.Path\]::GetFullPath\(\$FixtureRoot\)\)\)/u,

@@ -20,6 +20,30 @@ function inject(overrides, file, anchor, replacement) {
   overrides[file] = source.replace(anchor, replacement);
 }
 
+// A fenced set joined as a set (BI-21): the tracks of every related album behind `offset 0`, joined to the
+// batch's songs by a plain join. Such a join can turn a seconds-long statement into minutes when the planner
+// under-estimates it. The keyed lookup beside it, a lateral, is the bounded form and must pass.
+const SEEDED_FENCED_SET_JOIN = `from __future__ import annotations
+
+_ALBUM_TRACKS = """
+    select tracks.id, tracks.album_id, tracks.title, tracks.track_number
+    from library.local_tracks tracks
+    where tracks.album_id = any(%(album_ids)s::bigint[])
+"""
+
+
+def songs_held_elsewhere_sql() -> str:
+    return f"""
+      select other.id, other.album_id, song.title
+      from (select distinct title, track_number from batch_songs) song
+      -- Kept as a comment: join (select 1 offset 0) ignored on true
+      join ({_ALBUM_TRACKS} offset 0) other
+        on other.title = song.title and other.track_number = song.track_number
+      cross join lateral (
+        select files.id from library.local_track_files files where files.track_id = other.id offset 0
+      ) files"""
+`;
+
 // Copies of deleted structured file stores, as they were on main (BI-16).
 // `CoverSearchCache` before #141 (music_app/services/cover_provider_cache.py).
 const SEEDED_COVER_SEARCH_CACHE = `from __future__ import annotations
@@ -727,6 +751,27 @@ const DEFECTS = [
     expected: /^py:routes\/api_wave_a_asgi_routes\.py#library_settings_browse: reads library tables \(library-sql:local_albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+.*\); its contract must budget scanned_rows$/,
   },
   {
+    // An event-loop task started outside any route (a worker's start()) runs its loop on the loop
+    // thread, so it is an entrypoint of its own whatever its name.
+    id: 'BI-07 event-loop task loop that escapes name-based background discovery',
+    language: 'py',
+    file: 'music_app/routes/library_data_corrections_asgi.py',
+    anchor: '        self._task = asyncio.create_task(self._run(), name="albumhaven-library-data-corrections")\n',
+    replacement: '        self._task = asyncio.create_task(self._run(), name="albumhaven-library-data-corrections")\n        _seeded_asyncio.create_task(_seeded_drain_forever())\n',
+    prelude: 'import asyncio as _seeded_asyncio\n\n\nasync def _seeded_drain_forever():\n    while True:\n        await _seeded_asyncio.sleep(1)\n',
+    expected: /^unregistered entrypoint py:music_app\/routes\/library_data_corrections_asgi\.py#_seeded_drain_forever:background:task$/,
+  },
+  {
+    // The same task loop blocking: BI-08 judges it as it judges an async route.
+    id: 'BI-08 event-loop task loop sleeping on the loop thread',
+    language: 'py',
+    file: 'music_app/services/auth_welcome_worker.py',
+    anchor: '            self.task = asyncio.create_task(self._run(), name="albumhaven-welcome-retry")\n',
+    replacement: '            self.task = asyncio.create_task(self._run(), name="albumhaven-welcome-retry")\n            asyncio.ensure_future(_seeded_retry_forever())\n',
+    prelude: 'import time as _seeded_time\n\n\nasync def _seeded_retry_forever():\n    while True:\n        _seeded_time.sleep(5)\n',
+    expected: /^rejected BI-08 event-loop-blocking:sleep:time\.sleep@music_app\/services\/auth_welcome_worker\.py:\d+ at music_app\/services\/auth_welcome_worker\.py:\d+ from py:music_app\/services\/auth_welcome_worker\.py#_seeded_retry_forever:background:task$/,
+  },
+  {
     id: 'BI-07 thread target that escapes name-based background discovery',
     language: 'py',
     file: 'music_app/routes/api_read_asgi_routes.py',
@@ -1128,6 +1173,14 @@ const DEFECTS = [
     anchor: '        invalidate_targeted_cover_projections(\n            library_state,\n',
     replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
+  },
+  // A planner fence around a set that is then joined (the shape that ran without end on a real library).
+  {
+    id: 'BI-21 a fenced set joined by a plain join',
+    language: 'py',
+    file: 'music_app/services/seeded_fenced_set_join.py',
+    source: SEEDED_FENCED_SET_JOIN,
+    expected: /^rejected BI-21 fenced-set-join \(an "offset 0" subquery joined as a set: key it by the outer row in a lateral, or compute it once in a materialized CTE\) at music_app\/services\/seeded_fenced_set_join\.py:15 from py:music_app\/services\/seeded_fenced_set_join\.py#songs_held_elsewhere_sql$/,
   },
   // Structured file stores. Copies of deleted code, added as modules of their own, so the cases
   // survive the code's removal. The rule judges every runtime module, reachable or not.

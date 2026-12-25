@@ -24,7 +24,17 @@ from music_app.services.lastfm_retry import SUBMIT_JOB_KIND as LASTFM_SUBMIT_JOB
 from music_app.services.lastfm_retry import run_check_job as run_lastfm_check_job
 from music_app.services.lastfm_retry import run_submission_job as run_lastfm_submission_job
 from music_app.services.library_scan_job import SCAN_JOB_KIND, run_scan_job
+from music_app.services.musicbrainz_artist_sync import WAKE_JOB_KIND as ARTIST_SYNC_WAKE_JOB_KIND
+from music_app.services.musicbrainz_artist_sync import hosted_artist_sync
+from music_app.services.musicbrainz_artist_sync import run_wake_job as run_artist_sync_wake_job
+from music_app.services.ordered_cover_sources import hosted_identity_owner
 from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
+from music_app.services.worker_library import CANCEL_JOB_KIND as COVER_CANCEL_JOB_KIND
+from music_app.services.worker_library import REFRESH_JOB_KIND as COVER_REFRESH_JOB_KIND
+from music_app.services.worker_library import WATCHER_JOB_KIND as COVER_WATCHER_JOB_KIND
+from music_app.services.worker_library import run_cancel_job as run_cover_cancel_job
+from music_app.services.worker_library import run_refresh_job as run_cover_refresh_job
+from music_app.services.worker_library import run_watcher_job as run_cover_watcher_job
 from music_app.worker.runner import HostedService, JobKind, Registry
 
 
@@ -58,6 +68,12 @@ def _welcome_mail_worker(runner):
     return build_welcome_retry_worker(runner.config)
 
 
+def _musicbrainz_attention_backfill(runner):
+    from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
+
+    return MusicBrainzArtistAttentionBackfill(runner.config, logger=runner.logger)
+
+
 def register(registry: Registry) -> None:
     """Adds every job kind and hosted service to `registry`."""
     # Slice 2: owners that only touch Postgres, so a separate process changes nothing they share.
@@ -86,6 +102,18 @@ def register(registry: Registry) -> None:
     # Slice 4: library scans; the worker's own library state holds the file cache. A scan whose worker died runs
     # again when its lease expires (a scan is safe to repeat).
     registry.add_kind(JobKind(SCAN_JOB_KIND, "scan", run_scan_job))
+    # Slice 4 part 2. The MusicBrainz artist lists (0369): the one-time attention count, and the owner's sync,
+    # which only queues enrichment rows (the lookups themselves stay in web, see above). Web wakes the sync.
+    registry.add_service(HostedService("musicbrainz-attention-backfill", "maintenance", _musicbrainz_attention_backfill))
+    registry.add_service(HostedService("musicbrainz-artist-sync", "integrations", hosted_artist_sync))
+    registry.add_kind(JobKind(ARTIST_SYNC_WAKE_JOB_KIND, "integrations", run_artist_sync_wake_job, max_attempts=1))
+    # Saved cover selections' source identities (0381): it stats cover files, so it runs with the cover work.
+    registry.add_service(HostedService("cover-source-identity", "covers", hosted_identity_owner))
+    # Cover runs: each job starts or stops a run on the worker's library state, where the scan's own lookup runs
+    # too. A request is shown to the user at once, so none is retried behind their back.
+    registry.add_kind(JobKind(COVER_REFRESH_JOB_KIND, "covers", run_cover_refresh_job, max_attempts=1))
+    registry.add_kind(JobKind(COVER_WATCHER_JOB_KIND, "covers", run_cover_watcher_job))
+    registry.add_kind(JobKind(COVER_CANCEL_JOB_KIND, "covers", run_cover_cancel_job, max_attempts=1))
     # Slice 5: the library watcher, one per library (a session advisory lock); web keeps the reconciles its
     # requests wait on.
     registry.add_service(HostedService("library-watch", "watch", _library_watch))

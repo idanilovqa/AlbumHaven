@@ -395,7 +395,8 @@ def test_a_synced_export_folder_reads_a_newer_file_once(foobar, monkeypatch):
     import time
     newer = text_export(foobar, "2026-01-02 export.tsv", {"path": foobar.paths[0], "play_count": 4})
     os.utime(newer, (time.time() + 60, time.time() + 60))
-    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", -120)
+    # The files below are dated up to two minutes ahead; they still count as quiet.
+    monkeypatch.setattr(foobar_import, "QUIET_SECONDS", -3600)
     run(foobar)
     assert shown(foobar)[0]["foobar"]["foobar_plays"] == 4
     # A copy of the same content under another name is not read as something new.

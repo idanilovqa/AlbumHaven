@@ -1966,6 +1966,10 @@ function flashLooseTracksFoundRow() {
   if (left <= 0) state.ui.looseTracksFoundRow = null;
   if (left <= 0 || !row) return;
   if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  // Rows above it drawn after this reveal change the list's height: it stays in view while it flashes.
+  if (typeof keepAlbumTrackTableRowRevealed === 'function') {
+    keepAlbumTrackTableRowRevealed(row, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
+  }
   // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through
   // the redraw is already blinking.
   if (!row.classList.contains('album-track-table__row--found')) {

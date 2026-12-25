@@ -239,7 +239,8 @@ function readPerformancePolicyResult(targetRoot, row) {
   });
   const firstPassing = attemptRecords.find((record) => record.outcome === 'passed')?.attemptNumber ?? null;
   if (policy.primaryAttempt !== firstPassing
-    || (policy.finalStatus === 'passed') !== (firstPassing !== null)
+    // Passed means every attempt passed: an attempt after a failure is diagnosis and excuses nothing.
+    || (policy.finalStatus === 'passed') !== attemptRecords.every((record) => record.outcome === 'passed')
     || policy.recoveryUsed !== (policy.attemptCount > 1)) {
     throw new Error(`inconsistent performance policy result ${row.target}`);
   }
@@ -323,7 +324,8 @@ function writeReportFiles(report, outputRoot) {
 
 function materializeCloudE2EReport(input) {
   const { buildExpectedCloudE2EInventory } = require('./merge-cloud-e2e-results.cjs');
-  const inventory = buildExpectedCloudE2EInventory({ runAttempt: input.run.runAttempt });
+  // input.functionalPlan is the run's ci-plan.json: its functional lanes are the run's functional children.
+  const inventory = buildExpectedCloudE2EInventory({ functionalPlan: input.functionalPlan, runAttempt: input.run.runAttempt });
   const resultArtifacts = [
     ...inventory.functional.map((row) => functionalArtifact(input.functionalRoot, row, input.run)),
     ...inventory.performance.map((row) => performanceArtifact(input.performanceRoot, row, input.run, input.fingerprint)),
@@ -345,7 +347,7 @@ function materializeCloudE2EReport(input) {
     })),
   ];
   const report = mergeCloudE2EResults({
-    run: input.run, fixture: input.fixture, resultArtifacts,
+    run: input.run, fixture: input.fixture, functionalPlan: input.functionalPlan, resultArtifacts,
     previousPerformanceHistory: input.previousPerformanceHistory || [], previousRunIndex: input.previousRunIndex || [],
     debugArtifacts: [...generatedArtifacts, ...(input.debugArtifacts || [])],
     upstreamConclusions: input.upstreamConclusions || {}, now: input.now,

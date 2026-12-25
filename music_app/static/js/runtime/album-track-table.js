@@ -544,6 +544,35 @@ function revealAlbumTrackTableRow(row) {
   }
 }
 
+// Keeps a revealed row where its reveal put it while the list's layout settles. Rows not drawn yet take an
+// estimated height; the ones near the list's earlier scroll position are drawn only after the reveal, the list
+// above the row gets shorter, and the row would end above the list's top edge. Each change of the list's height
+// reveals the row again, for `duration` ms or until the user scrolls, presses a key or touches the list.
+let releaseAlbumTrackTableRowHold = () => {};
+
+function keepAlbumTrackTableRowRevealed(row, duration) {
+  releaseAlbumTrackTableRowHold();
+  const scroller = findAlbumTrackTableScroller(row);
+  if (!scroller || typeof ResizeObserver !== 'function') return;
+  const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+  let timer = 0;
+  const release = () => {
+    observer.disconnect();
+    clearBrowserTimeout(timer);
+    userEvents.forEach((type) => scroller.removeEventListener(type, release, { capture: true }));
+    if (releaseAlbumTrackTableRowHold === release) releaseAlbumTrackTableRowHold = () => {};
+  };
+  const observer = new ResizeObserver(() => {
+    if (row.isConnected) revealAlbumTrackTableRow(row);
+    else release();
+  });
+  // The scroller's own box keeps its size; its children carry the list's height.
+  Array.from(scroller.children).forEach((child) => observer.observe(child));
+  userEvents.forEach((type) => scroller.addEventListener(type, release, { capture: true, passive: true }));
+  timer = scheduleBrowserTimeout(release, duration);
+  releaseAlbumTrackTableRowHold = release;
+}
+
 // Brings a disc into view: when its heading or first search match is out of view, the heading moves to the
 // top of the visible track area, below anything pinned over it inside the scroller.
 function revealAlbumTrackTableDisc(disc) {

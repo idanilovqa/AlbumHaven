@@ -323,3 +323,66 @@ test('the All Artists memory result emits its explicit sample-window policy evid
     assert.match(source, new RegExp(field), `All Artists return-memory evidence must include ${field}`);
   }
 });
+
+// A "ci" ceiling follows the recorded maximum (tests/ci/performance-limit-rules.json), so its grace may be far
+// under the 200 ms the "local" contract keeps.
+test('a ci contract classifies with a grace under 200 ms; a local one with that grace fails closed', () => {
+  const contract = { metricId: 'example.readyMs', units: 'ms', targetMaximum: 15, graceMs: 46, hardCeiling: 61 };
+  const status = (contractName, actual) => authority
+    .classifyPerformanceThreshold({ ...contract, contractName, actual }).performanceStatus;
+  assert.equal(status('ci', 15), 'target-met');
+  assert.equal(status('ci', 61), 'grace-used');
+  assert.equal(status('ci', 62), 'hard-fail');
+  assert.equal(authority.classifyPerformanceThreshold({ ...contract, contractName: 'ci', actual: 61 }).passed, true);
+  assert.equal(authority.classifyPerformanceThreshold({ ...contract, contractName: 'local', actual: 15 }).passed, false);
+  assert.equal(authority.classifyPerformanceThreshold({ ...contract, actual: 15 }).passed, false);
+  assert.equal(authority.classifyPerformanceThreshold({ ...contract, contractName: 'ci', graceMs: 0, hardCeiling: 15, actual: 15 }).passed, false);
+  // And over 400 ms for a slow measure.
+  const slow = { metricId: 'example.scanMs', units: 'ms', targetMaximum: 1250, graceMs: 565, hardCeiling: 1815, actual: 1300 };
+  assert.equal(authority.classifyPerformanceThreshold({ ...slow, contractName: 'ci' }).performanceStatus, 'grace-used');
+  assert.equal(authority.classifyPerformanceThreshold({ ...slow, contractName: 'local' }).passed, false);
+});
+
+// The same small-grace "ci" budget through every place that classifies a result: the Playwright-side evaluator,
+// the reporter's summary and both aggregations. A row that names no contract keeps the local grace band.
+test('a ci result with a grace under 200 ms keeps its classification through evaluator, reporter and runner', async () => {
+  const runner = require('../../scripts/run-performance-playwright.cjs')._private;
+  const reporter = require('../../scripts/playwright-performance-reporter.cjs')._private;
+  const { evaluateTimingBudget } = await import('../../tests/e2e/helpers/timingBudget.js');
+  const budget = { metricId: 'example.readyMs', contractName: 'ci', targetMaximum: 15, graceMs: 46, hardCeiling: 61 };
+  for (const [actual, status, passed] of [[15, 'target-met', true], [61, 'grace-used', true], [62, 'hard-fail', false]]) {
+    const outcome = evaluateTimingBudget(actual, budget);
+    assert.equal(outcome.status, status);
+    assert.equal(outcome.passed, passed);
+    assert.equal(outcome.hardCeiling, 61);
+  }
+  assert.throws(() => evaluateTimingBudget(15, { ...budget, contractName: 'local' }), /grace/i);
+  assert.throws(() => evaluateTimingBudget(15, { ...budget, contractName: undefined }), /grace/i);
+
+  const row = {
+    ...budget, key: 'readyMs', checkpointKey: 'ready', units: 'ms', actual: 40,
+    allowedMaximum: 61, passed: true, performanceStatus: 'grace-used',
+  };
+  const summarized = reporter.summarizeBenchmarkValidation({ results: [row] }, true);
+  assert.equal(summarized.results[0].performanceStatus, 'grace-used');
+  assert.equal(summarized.results[0].passed, true);
+  const aggregators = [
+    (rows) => runner.buildAggregatedThresholdEvaluation(rows.map((result) => ({ status: 0, validationResults: [result] }))),
+    (rows) => reporter.buildVerificationMetricSummary(rows.map((result) => ({ status: 'passed', benchmarkValidation: { results: [result] } }))),
+  ];
+  // The reporter stores summarized rows on its manifest entries and aggregates and re-summarizes those, so a
+  // summarized row still names its contract.
+  const stored = summarized.results[0];
+  assert.equal(stored.contractName, 'ci');
+  assert.equal(reporter.summarizeBenchmarkValidation({ results: [stored] }, true).results[0].performanceStatus, 'grace-used');
+  const fromStored = aggregators[1]([stored, stored, stored]);
+  assert.equal(fromStored.passed, true);
+  assert.equal(fromStored.metrics[0].performanceStatus, 'grace-used');
+  for (const aggregate of aggregators) {
+    const result = aggregate([row, row, row]);
+    assert.equal(result.passed, true);
+    assert.equal(result.metrics[0].performanceStatus, 'grace-used');
+    assert.equal(aggregate([{ ...row, contractName: 'local' }]).passed, false);
+    assert.equal(aggregate([{ ...row, actual: 62, passed: false, performanceStatus: 'hard-fail' }]).passed, false);
+  }
+});

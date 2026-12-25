@@ -1,5 +1,6 @@
 """Album ratings kept in file tags against real Postgres: a rating a tag gave follows a later change of the tag,
-and one set or cleared in the app never does. The test owns one album of the local owner's library."""
+and one set or cleared in the app never does. The test owns one album of the local owner's library, and makes
+that owner and library when the database has none."""
 from __future__ import annotations
 
 import uuid
@@ -15,27 +16,43 @@ from tests.py.test_background_jobs_postgres import _dedicated_database_urls_or_s
 def album(runtime_url, monkeypatch):  # noqa: F811
     setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     key = f"tag-rating-{uuid.uuid4().hex}"
+    made_account_id = made_library_id = None
     with isolatedPostgres._connect(setup_url) as connection:
         owner = connection.execute(
-            """select owners.account_id, libraries.id as library_id
-               from app.bootstrap_owners owners
-               join library.libraries libraries on libraries.owner_account_id = owners.account_id
-                and libraries.name = 'Local Library' and libraries.library_kind = 'local'
-               where owners.owner_key = 'local-bootstrap-owner'""").fetchone()
+            "select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'").fetchone()
         if owner is None:
-            pytest.skip("this database has no local owner library")
+            made_account_id = connection.execute(
+                "insert into app.accounts (display_name, username_display, username_normalized, contact_email, "
+                "contact_email_normalized) values (%s, %s, %s, %s, %s) returning id",
+                (key, key, key, f"{key}@example.test", f"{key}@example.test")).fetchone()["id"]
+            connection.execute("insert into app.bootstrap_owners (account_id, owner_key) values (%s, %s)",
+                               (made_account_id, "local-bootstrap-owner"))
+        account_id = made_account_id or owner["account_id"]
+        library = connection.execute(
+            "select id from library.libraries where owner_account_id = %s and name = 'Local Library' "
+            "and library_kind = 'local'", (account_id,)).fetchone()
+        if library is None:
+            library = connection.execute(
+                "insert into library.libraries (owner_account_id, name, library_kind) "
+                "values (%s, 'Local Library', 'local') returning id", (account_id,)).fetchone()
+            made_library_id = library["id"]
         artist_id = connection.execute(
             "insert into library.local_artists (library_id, artist_key, name) values (%s, %s, %s) returning id",
-            (owner["library_id"], key, key)).fetchone()["id"]
+            (library["id"], key, key)).fetchone()["id"]
         connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title) values (%s, %s, %s, %s)",
-            (owner["library_id"], artist_id, key, key))
+            (library["id"], artist_id, key, key))
         connection.commit()
     yield key
     with isolatedPostgres._connect(setup_url) as connection:
         for table in ("app.album_disc_ratings", "app.album_ratings", "library.local_albums"):
             connection.execute(f"delete from {table} where album_key = %s", (key,))
         connection.execute("delete from library.local_artists where artist_key = %s", (key,))
+        if made_library_id is not None:
+            connection.execute("delete from library.libraries where id = %s", (made_library_id,))
+        if made_account_id is not None:
+            connection.execute("delete from app.bootstrap_owners where account_id = %s", (made_account_id,))
+            connection.execute("delete from app.accounts where id = %s", (made_account_id,))
         connection.commit()
 
 

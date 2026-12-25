@@ -3,6 +3,7 @@
 // that run's successful jobs and runs every other job again. The rule and its limits are in AGENTS.md
 // ("Review-first CI execution") and docs/ci-pipeline-labels-and-deferred-review.md.
 //
+//   candidate (scope job, push to main): names the pull request run whose plan main takes over, or none.
 //   decide (scope job, push to main): writes reuse_json and the matrices to run; any doubt or API error runs everything.
 //   verify (gate job): reads the named run again and fails unless every reused job or leg is still proven there.
 //   selection-artifact (scope job, merge-candidate pull request): prints the artifact name that records the run's
@@ -11,6 +12,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
+const { unitsOf } = require('./ci-waves.cjs');
+const { ARTWORK_DIVERSITY_CACHE_FILES } = require('./resolve-ci-shard.cjs');
+
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SELECTION_ARTIFACT_PREFIX = 'pipeline-selection-';
@@ -18,14 +22,21 @@ const FORCE_TRAILER = /^CI-Full-Run:\s*true\s*$/im;
 
 // Every scope output that decides what runs and how. Two runs with the same digest selected the same jobs.
 const SELECTION_FIELDS = Object.freeze([
-  'pipeline_mode', 'skip_tests', 'change_class', 'selected_jobs_json', 'functional_jobs_json', 'performance_shards_json',
+  'pipeline_mode', 'skip_tests', 'change_class', 'selected_jobs_json', 'functional_case_count', 'performance_selection_json',
   'run_functional', 'run_performance', 'run_phase7_auth', 'run_phase7_admin', 'run_mobile_e2e', 'run_android',
   'run_test_js', 'run_components', 'run_node_windows', 'run_python', 'run_production_parity',
   'focused_stage', 'focused_run_cases_json', 'focused_performance_targets_json',
 ]);
 
+// The instrumentation legs' names, from the one list of them (tests/ci/ci-waves.json unitsOf): the job and its copy
+// for wave two carry the same names, and the copy whose list is empty, skipped with a placeholder leg, carries none.
+const INSTRUMENTATION_NAMES = new Set(unitsOf('test_android_instrumentation').map(({ title }) => `Android Instrumentation (${title})`));
+// The Android unit legs' names the same way: a pattern would also take the empty copy's placeholder ("Android ").
+const ANDROID_UNIT_NAMES = new Set(unitsOf('test_android').map(({ title }) => `Android ${title}`));
+
 // Workflow jobs main may reuse, each with the names its jobs carry. Matrix jobs are reused whole, except the
-// functional and performance matrices, which scope can cut to the legs that still have to run.
+// functional and performance matrices, which scope can cut to the legs that still have to run. A split job
+// (tests/ci/ci-waves.json) is reused by its jobs' names, whichever of its definitions ran them.
 const REUSABLE_JOBS = Object.freeze({
   test_js: (name) => name === 'JavaScript Tests (Portable)',
   test_node_windows: (name) => name === 'JavaScript Tests (Windows Contract)',
@@ -35,8 +46,8 @@ const REUSABLE_JOBS = Object.freeze({
   e2e_phase7: (name) => name === 'E2E: Phase 7 Auth and Admin',
   e2e_phase7_boundary: (name) => name === 'E2E: Phase 7 Admin Capability Boundary',
   e2e_mobile: (name) => /^E2E: Phone Layout and Feedback: shard \d+$/.test(name),
-  test_android: (name) => /^Android (?!Instrumentation )/.test(name),
-  test_android_instrumentation: (name) => /^Android Instrumentation \(.+\)$/.test(name),
+  test_android: (name) => ANDROID_UNIT_NAMES.has(name),
+  test_android_instrumentation: (name) => INSTRUMENTATION_NAMES.has(name),
 });
 const LEG_JOBS = Object.freeze({
   e2e_functional: { legName: (leg) => `E2E: ${leg}`, selectionKey: 'functionalLegs' },
@@ -52,7 +63,7 @@ const SELECTION_KEYS = Object.freeze({
 const CACHE_OWNERS = Object.freeze([
   { paths: /^package-lock\.json$/, jobs: ['test_js', 'test_node_windows'] },
   { paths: /^apps\/android-shell\/(.*\.gradle(\.kts)?|gradle\/.*|gradle\.properties)$/, jobs: ['test_android', 'test_android_instrumentation'] },
-  { paths: /^(scripts\/ci\/prepare-artwork-diversity-fixture\.ps1|requirements[^/]*\.txt)$/, legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
+  { paths: new RegExp(`^(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => file.replace(/[.\\/-]/g, '\\$&')).join('|')})$`), legs: { e2e_performance_ci: ['gallery-artwork-diversity'] } },
 ]);
 
 function selectionDigest(selection) {
@@ -116,6 +127,19 @@ function latestExecutions(executions) {
   return { latest };
 }
 
+// A functional or performance leg is the same job in both runs only when both plans give it the same units: main
+// takes over the pull request run's plan (scripts/ci/plan-ci.cjs inheritPlan), and without both plans no leg is reused.
+function samePlannedLegs(plan, reusedPlan, legs, suite) {
+  if (!plan || !reusedPlan) return [];
+  const { jobUnits } = require('./plan-ci.cjs');
+  const ours = jobUnits(plan);
+  const theirs = jobUnits(reusedPlan);
+  return legs.filter((leg) => {
+    const id = `${suite}:${leg}`;
+    return ours[id] && theirs[id] && JSON.stringify(ours[id]) === JSON.stringify(theirs[id]);
+  });
+}
+
 function proven(latest, names) {
   return names.length > 0 && names.every((name) => latest.get(name)?.conclusion === 'success');
 }
@@ -124,7 +148,7 @@ function proven(latest, names) {
  * What main may reuse from `run`: every selected job whose jobs all succeeded in their latest execution, and the
  * functional and performance legs that did. Jobs that save a cache whose inputs this push changed always run.
  */
-function provenSelection(run, executions, { selectedJobs, functionalLegs, performanceShards, changedPaths = [] }) {
+function provenSelection(run, executions, { selectedJobs, functionalLegs, performanceShards, changedPaths = [], plan, reusedPlan }) {
   const { latest, error } = latestExecutions(executions);
   if (error) return { error };
   const keep = new Set();
@@ -145,10 +169,14 @@ function provenSelection(run, executions, { selectedJobs, functionalLegs, perfor
   }
   const legs = {};
   const selectedLegs = { functionalLegs, performanceShards };
+  const sameLegs = {
+    functionalLegs: samePlannedLegs(plan, reusedPlan, functionalLegs, 'functional'),
+    performanceShards: samePlannedLegs(plan, reusedPlan, performanceShards, 'performance'),
+  };
   for (const [job, { legName, selectionKey }] of Object.entries(LEG_JOBS)) {
     if (!selectedJobs.includes(job)) continue;
     const all = selectedLegs[selectionKey];
-    const reused = all.filter((leg) => !keepLegs[job].has(leg) && proven(latest, [legName(leg)]));
+    const reused = all.filter((leg) => sameLegs[selectionKey].includes(leg) && !keepLegs[job].has(leg) && proven(latest, [legName(leg)]));
     if (reused.length === all.length && all.length) jobs.push(job);
     legs[job] = reused;
   }
@@ -219,13 +247,25 @@ function gitContains(cwd) {
   };
 }
 
-function githubApi({ token, repository, fetchFn = fetch }) {
-  const get = async (path) => {
+const READ_ATTEMPTS = 3;
+const RETRY_WAIT_MS = 2000;
+
+function githubApi({ token, repository, fetchFn = fetch, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+  const ask = async (path) => {
     const response = await fetchFn(`https://api.github.com/repos/${repository}${path}`, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
     });
-    if (!response.ok) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
-    return response.json();
+    return response;
+  };
+  // GitHub answers a read with a 5xx now and then; the same read a few seconds later is answered. Any other
+  // refusal, or a 5xx on the last try, ends the read (and main then runs everything).
+  const get = async (path) => {
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await ask(path);
+      if (response.ok) return response.json();
+      if (response.status < 500 || attempt === READ_ATTEMPTS) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
+      await wait(RETRY_WAIT_MS * attempt);
+    }
   };
   const pages = async (path, key) => {
     const items = [];
@@ -251,8 +291,18 @@ function selectionFromEnv(env) {
   return Object.fromEntries(SELECTION_FIELDS.map((field) => [field, env[`SELECTION_${field.toUpperCase()}`] ?? '']));
 }
 
+function readPlan(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 function inputFromEnv(env) {
   const selection = selectionFromEnv(env);
+  const functionalJobs = JSON.parse(env.FUNCTIONAL_JOBS_JSON || '[]');
   const forced = env.CI_MAIN_REUSE === 'off' ? 'repository variable CI_MAIN_REUSE is off'
     : FORCE_TRAILER.test(env.HEAD_COMMIT_MESSAGE || '') ? 'commit trailer CI-Full-Run: true' : '';
   return {
@@ -264,8 +314,12 @@ function inputFromEnv(env) {
     now: Date.now(),
     selection,
     selectedJobs: JSON.parse(selection.selected_jobs_json || '[]'),
-    functionalLegs: JSON.parse(selection.functional_jobs_json || '[]').map((job) => job.name),
-    performanceShards: JSON.parse(selection.performance_shards_json || '[]'),
+    // The planned functional and performance jobs (scripts/ci/plan-ci.cjs) and the two plans main reuse compares.
+    functionalJobs,
+    functionalLegs: functionalJobs.map((job) => job.name),
+    performanceShards: JSON.parse(env.PERFORMANCE_SHARDS_JSON || '[]'),
+    plan: readPlan(env.CI_PLAN_PATH),
+    reusedPlan: readPlan(env.REUSED_PLAN_PATH),
   };
 }
 
@@ -283,6 +337,20 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
   }
   const input = inputFromEnv(env);
   const api = githubApi({ token: env.GITHUB_TOKEN, repository: input.repository });
+  // The pull request run whose plan main takes over: the same run decide looks for. Any doubt names none.
+  if (command === 'candidate') {
+    let runId = '';
+    try {
+      if (!input.forced && knownTip(input.base)) {
+        input.tree = execFileSync('git', ['rev-parse', `${env.HEAD_SHA}^{tree}`], { encoding: 'utf8' }).trim();
+        runId = String((await candidateRun(api, { ...input, digest: selectionDigest(input.selection) }))?.id || '');
+      }
+    } catch (error) {
+      process.stdout.write(`No candidate run: ${error.message}\n`);
+    }
+    writeOutputs({ run_id: runId });
+    return 0;
+  }
   if (command === 'decide') {
     const decision = await safeDecide(api, input, async (target) => {
       const head = env.HEAD_SHA;
@@ -290,7 +358,7 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
       target.changedPaths = execFileSync('git', ['diff', '--name-only', env.BASE_SHA, head], { encoding: 'utf8' }).split('\n').filter(Boolean);
     });
     const { reuse } = decision;
-    const functional = JSON.parse(input.selection.functional_jobs_json || '[]');
+    const functional = input.functionalJobs;
     const shards = input.performanceShards;
     writeOutputs({
       reason: decision.reason,
@@ -310,7 +378,7 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
     process.stdout.write(claim ? `Relies on run ${claim.runId} attempt ${claim.runAttempt} (${claim.url}) for: ${[...claim.jobs, ...claim.functionalLegs, ...claim.performanceLegs].join(', ')}\n` : 'No reuse: every selected job ran in this run.\n');
     return 0;
   }
-  throw new Error('Usage: main-reuse.cjs decide | verify | selection-artifact');
+  throw new Error('Usage: main-reuse.cjs candidate | decide | verify | selection-artifact');
 }
 
 if (require.main === module) cli().then((code) => { process.exitCode = code; }, (error) => { console.error(error.message); process.exitCode = 1; });

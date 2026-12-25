@@ -56,11 +56,12 @@ test('an empty filtered window advances the bounded owner before declaring no ma
 });
 
 test('virtual paging advances server, album, and Artist owners for settled searches', () => {
-  const nearEndStart = rendererSource.indexOf('onNearEnd: () => {');
-  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 500);
+  const nearEndStart = rendererSource.indexOf('onNearEnd: (');
+  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 700);
+  // Between the search's page and the list's pages stands only the failed-page rule: a render does not ask again.
   assert.match(
     nearEndSource,
-    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
+    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*(?:\/\/[^\n]*\s*)*if \(state\.utility\.problematicPageLoadFailed === true && !scrolled\) return;\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
   );
   assert.doesNotMatch(
     rendererSource,
@@ -3761,4 +3762,316 @@ test('a save whose album left the list stays gone while the index still serves i
   pages.push({ complete: true, has_more: false, items: [] });
   await context.loadProblematicFiles(true, { render: false });
   assert.equal(context.state.utility.problematicSettledSaves.length, 0);
+});
+
+// FTC-UTIL-PROBLEMS-010 (run 51153258270): three albums answered as "Album not found" never showed under that
+// filter. Every order of a live refresh (the summary load) and the filter's server query must end with the
+// rows listed and drawn, and with no query left pending while nothing is in flight to answer it.
+const OWNED_MISSING = ['missing-a', 'missing-b', 'missing-c'].map((key) => ({
+  key, name: `PF Missing Album ${key}`, album_artist: 'PF Missing Artist', problem_reasons: ['Album not found'],
+  detail_loaded: false,
+}));
+const SHOWN_PAGE = Array.from({ length: 100 }, (_value, index) => ({
+  key: `shown-${String(index).padStart(3, '0')}`, name: `Shown ${index}`, problem_reasons: ['Missing year'],
+  detail_loaded: false,
+}));
+
+function loadOrderHelper() {
+  const timers = [];
+  const summaries = [];
+  const searches = [];
+  const draws = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    scheduleBrowserTimeout(callback) { timers.push(callback); return timers.length; },
+    clearBrowserTimeout(id) { timers[id - 1] = null; },
+    fetch(url) {
+      const target = new URL(String(url), 'http://album-haven.test');
+      if (target.pathname !== '/utilities/problematic-files') return Promise.resolve(json({}));
+      if (target.searchParams.has('q') || target.searchParams.has('reason')) {
+        const answer = createDeferred();
+        searches.push({ url: String(url), ...answer });
+        return answer.promise;
+      }
+      if (target.searchParams.has('cursor') || target.searchParams.has('artists')) {
+        return Promise.resolve(json({ complete: true, has_more: false, items: [] }));
+      }
+      const answer = createDeferred();
+      summaries.push({ url: String(url), ...answer });
+      return answer.promise;
+    },
+  });
+  vm.runInContext(listBuilderSource.slice(
+    listBuilderSource.indexOf('function normalizeProblemFilterReason('),
+    listBuilderSource.indexOf('function getProblematicAlbumIssueLabel('),
+  ), context, { filename: listBuilderPath });
+  const listed = () => Array.from(context.getFilteredProblematicAlbums(), (item) => item.key);
+  context.renderProblematicFilesTab = () => { draws.push(listed()); };
+  context.renderUtilityModalContent = () => { draws.push(listed()); };
+  Object.assign(context.state.utility, {
+    loaded: true, problematicFilesComplete: false, problematicHasMore: true, problematicSummaryRequestToken: 3,
+    problematicFiles: SHOWN_PAGE.map((item) => ({ ...item })), selectedProblemFilters: [], searchQuery: '',
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  // Answers the oldest query out; a query answered from the page's cache sent none.
+  const answerSearch = async (items = OWNED_MISSING) => {
+    const search = searches.shift();
+    if (!search) return;
+    search.resolve(json({ complete: true, has_more: false, items: items.map((item) => ({ ...item })) }));
+    await settle();
+  };
+  const answerSummary = async () => {
+    summaries.shift().resolve(json({
+      complete: false, has_more: true, next_cursor: '100', items: SHOWN_PAGE.map((item) => ({ ...item })),
+    }));
+    await settle();
+    await settle();
+  };
+  const runTimers = async () => {
+    timers.splice(0).filter(Boolean).forEach((callback) => callback());
+    await settle();
+  };
+  const inFlight = () => timers.some(Boolean) || searches.length > 0 || Boolean(context.state.utility.loading);
+  const steps = {
+    // The live refresh a watcher change starts (gallery-refresh-and-status.js).
+    refresh: async () => {
+      void context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+      await settle();
+    },
+    refreshAnswer: answerSummary,
+    // The filter menu's click (bootstrap-utility-event-handlers.js).
+    filter: async () => {
+      context.state.utility.selectedProblemFilters = ['Album not found'];
+      context.scheduleProblematicServerSearch();
+      context.renderUtilityModalContent();
+    },
+    search: async () => {
+      context.state.utility.searchQuery = 'PF Missing Album';
+      context.scheduleProblematicServerSearch();
+    },
+    sent: runTimers,
+    searchAnswer: () => answerSearch(),
+  };
+  // Lets every remaining timer, page and query answer, as a server would.
+  const quiesce = async () => {
+    for (let round = 0; round < 20 && inFlight(); round += 1) {
+      await runTimers();
+      while (summaries.length) await answerSummary();
+      while (searches.length) await answerSearch();
+    }
+  };
+  return { context, steps, quiesce, inFlight, listed, draws, answerSearch };
+}
+
+function interleavings(first, second) {
+  if (!first.length) return [second];
+  if (!second.length) return [first];
+  return [
+    ...interleavings(first.slice(1), second).map((rest) => [first[0], ...rest]),
+    ...interleavings(first, second.slice(1)).map((rest) => [second[0], ...rest]),
+  ];
+}
+
+const QUERY_SEQUENCES = {
+  'the filter': ['filter', 'sent', 'searchAnswer'],
+  'the filter, then a search within the same ms': ['filter', 'search', 'sent', 'searchAnswer'],
+  'a search, then the filter within the same ms': ['search', 'filter', 'sent', 'searchAnswer'],
+};
+
+async function assertOrderEndsListedAndDrawn(order, prepare = async () => {}) {
+  const helper = loadOrderHelper();
+  const { context, steps, quiesce, inFlight, listed, draws } = helper;
+  await prepare(helper);
+  for (const step of order) {
+    await steps[step]();
+    const utility = context.state.utility;
+    assert.ok(
+      !utility.problematicServerSearchPendingQuery || inFlight(),
+      `${order.join(' > ')}: after ${step} a query is pending with nothing in flight to answer it`,
+    );
+  }
+  await quiesce();
+  const owned = OWNED_MISSING.map((item) => item.key);
+  assert.deepEqual(listed().filter((key) => owned.includes(key)).sort(), owned, `${order.join(' > ')}: the rows are listed`);
+  assert.deepEqual(
+    (draws.at(-1) || []).filter((key) => owned.includes(key)).sort(), owned, `${order.join(' > ')}: the last draw shows them`,
+  );
+  assert.equal(context.state.utility.problematicServerSearchPendingQuery, '', `${order.join(' > ')}: nothing stays pending`);
+}
+
+for (const [name, query] of Object.entries(QUERY_SEQUENCES)) {
+  test(`FTC-UTIL-PROBLEMS-010: ${name} and a live refresh, in every order, end listed and drawn`, async () => {
+    for (const order of interleavings(['refresh', 'refreshAnswer'], query)) await assertOrderEndsListedAndDrawn(order);
+  });
+}
+
+test('FTC-UTIL-PROBLEMS-010: a filter answered before its albums went missing is asked again around a live refresh', async () => {
+  // The cache path: the same filter answered earlier without these albums, cleared, then chosen again.
+  const answeredBefore = async ({ context, steps, answerSearch }) => {
+    await steps.filter();
+    await steps.sent();
+    await answerSearch([]);
+    context.state.utility.selectedProblemFilters = [];
+    context.scheduleProblematicServerSearch();
+  };
+  for (const order of interleavings(['refresh', 'refreshAnswer'], QUERY_SEQUENCES['the filter'])) {
+    await assertOrderEndsListedAndDrawn(order, answeredBefore);
+  }
+});
+
+// A later page of the list (albums or Artist rows) that fails left "Loading more results…" under the last row
+// with nothing loading. It now says what a failed first page says, with that failure's toast, and nothing asks
+// again until the list's end is scrolled to.
+const FAILED_PAGE_TOAST = ['Unable to load problematic files.', 'error', 3200];
+
+function loadListWithPagesToCome(answer) {
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const loaded = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch(url) {
+      requested.push(String(url));
+      return answer({ url: String(url), attempt: requested.length, json });
+    },
+  });
+  Object.assign(loaded.context.state.utility, {
+    loaded: true,
+    problematicFiles: [{ key: 'a', name: 'A', detail_loaded: false }],
+    problematicHasMore: true,
+    problematicNextCursor: 'next',
+    problematicArtistItems: [{ key: 'artist-a', name: 'Artist A', detail_loaded: false }],
+    problematicArtistHasMore: true,
+    problematicArtistNextCursor: 'artist-next',
+  });
+  return { ...loaded, requested };
+}
+
+const PAGE_LOADERS = [
+  { name: 'Artist', load: (context) => context.loadNextProblematicArtistPage(), more: 'problematicArtistHasMore',
+    rows: 'problematicArtistItems', known: 'artist-a', url: '/utilities/problematic-files?artists=true&limit=50&cursor=artist-next' },
+  { name: 'album', load: (context) => context.loadNextProblematicFilesPage(), more: 'problematicHasMore',
+    rows: 'problematicFiles', known: 'a', url: '/utilities/problematic-files?limit=50&cursor=next' },
+];
+
+for (const page of PAGE_LOADERS) {
+  for (const [failure, answer] of [
+    ['the server refuses it', () => ({ ok: false, status: 503 })],
+    ['the request never arrives', () => { throw new Error('offline'); }],
+    ['its answer is not a list page', ({ json }) => json({ items: 'none' })],
+  ]) {
+    test(`a failed ${page.name} page (${failure}) says so once and asks for nothing more`, async () => {
+      const { context, calls, requested } = loadListWithPagesToCome(answer);
+
+      await page.load(context);
+
+      assert.equal(context.state.utility.problematicPageLoadFailed, true, 'the list knows its next page failed');
+      assert.equal(context.state.utility[page.more], true, 'rows are still missing');
+      assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'one toast for the one failed request');
+      assert.equal(calls.renders, 1, 'the list is drawn once with the failure under its last row');
+      assert.deepEqual(requested, [page.url]);
+
+      // Draws that follow (a selection, a status poll) neither toast nor ask again.
+      context.renderProblematicFilesTab();
+      context.renderProblematicFilesTab();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST]);
+      assert.deepEqual(requested, [page.url]);
+    });
+  }
+
+  test(`the ${page.name} page asked for again after a failure says Loading again, then adds its rows once`, async () => {
+    const { context, calls, requested } = loadListWithPagesToCome(({ attempt, json }) => (attempt === 1
+      ? { ok: false, status: 503 }
+      : json({ has_more: false, next_cursor: '', items: [
+        { key: page.known, name: 'Known', detail_loaded: false },
+        { key: 'new', name: 'New', detail_loaded: false },
+      ] })));
+    await page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, true);
+    const rendersAfterFailure = calls.renders;
+
+    // The user scrolls to the list's end: one request, and the list says it is loading while that is in flight.
+    const retry = page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, false, 'the failure text goes as the request starts');
+    assert.equal(calls.renders, rendersAfterFailure + 1, 'and the list is drawn without it');
+    await retry;
+
+    assert.deepEqual(requested, [page.url, page.url], 'the same page, once');
+    assert.equal(context.state.utility.problematicPageLoadFailed, false);
+    assert.equal(context.state.utility[page.more], false);
+    assert.deepEqual(Array.from(context.state.utility[page.rows], (item) => item.key), [page.known, 'new'],
+      'the new row is added and the known one is not added twice');
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'no second toast');
+    assert.ok(calls.renders > rendersAfterFailure + 1, 'the added rows are drawn');
+  });
+}
+
+// The text under the last row is the standing signal; a toast for every failed scroll would bury it.
+for (const page of PAGE_LOADERS) {
+  test(`${page.name} pages failing one after another toast once, and again only after a success or a reread`, async () => {
+    let inFlight = 0;
+    let mostInFlight = 0;
+    let fails = true;
+    const { context, calls, requested } = loadListWithPagesToCome(async ({ json }) => {
+      inFlight += 1;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return fails ? { ok: false, status: 503 }
+        : json({ has_more: true, next_cursor: 'later', items: [{ key: `new-${requested.length}`, name: 'New', detail_loaded: false }] });
+    });
+
+    // Three scrolls to the list's end, each asking twice while its request is in flight.
+    for (let nearEnd = 0; nearEnd < 3; nearEnd += 1) {
+      const asked = page.load(context);
+      void page.load(context);
+      await asked;
+      assert.equal(context.state.utility.problematicPageLoadFailed, true, `failure ${nearEnd + 1} is shown`);
+    }
+    assert.equal(requested.length, 3, 'one request per scroll to the end');
+    assert.equal(mostInFlight, 1, 'never two at a time');
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'one toast for the streak');
+
+    // A page that arrives ends the streak: the next failure is news again.
+    fails = false;
+    await page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, false);
+    fails = true;
+    await page.load(context);
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST, FAILED_PAGE_TOAST], 'a failure after a success toasts');
+
+    // So does reading the list again.
+    fails = false;
+    await context.loadProblematicFiles(true, { preserveSelectedDetail: true });
+    Object.assign(context.state.utility, { [page.more]: true });
+    fails = true;
+    await page.load(context);
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST, FAILED_PAGE_TOAST, FAILED_PAGE_TOAST], 'a failure after a reread toasts');
+  });
+}
+
+test('a page that fails after the list was read again is not that list\'s failure', async () => {
+  let release = null;
+  const { context, calls } = loadListWithPagesToCome(() => new Promise((resolve) => {
+    release = () => resolve({ ok: false, status: 503 });
+  }));
+  context.state.utility.problematicSummaryRequestToken = 4;
+  const page = context.loadNextProblematicArtistPage();
+  await new Promise((resolve) => setImmediate(resolve));
+  context.state.utility.problematicSummaryRequestToken = 5;
+  release();
+  await page;
+
+  assert.notEqual(context.state.utility.problematicPageLoadFailed, true);
+  assert.deepEqual(calls.toasts, []);
+});
+
+test('reading the list again clears a failed page', async () => {
+  const { context } = loadListWithPagesToCome(({ json }) => json({ items: [{ key: 'a', name: 'A', detail_loaded: false }] }));
+  context.state.utility.problematicPageLoadFailed = true;
+
+  await context.loadProblematicFiles(true, { preserveSelectedDetail: true });
+
+  assert.equal(context.state.utility.problematicPageLoadFailed, false);
 });

@@ -91,7 +91,7 @@ test('a release that times out is reported and does not fail the close', async (
   assert.equal(await result, 'closed');
   assert.equal(warnings.length, 1);
   assert.deepEqual(JSON.parse(warnings[0].replace('[owned-chrome-close] ', '')).error,
-    { name: 'Error', code: 'ETIMEDOUT', message: 'spawn powershell.exe ETIMEDOUT' });
+    'ETIMEDOUT');
 });
 
 test('a failed handler lookup skips the release, is reported, and does not fail the close', async () => {
@@ -111,7 +111,7 @@ test('a failed handler lookup skips the release, is reported, and does not fail 
     graceMs: 200,
     found: null,
     released: [],
-    error: { name: 'Error', code: 'ETIMEDOUT', message: 'Command failed: powershell.exe -Command $markers' },
+    error: 'ETIMEDOUT',
   });
 });
 

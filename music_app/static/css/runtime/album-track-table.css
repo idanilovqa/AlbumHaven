@@ -138,7 +138,9 @@
 .album-track-table [role="columnheader"],
 :root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) [role="columnheader"] { color: var(--appearance-muted, var(--muted)); }
 .album-track-table .compact-data-table-row { position: relative; isolation: isolate; }
-/* Keep offscreen row geometry exact while skipping its controls and text layout. */
+/* Keep offscreen row geometry exact while skipping its controls and text layout. The estimate is the height of
+   the row's content; the browser adds the row's own padding and border to it. A one-line row's content is its
+   28px number and Play cell at every density. */
 .album-track-table__disc--collapsible .album-track-table__row {
   line-height: 1.2;
   content-visibility: auto;
@@ -302,9 +304,9 @@
 .album-track-table[data-density='default'] .album-track-table__secondary { margin-top: 3px; font-size: max(.78em, .7rem); line-height: 1.25; }
 /* Two-line rows keep within the approved 50px at the app's 16px root (a row read 51.8px with the default 7px). */
 .album-track-table[data-density='default'] .album-track-table__row--secondary { padding-top: 6px; padding-bottom: 6px; }
-.album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row { contain-intrinsic-block-size: auto 34px; }
 .album-track-table[data-density='default'] .album-track-table__disc--collapsible .album-track-table__row--secondary {
-  contain-intrinsic-block-size: auto calc(1.2em + 1rem + 17px);
+  /* The title's line, the gap under it and the second line, as the rules above set them. */
+  contain-intrinsic-block-size: auto calc(1.2em + 3px + 1.25 * max(.78em, .7rem));
 }
 .album-track-table__path { display: block; min-width: 0; overflow: hidden; color: var(--appearance-muted, var(--muted)); font-size: 0.72rem; text-overflow: ellipsis; white-space: nowrap; }
 .album-track-table .track-duration { margin-left: 0; color: var(--appearance-ink, var(--text)); }

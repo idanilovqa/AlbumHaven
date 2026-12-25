@@ -38,6 +38,9 @@ const COVER_LOOKUP_PHASE_BUDGETS = Object.freeze(Object.fromEntries([
 const COVER_LOOKUP_TARGET = COVER_LOOKUP_TEST_TARGETS.performanceInteractions;
 const TREE_SELECTION_ARTIST = 'Cosmic Cathedral';
 const MAX_MOUNTED_NOTIFICATION_CARDS = 60;
+// The deadline of every wait in this file that used a budget's ceiling (Playwright's ordinary expect timeout). It only ends a wait that will
+// never finish: the measured value is judged by its budget, so a slow one reports HARD FAIL with its number.
+const MEASURED_WAIT_TIMEOUT_MS = 10_000;
 const INTERACTION_LONG_TASK_BUDGET = defineTimingBudget({ targetMaximum: 0, graceMs: 200 });
 const MAX_RETAINED_HEAP_GROWTH_BYTES = 32 * 1024 * 1024;
 const MAX_RETAINED_DOM_NODE_GROWTH = 1_500;
@@ -149,12 +152,12 @@ test.describe(`${CASE_ID} large notification history`, () => {
             await coverLookupActions.coverLookup.waitForDrawerState(true);
             await expect.poll(
               async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks,
-              { timeout: DRAWER_BUDGET.hardCeiling },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS },
             ).toBeGreaterThan(0);
           },
         )
       ));
-      expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET);
+      expectTimingBudget(expect, drawerOpen.durationMs, DRAWER_BUDGET, 'notification drawer open');
       expectTimingBudget(expect, drawerOpen.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification drawer long task');
 
       const drawerBody = coverLookupActions.coverLookup.drawerBody;
@@ -172,17 +175,17 @@ test.describe(`${CASE_ID} large notification history`, () => {
             return response.request().method() === 'GET'
               && url.pathname === '/utilities/cover-lookup/tasks'
               && url.searchParams.has('cursor');
-          }, { timeout: PAGE_BUDGET.hardCeiling });
+          }, { timeout: MEASURED_WAIT_TIMEOUT_MS });
           const startedAt = performance.now();
           await scrollDrawerToNextPage(page, coverLookupActions.coverLookup, notification);
           await responsePromise;
           await expect.poll(
             async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks,
-            { timeout: PAGE_BUDGET.hardCeiling },
+            { timeout: MEASURED_WAIT_TIMEOUT_MS },
           ).toBeGreaterThan(previousCount);
           const durationMs = performance.now() - startedAt;
           paginationTimings.push(durationMs);
-          expectTimingBudget(expect, durationMs, PAGE_BUDGET);
+          expectTimingBudget(expect, durationMs, PAGE_BUDGET, 'notification history page');
 
           notification = await readNotificationState(coverLookupActions.coverLookup);
           expect(notification.mountedCards).toBeLessThanOrEqual(MAX_MOUNTED_NOTIFICATION_CARDS);
@@ -270,7 +273,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         )
       ));
-      expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET);
+      expectTimingBudget(expect, search.durationMs, SEARCH_BUDGET, 'post-notification search gallery ready');
       expectTimingBudget(expect, search.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification search long task');
 
       await stepLogger.step('Clear search before direct Artist Tree selection', async () => {
@@ -293,14 +296,14 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ]),
         ),
       );
-      expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET);
+      expectTimingBudget(expect, treeSelection.durationMs, TREE_BUDGET, 'post-notification tree selection gallery ready');
       expectTimingBudget(expect, treeSelection.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification tree selection long task');
 
       await stepLogger.step('Locate the actionable Cover Lookup notification', async () => {
         await coverLookupActions.openDrawer();
         await coverLookupActions.waitForDrawerOpen();
         await coverLookupActions.waitForTaskVisible(COVER_LOOKUP_TARGET.album, {
-          timeout: DRAWER_BUDGET.hardCeiling,
+          timeout: MEASURED_WAIT_TIMEOUT_MS,
         });
         await coverLookupActions.expectTaskIdentity(
           COVER_LOOKUP_TARGET.album,
@@ -321,25 +324,25 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
           async () => {
             await expect(coverLookupActions.coverLookup.modal).toBeVisible({
-              timeout: COVER_LOOKUP_BUDGET.hardCeiling,
+              timeout: MEASURED_WAIT_TIMEOUT_MS,
             });
             notificationCoverLookupShellMs = performance.now() - notificationCoverLookupStartedAt;
             await coverLookupActions.waitForModalReady({
-              timeout: COVER_LOOKUP_BUDGET.hardCeiling,
+              timeout: MEASURED_WAIT_TIMEOUT_MS,
             });
             await expect(coverLookupActions.coverLookup.modalSubtitle).toContainText(
               COVER_LOOKUP_TARGET.album,
-              { timeout: COVER_LOOKUP_BUDGET.hardCeiling },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS },
             );
             await expect(coverLookupActions.coverLookup.modalSubtitle).toContainText(
               COVER_LOOKUP_TARGET.artist,
-              { timeout: COVER_LOOKUP_BUDGET.hardCeiling },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS },
             );
             notificationCoverLookupContentMs = performance.now() - notificationCoverLookupStartedAt;
             const notificationArtEvidence = await coverLookupActions.readDisplayedImageEvidence(
               coverLookupActions.coverLookup.activeLocalCoverImage,
               'notification Cover Lookup active local cover',
-              { timeout: COVER_LOOKUP_BUDGET.hardCeiling },
+              { timeout: MEASURED_WAIT_TIMEOUT_MS },
             );
             expect(notificationArtEvidence.src).not.toBe('');
             expect(notificationArtEvidence.sha256).not.toBe('');
@@ -350,7 +353,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           },
         ),
       );
-      expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET);
+      expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');
       expectTimingBudget(expect, notificationCoverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'notification Cover Lookup long task');
       await coverLookupActions.closeModal();
 
@@ -377,7 +380,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => coverLookupActions.waitForModalReady(),
         ),
       );
-      expectTimingBudget(expect, coverLookup.durationMs, COVER_LOOKUP_BUDGET);
+      expectTimingBudget(expect, coverLookup.durationMs, COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');
       expectTimingBudget(expect, coverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'gallery Cover Lookup long task');
       await coverLookupActions.closeModal();
       await trackModalActions.close();
@@ -388,7 +391,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
       });
       const beforeScroll = await galleryActions.readGalleryScrollState();
       expect(beforeScroll.maxScrollTop).toBeGreaterThan(beforeScroll.scrollTop + 2);
-      const scrollDeadline = Date.now() + GALLERY_SCROLL_BUDGET.hardCeiling;
+      const scrollDeadline = Date.now() + MEASURED_WAIT_TIMEOUT_MS;
       const wheel = () => galleryActions.scrollGalleryBy(
         Math.max(240, Math.round(beforeScroll.clientHeight * 0.75)),
         { timeout: Math.max(1, scrollDeadline - Date.now()) },
@@ -409,7 +412,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           ),
         ),
       );
-      expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET);
+      expectTimingBudget(expect, galleryScroll.durationMs, GALLERY_SCROLL_BUDGET, 'post-notification gallery scroll');
       expectTimingBudget(expect, galleryScroll.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'post-notification gallery scroll long task');
 
       const paginationMaximumMs = Math.max(...paginationTimings);

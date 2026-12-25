@@ -41,10 +41,11 @@ def test_record_generated_preview_uses_canonical_album_path_and_content_hash(tmp
     class Repository:
         def record_inventory(self, **metadata):
             recorded.append(metadata)
+            return {"move_pending": len(recorded) == 1}
 
-    storage_module.record_generated_preview(
-        Repository(), source_path, preview_path
-    )
+    assert storage_module.record_generated_preview(Repository(), source_path, preview_path) is True
+    assert storage_module.record_generated_preview(Repository(), source_path, preview_path) is False
+    assert recorded.pop() == recorded[0]
 
     assert recorded == [
         {

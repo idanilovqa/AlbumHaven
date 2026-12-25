@@ -98,6 +98,52 @@ def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     assert payload["covers_last_error"] == "cover refresh failed"
 
 
+def test_a_slow_status_names_the_step_it_waited_in(asgi_app, monkeypatch, caplog):
+    """A /status that took 3.2 s on 16 ms of processor time named nothing between its arrival and its answer:
+    each of its reads that can wait on something shared marks the slow-request line's steps when it returns."""
+    from music_app.services import foreground_requests
+    from music_app.worker import status as worker_status
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    def unavailable(_config):
+        raise RuntimeError("no background status")
+
+    monkeypatch.setattr(worker_status, "background_status", unavailable)
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    assert status == 200
+    [line] = [record.getMessage() for record in caplog.records
+              if record.name == foreground_requests.__name__ and "Slow request GET /status " in record.getMessage()]
+    steps = line.split("steps_ms=")[1].split("}")[0]
+    marked = [name for name in (
+        "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+        "status_watcher_health_read", "status_history_revision_read",
+    ) if f"'{name}': " in steps]
+    assert marked == [
+        "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+        "status_watcher_health_read", "status_history_revision_read",
+    ]
+    order = [steps.index(f"'{name}'") for name in marked]
+    assert order == sorted(order) and steps.index("'response_started'") > order[-1]
+
+
+def test_a_status_whose_background_read_succeeds_marks_no_warning_step(asgi_app, monkeypatch, caplog):
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", -1)
+
+    with caplog.at_level("WARNING", logger=foreground_requests.__name__):
+        _run_asgi_request(asgi_app, "GET", "/status")
+
+    [line] = [record.getMessage() for record in caplog.records
+              if record.name == foreground_requests.__name__ and "Slow request GET /status " in record.getMessage()]
+    assert "'status_background_read': " in line
+    assert "status_background_warning_logged" not in line
+
+
 @pytest.mark.parametrize("progress", [None, {"done": 300, "total": 1200}])
 def test_asgi_status_shows_the_cover_signature_backfills_progress_from_the_worker(app, progress):
     """0363: the one-time backfill's progress is the worker's own count; /status reads no database for it."""
@@ -575,6 +621,34 @@ def test_asgi_status_projects_watcher_health_outside_lock_and_event_loop(
         "handoff_lock_released": True,
         "heartbeat_before_release": True,
     }
+
+
+def test_asgi_status_answers_while_a_recovery_publication_is_held(asgi_app):
+    # FTC-LIBROOTS-027 (run 51353201199): five /status requests waited 5-16 s for a whole-root catch-up, whose
+    # publication holds the watcher-health lock that the status read took.
+    from music_app.services import library_watch_health as health
+    from tests.py.test_library_watch_health import _HealthConnection, _held_recovery_publication
+
+    connection = _HealthConnection()
+    service = health.LibraryWatchHealthService(health.PostgresLibraryWatchHealthStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"}, connect=lambda _url: connection,
+    ))
+    asgi_app.state.library_watch_health_service = service
+    publisher, release = _held_recovery_publication(service, connection, "main-root")
+
+    answered = {}
+    request = Thread(target=lambda: answered.setdefault("response", _run_asgi_request(asgi_app, "GET", "/status")),
+                     daemon=True)
+    request.start()
+    request.join(3)
+    answered_during_publication = "response" in answered
+    release.set()
+    publisher.join(5)
+    request.join(10)
+    assert answered_during_publication, "/status waited for the recovery publication"
+    status, _headers, body = answered["response"]
+    assert status == 200
+    assert _decode_json(body)["watcher_health"]["state"] == "healthy"
 
 
 @pytest.mark.parametrize(
@@ -5480,8 +5554,13 @@ def test_asgi_album_opinion_and_resource_reserved_read_routes_preserve_payloads(
           "active_scan_preview_state": {"scan_generation": 1, "publication_state": {}, "browse_snapshot": {
               "albums": [{"key": "preview"}], "file_cache": {}, "separate_release_keys": set(),
           }}}, {"ready": True, "catalog_album_count": 1000}, 1),
+        # Worker mode: web holds no library copy at any time, so the stored count is the only one.
+        ({"_scan_runs_in_worker": object(), "scan_generation": 3, "scan_outcome": "cancelled"},
+         {"ready": True, "catalog_album_count": 1000}, 1000),
+        ({"_scan_runs_in_worker": object(), "scan_in_progress": True}, {"ready": True, "catalog_album_count": 1000}, 1000),
     ],
-    ids=["deferred-postgres", "empty-catalog", "unavailable-identity", "completed-empty", "hydrated-publication", "active-scan", "active-preview"],
+    ids=["deferred-postgres", "empty-catalog", "unavailable-identity", "completed-empty", "hydrated-publication", "active-scan", "active-preview",
+         "worker-mode-after-a-cancelled-scan", "worker-mode-during-a-scan"],
 )
 def test_asgi_status_deferred_postgres_uses_existing_scoped_catalog_total(
     app, asgi_app, monkeypatch, state_patch, identity, expected_total,

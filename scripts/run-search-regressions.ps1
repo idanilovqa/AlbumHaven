@@ -12,7 +12,10 @@ param(
         if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
         elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
     ),
-    [ValidateRange(1025, 65000)][int]$PerformanceBasePort = 4710
+    [ValidateRange(1025, 65000)][int]$PerformanceBasePort = 4710,
+    # Hosted runs only (scripts/run-regression-gate.ps1 -Part): 'checks' leaves the functional suite to the run's lane
+    # jobs. Without it the gate runs every stage.
+    [ValidateSet('', 'checks')][string]$Part = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -121,21 +124,15 @@ Invoke-Checked {
         --config=playwright.component.config.js --workers=1
 } 'Search component tests'
 
-# The gallery-search-visual suite, wherever the measured assignment places its cases; each shard
-# runs its share with that shard's own isolated setup, exactly as in CI. The runner is called in
-# this process, as run-regression-gate.ps1 calls it: powershell.exe -File cannot bind an array, so
-# every title after the first would arrive as a stray positional argument.
-$searchContract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
-foreach ($searchShard in $searchContract.shards) {
-    $searchCases = @($searchShard.invocations | ForEach-Object { $_.cases } |
-        Where-Object { $_.suite -ceq 'gallery-search-visual' } | ForEach-Object { $_.case })
-    if ($searchCases.Count -eq 0) { continue }
+# The gallery-search-visual suite: every case of the registry in it, planned into lanes by the runner, each lane with
+# its own isolated setup, exactly as in CI; the runner proves every one ran exactly once (plan-ci.cjs local-verify).
+if ($Part -ne 'checks') {
     Invoke-Checked {
         & $functionalRunner `
-            -Shard $searchShard.name -Cases $searchCases -PythonPath $PythonPath `
+            -Suite gallery-search-visual -PythonPath $PythonPath `
             -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
             -PostgresMajor $PostgresMajor -Pgbin $Pgbin
-    } "Search functional E2E cases in $($searchShard.name)"
+    } 'Search functional E2E suite gallery-search-visual'
 }
 
 New-Item -ItemType Directory -Force -Path $performanceTemp | Out-Null

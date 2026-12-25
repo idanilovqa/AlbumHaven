@@ -2,8 +2,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8');
-const job = workflow.slice(workflow.indexOf('  test_python:'), workflow.indexOf('\n  e2e_production_parity:'));
+const { jobSource, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const workflow = readPrGates();
+// The job alone, as GitHub runs it: its copy for wave two is the same job (scripts/ci/workflow-source.cjs).
+const job = jobSource(workflow, 'test_python');
 
 test('Python CI keeps destructive and persistent contract stores in distinct owned databases', () => {
   assert.equal((job.match(/-Mode Provision/g) || []).length, 2);

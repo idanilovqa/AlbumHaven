@@ -33,6 +33,9 @@ const { EVIDENCE_FILE } = require('./ci/run-node-tests.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const EVIDENCE_ENV = 'BOUNDED_INTERACTION_EVIDENCE';
+// A folder that keeps the stages' JUnit files after the run. The hosted gate names one its results artifact
+// uploads, so each contract test's time in the gate can be read from that artifact.
+const REPORTS_ENV = 'BOUNDED_INTERACTION_REPORTS';
 const EVIDENCE_PRELOAD = 'tests/js/helpers/bounded-interaction-evidence.js';
 const GUARD_SELF_TESTS = [
   'tests/js/bounded-interaction-discovery.test.js',
@@ -72,19 +75,35 @@ function selectedTests(entries, changedPaths) {
 
 const evidencePath = reportDir => path.join(reportDir, EVIDENCE_FILE);
 
+// The first budgeted operation of an entry that a line gives no count for, as "<operation> at <cardinality>".
+function missingCount(entry, counts) {
+  for (const cardinality of [entry.cardinalities?.small, entry.cardinalities?.production]) {
+    for (const operation of Object.keys(entry.budgets || {})) {
+      if (typeof counts?.[cardinality]?.[operation] !== 'number') return `${operation} at ${cardinality}`;
+    }
+  }
+  return null;
+}
+
 // Each selected entry's own test must have measured the entry's id, or every id
-// in its explicit `measures` list.
+// in its explicit `measures` list. A line that measured the entry's own id also
+// carries the count of every budgeted operation at both cardinalities.
+// A `focused` line was measured against the test's own registry: it is there
+// for its counts and proves no entry.
 function evidenceErrors(entries, file) {
   let lines = [];
   try {
-    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line));
+    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).filter(line => !line.focused);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const measured = new Set(lines.map(({ id, test }) => JSON.stringify([id, test])));
-  return entries.flatMap(entry => (entry.measures || [entry.id])
-    .filter(id => !measured.has(JSON.stringify([id, entry.testIdentity])))
-    .map(id => `${entry.id}: its test "${entry.testIdentity}" did not measure ${id}`));
+  return entries.flatMap(entry => (entry.measures || [entry.id]).flatMap((id) => {
+    const measured = lines.filter(line => line.id === id && line.test === entry.testIdentity);
+    if (!measured.length) return [`${entry.id}: its test "${entry.testIdentity}" did not measure ${id}`];
+    if (id !== entry.id) return [];
+    const missing = measured.map(line => missingCount(entry, line.counts));
+    return missing.includes(null) ? [] : [`${entry.id}: its test "${entry.testIdentity}" recorded no count of ${missing[0]}`];
+  }));
 }
 
 const XML_ENTITIES ={ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -196,6 +215,14 @@ function buildCommands({
   return commands;
 }
 
+function keepReports(reportDir, destination) {
+  if (!destination) return;
+  fs.mkdirSync(destination, { recursive: true });
+  for (const name of fs.readdirSync(reportDir).filter(file => /^bounded-interactions-(?:node|pytest)\.xml$/.test(file))) {
+    fs.copyFileSync(path.join(reportDir, name), path.join(destination, name));
+  }
+}
+
 function runCommands(commands, spawn = spawnSync) {
   for (const [command, args, check] of commands) {
     if (command !== null) {
@@ -233,6 +260,7 @@ async function main(argv = process.argv.slice(2)) {
       registry, changedPaths, discovery, reportDir, nodeOnly: argv.includes('--node-only'), pythonEvidence, nodeEvidence,
     }));
   } finally {
+    keepReports(reportDir, process.env[REPORTS_ENV]);
     fs.rmSync(reportDir, { recursive: true, force: true });
   }
 }
@@ -244,4 +272,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildCommands, evidenceErrors, nodeReportErrors, pytestReportErrors, runCommands };
+module.exports = { buildCommands, evidenceErrors, keepReports, nodeReportErrors, pytestReportErrors, runCommands };

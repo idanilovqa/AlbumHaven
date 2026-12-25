@@ -26,6 +26,7 @@ export class UtilityLogHistoryTab extends BasePage {
     this.emptySnapshot = this.console.getByText('No events in this snapshot.', { exact: true });
     this.detailTitle = page.locator('#utility-problematic-detail .utility-log-toolbar > h3');
     this.refresh = page.locator('#utility-modal-footer [data-log-history-action="refresh"]');
+    this.newActivityNotice = this.consoleDetail.getByText('New activity is available. Refresh to capture it.', { exact: true });
     this.periodButton = page.locator('#utility-problem-filter-button');
     this.periodDialog = page.getByRole('dialog', { name: 'Date range', exact: true });
     this.periodFrom = this.periodDialog.getByRole('textbox', { name: 'From date', exact: true });

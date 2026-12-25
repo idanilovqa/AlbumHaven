@@ -6,7 +6,6 @@ const { sanitizePublicFailureScreenshot } = require('./sanitize-public-failure-s
 const { validateCloudTestReport } = require('./validate-cloud-test-report.cjs');
 const performanceReporter = require('../playwright-performance-reporter.cjs');
 
-const DEFAULT_FUNCTIONAL_CONTRACT = path.resolve(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json');
 const DEFAULT_PERFORMANCE_CONTRACT = path.resolve(__dirname, '..', '..', 'tests', 'ci', 'performance-targets.json');
 const FINGERPRINT_FIELDS = [
   'runnerImage', 'chromeVersion', 'fixtureRelease', 'fixtureSchemaVersion', 'postgresMajor', 'measurementContract',
@@ -16,14 +15,21 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+// The run's functional lanes: those of its plan (the ci-plan artifact, scripts/ci/plan-ci.cjs), never a fixed list.
+function planLanes(functionalPlan) {
+  const lanes = (functionalPlan?.jobs || []).filter((job) => job.suite === 'functional').flatMap((job) => job.lanes || []);
+  if (!lanes.length) throw new Error("cloud E2E inventory needs the run's plan (ci-plan.json) for its functional lanes");
+  return lanes;
+}
+
 function buildExpectedCloudE2EInventory({
-  functionalContract = readJson(DEFAULT_FUNCTIONAL_CONTRACT),
+  functionalPlan,
   performanceContract = readJson(DEFAULT_PERFORMANCE_CONTRACT),
   runAttempt,
 } = {}) {
   const attempt = String(runAttempt || '');
   if (!/^\d+$/.test(attempt)) throw new Error('runAttempt must be numeric');
-  const functional = (functionalContract.shards || []).map((shard) => ({
+  const functional = planLanes(functionalPlan).map((shard) => ({
     childId: `functional:${shard.name}`,
     artifactName: `functional-blob-${shard.name}-${attempt}`,
     shard: shard.name,
@@ -41,8 +47,8 @@ function buildExpectedCloudE2EInventory({
   if (coverageOnlyTargets.length !== 3 || coverageOnlyTargets[0] !== 'scan-page' || coverageOnlyTargets[1] !== 'scan-health' || coverageOnlyTargets[2] !== 'scan-error') {
     throw new Error('cloud E2E inventory must declare only scan-page, scan-health, and scan-error as coverage-only');
   }
-  if (functional.length !== 56 || performance.length !== 34) {
-    throw new Error(`cloud E2E inventory mismatch: expected 56 functional and 34 performance, got ${functional.length} and ${performance.length}`);
+  if (new Set(functional.map((row) => row.shard)).size !== functional.length || performance.length !== 34) {
+    throw new Error(`cloud E2E inventory mismatch: expected distinct functional lanes and 34 performance, got ${functional.length} and ${performance.length}`);
   }
   const ids = [...functional, ...performance].map((entry) => entry.childId);
   const names = [...functional, ...performance].map((entry) => entry.artifactName);
@@ -79,6 +85,13 @@ function validateFingerprint(value) {
 
 function fingerprintId(fingerprint) {
   return crypto.createHash('sha256').update(JSON.stringify(FINGERPRINT_FIELDS.map((field) => fingerprint[field]))).digest('hex');
+}
+
+// The attempt that failed a target: its first attempt that did not pass. A passed run has none.
+function decidingAttempt(run) {
+  return run?.finalStatus === 'failed'
+    ? run.attempts.find((attempt) => attempt.status !== 'passed')?.attempt ?? null
+    : null;
 }
 
 function sanitizeAttempt(attempt) {
@@ -155,7 +168,8 @@ function mergePerformanceHistory(entries, options = {}) {
       partition.runs = partition.runs.slice(0, maxRuns);
       partition.trend = partition.runs.map((run) => {
         const inferredPrimary = run.attempts.find((attempt) => attempt.status === 'passed') || run.attempts[0];
-        const selectedAttempt = run.primaryAttempt ?? inferredPrimary.attempt;
+        // A failed run's point is the attempt that decided it, not a later attempt that passed.
+        const selectedAttempt = decidingAttempt(run) ?? run.primaryAttempt ?? inferredPrimary.attempt;
         const primary = run.attempts.find((attempt) => attempt.attempt === selectedAttempt);
         if (!primary) throw new Error('malformed performance primary attempt');
         return {
@@ -215,8 +229,9 @@ function renderPublicPerformanceHistory(target, series, options = {}) {
         const label = classification === 'uncalibrated' ? 'Uncalibrated' : classification;
         const latestRun = partition.runs[0] || {};
         const latestAttempts = latestRun.attempts || [];
-        const recoveredLabel = latestRun.finalStatus === 'passed' && latestRun.recoveryUsed
-          ? '<p><strong>Passed after retry</strong></p>' : '';
+        const recoveredLabel = latestRun.recoveryUsed && latestAttempts[0]?.status !== 'passed'
+          && latestAttempts.some((attempt) => attempt.status === 'passed')
+          ? '<p><strong>Failed first, passed on a later attempt</strong></p>' : '';
         const attemptRows = latestAttempts.map((attempt) => '<tr><td>' + attempt.attempt + '</td><td>'
           + escapeHtml(attempt.status) + '</td><td>' + escapeHtml(attempt.classification) + '</td><td>'
           + escapeHtml(formatter(attempt.actualValue)) + '</td><td>'
@@ -425,7 +440,8 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
     || !(primaryAttempt === null || (Number.isSafeInteger(primaryAttempt)
       && primaryAttempt >= 1 && primaryAttempt <= attemptCount))
     || primaryAttempt !== inferredPrimaryAttempt
-    || (finalStatus === 'passed') !== (primaryAttempt !== null)
+    // Passed means every attempt passed: an attempt after a failure is diagnosis and excuses nothing.
+    || (finalStatus === 'passed') !== payload.attempts.every((attempt) => attempt.status === 'passed')
     || recoveryUsed !== (attemptCount > 1)) {
     throw new Error(`malformed performance policy result ${row.target}`);
   }
@@ -459,7 +475,7 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
   const history = series[0].history;
   const currentRun = history.partitions.find((partition) => partition.runs.some((entry) => entry.runId === String(run.runId)))
     ?.runs.find((entry) => entry.runId === String(run.runId));
-  const displayAttempt = primaryAttempt ?? 1;
+  const displayAttempt = decidingAttempt(currentRun) ?? primaryAttempt ?? 1;
   const primary = currentRun?.attempts.find((attempt) => attempt.attempt === displayAttempt);
   if (!primary) throw new Error(`malformed performance primary attempt ${row.target}`);
   return {
@@ -478,7 +494,7 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
 function mergeCloudE2EResults(input) {
   if (!input || !input.run || !input.fixture) throw new Error('malformed cloud E2E merge input');
   const inventory = buildExpectedCloudE2EInventory({
-    functionalContract: input.functionalContract || readJson(DEFAULT_FUNCTIONAL_CONTRACT),
+    functionalPlan: input.functionalPlan,
     performanceContract: input.performanceContract || readJson(DEFAULT_PERFORMANCE_CONTRACT),
     runAttempt: input.run.runAttempt,
   });
@@ -533,7 +549,7 @@ function mergeCloudE2EResults(input) {
     name: artifact.name, category: artifact.category, retentionDays: artifact.retentionDays,
   }));
   const fixtureProfiles = [...new Set([
-    ...(input.functionalContract || readJson(DEFAULT_FUNCTIONAL_CONTRACT)).shards.map((entry) => entry.fixtureProfile),
+    ...planLanes(input.functionalPlan).map((entry) => entry.fixtureProfile),
     ...(input.performanceContract || readJson(DEFAULT_PERFORMANCE_CONTRACT)).targets.map((entry) => entry.fixtureProfile),
   ])];
   const report = buildCloudTestReport({

@@ -46,6 +46,8 @@ DOWNLOAD_PATH = "/artifacts/android/download/album-haven-update." + "d" * 43
 INSTALLER_PACKAGES = ("com.google.android.packageinstaller", "com.android.packageinstaller")
 # The reopened page is held back this long, so what covers it before it draws can be seen.
 REOPEN_HOLD_SECONDS = 5
+# The APK is sent in pieces this size, so the bytes a closed connection got are counted.
+DOWNLOAD_CHUNK = 64 * 1024
 # The emulator's adb connection can drop around a reinstall. A command it cut off is repeated once the
 # device is back, at most this many times in all; every command here is safe to repeat.
 TRANSPORT_LOST = re.compile(r"device offline|error: closed|device '[^']*' not found|no devices/emulators found")
@@ -106,6 +108,30 @@ class Origin(ThreadingHTTPServer):
         self.pages: list[tuple[float, str]] = []
         self.hold_after = None  # Pages asked for after this time are held back.
         self.held = threading.Event()
+        # Every request for the APK: when, method, Range, status, bytes sent and whether the device closed
+        # the connection before the answer ended, so a failed download explains itself.
+        self.downloads: list[dict] = []
+
+    def download_record(self) -> list[str]:
+        with self.lock:
+            return [
+                f"{time.strftime('%H:%M:%S', time.gmtime(d['at']))}.{int(d['at'] % 1 * 1000):03d}Z {d['method']} "
+                f"range={d['range'] or '-'} status={d['status']} sent={d['sent']}/{d['length']}"
+                + (f" ended early ({d['error']})" if d["error"] else "")
+                for d in self.downloads
+            ]
+
+    def served_coverage(self) -> str:
+        """Which bytes of the APK the device was sent, across every request, against the manifest's size."""
+        with self.lock:
+            spans = sorted((d["offset"], d["offset"] + d["sent"]) for d in self.downloads if d["method"] == "GET" and d["sent"])
+        covered, end = 0, 0
+        for start, stop in spans:
+            if stop > end:
+                covered += stop - max(start, end)
+                end = stop
+        size = len(self.apk)
+        return f"bytes sent cover {covered} of the manifest's {size}" + ("" if covered == size else f" ({size - covered} never sent)")
 
     def reported(self, event: str, after: float = 0) -> list[str]:
         with self.lock:
@@ -162,7 +188,11 @@ class Handler(BaseHTTPRequestHandler):
         apk = self.server.apk
         start = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
         offset = int(start.group(1)) if start else 0
-        self.send_response(206 if start else 200)
+        record = {"at": time.time(), "method": "GET", "range": self.headers.get("Range"), "status": 206 if start else 200,
+                  "offset": offset, "length": len(apk) - offset, "sent": 0, "error": None}
+        with self.server.lock:
+            self.server.downloads.append(record)
+        self.send_response(record["status"])
         self.send_header("Content-Type", "application/vnd.android.package-archive")
         if start:
             self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
@@ -170,11 +200,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("ETag", self.server.etag)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(apk[offset:])
+        try:
+            for at in range(offset, len(apk), DOWNLOAD_CHUNK):
+                piece = apk[at:at + DOWNLOAD_CHUNK]
+                self.wfile.write(piece)
+                record["sent"] += len(piece)
+        except OSError as closed:  # The device closed the connection: DownloadManager pausing or giving up.
+            record["error"] = type(closed).__name__
 
     def do_HEAD(self):
         if urlsplit(self.path).path != DOWNLOAD_PATH:
             return self.respond(404, b"", "text/plain")
+        with self.server.lock:
+            self.server.downloads.append({"at": time.time(), "method": "HEAD", "range": self.headers.get("Range"), "status": 200,
+                                          "offset": 0, "length": 0, "sent": 0, "error": None})
         self.send_response(200)
         self.send_header("Content-Length", str(len(self.server.apk)))
         self.send_header("Accept-Ranges", "bytes")
@@ -252,13 +291,28 @@ class Device:
         self.run("reverse", f"tcp:{device_port}", f"tcp:{host_port}")
 
     def clean_up(self):
-        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own."""
+        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own.
+        What adb answered is printed, so a cleanup that left the app shows (leave_without_the_app)."""
         self.reverse_ports = None
         for args in (["reverse", "--remove", f"tcp:{DEV_PORT}"], ["uninstall", PACKAGE]):
             try:
-                self.attempt(args, 60)
+                result = self.attempt(args, 60)
+                answer = f"exit {result.returncode}: {(result.stdout + result.stderr).strip()}"
             except subprocess.TimeoutExpired:
-                pass
+                answer = "no answer within 60 s"
+            print(f"  clean up: adb {' '.join(args)}: {answer}", flush=True)
+
+    def leave_without_the_app(self):
+        """When the leg ends the app is gone: the instrumentation step after it installs a lower version
+        code, which Android refuses over the offered one (run 51282626774: no stable test ran). Its only
+        install session is committed once install_confirmed sees the new version, and uninstalling an
+        installer abandons its sessions, so nothing lands after this check."""
+        self.recover()
+        if "package:" in self.shell(f"pm path {PACKAGE}", check=False):
+            self.run("uninstall", PACKAGE)
+        left = self.shell(f"pm path {PACKAGE}", check=False).strip()
+        if "package:" in left:
+            raise RuntimeError(f"{PACKAGE} is still installed after its uninstall: {left}")
 
     def shell(self, command: str, check: bool = True) -> str:
         return self.run("shell", command, check=check)
@@ -472,7 +526,9 @@ def failure_details(device: Device) -> str:
     log = device.run("logcat", "-d", "-v", "time", check=False).splitlines()
     related = [
         line for line in log
-        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE) and "missing application info" not in line
+        # The app's lines, and DownloadManager's own: its pauses, retries, requests and the status it ended with.
+        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver|DownloadManager|DownloadProvider|DownloadThread|DownloadJob",
+                     line, re.IGNORECASE) and "missing application info" not in line
     ]
     notifications = [
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
@@ -483,7 +539,7 @@ def failure_details(device: Device) -> str:
     jobs = [line.strip() for line in device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False).splitlines() if "UpdateFollowUpJob" in line or "earliest" in line.lower()]
     reverse = device.run("reverse", "--list", check=False).strip()
     return "\n  ".join(
-        ["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
+        ["logcat:", *related[-200:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
     )
 
 
@@ -507,6 +563,17 @@ def process_events(device: Device) -> list[str]:
     """How Android started, killed and lost the app's processes since the case began, and why."""
     events = device.run("logcat", "-d", "-b", "events", "-v", "time", check=False).splitlines()
     return [line for line in events if PACKAGE in line and re.search(r"am_(proc_start|proc_died|crash|kill|proc_bound)", line)]
+
+
+def app_crashes(device: Device) -> list[str]:
+    """Every line Android's crash log holds for the app since the case began, with the whole stack: am_crash
+    names only its top frame (CI, run 51141532888: ConfigurationController.java:285, in Android's own code)."""
+    by_process: dict[str, list[str]] = {}
+    for line in device.run("logcat", "-d", "-b", "crash", "-v", "time", check=False).splitlines():
+        writer = re.search(r"\(\s*(\d+)\):", line)
+        if writer:
+            by_process.setdefault(writer.group(1), []).append(line)
+    return [line for lines in by_process.values() if any(PACKAGE in line for line in lines) for line in lines]
 
 
 def signing_certificate(apk: Path) -> str:
@@ -581,13 +648,25 @@ def main():
                 f"FAIL {name}: {failure}\n  reports: {origin.reports}\n  pages: {origin.pages}\n  screen: {screen}\n  {details}",
                 flush=True,
             )
+            print("  downloads:\n    " + "\n    ".join(origin.download_record() or ["none"]), flush=True)
+            # The app deletes a file that failed its check, so the server's side says what the device was sent.
+            if any(value.startswith("failed:size_mismatch") for value in origin.reported("state")):
+                print(f"  size_mismatch: {origin.served_coverage()}", flush=True)
         finally:
             try:
                 print("  processes:\n    " + "\n    ".join(process_events(device)), flush=True)
+                # Reported only: what a crash means for the case is the case's own to decide.
+                if crashes := app_crashes(device):
+                    print("  the app crashed:\n    " + "\n    ".join(crashes), flush=True)
             except Exception as unavailable:
-                print(f"  processes unavailable: {unavailable}", flush=True)
+                print(f"  process details unavailable: {unavailable}", flush=True)
             origin.shutdown()
             device.clean_up()
+    try:
+        device.leave_without_the_app()
+    except Exception as failure:
+        failures += 1
+        print(f"FAIL the update leg leaves the device without the app: {failure}", flush=True)
     sys.exit(1 if failures else 0)
 
 

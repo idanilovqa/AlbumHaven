@@ -3,9 +3,17 @@
   inherits: true;
   initial-value: 320px;
 }
+/* The panel's width moves on every frame of its motion. Inherited, each frame restyled every element of the page, the
+   whole Artist Tree included, and a press in that moment waited for it (FTC-PLAYBACK-SEEK-001). Only the elements that
+   draw with it take it, each from its parent. */
 @property --compact-rail-width {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
+  initial-value: 320px;
+}
+@property --app-sidebar-width {
+  syntax: "<length>";
+  inherits: false;
   initial-value: 320px;
 }
 :root {
@@ -44,7 +52,9 @@
   background: var(--app-chrome);
 }
 .shell-layout { height: calc(100dvh - var(--player-height)); }
-.shell-layout { --app-sidebar-width: var(--compact-rail-width, 320px); }
+body, .shell-layout { --compact-rail-width: inherit; }
+.shell-layout { --app-sidebar-width: var(--compact-rail-width); }
+.app-bar { --app-sidebar-width: inherit; }
 .settings-host.settings-shell { height: 100dvh; }
 #app-shell ~ .settings-host.settings-shell { height: calc(100dvh - var(--player-height)); }
 
@@ -204,6 +214,11 @@
   z-index: 2;
 }
 /* The view buttons ride the same animated rail width as the edge (owner 2026-11-17: "at the same time"). */
+.shell-navigation-rail:is(.is-expanding, .is-collapsing),
+.shell-navigation-rail:is(.is-expanding, .is-collapsing) .shell-navigation-compact,
+.shell-navigation-rail:is(.is-expanding, .is-collapsing) .shell-navigation-compact > [data-library-navigation-mode] {
+  --compact-rail-width: inherit;
+}
 .shell-navigation-rail:is(.is-expanding, .is-collapsing) .shell-navigation-compact > [data-library-navigation-mode] {
   translate: calc((var(--compact-rail-width) - 64px) * var(--fold-travel-x, 0))
     calc((var(--compact-rail-width) - 64px) * var(--fold-travel-y, 0));

@@ -88,7 +88,7 @@ test.describe('isolated scan performance benchmarks', () => {
           await scanPageActions.waitForDedicatedPageHidden();
           await scanPageActions.waitForBrowseContext(priorBrowseContext);
           await appBarActions.openStatusMenu();
-          await scanPageActions.openStatusPageFromMenu();
+          await scanPageActions.openStatusPageFromIdleMenu();
           await scanPageActions.expectTerminalPublicationError();
         });
       });
@@ -120,13 +120,13 @@ test.describe('isolated scan performance benchmarks', () => {
     await waitForScanDrivenGalleryReady({ galleryActions, navigationPanelActions, sidebarHydration: 'full' });
     await scanPageActions.expectLibraryGalleryBarRestored();
     await appBarActions.openStatusMenu();
-    await scanPageActions.openStatusPageFromMenu();
+    await scanPageActions.openStatusPageFromIdleMenu();
     await scanPageActions.acknowledgeUnavailableRoot();
     await scanPageActions.expectUnavailableRootWarning();
     await scanPageActions.clickBack();
     await scanPageActions.waitForDedicatedPageHidden();
     await appBarActions.openStatusMenu();
-    await scanPageActions.openStatusPageFromMenu();
+    await scanPageActions.openStatusPageFromIdleMenu();
     await scanPageActions.expectUnavailableRootWarning();
   });
 

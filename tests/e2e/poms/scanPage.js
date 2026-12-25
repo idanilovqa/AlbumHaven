@@ -12,6 +12,10 @@ export class ScanPage extends BasePage {
     this.dismissHealthWarning = this.healthWarningToast.getByRole('button', { name: 'Dismiss', exact: true });
     this.healthWarning = page.locator('#library-scan-warning');
     this.terminalError = page.locator('#library-loader .on-page-alert--error');
+    // Whichever menu button opens the status page right now. While the library is busy that is the first
+    // button, which becomes Full Rescan in place when the status goes idle: a click here can start a rescan.
+    // Only the saved-notification helper may use it (its toast is timed); every other case uses the
+    // status-page button below.
     this.openStatusPage = page.locator('[data-status-action="go-to-scan-page"]:visible');
     this.menuScanAction = page.locator('#status-context-menu [data-status-role="scan-action"]');
     this.menuCoverAction = page.locator('#status-context-menu [data-status-role="cover-action"]');

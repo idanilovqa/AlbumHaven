@@ -52,11 +52,6 @@ export class ScanPageActions {
     await expect(this.scanPage.healthWarningToast).toBeHidden();
   }
 
-  async openStatusPageFromMenu() {
-    await this.scanPage.openStatusPage.click();
-    await this.waitForDedicatedPageVisible();
-  }
-
   // While the library is busy the menu's first button opens the status page, and a status update to idle turns
   // that same button into Full Rescan under a click already on its way (FTC-LIBROOTS-023, 2026-12-24). A case
   // that wants the status page after its own scan waits for the menu to show an idle library and clicks the

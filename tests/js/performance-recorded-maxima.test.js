@@ -425,3 +425,27 @@ test('a bytes expectation keeps its approved ceiling beside the one its contract
   const spec = fs.readFileSync(require.resolve('../e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js'), 'utf8');
   assert.match(spec, /pages of the whole list'\)\s*\.toBeLessThanOrEqual\(payloadBudget\.approvedMaxAllowed\)/);
 });
+
+// The notification history case opens Cover Lookup twice: from a notification and, after the history traversal, from
+// Album Details in the gallery. Both are judged; the second was judged under the first one's id and written nowhere.
+test('the gallery Cover Lookup of the notification history case is a row of its own, judged as before', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const block = fixtures.slice(fixtures.indexOf('  notificationHistoryLocalReport: async ('));
+  const declared = block.slice(0, block.indexOf('\n  },\n')).match(/expectedTimingMetricIds: \[([^\]]*)\]/)[1];
+  const id = 'notification-history.galleryCoverLookupModalReadyMs';
+  assert.ok(declared.includes(`'${id}'`), 'the report expects the row');
+  const spec = read('e2e', 'syntheticLargeLibrary', 'notificationHistoryPerformance.spec.js');
+  assert.ok(spec.includes(`const GALLERY_COVER_LOOKUP_BUDGET = performanceTimingBudget('${id}');`));
+  // Each open is judged by its own budget, and each judged value is the one its row records.
+  assert.ok(spec.includes("expectTimingBudget(expect, notificationCoverLookup.durationMs, COVER_LOOKUP_BUDGET, 'notification Cover Lookup modal ready');"));
+  assert.ok(spec.includes("expectTimingBudget(expect, coverLookup.durationMs, GALLERY_COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');"));
+  assert.ok(spec.includes('coverLookupModalReadyMs: notificationCoverLookup.durationMs,'));
+  assert.ok(spec.includes('galleryCoverLookupModalReadyMs: coverLookup.durationMs,'));
+  assert.ok(spec.includes("['galleryCoverLookupModalReadyMs', metrics.galleryCoverLookupModalReadyMs, GALLERY_COVER_LOOKUP_BUDGET],"));
+  // The same limits the check had under the borrowed id: what fails, and at what time, does not change.
+  const times = JSON.parse(read('ci', 'performance-times.json'));
+  assert.deepEqual(times[id], times['notification-history.coverLookupModalReadyMs']);
+  assert.deepEqual(times[id].ci, { targetMs: 1000, graceMs: 400, hardCeilingMs: 1400 });
+});

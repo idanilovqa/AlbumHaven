@@ -236,6 +236,10 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [1000, 400, 1400],
       ci: [1000, 400, 1400],
     },
+    'notification-history.galleryCoverLookupModalReadyMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
+    },
     'notification-history.galleryScrollMs': {
       local: [800, 400, 1200],
       ci: [230, 103, 333],

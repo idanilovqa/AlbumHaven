@@ -58,6 +58,7 @@
   "notification-history.searchGalleryReadyMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 400, "graceMs": 187, "hardCeilingMs": 587 } },
   "notification-history.treeGalleryReadyMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 240, "graceMs": 108, "hardCeilingMs": 348 } },
   "notification-history.coverLookupModalReadyMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
+  "notification-history.galleryCoverLookupModalReadyMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "notification-history.coverLookupShellMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 500, "graceMs": 244, "hardCeilingMs": 744 } },
   "notification-history.coverLookupContentMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 530, "graceMs": 256, "hardCeilingMs": 786 } },
   "notification-history.coverLookupDecodedArtMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },

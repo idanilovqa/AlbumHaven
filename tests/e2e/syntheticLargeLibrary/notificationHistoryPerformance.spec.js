@@ -30,6 +30,7 @@ const SEARCH_BUDGET = performanceTimingBudget('notification-history.searchGaller
 const TREE_BUDGET = performanceTimingBudget('notification-history.treeGalleryReadyMs');
 const GALLERY_SCROLL_BUDGET = performanceTimingBudget('notification-history.galleryScrollMs');
 const COVER_LOOKUP_BUDGET = performanceTimingBudget('notification-history.coverLookupModalReadyMs');
+const GALLERY_COVER_LOOKUP_BUDGET = performanceTimingBudget('notification-history.galleryCoverLookupModalReadyMs');
 const COVER_LOOKUP_PHASE_BUDGETS = Object.freeze(Object.fromEntries([
   'coverLookupShellMs',
   'coverLookupContentMs',
@@ -380,7 +381,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => coverLookupActions.waitForModalReady(),
         ),
       );
-      expectTimingBudget(expect, coverLookup.durationMs, COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');
+      expectTimingBudget(expect, coverLookup.durationMs, GALLERY_COVER_LOOKUP_BUDGET, 'gallery Cover Lookup modal ready');
       expectTimingBudget(expect, coverLookup.maxLongTaskMs, INTERACTION_LONG_TASK_BUDGET, 'gallery Cover Lookup long task');
       await coverLookupActions.closeModal();
       await trackModalActions.close();
@@ -423,6 +424,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
         searchGalleryReadyMs: search.durationMs,
         treeGalleryReadyMs: treeSelection.durationMs,
         coverLookupModalReadyMs: notificationCoverLookup.durationMs,
+        galleryCoverLookupModalReadyMs: coverLookup.durationMs,
       coverLookupShellMs: notificationCoverLookupShellMs,
       coverLookupContentMs: notificationCoverLookupContentMs,
       coverLookupDecodedArtMs: notificationCoverLookupDecodedArtMs,
@@ -438,6 +440,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
         ['searchGalleryReadyMs', metrics.searchGalleryReadyMs, SEARCH_BUDGET],
         ['treeGalleryReadyMs', metrics.treeGalleryReadyMs, TREE_BUDGET],
         ['coverLookupModalReadyMs', metrics.coverLookupModalReadyMs, COVER_LOOKUP_BUDGET],
+        ['galleryCoverLookupModalReadyMs', metrics.galleryCoverLookupModalReadyMs, GALLERY_COVER_LOOKUP_BUDGET],
         ['galleryScrollMs', metrics.galleryScrollMs, GALLERY_SCROLL_BUDGET],
       ]) {
         await notificationHistoryLocalReport.recordTimingCheckpoint({
@@ -490,6 +493,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
             treeSelection: TREE_BUDGET,
             galleryScroll: GALLERY_SCROLL_BUDGET,
             coverLookup: COVER_LOOKUP_BUDGET,
+            galleryCoverLookup: GALLERY_COVER_LOOKUP_BUDGET,
           },
           drawerOpen,
           paginationTimings,

@@ -418,6 +418,7 @@ function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload)
     ['Post-History Search', metricsPayload?.searchGalleryReadyMs, 'Search and decoded gallery'],
     ['Post-History Tree', metricsPayload?.treeGalleryReadyMs, 'Direct Artist Tree selection'],
     ['Notification Cover Lookup', metricsPayload?.coverLookupModalReadyMs, 'Correct task modal'],
+    ['Gallery Cover Lookup', metricsPayload?.galleryCoverLookupModalReadyMs, 'Album Details after the history'],
     ['Post-History Gallery Scroll', metricsPayload?.galleryScrollMs, 'Native wheel response'],
   ].map(([label, timingMs, note]) => ({
     label,
@@ -1270,6 +1271,7 @@ export const test = base.extend({
         'notification-history.searchGalleryReadyMs',
         'notification-history.treeGalleryReadyMs',
         'notification-history.coverLookupModalReadyMs',
+        'notification-history.galleryCoverLookupModalReadyMs',
         'notification-history.galleryScrollMs',
         'notification-history.coverLookupShellMs',
         'notification-history.coverLookupContentMs',

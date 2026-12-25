@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
 import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
@@ -271,8 +272,35 @@ function formatRuntimeLogs(entries) {
   return withoutQueryValues(entries.map(formatRuntimeLogEntry).join('\n'));
 }
 
+// State-changing routes whose path carries an album key, a path of names: everything between the prefix and the
+// last segment is cut. tests/js/e2e-failure-evidence.test.js holds this list against the app's route table.
+const NAME_PATH_PREFIXES = ['/api/library/albums/'];
+
+// A state-changing request's path for the attached log: its route words, never a query, and a short hash in place
+// of each segment that is not a plain lower-case word (an id, a reference) or that sits where a route carries names.
+// The same target hashes the same, so a repeated action on it shows.
+function stateChangePath(url) {
+  const { pathname } = new URL(url);
+  const segments = pathname.split('/');
+  const prefix = NAME_PATH_PREFIXES.find((candidate) => pathname.startsWith(candidate));
+  const namesFrom = prefix ? prefix.split('/').length - 1 : segments.length;
+  return segments.map((segment, index) => {
+    const named = index >= namesFrom && index < segments.length - 1;
+    if (!segment || (!named && /^[a-z][a-z-]*$/.test(segment))) return segment;
+    return `~${createHash('sha256').update(segment).digest('hex').slice(0, 8)}`;
+  }).join('/');
+}
+
+function formatStateChanges(changes) {
+  if (!changes.length) return 'No state-changing requests recorded.';
+  return changes.map((change) => `[${change.timestamp}] ${change.method} ${change.status} ${change.path}`).join('\n');
+}
+
 function observePageRuntimeLogs(page, configuredOrigin = '') {
   const entries = [];
+  // Every same-origin response to a request that is not a read, successful ones too: a second start of an action
+  // answers 200 and is in no error log. A ring of its own, so console lines cannot push a request out.
+  const stateChanges = [];
   const push = (entry) => {
     entries.push({
       ...entry,
@@ -307,11 +335,20 @@ function observePageRuntimeLogs(page, configuredOrigin = '') {
     });
   };
   const onResponse = (response) => {
-    if (response.status() < 400) return;
+    const method = response.request().method();
+    const changesState = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+    if (response.status() < 400 && !changesState) return;
     const responseUrl = new URL(response.url());
     const pageUrl = page.url();
     const currentOrigin = pageUrl.startsWith('http') ? new URL(pageUrl).origin : configuredOrigin;
     if (!currentOrigin || responseUrl.origin !== currentOrigin) return;
+    if (changesState) {
+      stateChanges.push({
+        timestamp: new Date().toISOString(), method, status: response.status(), path: stateChangePath(response.url()),
+      });
+      if (stateChanges.length > 200) stateChanges.shift();
+    }
+    if (response.status() < 400) return;
     push({
       kind: 'httpresponse',
       type: String(response.status()),
@@ -327,6 +364,9 @@ function observePageRuntimeLogs(page, configuredOrigin = '') {
   return {
     snapshot() {
       return [...entries];
+    },
+    stateChanges() {
+      return [...stateChanges];
     },
     stop() {
       page.off('console', onConsole);
@@ -550,6 +590,10 @@ export const test = base.extend({
             testArtifacts.queueTextAttachment(
               `${artifactPrefix}-runtime-log.txt`,
               formatRuntimeLogs(session.runtimeLogObserver.snapshot()),
+            );
+            testArtifacts.queueTextAttachment(
+              `${artifactPrefix}-requests.txt`,
+              formatStateChanges(session.runtimeLogObserver.stateChanges()),
             );
             try {
               const screenshot = await session.page.screenshot({ fullPage: true });
@@ -916,6 +960,7 @@ export const test = base.extend({
       }
       collector.queueTextAttachment('stacktrace.txt', formatStacktrace(testInfo.errors));
       collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogObserver.snapshot()));
+      collector.queueTextAttachment('requests.txt', formatStateChanges(runtimeLogObserver.stateChanges()));
       await queueFailureScreenshot(collector, page);
       for (const [index, tab] of otherTabs.tabs.entries()) {
         const prefix = `tab-${index + 2}-`;
@@ -925,6 +970,7 @@ export const test = base.extend({
           `Tab${closed ? ' (closed)' : ''}: ${withoutQueryValues(tab.page.url())}\n`
             + formatRuntimeLogs(tab.observer.snapshot()),
         );
+        collector.queueTextAttachment(`${prefix}requests.txt`, formatStateChanges(tab.observer.stateChanges()));
         if (!closed) await queueFailureScreenshot(collector, tab.page, prefix);
       }
       if (otherTabs.notRecorded) {

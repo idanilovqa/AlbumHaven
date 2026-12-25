@@ -445,3 +445,21 @@ def _queued_artist_keys(setup_url):
             """select artists.artist_key, artists.id from ops.metadata_enrichment_jobs jobs
                join library.local_artists artists on artists.id = jobs.local_artist_id
                where jobs.state = 'queued'""").fetchall()}
+
+
+def test_live_a_manual_assignment_queues_its_own_artists_album_comparison_once(library):
+    from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND
+
+    _library_id, whole = library.seed(SMALL)
+    app, _repository = _counted_app(library.runtime_url, OperationCounts(),
+                                    owner_account_id=library.state.owner_account_id)
+
+    _assign(app, _repository, whole)
+    _assign(app, _repository, whole)
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        waiting = connection.execute(
+            """select local_artist_id, reason, state from ops.metadata_enrichment_jobs
+               where job_kind = %s and state in ('queued', 'leased', 'retry_wait')""", (JOB_KIND,)).fetchall()
+    assert [tuple(row.values()) for row in map(dict, waiting)] == [
+        (_problem_artist(whole), "artist_identity_changed", "queued")]

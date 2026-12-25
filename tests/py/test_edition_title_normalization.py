@@ -6,6 +6,8 @@ from music_app.services.edition_title_normalization import (
     match_official_edition_title,
     parse_edition_title,
     reviewable_edition_title,
+    split_edition,
+    with_edition,
 )
 
 
@@ -102,3 +104,50 @@ def test_reviewable_edition_title_requires_no_conflicting_existing_edition():
     assert reviewable_edition_title(
         "Album (Deluxe Edition)", "Standard Edition"
     ) is None
+
+
+@pytest.mark.parametrize("title, plain, edition", [
+    ("Quiet Harbour (Deluxe Edition)", "Quiet Harbour", "Deluxe Edition"),
+    ("Quiet Harbour [2011 Remaster]", "Quiet Harbour", "2011 Remaster"),
+    ("Quiet Harbour (Remastered 2006)", "Quiet Harbour", "Remastered 2006"),
+    ("Quiet Harbour {Limited}", "Quiet Harbour", "Limited"),
+    ("Quiet Harbour (30th Anniversary)", "Quiet Harbour", "30th Anniversary"),
+    ("Quiet Harbour (Expanded & Remastered)", "Quiet Harbour", "Expanded & Remastered"),
+    ("Quiet Harbour [Limited Tour Edition]", "Quiet Harbour", "Limited Tour Edition"),
+    ("Quiet Harbour - Limited Edition", "Quiet Harbour", "Limited Edition"),
+    ("Quiet Harbour: Deluxe Edition", "Quiet Harbour", "Deluxe Edition"),
+    ("Quiet Harbour (Deluxe) [Remastered]", "Quiet Harbour", "Deluxe, Remastered"),
+    ("Тихая гавань (Юбилейное издание)", "Тихая гавань", "Юбилейное издание"),
+    # What names another recording, a part, a disc or a soundtrack stays, whatever shares its brackets.
+    ("Quiet Harbour (Live, 2011 Remaster)", "Quiet Harbour (Live)", "2011 Remaster"),
+    ("Quiet Harbour (Live Deluxe Edition)", "Quiet Harbour (Live)", "Deluxe Edition"),
+    ("Quiet Harbour (Part 2, Deluxe)", "Quiet Harbour (Part 2)", "Deluxe"),
+    ("Quiet Harbour [Deluxe Edition] (Disc 2)", "Quiet Harbour (Disc 2)", "Deluxe Edition"),
+    ("Quiet Harbour (Demo) [Deluxe]", "Quiet Harbour (Demo)", "Deluxe"),
+])
+def test_an_edition_leaves_the_title_and_what_names_a_recording_stays(title, plain, edition):
+    assert split_edition(title) == (plain, edition)
+
+
+@pytest.mark.parametrize("title", [
+    "Quiet Harbour", "Quiet Harbour (Live)", "Quiet Harbour (Remix)", "Quiet Harbour (Demos)", "Quiet Harbour (Acoustic)",
+    "Quiet Harbour, Part 2", "Quiet Harbour (Vol. 3)", "Happy Anniversary", "Quiet Harbour - Anniversary",
+    "Quiet Harbour (Deluxe Live Edition)", "Quiet Harbour (10th Anniversary Concert)", "Songs (For Our Anniversary)",
+    "Quiet Harbour (Deluxe Soundtrack Edition)", "Unlimited", "(Deluxe Edition)", "Deluxe", "Quiet Harbour Deluxe", "", None,
+])
+def test_a_title_that_names_no_edition_apart_is_whole(title):
+    assert split_edition(title) == (title or "", "")
+
+
+def test_an_edition_written_bare_leaves_only_a_title_known_without_it():
+    assert split_edition("Quiet Harbour 2011 Remaster", known="Quiet Harbour") == ("Quiet Harbour", "2011 Remaster")
+    assert split_edition("Quiet Harbour Super Deluxe Edition", known="quiet harbour") == ("Quiet Harbour", "Super Deluxe Edition")
+    assert split_edition("Happy Anniversary", known="Quiet Harbour") == ("Happy Anniversary", "")
+
+
+def test_an_edition_tag_is_added_to_and_never_replaced():
+    assert with_edition("", "Deluxe Edition") == with_edition(None, "Deluxe Edition") == "Deluxe Edition"
+    assert with_edition("deluxe edition", "Deluxe Edition") == "deluxe edition"
+    assert with_edition("2011 Remaster", "Deluxe Edition") == "2011 Remaster, Deluxe Edition"
+    # A shorter word inside a longer one is no word of its own.
+    assert with_edition("Unlimited", "Limited") == "Unlimited, Limited"

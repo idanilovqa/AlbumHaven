@@ -17,6 +17,10 @@ try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
     EasyID3 = None
+try:
+    from mutagen.easymp4 import EasyMP4Tags
+except ImportError:
+    EasyMP4Tags = None
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
@@ -95,6 +99,8 @@ _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
 if EasyID3 is not None:
     EasyID3.RegisterTXXXKey("albumrating", "Album Rating")
     EasyID3.RegisterTXXXKey("albumedition", "Album Edition")
+if EasyMP4Tags is not None:
+    EasyMP4Tags.RegisterFreeformKey("albumedition", "Album Edition")
 _FULL_TAG_TEXT_ALIASES = {
     "talb": "album",
     "tpe2": "albumartist",
@@ -1181,7 +1187,10 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     duration_seconds = safe_int(tags.get("duration_seconds"))
     year = extract_year(tags)
     release_date = extract_release_date(tags)
-    edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])
+    # The field Edit Tags writes first: another program's EDITION or VERSION never hides it.
+    written_edition = ["album edition", "albumedition", "com.apple.itunes:album edition"]
+    edition = (first_tag(tags, written_edition) or first_custom_tag(tags, written_edition)
+               or first_tag(tags, ["edition", "version"]) or first_custom_tag(tags, ["edition"]))
     album_type = first_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"]) or first_custom_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"])
     embedded_cue = first_custom_tag(tags, ["cuesheet", "cue sheet"])
     album_rating = extract_album_rating(tags)

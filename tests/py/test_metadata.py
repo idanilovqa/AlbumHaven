@@ -1159,3 +1159,42 @@ def test_no_media_write_ever_writes_a_rating_tag(tmp_path: Path):
     with pytest.raises(ValueError, match="rating"):
         metadata.apply_text_repairs_to_file(path, {"title": "New Song", "album_rating": ""})
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("extension, codec", [("m4a", "aac"), ("flac", "flac"), ("mp3", "libmp3lame")])
+def test_an_edition_is_written_read_back_and_cleared_in_every_format(tmp_path, extension, codec):
+    path = tmp_path / f"track.{extension}"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", "-c:a", codec, str(path)], check=True)
+
+    for edition in ("Deluxe Edition", ""):
+        metadata.apply_text_repairs_to_file(path, {"album": "Quiet Harbour", "edition": edition})
+        assert metadata.read_editable_tag_values(path, {"edition"}) == {"edition": edition}
+        assert (metadata.read_metadata_for_file(path)["edition"] or "") == edition
+
+
+@pytest.mark.parametrize("name", ["EDITION", "VERSION"])
+def test_the_edition_the_app_writes_is_read_before_another_programs(tmp_path, name):
+    from mutagen.flac import FLAC
+
+    path = tmp_path / "track.flac"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    audio = FLAC(path)
+    audio[name] = ["2011 Remaster"]
+    audio.save()
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster"
+
+    metadata.apply_text_repairs_to_file(path, {"edition": "2011 Remaster, Deluxe Edition"})
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster, Deluxe Edition"
+
+
+def test_an_mp3s_written_edition_is_read_before_another_programs(tmp_path):
+    from mutagen.id3 import ID3, TXXX
+
+    path = tmp_path / "track.mp3"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    tags = ID3(path)
+    tags.add(TXXX(encoding=3, desc="Edition", text=["2011 Remaster"]))
+    tags.save(path)
+
+    metadata.apply_text_repairs_to_file(path, {"edition": "2011 Remaster, Deluxe Edition"})
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster, Deluxe Edition"

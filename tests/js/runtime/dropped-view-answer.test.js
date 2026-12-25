@@ -231,3 +231,67 @@ test('a refresh of the view on screen that is dropped is not asked again', async
     assert.deepEqual(gallery.seen(), BROADCAST_SHOWN);
   }
 });
+
+// A tag save claims the view when it is submitted (claimLocalViewStateNavigation, tag-editor-and-optimistic-
+// updates.js): the click's request is aborted, not answered and dropped. The save's edit is shown at once, and
+// when the save is done it asks again for the view on screen (utility-list-builders.js, saveTaskRefreshView).
+async function saveTagsDuringLoad(gallery) {
+  const { context } = gallery;
+  context.claimLocalViewStateNavigation();
+  moveRevision(context, 'tagEditOptimisticMutationRevision');
+  await gallery.settle();
+  const before = gallery.pendingRequests.length;
+  // The save task waits for a request in flight, then refreshes the view the page shows, without a history entry.
+  const refresh = context.fetchAndRender(context.buildApiUrl(context.viewForSearchRefresh(context.state.view)), false, {
+    preserveScroll: true,
+  });
+  await gallery.settle();
+  for (let index = before; index < gallery.pendingRequests.length && index < before + 4; index += 1) {
+    const artist = new URL(gallery.pendingRequests[index].url, 'http://localhost').searchParams.get('artist') || '';
+    gallery.pendingRequests[index].resolveWith(artist ? answerFor(artist) : JSON.parse(JSON.stringify(ALL_ARTISTS)));
+    await gallery.settle();
+  }
+  await refresh;
+  await gallery.settle();
+}
+
+for (const [name, shownView] of [['All Artists', ALL_ARTISTS], ['an artist with a family', FAMILY_ARTIST]]) {
+  test(`from ${name}, a clicked artist whose request a tag save aborts leaves tree, address and gallery agreeing`, async () => {
+    const gallery = openGallery(shownView);
+    gallery.clickArtist('Broadcast');
+    await saveTagsDuringLoad(gallery);
+
+    const seen = gallery.seen();
+    assert.equal(gallery.pendingRequests[0].options.signal.aborted, true, 'the save aborted the click');
+    // Today, from All Artists: the save's refresh puts the tree back on All Artists over the All Artists gallery,
+    // and the address still names the clicked artist. From an artist with a family the refresh asks for the
+    // clicked artist, whose empty view the click left on the page, and the page agrees. This stand-in always
+    // sends that refresh; the app sends it only while the view still holds the edited album or the save still
+    // owns the view, so there the empty gallery can stay.
+    // Either artist is a whole page; a mix of two is not.
+    assert.deepEqual(
+      { treeRow: seen.treeRow, address: seen.address, loading: seen.loading, refreshesHeld: seen.refreshesHeld },
+      { treeRow: seen.galleryArtist, address: seen.galleryArtist, loading: false, refreshesHeld: false },
+      JSON.stringify(seen),
+    );
+    assert.deepEqual(seen.galleryAlbums, seen.galleryArtist ? [`${seen.galleryArtist}-album`] : ['Neal Morse-album']);
+  });
+}
+
+test('a click aborted by a newer click is not asked again once the newer one is shown', async () => {
+  const gallery = openGallery(ALL_ARTISTS);
+  gallery.clickArtist('Broadcast');
+  gallery.clickArtist('Stereolab');
+  await gallery.settle();
+  assert.equal(gallery.pendingRequests[0].options.signal.aborted, true);
+  gallery.pendingRequests[1].resolveWith(answerFor('Stereolab'));
+  await gallery.settle();
+  // A page change after the newer view is shown reopens nothing.
+  moveRevision(gallery.context, 'albumCoverMutationRevision');
+  await gallery.settle();
+
+  assert.deepEqual(gallery.artistRequests(), ['Broadcast', 'Stereolab']);
+  assert.deepEqual(gallery.seen(), {
+    ...BROADCAST_SHOWN, treeRow: 'Stereolab', address: 'Stereolab', galleryArtist: 'Stereolab', galleryAlbums: ['Stereolab-album'],
+  });
+});

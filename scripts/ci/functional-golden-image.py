@@ -61,6 +61,8 @@ VARIANTS = ("missing", "deploy", "ready", "started")
 APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
 FUNCTIONAL_PROFILE = "functional-core"
 LOADER_PATH = REPOSITORY_ROOT / "scripts" / "ci" / "load-fixture-profile.py"
+# The app code whose services prepare the image's projections; a change to it is a new image.
+APP_ROOT = REPOSITORY_ROOT / "music_app"
 
 
 def _load_fixture_loader() -> Any:
@@ -144,8 +146,18 @@ def migration_ledger_sha256(connection: Any) -> str:
     return digest.hexdigest()
 
 
-def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUNCTIONAL_PROFILE) -> str:
-    """The image's version: its fixture, schema and builder. A change to any of them is a new image."""
+def _app_code_sha256(root: Path) -> str:
+    """Every app file's path and bytes, in path order; bytecode caches are left out."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _key(*, fixture_sha256: str, migrations_sha256: str, profile: str, app_code: bool) -> str:
     builder = hashlib.sha256()
     for path in (Path(__file__).resolve(), LOADER_PATH):
         builder.update(path.read_bytes())
@@ -155,8 +167,27 @@ def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUN
         "fixtureSha256": fixture_sha256,
         "migrationsSha256": migrations_sha256,
         "builderSha256": builder.hexdigest(),
+        **({"appSha256": _app_code_sha256(APP_ROOT)} if app_code else {}),
     }
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def image_key(*, fixture_sha256: str, migrations_sha256: str, profile: str = FUNCTIONAL_PROFILE) -> str:
+    """The job database's image version, the one key every variant is frozen, restored and verified under: its
+    fixture, schema, builder and the app code that prepared it. A change to any of them is a new image, also where
+    a cache key would not say so."""
+    return _key(fixture_sha256=fixture_sha256, migrations_sha256=migrations_sha256, profile=profile, app_code=True)
+
+
+def library_image_key(kind: str, *, fixture_sha256: str, migrations_sha256: str, profile: str) -> str:
+    """The key a dumped library image of one kind is stored and restored under. A prepared image holds what the
+    app's code prepared, so its key is image_key. A raw image holds only what loading wrote with SQL, so its key
+    leaves the app code out, as its cache key does, and the image outlives an app change. A restore of either kind
+    freezes its variants under this checkout's image_key."""
+    if kind not in LIBRARY_IMAGE_KINDS:
+        raise ValueError(f"unknown library image kind: {kind}")
+    return _key(fixture_sha256=fixture_sha256, migrations_sha256=migrations_sha256, profile=profile,
+                app_code=kind == "prepared")
 
 
 def fixture_sha256(fixture_root: Path, profile: str = FUNCTIONAL_PROFILE) -> str:
@@ -878,11 +909,13 @@ def read_library_image_manifest(dump_root: Path, kind: str = "prepared") -> dict
 
 
 def dump_library_image(
-    *, database_url: str, cloner_url: str, output: Path, pgbin: Path, expected_key: str, kind: str = "prepared",
-    connect: Callable[..., Any] = psycopg.connect, run_tool: Callable[[list[str]], None] = run_pg_tool,
+    *, database_url: str, cloner_url: str, output: Path, pgbin: Path, expected_key: str, fixture_root: Path,
+    profile: str, kind: str = "prepared", connect: Callable[..., Any] = psycopg.connect,
+    run_tool: Callable[[list[str]], None] = run_pg_tool,
 ) -> dict[str, Any]:
-    """Dumps the built job database's images of one kind with the inventory each restore is proved against.
-    Each variant the job database does not hold (it holds ready after build) is restored into it from its image."""
+    """Dumps the built job database's images of one kind, under the kind's library_image_key, with the inventory
+    each restore is proved against. Each variant the job database does not hold (it holds ready after build) is
+    restored into it from its image, which carries the build's expected_key."""
     started = time.perf_counter()
     validate_cloner_url(cloner_url, database_suffix(database_url))
     if output.exists() and any(output.iterdir()):
@@ -916,11 +949,14 @@ def dump_library_image(
         phases[f"dump-{variant}"] = round((time.perf_counter() - mark) * 1000)
     if len(ledgers) != 1:
         raise RuntimeError("the dumped variants carry different migration ledgers")
-    manifest = {"version": LIBRARY_IMAGE_VERSION, "kind": kind, "key": expected_key, "migrationsSha256": ledgers.pop(),
+    migrations = ledgers.pop()
+    key = library_image_key(kind, fixture_sha256=fixture_sha256(fixture_root, profile), migrations_sha256=migrations,
+                            profile=profile)
+    manifest = {"version": LIBRARY_IMAGE_VERSION, "kind": kind, "key": key, "migrationsSha256": migrations,
                 "variants": variants}
     (output / LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest, sort_keys=True, indent=1), encoding="utf-8")
     return {
-        "golden_image": "dumped", "kind": kind, "key": expected_key,
+        "golden_image": "dumped", "kind": kind, "key": key,
         "rows": {variant: entry["rows"] for variant, entry in variants.items()},
         "phase_ms": phases, "dump_ms": round((time.perf_counter() - started) * 1000),
     }
@@ -1040,11 +1076,12 @@ def restore_library_image(
     with connect(database_url, autocommit=True) as connection:
         loader.validate_connected_identity(connection, database_url)
         migrations = migration_ledger_sha256(connection)
-        key = image_key(fixture_sha256=fixture_sha256(fixture_root, profile), migrations_sha256=migrations,
-                        profile=profile)
+        keys = {"fixture_sha256": fixture_sha256(fixture_root, profile), "migrations_sha256": migrations,
+                "profile": profile}
+        key = image_key(**keys)
         privileges = object_privileges(connection)
         extensions = installed_extensions(connection)
-    if manifest["key"] != key or manifest["migrationsSha256"] != migrations:
+    if manifest["key"] != library_image_key(kind, **keys) or manifest["migrationsSha256"] != migrations:
         raise RuntimeError("the library image was built from another fixture, migration set or preparation code")
     with connect(cloner_url, autocommit=True) as cloner:
         grants, settings = _database_grants_and_settings(cloner, database_name)
@@ -1173,11 +1210,13 @@ def main() -> int:
     parser.add_argument("--from-library-image", action="store_true")
     args = parser.parse_args()
     if args.mode == "dump-library-image":
-        if not args.cloner_url or not args.library_image or not args.pgbin or not args.expected_key:
-            parser.error("dump-library-image requires --cloner-url, --library-image, --pgbin and --expected-key")
+        if not (args.cloner_url and args.library_image and args.pgbin and args.expected_key and args.fixture_root):
+            parser.error("dump-library-image requires --cloner-url, --library-image, --pgbin, --expected-key and "
+                         "--fixture-root")
         result = dump_library_image(
             database_url=args.database_url, cloner_url=args.cloner_url, output=Path(args.library_image),
-            pgbin=Path(args.pgbin), expected_key=args.expected_key, kind=args.kind,
+            pgbin=Path(args.pgbin), expected_key=args.expected_key, fixture_root=Path(args.fixture_root),
+            profile=args.profile, kind=args.kind,
         )
     elif args.mode == "restore-library-image":
         if not args.cloner_url or not args.library_image or not args.pgbin or not args.fixture_root or not args.variants:

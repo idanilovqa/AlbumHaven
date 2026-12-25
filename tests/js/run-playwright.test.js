@@ -1824,6 +1824,100 @@ test('waitForPortReleased keeps owner enumeration for generic callers', async ()
   assert.equal(bindProbeCalls, 1);
 });
 
+// A virtual clock for the port checks: sleepFn and Date.now share it, and the earliest sleeper wakes first, so checks
+// that run at once take the longest one's time and checks one after the other take the sum.
+async function runOnVirtualClock(t, start) {
+  const originalDateNow = Date.now;
+  let now = 0;
+  const sleepers = [];
+  Date.now = () => now;
+  t.after(() => {
+    Date.now = originalDateNow;
+  });
+  const sleepFn = (ms) => new Promise((resolve) => sleepers.push({ at: now + ms, resolve }));
+  let settled = false;
+  const outcome = start(sleepFn).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  ).finally(() => {
+    settled = true;
+  });
+  while (!settled) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (settled || !sleepers.length) continue;
+    sleepers.sort((left, right) => left.at - right.at);
+    const next = sleepers.shift();
+    now = next.at;
+    next.resolve();
+  }
+  return { ...(await outcome), elapsedMs: now };
+}
+
+// Port 5201 is free at once; port 5202 stays owned for its first [busyPolls] polls (or always, with Infinity).
+function portCheckOptions(sleepFn, { busyPolls }) {
+  const polls = { 5201: 0, 5202: 0 };
+  const stopped = [];
+  return {
+    polls,
+    stopped,
+    options: {
+      timeoutMs: 15000,
+      pollIntervalMs: 250,
+      stablePollCount: 4,
+      readPortOwningProcessesFn(port) {
+        polls[port] += 1;
+        return port === 5202 && polls[port] <= busyPolls ? [4242] : [];
+      },
+      async probePortBindableFn() {
+        return true;
+      },
+      stopProcessTreeFn(pid) {
+        stopped.push(pid);
+      },
+      sleepFn,
+    },
+  };
+}
+
+test('ensurePortsReleased checks both ports at once: the busy one blocks, and the wait is the longer one, not the sum', async (t) => {
+  let check;
+  const { value, error, elapsedMs } = await runOnVirtualClock(t, (sleepFn) => {
+    check = portCheckOptions(sleepFn, { busyPolls: 5 });
+    return _private.ensurePortsReleased([5201, 5202], check.options);
+  });
+
+  assert.equal(error, undefined);
+  assert.equal(value, undefined);
+  // Each port under the same rule: four stable polls, and the busy port's owner stopped on each busy poll.
+  assert.deepEqual(check.polls, { 5201: 4, 5202: 9 });
+  assert.deepEqual(check.stopped, [4242, 4242, 4242, 4242, 4242]);
+  // The free port alone takes 3 sleeps (750 ms), the busy one 8 (2000 ms); one after the other would take 2750 ms.
+  assert.equal(elapsedMs, 2000);
+});
+
+test('ensurePortsReleased waits for every port, then names the one that stayed busy', async (t) => {
+  let check;
+  const { error } = await runOnVirtualClock(t, (sleepFn) => {
+    check = portCheckOptions(sleepFn, { busyPolls: Infinity });
+    return _private.ensurePortsReleased([5201, 5202], check.options);
+  });
+
+  assert.match(error.message, /Managed port 5202 was not reusable before startup/);
+  assert.doesNotMatch(error.message, /5201/);
+  assert.equal(check.polls[5201], 4);
+});
+
+test('ensurePortsReleased names every port that stayed busy', async () => {
+  await assert.rejects(
+    _private.ensurePortsReleased([5301, 5302], {
+      async ensurePortReleasedFn(port) {
+        throw new Error(`Managed port ${port} was not reusable before startup after 15000 ms.`);
+      },
+    }),
+    (error) => error instanceof AggregateError && /5301/.test(error.message) && /5302/.test(error.message),
+  );
+});
+
 test('ensurePortReleased fails closed after readiness polling is exhausted so callers cannot ignore false', async (t) => {
   const originalDateNow = Date.now;
   let currentTimeMs = 0;
@@ -2368,12 +2462,12 @@ for (const snapshotFailure of [false, true]) test(`tests-complete without run-fi
       processObject: { pid: process.pid, exitCode: null },
       readProcessTreeIdentitiesFn: (_pid, options) => {
         snapshotOptions.push(options);
-        if (options && snapshotFailure) throw new Error('/private/snapshot --token=fixture-secret');
+        if (options?.timeoutMs && snapshotFailure) throw new Error('/private/snapshot --token=fixture-secret');
         return [
           { pid: child.pid, creationIdentity: 'cli-start', processName: 'node', parentPid: 0, depth: 0 },
           { ...shellRoot, processName: '/private/custom-shell', commandLine: '--token=fixture-secret', parentPid: child.pid, depth: 1 },
           { ...serviceOwner, processName: 'python', parentPid: shellRoot.pid, depth: 2 },
-        ].map(owner => options && owner.pid === serviceOwner.pid
+        ].map(owner => options?.timeoutMs && owner.pid === serviceOwner.pid
           ? { ...owner, creationIdentity: 'replacement-process' } : owner);
       },
       readPortOwningProcessIdentitiesFn: () => [serviceOwner],
@@ -2733,6 +2827,130 @@ test('a slow completion snapshot neither stops the output relay nor reaches clea
   assert.ok(reclaimOptions.length > 0);
   assert.ok(reclaimOptions.every((options) => options.allowedOwners.length === 1
     && options.allowedOwners[0] === owner));
+});
+
+function startCompletionSnapshotRun({ env = {}, readOwnersFn = () => [], ...options } = {}) {
+  const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+  const timerHarness = createTimerHarness();
+  const snapshots = [];
+  const run = { child, timerHarness, snapshots, stopped: [], stderr: '' };
+  run.promise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'], env, 600000, {
+      spawnFn: () => child,
+      readProcessTreeIdentitiesFn: (_pid, snapshotOptions) => {
+        // The finalization diagnostic reads the current tree itself, synchronously and with its own bound.
+        if (snapshotOptions?.timeoutMs) return [];
+        return new Promise((resolve, reject) => {
+          snapshots.push({ resolve, reject, signal: snapshotOptions?.signal });
+        });
+      },
+      readPortOwningProcessIdentitiesFn: readOwnersFn,
+      readProcessCreationIdentityFn: () => 'other-start',
+      stopProcessTreeFn: (pid) => { run.stopped.push(pid); },
+      reclaimPortFn: (port, reclaimOptions) => _private.reclaimPort(port, {
+        ...reclaimOptions,
+        readPortOwningProcessIdentitiesFn: readOwnersFn,
+        readProcessCreationIdentityFn: () => 'other-start',
+        stopProcessTreeFn: (pid) => { run.stopped.push(pid); },
+      }),
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write() {} },
+      stderr: { write(text) { run.stderr += text; } },
+      ...options,
+    },
+  );
+  run.completeTests = () => {
+    child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT.replace('run-final', 'tests-complete')}\n`));
+    child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  };
+  run.closeChild = () => {
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  };
+  return run;
+}
+
+const snapshotTimeout = () => Object.assign(new Error('powershell.exe timed out after 15000 ms'), { code: 'ETIMEDOUT' });
+
+test('a run-final snapshot that fails before the tests-complete one settles does not end the wrapper', async () => {
+  // Performance job 158890827483: both snapshots timed out, and a rejection nobody handled yet
+  // ended the wrapper after its only test had passed.
+  const run = startCompletionSnapshotRun();
+  run.completeTests();
+  assert.equal(run.snapshots.length, 2);
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error.message);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    run.snapshots[1].reject(snapshotTimeout());
+    await new Promise((resolve) => setImmediate(resolve));
+    run.snapshots[0].reject(snapshotTimeout());
+    run.closeChild();
+    assert.equal((await run.promise).exitCode, 0);
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, []);
+  assert.equal(run.stderr.match(/\[playwright-wrapper-snapshot-unavailable\] /g)?.length, 2);
+  assert.deepEqual(run.stopped, []);
+});
+
+test('a clean exit without managed ports does not wait for the completion snapshots and ends them', async () => {
+  const run = startCompletionSnapshotRun({ env: { [_private.MANAGED_ISOLATED_APP_ENV]: '1' } });
+  run.completeTests();
+  run.closeChild();
+  const result = await Promise.race([
+    run.promise,
+    new Promise((resolve) => setTimeout(() => resolve('still waiting for the snapshots'), 1000)),
+  ]);
+  assert.equal(result.exitCode, 0, String(result));
+  assert.deepEqual(run.snapshots.map(({ signal }) => signal.aborted), [true, true]);
+  for (const snapshot of run.snapshots) snapshot.reject(new Error('aborted'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.stderr, '', 'a snapshot the finished run ended is not a failure');
+});
+
+test('without managed ports a child that never closes still waits for its snapshot and is reported', async () => {
+  const run = startCompletionSnapshotRun({ env: { [_private.MANAGED_ISOLATED_APP_ENV]: '1' } });
+  run.completeTests();
+  await new Promise((resolve) => setImmediate(resolve));
+  const finalization = run.timerHarness.timers.find((timer) => timer.delay === 45000 && !timer.cleared);
+  finalization.fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.doesNotMatch(run.stderr, /finalization-diagnostic/);
+  const leftBehind = { pid: 5151, creationIdentity: 'browser-start', parentPid: run.child.pid, processName: 'chrome', depth: 1 };
+  run.snapshots[0].resolve([leftBehind]);
+  run.snapshots[1].reject(snapshotTimeout());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(run.stderr, /\[playwright-wrapper-finalization-diagnostic\] .*"pid":5151/);
+  assert.deepEqual(run.stopped, [run.child.pid]);
+  assert.equal((await run.promise).exitCode, 1);
+});
+
+test('a port owner no snapshot could identify is reported and never stopped', async () => {
+  const run = startCompletionSnapshotRun({
+    env: { PLAYWRIGHT_PORT: '4999' },
+    readOwnersFn: (port) => (port === 4999 ? [{ pid: 6161, creationIdentity: 'other-start' }] : []),
+  });
+  run.completeTests();
+  for (const snapshot of run.snapshots) snapshot.reject(snapshotTimeout());
+  run.closeChild();
+  assert.equal((await run.promise).exitCode, 0);
+  assert.deepEqual(run.stopped, []);
+  assert.match(run.stderr, /\[playwright-wrapper-port-owner-unidentified\] {"port":4999,"pid":6161}\n/);
+});
+
+test('runCommandAsync ends its own process when its signal aborts', async () => {
+  const controller = new AbortController();
+  const pending = _private.runCommandAsync(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    timeout: 20000, signal: controller.signal,
+  });
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.error?.name, 'AbortError');
+  assert.notEqual(result.status, 0);
 });
 
 test('readProcessTreeIdentitiesAsync reads the snapshot without blocking and keeps its bound', async () => {
@@ -4140,6 +4358,98 @@ test('stopManagedIsolatedApp stops a started app cleanly, with one process snaps
   assert.equal(timing.stop, 'clean');
   assert.deepEqual(Object.keys(timing), ['stop', 'processesMs', 'exitMs', 'snapshotMs', 'portsMs']);
   assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
+});
+
+test('a clean stop checks its ports while the one process snapshot is taken', async () => {
+  const child = createFakeChildProcess(5703);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const events = [];
+  let portsStarted;
+  const bothPortsStarted = new Promise((resolve) => { portsStarted = resolve; });
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    async readProcessTreeIdentitiesFn() {
+      events.push('snapshot begins');
+      // Sequential code would wait here for ever: the ports are only checked after the snapshot.
+      await bothPortsStarted;
+      events.push('snapshot ends');
+      return [];
+    },
+    async waitForPortReleasedFn(port, options) {
+      events.push(`port ${port}`);
+      assert.deepEqual(options.readPortOwningProcessesFn(), []);
+      if (events.filter((event) => event.startsWith('port ')).length === 2) portsStarted();
+      return true;
+    },
+    timingWriteFn() {},
+  });
+  assert.equal(stop, 'clean');
+  assert.deepEqual(events, ['port 4322', 'port 4324', 'snapshot begins', 'snapshot ends']);
+});
+
+test('with a survivor, the ports are checked again only after it has exited and the first check has ended', async () => {
+  const child = createFakeChildProcess(5704);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  const events = [];
+  let survivorExited;
+  const exited = new Promise((resolve) => { survivorExited = resolve; });
+  const rounds = new Map();
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 5704, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+        { pid: 7801, parentPid: 5704, depth: 1, creationIdentity: created, processName: 'ffmpeg' },
+      ];
+    },
+    stopProcessTreeFn(pid) { events.push(`kill ${pid}`); return [pid]; },
+    async waitForReclaimedProcessesExitedFn() {
+      events.push('survivor exited');
+      survivorExited();
+    },
+    async waitForPortReleasedFn(port) {
+      const round = (rounds.get(port) || 0) + 1;
+      rounds.set(port, round);
+      events.push(`port ${port} check ${round} begins`);
+      if (round === 1) {
+        // The survivor held the port: the first check ends only once it has gone, and says the port was busy.
+        await exited;
+        events.push(`port ${port} check 1 ends`);
+        return false;
+      }
+      return true;
+    },
+    timingWriteFn() {},
+    stopLogFn() {},
+  });
+  assert.equal(stop, 'clean-with-survivors');
+  assert.deepEqual(events, [
+    'port 4322 check 1 begins', 'port 4324 check 1 begins',
+    'kill 7801', 'survivor exited',
+    'port 4322 check 1 ends', 'port 4324 check 1 ends',
+    'port 4322 check 2 begins', 'port 4324 check 2 begins',
+  ]);
+});
+
+test('a failed process snapshot fails the stop only after the port checks it started have ended', async () => {
+  const child = createFakeChildProcess(5705);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const events = [];
+  let failSnapshot;
+  const snapshotFailure = new Promise((_resolve, reject) => { failSnapshot = reject; });
+  await assert.rejects(_private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() { return snapshotFailure; },
+    async waitForPortReleasedFn(port) {
+      if (port === 4324) failSnapshot(new Error('Process tree exceeds 256 processes.'));
+      await new Promise((resolve) => { setImmediate(resolve); });
+      events.push(`port ${port} check ends`);
+      return true;
+    },
+    timingWriteFn() { events.push('timing'); },
+  }), /Process tree exceeds 256 processes/);
+  assert.deepEqual(events, ['port 4322 check ends', 'port 4324 check ends']);
 });
 
 test('stopManagedIsolatedApp stops only descendants created while the app ran, never an older or later process', async () => {

@@ -413,7 +413,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         const payloadBudget = UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK.expectations
           .find((expectation) => expectation.key === 'problematicResponseBytes');
         expect(pagedResponseBytes, 'The approved full-fixture payload budget also applies to the pages of the whole list')
-          .toBeLessThanOrEqual(payloadBudget.maxAllowed);
+          .toBeLessThanOrEqual(payloadBudget.approvedMaxAllowed);
         expect(
           evaluateProblematicFilesDatasetContract(
             { items: merged, count: merged.length, initial_detail: problematicFilesPayload.initial_detail },

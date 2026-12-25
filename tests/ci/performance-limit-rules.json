@@ -1,0 +1,34 @@
+{
+ "purpose": "The rule that ties each hard time ceiling of the \"ci\" contract (tests/ci/performance-times.json) to the recorded maxima (tests/ci/performance-recorded-maxima.json). scripts/ci/performance-recorded-maxima.cjs reads it; tests/js/performance-recorded-maxima.test.js enforces it for every measure with enough recorded runs and no listed exception; lowering never moves a budget up.",
+ "margin": 1.5,
+ "minimumRoomMs": 50,
+ "minimumRoomReason": "A ceiling is at least this far above its recorded maximum, so a measure of a few milliseconds is not failed by one slow frame. 0 makes the rule 1.5 times exactly.",
+ "byteReports": {
+  "allArtistsLocal": "all-artists-local-managed-chrome",
+  "artistFamilyLocal": "artist-family-local-managed-chrome",
+  "searchAllArtistsLocal": "search-all-artists-local-managed-chrome",
+  "utilityProblematicFilesLocal": "utility-problematic-files-isolated-postgres",
+  "utilityRulesLocal": "utility-rules-local-managed-chrome"
+ },
+ "byteReportsReason": "A byte result names its report, not its benchmark: these are the benchmarks (tests/e2e/helpers/syntheticPerformanceBenchmark.js) whose byte ceilings the \"ci\" contract lowers (tests/ci/performance-byte-ceilings.json), 1.5 times exactly. The idle-memory target's two byte limits come from its fixture and are not judged.",
+ "minimumRuns": 5,
+ "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
+ "excludedRuns": {
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "runs": ["51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529"],
+   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
+  }
+ },
+ "exceptions": {
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "reason": "Its limit from before the regression above is 224 ms, under what the measure takes today; it keeps its ceiling until the regression is fixed, and comes down with the fix."
+  },
+  "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
+   "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
+  }
+ },
+ "workList": [
+  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
+  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs and nealSecondAlbumCloseMs: the two speeds came from timing the close before the opened details had settled; with the settle wait the close took 43 to 51 ms in five of five (run 51564229630). Once ten full runs with the settle wait are recorded, nealSecondAlbumCloseMs leaves the exceptions and both are lowered by this rule; decide then whether the runs from before the wait are excluded for these two measures, since their maxima (183 and 143 ms) come from those runs."
+ ]
+}

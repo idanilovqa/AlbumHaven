@@ -41,8 +41,9 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
     }
 }
 
-# A lane server listens on localhost (::1 and 127.0.0.1) like the service: the app connects to "localhost", and
-# on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than its 1 s pool timeout.
+# A lane server listens on localhost (::1 and 127.0.0.1) like the service, so a client that connects to "localhost" is
+# answered on ::1: on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than the app's
+# 1 s pool timeout. This job itself connects to 127.0.0.1 (-HostName below).
 # Its port sits below the runner's expanded dynamic range (10000 and up), so no outgoing connection can hold it.
 $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
     if ($lane -eq 1) { [pscustomobject]@{ Port = 5432; DataDirectory = '' }; continue }
@@ -87,6 +88,31 @@ try {
     })
     # The lanes share one deadline, inside the job's own timeout so their logs are still printed.
     $deadline = (Get-Date).AddMinutes($DeadlineMinutes)
+    # While they run, the machine's memory every 5 s (functional-times-report.cjs): the peak commit (the commit
+    # limit less the free commit) and the lowest available (free physical) memory, in MB. Each sample, with the CPU
+    # load since the sample before (one processor counter, a read of a few ms), is also printed as a timed line, to
+    # set beside the lanes' invocation stamps after a failure. Without the counter the load is null.
+    $memory = [ordered]@{ peakCommittedMb = 0; minAvailableMb = $null; samples = 0 }
+    $samples = [System.Collections.Generic.List[object]]::new()
+    $cpuCounter = try { [System.Diagnostics.PerformanceCounter]::new('Processor', '% Processor Time', '_Total') } catch { $null }
+    if ($cpuCounter) { [void]$cpuCounter.NextValue() }
+    while (@($processes | Where-Object { -not $_.Process.HasExited }).Count -gt 0 -and (Get-Date) -lt $deadline) {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem
+        $committed = ($os.TotalVirtualMemorySize - $os.FreeVirtualMemory) / 1024
+        $available = $os.FreePhysicalMemory / 1024
+        $cpu = if ($cpuCounter) { [math]::Round($cpuCounter.NextValue()) } else { $null }
+        $memory.peakCommittedMb = [math]::Max($memory.peakCommittedMb, [math]::Round($committed))
+        $memory.minAvailableMb = if ($null -eq $memory.minAvailableMb) { [math]::Round($available) } else { [math]::Min($memory.minAvailableMb, [math]::Round($available)) }
+        $memory.samples++
+        $samples.Add([ordered]@{ at = (Get-Date).ToUniversalTime().ToString('o'); cpuPercent = $cpu
+            availableMb = [math]::Round($available); committedMb = [math]::Round($committed) })
+        Start-Sleep -Seconds 5
+    }
+    ConvertTo-Json -InputObject $memory | Set-Content -LiteralPath (Join-Path $RunnerTemp 'functional-job-memory.json') -Encoding utf8
+    Write-Host "[functional-job] memory over $($memory.samples) samples: peak committed $($memory.peakCommittedMb) MB, lowest available $($memory.minAvailableMb) MB"
+    Write-Host '##[group]Machine samples every 5 s'
+    foreach ($sample in $samples) { Write-Host "[functional-job-sample] $(ConvertTo-Json -InputObject $sample -Compress)" }
+    Write-Host '##[endgroup]'
     foreach ($entry in $processes) {
         $remaining = [math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
         if ($entry.Process.WaitForExit($remaining)) {

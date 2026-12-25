@@ -4,6 +4,7 @@ import { LibraryHomeFromSettings } from '../poms/libraryHomeFromSettings.js';
 import { StartupProgress } from '../poms/startupProgress.js';
 import { framesFrom, startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
+import { attachPageTimings } from '../helpers/pageTimings.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { expectSquareCorners, measureAnchorCorners } from '../helpers/anchorCornerMeasure.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';
@@ -396,7 +397,7 @@ test.describe('phone owner regressions', () => {
     galleryActions,
     page,
     stepLogger,
-  }) => {
+  }, testInfo) => {
     const settings = new LibraryHomeFromSettings(page);
     const mobileLayout = new MobileLayoutPage(page);
 
@@ -409,12 +410,19 @@ test.describe('phone owner regressions', () => {
       await mobileLayout.settingsButton.tap();
       await expect(mobileLayout.adminLink).toBeVisible();
       const recorder = await startFrameStateRecorder(page, settings.settingsProbes);
-      await mobileLayout.adminLink.tap();
-      await expect(settings.pageTitle).toHaveText('Users & access');
-      const frames = await recorder.finish();
-      const shown = frames.find(({ state }) => state.pageTitle.visible && state.pageTitle.text === 'Users & access');
-      expect(shown, 'the Admin page title was recorded').toBeTruthy();
-      expectTimingBudget(expect, shown.at, ADMIN_OPEN, 'FTC-SETTINGS-NAV-002 Admin page open');
+      try {
+        await mobileLayout.adminLink.tap();
+        await expect(settings.pageTitle).toHaveText('Users & access');
+        const frames = await recorder.finish();
+        const shown = frames.find(({ state }) => state.pageTitle.visible && state.pageTitle.text === 'Users & access');
+        expect(shown, 'the Admin page title was recorded').toBeTruthy();
+        expectTimingBudget(expect, shown.at, ADMIN_OPEN, 'FTC-SETTINGS-NAV-002 Admin page open');
+      } catch (error) {
+        // A slow open names its request or task (run 51662938559: 2020 ms with a silent server). Read only here,
+        // after the open already failed: nothing is added between the tap and the recorded title.
+        await attachPageTimings(testInfo, page, 'ftc-settings-nav-002-admin-open');
+        throw error;
+      }
     });
 
     await stepLogger.step('ADMIN-MENU-FIRST-TAP: the first tap on the menu button opens it within budget', async () => {

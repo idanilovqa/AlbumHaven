@@ -16,7 +16,7 @@ import pytest
 from music_app.services import child_process
 from music_app.services.child_process import start_child_process
 from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-from tests.py.selector_loop_testing import children, on_selector_loop  # noqa: F401
+from tests.py.selector_loop_testing import child_threads_left, children, on_selector_loop  # noqa: F401
 
 
 MEBIBYTE = 1024 * 1024
@@ -28,17 +28,28 @@ def python_child(code: str) -> tuple[str, ...]:
 
 @pytest.fixture(autouse=True)
 def no_pipe_thread_outlives_its_child(children):
+    before = set(threading.enumerate())
     yield
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        alive = [
-            thread for thread in threading.enumerate()
-            if thread.name in ("child-process-wait", "child-process-pipe")
-        ]
-        if not alive:
-            return
-        time.sleep(0.02)
-    pytest.fail(f"child process threads outlived their child: {alive}")
+    alive = child_threads_left(before, 10)
+    if alive:
+        pytest.fail(f"child process threads outlived their child: {alive}")
+
+
+def test_the_thread_check_names_a_leak_of_its_own_test_and_not_an_earlier_ones():
+    async def start_sleeper():
+        return await start_child_process(*python_child("time.sleep(60)"))
+
+    earlier = on_selector_loop(start_sleeper())
+    before = set(threading.enumerate())
+    own = on_selector_loop(start_sleeper())
+    try:
+        left = child_threads_left(before, 0.2)
+        assert left and all(thread not in before for thread in left)
+        assert {thread.name for thread in left} == {"child-process-wait", "child-process-pipe"}
+    finally:
+        own.kill()
+        earlier.kill()
+    assert child_threads_left(before, 10) == []
 
 
 def test_output_diagnostics_and_exit_code_arrive_intact():
@@ -418,3 +429,49 @@ def test_hidden_window_and_priority_flags_reach_the_child(children):
     # A parent without a console hides the window anyway, so the flag itself is asserted too.
     assert children[0].requested_flags == flags
     assert flags & subprocess.CREATE_NO_WINDOW
+
+
+def test_a_write_left_by_a_cancelled_caller_fails_on_the_stopped_child_without_an_unretrieved_exception():
+    """Playback-media, 2026-12-24: a waveform build that was cancelled while it named its file to a started ffmpeg
+    left the write on its thread; ffmpeg was stopped, the write failed with OSError and nobody retrieved it, so
+    the loop logged "Task exception was never retrieved". A stopped child's closed pipe is expected there."""
+    import gc
+
+    reported = []
+
+    async def scenario():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: reported.append(context))
+        process = await start_child_process(*python_child("time.sleep(60)"), stdin=subprocess.PIPE)
+        process.stdin.write(b"x" * (8 * MEBIBYTE))
+        caller = asyncio.create_task(process.stdin.drain())
+        await asyncio.sleep(0.2)  # the write is blocked on the full pipe
+        write = process.stdin._writing
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        process.stdin.close()
+        process.kill()
+        assert await process.wait() != 0
+        await asyncio.wait({write})  # never asks for its exception: that would retrieve it
+        await asyncio.sleep(0)
+
+    on_selector_loop(scenario())
+    gc.collect()
+
+    assert reported == []
+
+
+def test_an_abandoned_write_that_fails_for_another_reason_is_still_reported():
+    reported = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: reported.append(context))
+        write = loop.create_future()
+        child_process._report_abandoned_write(write)
+        write.set_exception(ValueError("not a pipe error"))
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+    assert [type(context["exception"]) for context in reported] == [ValueError]

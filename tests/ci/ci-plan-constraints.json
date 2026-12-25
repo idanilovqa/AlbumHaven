@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "purpose": "What the CI planner (scripts/ci/plan-ci.cjs) must respect; it holds no placement. Every spec file under a suite's testDir is planned exactly once, from the measured times (tests/ci/ci-times-fallback.json until a store restores).",
+  "browser": {
+    "components": {
+      "reason": "Component tests split by spec file; two Playwright workers in a job.",
+      "workers": 2,
+      "alone": [
+        "tests/components/dropdownControl.spec.js",
+        "tests/components/looseTracksNavigationCycles.spec.js",
+        "tests/components/looseTracksPerformance.spec.js"
+      ],
+      "aloneReason": "These assert a limit on real elapsed time, so they run after the two-worker pass, alone on one worker (playwright.component.config.js, PLAYWRIGHT_COMPONENT_STAGE). The planner counts their time one after another.",
+      "suites": {
+        "components": { "config": "playwright.component.config.js", "testDir": "tests/components" }
+      }
+    },
+    "mobile": {
+      "reason": "The phone layout and feedback suites share each job: one provisioning, the layout suite first, then feedback.",
+      "workers": 1,
+      "suites": {
+        "mobile-layout": { "config": "playwright.mobile-layout.config.js", "testDir": "tests/e2e/mobile-layout" },
+        "mobile-feedback": { "config": "playwright.mobile-feedback.config.js", "testDir": "tests/e2e/mobile-feedback" }
+      }
+    },
+    "phase7": {
+      "reason": "Two fixed jobs with their own gate results: the capability boundary file in its own job, the auth suite and the rest of the admin suite in the other (P9-CI-051, question 41).",
+      "workers": 1,
+      "fixedJobs": ["main", "boundary"],
+      "pinned": {
+        "boundary": ["tests/e2e/phase7/admin-management/capabilityBoundary.spec.js"]
+      },
+      "otherwise": "main",
+      "suites": {
+        "phase7-auth": { "config": "playwright.phase7-auth.config.js", "testDir": "tests/e2e/phase7/auth-lifecycle" },
+        "phase7-admin": { "config": "playwright.phase7-admin.config.js", "testDir": "tests/e2e/phase7/admin-management" }
+      }
+    }
+  },
+  "functional": {
+    "reason": "Functional cases run as the shard runner forms them: each mutator or isolated invocation group whole and in its order, shared read-only cases in one invocation per lane, no lane with a second global mutation or a second owner of a database or media copy in one wave (test-data-matrix.json, functional-first-start-cases.json, the known-polluter list). A job runs two lanes side by side; a lane of runner-exclusive cases runs alone in its job (P9-CI-041, question 27).",
+    "lanesPerJob": 2,
+    "targetSeconds": 780,
+    "targetReason": "The default for a functional plan made on its own (a test or a tool). A run's plan does not use it: plan-ci.cjs takes the functional target from the whole-run model (scripts/ci/plan-run-model.cjs, tests/ci/ci-run-model.json), the shortest whole-run p90 among the targets whose slowest functional job stays within 17.5 min at p90."
+  }
+}

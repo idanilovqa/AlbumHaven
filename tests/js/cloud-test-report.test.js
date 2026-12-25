@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const builderPath = path.join(repoRoot, 'scripts', 'ci', 'build-cloud-test-report.cjs');
@@ -85,6 +86,24 @@ test('coverage-only summaries require each registered target exact case count', 
     input.performance[0].testCount += 1;
     assert.match(validateEvidence(input).join('\n'), /malformed performance summary/, target.name);
   }
+});
+
+test('a performance summary is passed only on a single passing attempt; a failed one may name a later pass', () => {
+  const { validateEvidence } = require(builderPath);
+  const withPolicy = (policy) => {
+    const input = sampleInput();
+    Object.assign(input.performance[0], { selectedContract: 'ci', ...policy });
+    return validateEvidence(input).join('\n');
+  };
+  assert.equal(withPolicy({ attemptCount: 1, finalStatus: 'passed', recoveryUsed: false, primaryAttempt: 1 }), '');
+  assert.equal(withPolicy({ attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 2 }), '');
+  assert.equal(withPolicy({ attemptCount: 3, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: null }), '');
+  for (const refused of [
+    { attemptCount: 2, finalStatus: 'passed', recoveryUsed: true, primaryAttempt: 2 },
+    { attemptCount: 2, finalStatus: 'passed', recoveryUsed: true, primaryAttempt: 1 },
+    { attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 1 },
+    { attemptCount: 2, finalStatus: 'failed', recoveryUsed: true, primaryAttempt: 3 },
+  ]) assert.match(withPolicy(refused), /malformed performance summary idle-memory/, JSON.stringify(refused));
 });
 
 test('evidence rejects missing, duplicate, mismatched, malformed, and duplicate artifact inputs', () => {
@@ -227,12 +246,12 @@ test('failed upstream E2E matrix jobs remain authoritative when result payloads 
 });
 
 test('workflow runs only for pull requests and the merged head', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
 });
 
 test('PR workflow omits merged reporting and GitHub Pages deployment', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.doesNotMatch(workflow, /^  merge_cloud_reports:/m);
   assert.doesNotMatch(workflow, /^  deploy_cloud_reports:/m);
   assert.doesNotMatch(workflow, /actions\/(?:upload-pages-artifact|deploy-pages)@/);

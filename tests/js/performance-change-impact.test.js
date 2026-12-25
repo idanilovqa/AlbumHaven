@@ -20,7 +20,7 @@ const {
 
 const knownTargets = targetContract.targets.map(({ name }) => name);
 
-test('PR classifier applies changed-path performance ownership before selecting shards', () => {
+test('PR classifier applies changed-path performance ownership before selecting the planner\'s targets', () => {
   const source = fs.readFileSync(
     path.join(repoRoot, 'scripts', 'ci', 'classify-pr-review-scope.cjs'),
     'utf8',
@@ -28,8 +28,8 @@ test('PR classifier applies changed-path performance ownership before selecting 
   assert.match(source, /applyPerformanceChangeImpact\(pipeline, changedPaths/);
   assert.ok(
     source.indexOf('applyPerformanceChangeImpact(pipeline, changedPaths')
-      < source.indexOf('const performanceShards ='),
-    'changed-path performance targets must be applied before shard selection',
+      < source.indexOf('const performance = performanceSelection('),
+    'changed-path performance targets must be applied before the performance selection',
   );
 });
 
@@ -80,20 +80,18 @@ test('multiple sensitive changes deduplicate required targets in reviewed contra
   ]);
 });
 
-test('focused CI automatically includes required performance targets and shards', () => {
+test('focused CI automatically includes required performance targets, and the planner places them', () => {
   const result = applyPerformanceChangeImpact({
     pipelineMode: 'focused-e2e',
     focusedPerformanceTargets: ['scan-cached'],
-    focusedPerformanceShards: ['scan-library'],
+    focusedPerformanceProfiles: ['playback-media'],
   }, ['music_app/static/js/runtime/virtual-artist-grid.js'], contract);
   assert.deepEqual(result.focusedPerformanceTargets, [
     'scan-cached', 'all-artists', 'selected-artist', 'app-open-all-artists', 'artist-tree-scroll-navigation',
     'gallery-artwork-diversity', 'gallery-source-switch',
   ]);
-  assert.deepEqual(result.focusedPerformanceShards, [
-    'synthetic-production-library-3', 'synthetic-production-library-1', 'gallery-artwork-diversity',
-    'scan-library', 'synthetic-large-library',
-  ]);
+  // Labelled profiles stay as the labels named them; a required target never widens to its whole profile.
+  assert.deepEqual(result.focusedPerformanceProfiles, ['playback-media']);
 });
 
 test('gallery virtualization, card retention, and artwork loading owners require NAV-036', () => {
@@ -119,7 +117,7 @@ test('full CI keeps its complete target selection unchanged', () => {
   const pipeline = {
     pipelineMode: 'full',
     focusedPerformanceTargets: [],
-    focusedPerformanceShards: [],
+    focusedPerformanceProfiles: [],
   };
   assert.deepEqual(
     applyPerformanceChangeImpact(pipeline, ['music_app/static/js/runtime/status-ui-helpers.js'], contract),
@@ -169,12 +167,11 @@ test('Problematic Files dependencies require both real-app performance targets',
   ];
   for (const changedPath of paths) {
     const result = applyPerformanceChangeImpact({
-      pipelineMode: 'focused-e2e', focusedPerformanceTargets: [], focusedPerformanceShards: [],
+      pipelineMode: 'focused-e2e', focusedPerformanceTargets: [], focusedPerformanceProfiles: [],
     }, [changedPath], contract);
     for (const target of ['utility-problematic-files', 'problematic-files-focused']) {
       assert.ok(result.focusedPerformanceTargets.includes(target), `${changedPath} must select ${target}`);
     }
-    assert.ok(result.focusedPerformanceShards.includes('utility-problematic-files'), changedPath);
   }
 });
 
@@ -215,12 +212,11 @@ test('shared browse changes retain every search gate in focused CI', () => {
     const result = applyPerformanceChangeImpact({
       pipelineMode: 'focused-e2e',
       focusedPerformanceTargets: [],
-      focusedPerformanceShards: [],
+      focusedPerformanceProfiles: [],
     }, [changedPath], contract);
     for (const target of ['artist-family', 'search-all-artists', 'search-browse']) {
       assert.ok(result.focusedPerformanceTargets.includes(target), `${changedPath} must require ${target}`);
     }
-    assert.ok(result.focusedPerformanceShards.includes('synthetic-large-library'));
   }
 });
 

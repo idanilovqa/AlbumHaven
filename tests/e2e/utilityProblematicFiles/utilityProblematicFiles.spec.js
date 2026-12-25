@@ -25,6 +25,7 @@ import {
   partitionProblematicFilesRuntimeLogs,
   performanceTimingBudget,
   readCompletedResponseDurationMs,
+  slowestTimingOutcome,
   summarizeProblematicFilesDiagnostics,
 } from '../helpers/index.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
@@ -41,9 +42,9 @@ const NOTHING_WORD = 'attt';
 const PAGE_SIZE = 50;
 const LIBRARY_ROWS = 706;
 const QUIET_MS = 2000;
-const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('utility-problematic-files-isolated-postgres.searchReadyMs'));
+const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.searchReadyMs'));
 const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
-  'utility-problematic-files-isolated-postgres.problematicCachedReenterMs',
+  'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
 const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);
@@ -196,6 +197,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
           artist: `PF Missing Artist ${token}`, album: `PF Missing Album ${token} ${suffix}`, year: 2003,
         })).track_counts, { timeout: 90000, intervals: [500, 1000, 2000] }).toEqual([1]);
       }
+      // What the list asked for and was answered from here on, for a failure to explain itself.
+      const listing = utilityProblematicFilesActions.startListingObservation(`PF Missing Album ${token}`);
       // Main Library albums: only New Arrivals removes an untouched deleted album by itself
       // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Album not found".
       missingAlbumFixture.deleteArtistFolder();
@@ -216,7 +219,14 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       }).toContain('Album not found');
       const startedAt = performance.now();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
-      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      try {
+        await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      } catch (error) {
+        error.message += `\nProblematic Files listing since the folder was removed: ${JSON.stringify(await listing.read(), null, 2)}`;
+        throw error;
+      } finally {
+        listing.stop();
+      }
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
@@ -522,6 +532,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
   test('FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing', async ({
     galleryActions,
     page,
+    problematicFilesSearchLocalReport,
     settingsModalAppBarActions,
     stepLogger,
     utilityProblematicFilesActions,
@@ -760,6 +771,15 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     } finally {
       await setProblematicCompleteListHeld(testInfo, false);
     }
+    // One row a measure, its slowest value, retained before the verdicts so a hard failure keeps its evidence.
+    const slowestSearch = slowestTimingOutcome(timings, SEARCH_BUDGET);
+    const slowestReenter = slowestTimingOutcome(timings, REENTER_BUDGET);
+    problematicFilesSearchLocalReport.setMetricsPayload({
+      slowestSearchMs: slowestSearch.actualMs, slowestReenterMs: slowestReenter.actualMs,
+    });
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(SEARCH_BUDGET.metricId, 'searchReadyMs', slowestSearch);
+    problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);
+    problematicFilesSearchLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Problematic Files ${label}`);
   });
 });

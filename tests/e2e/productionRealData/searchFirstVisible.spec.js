@@ -32,6 +32,8 @@ const test = base.extend({
 test.use({
   requestInterceptionGuardEnabled: false,
   reuseAuthentication: false,
+  // A measured page carries no long-task observer.
+  longTaskEvidence: false,
 });
 
 test.describe(`${CASE_ID} production-backed read-only search`, () => {

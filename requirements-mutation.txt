@@ -1,0 +1,3 @@
+# Only the manual Mutation Testing workflow installs this; no gating job does.
+-r requirements.txt
+cosmic-ray==8.9.0

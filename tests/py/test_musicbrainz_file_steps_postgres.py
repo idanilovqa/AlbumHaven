@@ -103,16 +103,14 @@ def test_live_a_step_tried_and_left_open_goes_behind_the_others_and_a_fresh_one_
         assert state == "done"
 
 
-def _steps_service(setup_url, tmp_path, published, remove):
-    from datetime import date
-
+def _steps_service(setup_url, tmp_path, published, check):
     from music_app.services.musicbrainz_file_steps import FileStepsPostgres
 
     return FileStepsPostgres({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
                              connect=lambda _url: isolatedPostgres._connect(setup_url),
                              roots=[{"id": "main", "path": str(tmp_path)}],
                              retire=lambda root_id, path: published.append((root_id, path)),
-                             today=lambda: date(2026, 12, 19), remove=remove)
+                             check=check)
 
 
 def _trash_steps(setup_url):
@@ -134,6 +132,13 @@ def test_a_removed_broken_file_is_retired_and_its_step_done(monkeypatch, tmp_pat
     assert published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
     [move] = removed
     assert (move["disc_number"], move["track_number"], move["root_id"]) == (1, 2, "main")
+    # The file waits in its folder for the Recycle Bin, its path left alone by scans.
+    assert path.read_bytes() == b"no audio"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [tuple(row.values()) for row in connection.execute(
+            "select files.path, files.kind, files.size_bytes, handoffs.kind as handoff from library.replaced_files files"
+            " join library.track_file_handoffs handoffs using (library_id, path_key, step_id)").fetchall()] == [
+            (str(path), "broken", 8, "original")]
 
 
 def test_a_broken_file_that_stays_keeps_its_reason_on_its_step(monkeypatch, tmp_path):

@@ -35,8 +35,7 @@ def _converting(folder: Path, changes=None):
     if steps is None:
         from tests.py.test_musicbrainz_one_file import _steps
 
-        steps = _steps(database, file_changes=changes, remove_original=lambda removal: (
-            removed.append(removal), Path(removal["source"]).unlink()))[0]
+        steps = _steps(database, file_changes=changes, hand_over=lambda _connection, **handed: removed.append(handed))[0]
     steps._root_of = lambda _path: ("root-1", str(folder))
     return steps, database, removed
 
@@ -51,7 +50,8 @@ def test_each_rare_file_becomes_a_flac_of_its_every_sample_with_its_own_tags_and
     steps, database, removed = _converting(rare_album, _Changes(events))
     assert steps.convert_files(_conversion(rare_album)) is None
 
-    assert sorted(path.name for path in rare_album.iterdir()) == ["01 - Low Water.flac", "02 - Slack.flac"]
+    assert sorted(path.name for path in rare_album.iterdir()) == [
+        "01 - Low Water.flac", "01 - Low Water.wv", "02 - Slack.flac", "02 - Slack.wv"], "the originals stay for the bin"
     for number, (name, _pitch) in enumerate(SONGS, start=1):
         audio = FLAC(rare_album / f"{name}.flac")
         assert _pcm(str(rare_album / f"{name}.flac"), "s16le") == samples[name], "no sample lost or added"
@@ -60,7 +60,7 @@ def test_each_rare_file_becomes_a_flac_of_its_every_sample_with_its_own_tags_and
     # One step a file, each done, each naming the conversion for its Log History lines.
     assert [step["state"] for step in database.steps.values()] == ["done", "done"]
     assert {move["action"] for step in database.steps.values() for move in step["moves"]} == {CONVERT_ACTION}
-    assert [Path(removal["source"]).name for removal in removed] == ["01 - Low Water.wv", "02 - Slack.wv"]
+    assert [Path(handed["file"]["source"]).name for handed in removed] == ["01 - Low Water.wv", "02 - Slack.wv"]
     # Each new path is handed off to its own track before its file exists, and every file is converted before any is
     # published.
     kinds = [event[0] for event in events]
@@ -77,7 +77,8 @@ def test_the_librarys_mp3_choice_makes_mp3_files(rare_album):
 
     steps, _database, removed = _converting(rare_album)
     assert steps.convert_files(_conversion(rare_album, made="mp3")) is None
-    assert sorted(path.name for path in rare_album.iterdir()) == ["01 - Low Water.mp3", "02 - Slack.mp3"]
+    assert sorted(path.name for path in rare_album.iterdir()) == [
+        "01 - Low Water.mp3", "01 - Low Water.wv", "02 - Slack.mp3", "02 - Slack.wv"]
     audio = MutagenFile(rare_album / "02 - Slack.mp3", easy=True)
     assert (audio["title"], audio["tracknumber"], audio["album"]) == (["Slack"], ["2"], ["Tide Tables"])
     assert abs(audio.info.length - 2.0) <= 0.2 and len(removed) == 2

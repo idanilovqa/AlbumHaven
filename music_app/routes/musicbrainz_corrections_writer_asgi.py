@@ -553,7 +553,7 @@ class MusicBrainzCorrectionsWriter:
                             f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
                     undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets))
         # An album's files in a rare lossless format: each converted to its own new file, all or none. The originals
-        # are out of the folder (Recycle Bin or trash folder), so it has no Undo.
+        # are on their way to the Recycle Bin, so it has no Undo.
         if converting:
             made: dict[str, object] = {}
             reason = await run_in_threadpool(self._convert_files, album, album_key, made)

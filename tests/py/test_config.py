@@ -225,11 +225,9 @@ def test_the_recycle_bin_switch_is_read_from_the_environment_on_unless_set_off(v
     result = subprocess.run(
         [sys.executable, "-c", (
             "from config import Config; "
-            "from music_app.services import musicbrainz_file_steps as steps; "
+            "from music_app.services.replaced_files_postgres import cannot_be_handed; "
             f"assert Config.ALBUM_HAVEN_RECYCLE_BIN_ENABLED is {expected!r}; "
-            "asked = []; "
-            "steps.recycle_bin_keeps = lambda path, enabled=True: asked.append(enabled); "
-            "steps.recycle_bin_for({'ALBUM_HAVEN_RECYCLE_BIN_ENABLED': Config.ALBUM_HAVEN_RECYCLE_BIN_ENABLED})('song.ape'); "
-            f"assert asked == [{expected!r}]")],
+            "config = {'ALBUM_HAVEN_RECYCLE_BIN_ENABLED': Config.ALBUM_HAVEN_RECYCLE_BIN_ENABLED}; "
+            f"assert cannot_be_handed(config, platform='win32') == {None if expected else 'switched_off'!r}")],
         cwd=Path(__file__).resolve().parents[2], env=environment, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr

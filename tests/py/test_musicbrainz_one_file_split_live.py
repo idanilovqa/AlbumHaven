@@ -34,15 +34,12 @@ NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def split_inventory(watcher_repair_inventory, monkeypatch):
-    from music_app.services import musicbrainz_file_steps
-
     fixture = watcher_repair_inventory
     fixture.config.update({
         "SUPPORTED_EXTENSIONS": set(Config.SUPPORTED_EXTENSIONS), "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": True,
         "hmac": {"secret": "live-split-playback-key-for-tests-only", "key_version": 1}})
-    real_plan = musicbrainz_file_steps.plan_removal
-    monkeypatch.setattr(musicbrainz_file_steps, "plan_removal",
-                        lambda path, root, *, today: real_plan(path, root, today=today, recycle_bin=lambda _p: False))
+    # As on Windows wherever the test runs: a helper may take the originals.
+    monkeypatch.setattr("music_app.services.replaced_files_postgres.cannot_be_handed", lambda _config: None)
     return SimpleNamespace(**vars(fixture), folder=Path(fixture.roots[0]["path"]) / ARTIST / ALBUM)
 
 
@@ -218,10 +215,11 @@ def _history(fixture, library_id: int) -> list[tuple]:
                     (library_id,)).fetchall()]
 
 
-def _trashed(fixture, name: str) -> list[Path]:
-    from music_app.services.library_trash import TRASH_FOLDER
-
-    return list((Path(fixture.roots[0]["path"]) / TRASH_FOLDER).rglob(name))
+def _replaced(fixture) -> list[dict]:
+    with _connect(fixture) as connection:
+        return [dict(row) for row in connection.execute(
+            "select library_id, step_id, path, kind, state, track_ids, size_bytes from library.replaced_files"
+            " order by step_id").fetchall()]
 
 
 @pytest.mark.parametrize("extension,encoder,split_format,made", [
@@ -270,10 +268,16 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
         lengths = [(end - start) / (SAMPLE_RATE * 4) for start, end in zip(starts, starts[1:])]
         assert [_seconds(part) for part in parts] == pytest.approx(lengths, abs=0.08)
 
-    # The original is out of the album's folder, kept in the root's trash folder; never deleted.
-    assert not source.exists() and [kept.read_bytes() == original for kept in _trashed(fixture, source.name)] == [True]
-    assert sorted(path.name for path in fixture.folder.iterdir()) == [p.name for p in parts], \
-        "the parts alone: the original and the app's own sheet are out"
+    # The original waits in its folder for the Recycle Bin, untouched; the app's own sheet for it is out.
+    assert source.read_bytes() == original
+    [waiting] = _replaced(fixture)
+    assert (waiting["path"], waiting["kind"], waiting["state"], waiting["size_bytes"]) == (
+        str(source), "split", "waiting", len(original))
+    assert waiting["track_ids"] == sorted(song["id"] for song in sheet_songs)
+    assert sorted(path.name for path in fixture.folder.iterdir()) == sorted([source.name, *(p.name for p in parts)])
+    # A full scan reads the folder and leaves the waiting original out.
+    _scan_and_publish(fixture, monkeypatch)
+    assert [track["file"] for track in _tracks(fixture, int(_album(fixture)["id"]))] == [str(part) for part in parts]
 
     # Album details and search show the new files in the same step, with no scan after it.
     browse = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)

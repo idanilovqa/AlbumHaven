@@ -312,14 +312,21 @@ def prove_handoff(connection: Any, library_id: int, step_id: int) -> None:
 
 
 def release_originals(connection: Any, library_id: int, step_id: int) -> None:
-    """The step's originals are in the Recycle Bin: scans may read their paths again."""
+    """The step's originals are out of their folder, or left there for good: scans may read their paths again."""
     connection.execute(_RELEASE_SQL, {"library_id": int(library_id), "step_id": int(step_id)})
+
+
+def ignore_original(connection: Any, library_id: int, step_id: int, path: str) -> None:
+    """A file the step takes out of the library with no new file for it: scans leave its path alone from now on, until
+    ``release_originals``."""
+    connection.execute(_ORIGINALS_SQL, {"library_id": int(library_id), "step_id": int(step_id), "album_id": None,
+                                        "gone": [str(path)]})
 
 
 def originals_playing(connection: Any, library_id: int, originals: Iterable[str], *, config=None) -> set[str]:
     """The originals a client is playing now (a live playback claim whose reference names the file, or the CUE
     image of its segment). A stream opens its file by path on every range request and seek, so a step applies
-    and recycles its originals only once none is playing; until then it waits, as a scan that finds its files
+    and gives up its originals only once none is playing; until then it waits, as a scan that finds its files
     does. Two keyed reads; none without originals or a playback key."""
     from music_app.services.file_lock_keys import local_path_key
     from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService

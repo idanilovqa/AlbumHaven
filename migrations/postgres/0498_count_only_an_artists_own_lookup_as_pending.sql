@@ -2,6 +2,8 @@
 -- An artist is "pending" while its own MusicBrainz lookup waits or runs. 0369 counted every job of the artist, so a
 -- matched artist was listed as needing attention while only its albums were compared or Discogs was asked. Both
 -- functions are 0369's with the job kind named; a job of another kind no longer recounts its artist.
+-- The artist's albums and their tracks are also read by the artist's and the album's own keys: on a database without
+-- statistics the planner could take the index on the library instead ("+ 0" leaves it none) and read every album.
 -- Rollback: re-run 0369's two functions.
 
 create or replace function library.refresh_musicbrainz_artist_attention(p_library_id bigint, p_artist_id bigint)
@@ -38,10 +40,10 @@ begin
   select count(*)::integer,
          (count(*) filter (where exists (
            select 1 from library.local_tracks tracks
-           where tracks.library_id = albums.library_id and tracks.album_id = albums.id)))::integer
+           where tracks.library_id + 0 = albums.library_id and tracks.album_id = albums.id)))::integer
     into v_album_count, v_present_album_count
   from library.local_albums albums
-  where albums.library_id = p_library_id and albums.artist_id = p_artist_id;
+  where albums.library_id + 0 = p_library_id and albums.artist_id = p_artist_id;
   select problems.id, problems.reason_code into v_problem_id, v_problem_reason
   from library.metadata_enrichment_problems problems
   where problems.library_id = p_library_id
@@ -115,7 +117,8 @@ begin
   return null;
 end $$;
 
--- The artists another kind of job left pending, once, each by key.
+-- The artists another kind of job left pending are counted again once, each by key: at most one row per artist with an
+-- unfinished job of another kind, and none in a library that never queued one.
 do $$
 declare selected record;
 begin

@@ -1317,3 +1317,42 @@ def test_only_an_artists_own_lookup_lists_it_as_pending(monkeypatch: pytest.Monk
     [migration] = Path("migrations/postgres").glob("0498_*.sql")
     run(migration.read_text(encoding="utf-8"))
     assert listed() == []
+
+
+def test_counting_one_artist_reads_its_own_albums_in_a_library_without_statistics(monkeypatch: pytest.MonkeyPatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+    tables = ["local_albums", "local_tracks"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        for table in tables:
+            connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
+        artist = connection.execute(
+            "with library as (select libraries.id from app.bootstrap_owners join library.libraries"
+            "   on libraries.owner_account_id = bootstrap_owners.account_id"
+            "   where bootstrap_owners.owner_key = 'local-bootstrap-owner'),"
+            " artists as (insert into library.local_artists (library_id, artist_key, name)"
+            "   select id, 'count-' || n, 'Band ' || n from library, generate_series(1, 1500) n returning *),"
+            " albums as (insert into library.local_albums (library_id, artist_id, album_key, title)"
+            "   select library_id, id, artist_key, name from artists returning *),"
+            " tracks as (insert into library.local_tracks (library_id, album_id, artist_id, track_key, title)"
+            "   select library_id, id, artist_id, album_key, title from albums)"
+            " select library_id, id from artists where artist_key = 'count-700'").fetchone()
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert {row["reltuples"] for row in connection.execute(
+            "select reltuples from pg_class where oid in ('library.local_albums'::regclass,"
+            " 'library.local_tracks'::regclass)").fetchall()} == {-1}, "The tables have statistics."
+
+        def rows_read():
+            return connection.execute(
+                "select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as rows"
+                " from pg_stat_xact_user_tables where schemaname = 'library' and relname = any(%s)",
+                (tables,)).fetchone()["rows"]
+
+        before = rows_read()
+        connection.execute("select library.refresh_musicbrainz_artist_attention(%s, %s)",
+                           (artist["library_id"], artist["id"]))
+        read = rows_read() - before
+        assert 0 < read <= 4, f"One artist with one album and one track read {read} album and track rows."
+        assert connection.execute(
+            "select album_count, present_album_count from library.musicbrainz_artist_attention"
+            " where local_artist_id = %s", (artist["id"],)).fetchone() == {"album_count": 1, "present_album_count": 1}

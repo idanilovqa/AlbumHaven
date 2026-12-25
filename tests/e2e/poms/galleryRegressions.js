@@ -226,7 +226,9 @@ export class GalleryRegressions {
     this.scanWarning=page.locator('#library-scan-warning');
     this.libraryCheck=page.locator('#scan-indicator .status-check');
     this.library=page.getByRole('button',{name:'Library status',exact:true});
-    this.openScan=page.locator('[data-status-action="go-to-scan-page"]:visible');
+    // "Open Library Status Page": hidden while the library is busy and never given another action, so a click
+    // opens the status page or waits; the first menu button turns into Full Rescan under a click.
+    this.openScan=page.locator('#status-context-menu [data-status-role="scan-page"]');
   }
 
   waitForAnimationFrame() {

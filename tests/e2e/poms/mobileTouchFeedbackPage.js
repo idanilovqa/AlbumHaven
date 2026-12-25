@@ -18,7 +18,8 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     this.settingsMenu = page.locator('#app-shell [data-account-menu]');
     this.mainSearchClear = page.locator('#search-form [data-search-clear]');
     this.statusButton = page.getByRole('button', { name: 'Library status', exact: true });
-    this.statusPageAction = page.locator('[data-status-action="go-to-scan-page"]');
+    // The menu's own status-page button: the first button carries this action only while the library is busy.
+    this.statusPageAction = page.locator('#status-context-menu [data-status-role="scan-page"]');
     this.statusPageBar = page.locator('#library-status-gallery-bar');
     this.statusBack = this.statusPageBar.getByRole('button', { name: 'Back to previous library view' });
   }

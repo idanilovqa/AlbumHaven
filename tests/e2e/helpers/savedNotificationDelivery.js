@@ -44,6 +44,9 @@ export async function deliverSavedNotificationThroughStatus(tagEditor, expectedM
     }
     await beforeNavigation?.();
     await appBar.openStatusMenu();
+    // Not the idle-menu open: a completed save's toast is timed and must still be showing when Status opens,
+    // so this cannot wait for the save's relation work to end. While that work runs, the button clicked is
+    // the menu's first one, which turns into Full Rescan when the work ends (see poms/scanPage.js).
     await scan.scanPage.openStatusPage.click();
     restoreRequired = true;
     await scan.waitForVisible({ timeout });

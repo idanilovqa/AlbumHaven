@@ -10,6 +10,7 @@ import {
   expectTimingBudget,
   performanceTimingBudget,
 } from '../helpers/index.js';
+import { MEASURED_CLOCK_PROBE_INTERVALS_MS, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
 import {
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
@@ -188,6 +189,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
     const saveTimingsMs = [];
     const editOpenTimingsMs = [];
+    const clockProbes = { tagEditorOpenMs: [] };
     const retentionSamples = [];
     const metrics = {};
     // The outcome of each value judged hard below, noted the moment it is known and written as a row at the end.
@@ -251,7 +253,10 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         expect(typoSummary.trackRows).toBe(TYPO_TRACK_FILENAMES.length);
         const editOpenStartedAt = performance.now();
         await trackModalActions.openTagEditor();
-        await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
+        clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({
+          expectedTrackCount: TYPO_TRACK_FILENAMES.length,
+          measuredClock: true,
+        }));
         editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
@@ -466,7 +471,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
           const editOpenStartedAt = performance.now();
           await trackModalActions.openTagEditor();
-          await tagEditorActions.waitForOpen();
+          clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({ measuredClock: true }));
           editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
@@ -694,7 +699,11 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       expect(treeAlbum, 'Expected the selected Artist Tree gallery to expose an album.').not.toBe('');
       const albumDetailsStartedAt = performance.now();
       await galleryActions.clickAlbumDetailsByAlbumName(treeAlbum);
-      await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
+      clockProbes.albumDetailsShellMs = await waitForMeasuredClockEnd(
+        expect,
+        () => trackModalActions.trackModal.dialog.isVisible(),
+        { timeout: 60000 },
+      );
       metrics.albumDetailsShellMs = performance.now() - albumDetailsStartedAt;
       const trackSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
       metrics.albumDetailsOpenMs = performance.now() - albumDetailsStartedAt;
@@ -713,9 +722,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
         const jumpStartedAt = performance.now();
         await galleryRegressions.scrollToArtistAction.click();
-        await expect.poll(async () => (
+        clockProbes.artistJumpAlignedMs = await waitForMeasuredClockEnd(expect, async () => (
           Object.values(await galleryRegressions.readArtistJumpPlacement(TREE_ARTIST)).every(Boolean)
-        ), { timeout: 60000 }).toBe(true);
+        ), { timeout: 60000 });
         metrics.artistJumpAlignedMs = performance.now() - jumpStartedAt;
       });
 
@@ -768,11 +777,11 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           .find((key) => key && !initialAlbumKeys.has(key));
         expect(appendedAlbumKey, 'Post-edit root continuation must append a new album.').toBeTruthy();
         // parity-check: allow-read-only-measurement-evaluate -- observe the committed continuation in runtime state.
-        await expect.poll(() => page.evaluate((key) => (
+        clockProbes.rootContinuationCommittedMs = await waitForMeasuredClockEnd(expect, () => page.evaluate((key) => (
           (state.view.artist_groups || []).some((group) => (
             (group.albums || []).some((album) => album.key === key)
           ))
-        ), appendedAlbumKey), { timeout: 3000 }).toBe(true);
+        ), appendedAlbumKey), { timeout: 3000 });
         metrics.rootContinuationCommittedMs = Date.now()
           - continuationResponse.request().timing().startTime;
       });
@@ -789,6 +798,14 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       }
     }
 
+    // What looking at each measured clock's end cost the page: one look every MEASURED_CLOCK_PROBE_INTERVALS_MS.
+    await editTagsPostEditLocalReport.recordTimingCheckpoint({
+      key: 'measured-clock-probes',
+      label: 'Slowest mean look at the end of a measured clock',
+      timingMs: Math.max(...[clockProbes.tagEditorOpenMs, clockProbes.albumDetailsShellMs, clockProbes.artistJumpAlignedMs, clockProbes.rootContinuationCommittedMs]
+        .flat().filter(Boolean).map((wait) => wait.meanProbeMs)),
+      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes },
+    });
     for (const [key, label] of [
       ['tagEditorOpenMs', 'Slowest Edit Tags editor open'],
       ['searchGalleryReadyMs', 'Post-edit exact-artist search gallery'],

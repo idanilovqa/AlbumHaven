@@ -33,13 +33,14 @@ class Plays:
 
 
 def track_plays(songs: Sequence[LocalSong], track_items: Mapping[str, tuple[int, int | None]],
-                album_items: Mapping[str, int], own_plays: Mapping[int, int]) -> dict[int, Plays]:
+                album_items: Mapping[str, int], own_plays: Mapping[int, int],
+                matcher: PlayMatcher | None = None) -> dict[int, Plays]:
     """The songs' plays from the artist's track items (title key to plays and listeners, all pages added up).
 
     `album_items` (album key to plays) and `own_plays` (the listeners' own plays per song) decide how a title that
     several different recordings share is divided: by the own plays, else by the albums' plays, and equally only
     when neither is known."""
-    matcher = PlayMatcher(songs)
+    matcher = matcher or PlayMatcher(songs)
     by_title: dict[str, dict[int, LocalSong]] = defaultdict(dict)
     for song in songs:
         for key in dict.fromkeys((_song_title_key(song), title_key(song.tag_title or song.title))):
@@ -97,7 +98,10 @@ def recalculate_artist(connection: Any, artist_id: int) -> None:
             """select track_id, sum(plays + estimated) as plays from integration.lastfm_track_plays
                where track_id = any(%s) group by track_id""", ([song.id for song in mine],)).fetchall():
         own[row["track_id"]] = int(row["plays"])
-    _store(connection, "track", [song.id for song in mine], track_plays(mine, track_items, album_items, own))
+    matcher = PlayMatcher(mine)
+    history_store.want_fingerprints(connection, matcher.songs_to_compare())
+    _store(connection, "track", [song.id for song in mine],
+           track_plays(mine, track_items, album_items, own, matcher))
 
     albums = {row["id"]: row for row in connection.execute(
         """select id, title, artist_id from library.local_albums

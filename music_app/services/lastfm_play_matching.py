@@ -11,10 +11,11 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 
+from music_app.services.audio_fingerprint import same_recording
 from music_app.services.cover_provider_matching import transliterate_cyrillic
 from music_app.services.name_repair import kana_as_latin, repaired_names, script_parts, short_vowels
 
@@ -44,6 +45,8 @@ SAME_ARTIST_PART = 1 / 3
 # Two spellings of one name are at least this alike.
 SAME_SPELLING = 0.86
 SAME_RECORDING_ELSEWHERE_SECONDS = 2.0
+# Songs further apart than this are not compared by sound: an edit begins like the whole song.
+SAME_SOUND_SECONDS = 15
 # A title this close, or wholly inside the other, is the same song when the album named is the song's own.
 LOOSE_SPELLING = 0.72
 LOOSE_TITLE_LENGTH = 5
@@ -94,6 +97,8 @@ class LocalSong:
     tag_album: str = ""
     # The year this copy of the album came out.
     year: int | None = None
+    # What the file sounds like (audio_fingerprint), once that was worked out.
+    fingerprint: bytes = field(default=b"", compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -281,6 +286,7 @@ class PlayMatcher:
                 self._album_songs[song.album_id].append(song)
         self._editions: dict[tuple[int, int], bool] = {}
         self._year_editions: set[int | None] = set()
+        self._sound_verdicts: dict[tuple[int, int], bool | None] = {}
         self._recordings = self._group_copies()
         self._known_albums = {name for names in self._album_keys.values() for name in names}
         self._as_written: dict[tuple[str, str, str], tuple[str, str, str]] = {}
@@ -617,14 +623,22 @@ class PlayMatcher:
         return recordings
 
     def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
-        if not song.album or (song.album_id in self._year_editions) != (other.album_id in self._year_editions):
+        if (song.album_id in self._year_editions) != (other.album_id in self._year_editions):
             return False
-        if song.mbid and other.mbid and song.mbid.casefold() == other.mbid.casefold():
-            return True
-        if self._album_keys[song.id][:1] != self._album_keys[other.id][:1]:
-            if song.mbid and other.mbid:
+        # MusicBrainz's word first, then the sound, then titles, places and lengths.
+        elsewhere = self._album_keys[song.id][:1] != self._album_keys[other.id][:1]
+        if song.mbid and other.mbid:
+            if song.mbid.casefold() == other.mbid.casefold():
+                return bool(song.album)
+            if elsewhere:
                 # MusicBrainz keeps them as two recordings: a remix, a new take, the live one.
                 return False
+        sounds_same = self._sounds_same(song, other)
+        if sounds_same is not None:
+            return sounds_same
+        if not song.album:
+            return False
+        if elsewhere:
             # On another album (a compilation, a single): the same recording when it is exactly as long. Another
             # take of the title, live or recorded anew, differs by more.
             return bool(other.album and song.duration and other.duration
@@ -641,6 +655,22 @@ class PlayMatcher:
             return song.album_id in self._doubled_albums
         title = _song_title_key(song)
         return self._title_uses[song.album_id, title] == self._title_uses[other.album_id, title] == 1
+
+    def _sounds_same(self, song: LocalSong, other: LocalSong) -> bool | None:
+        """Whether the two files hold one recording by their sound; None while that is not known."""
+        if not song.fingerprint or not other.fingerprint or (
+                song.duration and other.duration and abs(song.duration - other.duration) > SAME_SOUND_SECONDS):
+            return None
+        pair = min(song.id, other.id), max(song.id, other.id)
+        if pair not in self._sound_verdicts:
+            self._sound_verdicts[pair] = same_recording(song.fingerprint, other.fingerprint)
+        return self._sound_verdicts[pair]
+
+    def songs_to_compare(self) -> list[int]:
+        """The songs whose sound can decide something: several of one artist's share a title, and MusicBrainz does
+        not know every one of them."""
+        return sorted({song.id for songs in self._by_name.values()
+                       if len(songs) > 1 and not all(song.mbid for song in songs) for song in songs})
 
     def _are_editions(self, album_id: int | None, other_id: int | None) -> bool:
         """Whether two copies of an album, or one stored twice, hold the same recordings: most songs are as long.

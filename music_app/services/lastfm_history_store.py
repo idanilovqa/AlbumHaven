@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from typing import Any
 
+from music_app.services.audio_fingerprint import FINGERPRINT_VERSION
 from music_app.services.lastfm import LastfmScrobble
 from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays, artist_key
 from music_app.services.name_repair import repaired_names
@@ -95,15 +96,48 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         rows = connection.execute(
             _SONGS_SQL + " and (t.artist_id = any(%s) or a.artist_id = any(%s))",
             (library_id, list(artist_ids), list(artist_ids))).fetchall()
+    fingerprints = read_fingerprints(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
         title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
-        duration=row["duration"], mbid=row["mbid"], year=row["release_year"]) for row in rows]
+        duration=row["duration"], mbid=row["mbid"], year=row["release_year"],
+        fingerprint=fingerprints.get(row["id"], b"")) for row in rows]
     # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
     # compilation never ties its artists to each other.
     artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}
     return songs, artists
+
+
+def read_fingerprints(connection: Any, library_id: int, track_ids: Sequence[int] | None = None) -> dict[int, bytes]:
+    """The stored fingerprints of these songs, or of every song that has one (few do: see want_fingerprints). One of
+    a file that changed since is left out."""
+    only = "" if track_ids is None else "and files.track_id = any(%s)"
+    rows = connection.execute(
+        f"""select files.track_id, sound.fingerprint
+            from integration.lastfm_track_fingerprints sound
+            join library.local_track_files files on files.id = sound.track_file_id
+            join library.local_tracks tracks on tracks.id = files.track_id
+            where tracks.library_id = %s and sound.fingerprint is not null and sound.version = %s {only}
+              and (sound.file_size_bytes, sound.modified_at)
+                is not distinct from (files.file_size_bytes, files.modified_at)
+            order by files.id desc""",
+        (library_id, FINGERPRINT_VERSION) if track_ids is None
+        else (library_id, FINGERPRINT_VERSION, list(track_ids))).fetchall()
+    # A song with two files is its first one.
+    return {row["track_id"]: bytes(row["fingerprint"]) for row in rows}
+
+
+def want_fingerprints(connection: Any, track_ids: Sequence[int]) -> None:
+    """Asks for these songs' fingerprints (one keyed upsert); one that is there, or asked for already, stays. The
+    background job makes them (lastfm_fingerprints)."""
+    if track_ids:
+        connection.execute(
+            """insert into integration.lastfm_track_fingerprints as sound (track_file_id, version)
+               select files.id, %s from library.local_track_files files where files.track_id = any(%s) order by files.id
+               on conflict (track_file_id) do update
+                 set version = excluded.version, fingerprint = null, attempts = 0, last_error = null, due_at = now()
+                 where sound.version <> excluded.version""", (FINGERPRINT_VERSION, list(track_ids)))
 
 
 def read_plays(connection: Any, account_id: int, artist_keys: Sequence[str] | None = None,

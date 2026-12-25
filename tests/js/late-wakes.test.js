@@ -255,5 +255,7 @@ test('the shard names the library and the background load, and only hosted repea
 
 test('artist-family keeps where its first album open spent its time, on a passing run too, once every clock has ended', () => {
   const spec = read('tests', 'e2e', 'syntheticLargeLibrary', 'artistFamilyResponsiveness.spec.js');
-  assert.match(spec, /benchmarkFailures: benchmarkEvaluation\.failures,\n\s+nealFirstAlbumOpenBreakdown: firstAlbumOpenTimeline,\n/u);
+  assert.match(spec, /benchmarkFailures: benchmarkEvaluation\.failures,\n\s+nealFirstAlbumOpenBreakdown: \{\n\s+\.\.\.firstAlbumOpenTimeline,\n/u);
+  // A script's invoker can be a full address or an image's source: names, times and request paths only.
+  assert.match(spec, /longFrames: firstAlbumOpenTimeline\.longFrames\.map\(\(\{ scripts, \.\.\.frame \}\) => frame\),/u);
 });

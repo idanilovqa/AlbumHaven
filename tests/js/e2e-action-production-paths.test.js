@@ -2178,9 +2178,11 @@ test('fresh browser sessions retain independent ownership and clean up every con
         observePageRuntimeLogs: (page) => ({
           stop() { page.context.stopped = true; },
           snapshot() { return []; },
+          stateChanges() { return []; },
         }),
         didTestFail: () => true,
         formatRuntimeLogs: () => 'logs',
+        formatStateChanges: () => 'requests',
       });
       const fixture = require('node:vm').runInNewContext(
         `({${fixtureSource}}).freshBrowserSession`, dependencies,
@@ -2237,6 +2239,8 @@ test('fresh browser sessions retain independent ownership and clean up every con
         assert.equal(new Set(attachments).size, 4, 'each session retains its own failure evidence');
         assert.ok(attachments.includes('fresh-browser-session-runtime-log.txt'));
         assert.ok(attachments.includes('fresh-browser-session-2-runtime-log.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-requests.txt'));
+        assert.ok(attachments.includes('fresh-browser-session-2-requests.txt'));
       }
     });
   }

@@ -13,6 +13,8 @@
 // is recorded: a push to main, or a pull request's run whose head is on main (read against origin/main, so fetch
 // first), holding every measure the runs before it held unless the rules name the absence (absentMeasures). The
 // file keeps each run's event, branch, head and measure count (runFacts).
+// The rule does not read a run's tier: a run that holds every measure on a head that is on main is a complete
+// performance run of main's code, whatever pipeline tier produced it.
 //   node scripts/ci/performance-recorded-maxima.cjs check
 // prints every ceiling above its limit, widest first, and exits 1 when there is one.
 //   node scripts/ci/performance-recorded-maxima.cjs lower

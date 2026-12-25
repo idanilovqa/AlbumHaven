@@ -645,3 +645,52 @@ test('the All Artists benchmark writes the Album Details shell and cover it judg
   assert.doesNotMatch(spec, /allArtistsLocalReport\.recordTerminalTimingOutcome/, 'no outcome is handed to a report that drops it');
   assert.match(spec, /expectTimingBudget\(expect\.soft, timingMs, ALBUM_DETAILS_BUDGETS\[key\], label\);/, 'judged where it was');
 });
+
+// The selected-artist target judged three timings that no run recorded: the cold selected gallery and the cold Home
+// of its stale-projection case (hard, from attachments only) and the Album Details close of its measured case.
+test('the selected-artist cases write the cold gallery, the cold Home and the Album Details close they judge', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const spec = read('e2e', 'syntheticLargeLibrary', 'selectedArtist.spec.js');
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const declared = (reportId) => {
+    const block = fixtures.slice(fixtures.indexOf(`  ${reportId}Report: async (`));
+    const body = block.slice(0, block.indexOf('\n  },\n'));
+    assert.ok(body.includes(`reportId: '${reportId}'`), reportId);
+    return [...body.match(/expectedTimingMetricIds: \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(([, id]) => id);
+  };
+  assert.deepEqual(declared('selectedArtistColdLocal'), ['selected-artist.coldSelectedGalleryMs', 'selected-artist.coldHomeMs']);
+  assert.ok(declared('selectedArtistFocusedLocal').includes('selected-artist.albumDetailsCloseMs'));
+  // The runner still reads the target's measurement from its one report; the cold case's report is beside it.
+  const { _private } = require('../../scripts/run-performance-playwright.cjs');
+  assert.equal(_private.resolvePerformanceTarget('selected-artist').reportId, 'selectedArtistFocusedLocal');
+  // Hard judgements where they were, each value noted on the line before the call that judges it.
+  for (const [note, judgement] of [
+    ["selectedArtistColdLocalReport.recordMeasuredTiming(COLD_SELECTED_GALLERY_BUDGET, 'coldSelectedGalleryMs', selectedGalleryReadyMs);",
+      "await expectAttachedTimingBudget(\n      testInfo,\n      'cold-selected-gallery-timing',\n      selectedGalleryReadyMs,\n      COLD_SELECTED_GALLERY_BUDGET,"],
+    ["selectedArtistColdLocalReport.recordMeasuredTiming(COLD_HOME_BUDGET, 'coldHomeMs', homeMs);",
+      "await expectAttachedTimingBudget(\n      testInfo,\n      'cold-home-timing',\n      homeMs,\n      COLD_HOME_BUDGET,"],
+  ]) {
+    const at = spec.indexOf(judgement);
+    assert.ok(at > 0 && spec.indexOf(judgement, at + 1) === -1, judgement);
+    assert.ok(spec.slice(0, at).trimEnd().endsWith(note), note);
+  }
+  assert.match(spec, /return expectTimingBudgetOutcome\(expect, outcome, label\);/, 'the attached judgement stays hard');
+  assert.match(spec, /recordTerminalTimingOutcome\(\n      ALBUM_DETAILS_CLOSE_BUDGET\.metricId,\n      'albumDetailsCloseMs',\n      expectTimingBudget\(\n        expect\.soft,\n        albumDetailsClose\.durationMs,\n        ALBUM_DETAILS_CLOSE_BUDGET,/);
+});
+
+test('a case that judges where it measures writes its rows through one helper', async () => {
+  const { publishJudgedTimings } = await import('../e2e/helpers/timingBudget.js');
+  const calls = [];
+  const report = {
+    setMetricsPayload: (payload) => calls.push(['payload', payload]),
+    recordTimingCheckpoint: async (checkpoint) => calls.push(['checkpoint', checkpoint.key, checkpoint.label, checkpoint.timingMs]),
+    recordTerminalTimingOutcome: (metricId, key, outcome) => calls.push(['row', metricId, key, outcome.actualMs, outcome.status]),
+    recordContractCompletion: () => calls.push(['complete']),
+  };
+  const budget = { metricId: 'm.a', contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 };
+  await publishJudgedTimings(report, [['aMs', 'A', budget, 120]]);
+  assert.deepEqual(calls, [
+    ['payload', { aMs: 120 }], ['checkpoint', 'aMs', 'A', 120], ['row', 'm.a', 'aMs', 120, 'grace-used'], ['complete'],
+  ]);
+});

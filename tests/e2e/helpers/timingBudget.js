@@ -182,3 +182,14 @@ export function expectTimingBudgetOutcome(expect, outcome, label) {
   ).toBeLessThanOrEqual(outcome.hardCeiling);
   return outcome;
 }
+
+// The report rows of a case that judges each timing where it measures it: [key, label, budget, timingMs] each, written
+// after the case's last judgement, and the report's contract is complete.
+export async function publishJudgedTimings(report, rows) {
+  report.setMetricsPayload(Object.fromEntries(rows.map(([key, , , timingMs]) => [key, timingMs])));
+  for (const [key, label, budget, timingMs] of rows) {
+    await report.recordTimingCheckpoint({ key, label, timingMs });
+    report.recordTerminalTimingOutcome(budget.metricId, key, evaluateTimingBudget(timingMs, budget));
+  }
+  report.recordContractCompletion();
+}

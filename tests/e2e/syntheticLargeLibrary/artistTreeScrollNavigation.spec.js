@@ -8,6 +8,7 @@ import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import {
   evaluateTimingBudget,
   expectTimingBudgetOutcome,
+  publishJudgedTimings,
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
@@ -18,16 +19,6 @@ const JUMP_ALIGNED_BUDGET = performanceTimingBudget('artist-tree-scroll-navigati
 const CONTINUATION_COMMITTED_BUDGET = performanceTimingBudget(
   'artist-tree-scroll-navigation.continuationCommittedMs',
 );
-
-// The case's judged timings as report rows, after its last judgement: [key, label, budget, timingMs].
-async function publishJudgedTimings(report, rows) {
-  report.setMetricsPayload(Object.fromEntries(rows.map(([key, , , timingMs]) => [key, timingMs])));
-  for (const [key, label, budget, timingMs] of rows) {
-    await report.recordTimingCheckpoint({ key, label, timingMs });
-    report.recordTerminalTimingOutcome(budget.metricId, key, evaluateTimingBudget(timingMs, budget));
-  }
-  report.recordContractCompletion();
-}
 
 async function openContextMenuForArtist(ui, artist) {
   await ui.openArtistTreeContextMenu(artist);

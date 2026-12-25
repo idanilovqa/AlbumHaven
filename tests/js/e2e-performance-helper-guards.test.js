@@ -1157,7 +1157,8 @@ test('focused selected-artist and root browse reports own complete terminal timi
   ]) {
     assert.match(`${selectedArtist}\n${rootBrowse}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
   }
-  assert.equal((selectedArtist.match(/recordTerminalTimingOutcome\(/g) || []).length, 4);
+  // The fifth is the Album Details close, a row since it was judged without one.
+  assert.equal((selectedArtist.match(/recordTerminalTimingOutcome\(/g) || []).length, 5);
   assert.match(selectedArtist, /measureInteractionToPaint/);
   assert.match(selectedArtist, /maxLongTaskMs/);
   assert.match(selectedArtist, /recordContractCompletion\(\)/);

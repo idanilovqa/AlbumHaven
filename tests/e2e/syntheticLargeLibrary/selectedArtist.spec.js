@@ -13,6 +13,7 @@ import {
   measureInteractionToPaint,
   observeInteractionBreakdown,
   performanceTimingBudget,
+  publishJudgedTimings,
 } from '../helpers/index.js';
 import {
   flattenAlbums,
@@ -93,6 +94,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     managedAppLifecycle,
     navigationPanelActions,
     page,
+    selectedArtistColdLocalReport,
     stepLogger,
   }, testInfo) => {
     requirePostgresRuntimeEnv('the stale-projection selected-artist benchmark');
@@ -133,6 +135,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     });
     expect(typeof selectedGalleryReadyMs).toBe('number');
     expect(Number.isFinite(selectedGalleryReadyMs)).toBe(true);
+    selectedArtistColdLocalReport.recordMeasuredTiming(COLD_SELECTED_GALLERY_BUDGET, 'coldSelectedGalleryMs', selectedGalleryReadyMs);
     await expectAttachedTimingBudget(
       testInfo,
       'cold-selected-gallery-timing',
@@ -164,6 +167,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       ),
     );
     const homeTimeline = await homeBreakdown.stop();
+    selectedArtistColdLocalReport.recordMeasuredTiming(COLD_HOME_BUDGET, 'coldHomeMs', homeMs);
     await expectAttachedTimingBudget(
       testInfo,
       'cold-home-timing',
@@ -193,6 +197,10 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       expect(artistNames.length).toBeGreaterThan(100);
       expect(artistNames.length).toBe(Number(view.artist_count));
     });
+    await publishJudgedTimings(selectedArtistColdLocalReport, [
+      ['coldSelectedGalleryMs', 'Cold selected-artist gallery', COLD_SELECTED_GALLERY_BUDGET, selectedGalleryReadyMs],
+      ['coldHomeMs', 'Cold Home gallery', COLD_HOME_BUDGET, homeMs],
+    ]);
   });
 
   test('Selected artist UI reports library_browse telemetry and timing', async ({
@@ -482,11 +490,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       albumDetailsClose.maxLongTaskMs,
       `Closing album details produced a ${albumDetailsClose.maxLongTaskMs} ms browser main-thread task.`,
     ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
-    expectTimingBudget(
-      expect.soft,
-      albumDetailsClose.durationMs,
-      ALBUM_DETAILS_CLOSE_BUDGET,
-      'Selected artist album details close',
+    selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
+      ALBUM_DETAILS_CLOSE_BUDGET.metricId,
+      'albumDetailsCloseMs',
+      expectTimingBudget(
+        expect.soft,
+        albumDetailsClose.durationMs,
+        ALBUM_DETAILS_CLOSE_BUDGET,
+        'Selected artist album details close',
+      ),
     );
     selectedArtistFocusedLocalReport.recordContractCompletion();
   });

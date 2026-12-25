@@ -12,6 +12,7 @@ export {
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
   performanceTimingBudget,
+  publishJudgedTimings,
   selectedPerformanceContractName,
   slowestTimingOutcome,
 } from './timingBudget.js';

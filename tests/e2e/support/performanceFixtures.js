@@ -1309,7 +1309,21 @@ export const test = base.extend({
         'selected-artist.notificationDrawerCloseMs',
         'selected-artist.galleryReturnMs',
         'selected-artist.albumDetailsOpenMs',
+        'selected-artist.albumDetailsCloseMs',
       ],
+    });
+  },
+
+  // The target's stale-projection case: its two hard-judged timings, beside the target's own report.
+  selectedArtistColdLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'selected-artist-cold-local',
+      reportId: 'selectedArtistColdLocal',
+      caseId: 'FTC-GALLERY-STARTUP-005Q',
+      title: 'Selected Artist Cold Start With A Stale Projection',
+      intro: 'The selected-artist gallery of an app restarted with a stale relation projection, and the Home that supersedes its startup, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['selected-artist.coldSelectedGalleryMs', 'selected-artist.coldHomeMs'],
     });
   },
 

@@ -117483,6 +117483,261 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a redraw with the same buttons keeps them on the page, hovered and fully shown",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-redraw-with-the-same-buttons-keeps-them-on-the-page-hovered-and-fully-shown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once, on the album as it is after the save",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-on-the-album-as-it-is-after-the-save"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a really changed cover is shown, with the buttons kept",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-really-changed-cover-is-shown-with-the-buttons-kept"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album whose cover goes keeps its buttons over the empty artbox",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-whose-cover-goes-keeps-its-buttons-over-the-empty-artbox"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a new automatic cover is announced on the button, again after the last one was seen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-new-automatic-cover-is-announced-on-the-button-again-after-the-last-one-was-seen"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "another album gets its own buttons",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "another-album-gets-its-own-buttons"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a stack of covers keeps the buttons, and its arrow still moves one cover a click",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-stack-of-covers-keeps-the-buttons-and-its-arrow-still-moves-one-cover-a-click"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "one cover that becomes a stack, and a stack that becomes one cover, show one set of buttons",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one-cover-that-becomes-a-stack-and-a-stack-that-becomes-one-cover-show-one-set-of-buttons"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back on the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-on-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone classic layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-classic-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone classic layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-classic-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone compact layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-compact-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone compact layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-compact-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "a press held across a redraw lands once in the phone centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-press-held-across-a-redraw-lands-once-in-the-phone-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "an album that turns missing loses its buttons and gets them back in the phone centered layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-that-turns-missing-loses-its-buttons-and-gets-them-back-in-the-phone-centered-layout"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "the buttons follow a switch between the phone stacked_bar layout and the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-buttons-follow-a-switch-between-the-phone-stacked-bar-layout-and-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsRedrawKeepsCoverActions.spec.js",
+    "case": "the buttons follow a switch between the phone editorial_canvas layout and the desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-buttons-follow-a-switch-between-the-phone-editorial-canvas-layout-and-the-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsCoverShuffle.spec.js",
     "case": "every cover ends the shuffle exactly on the settled stack (desktop)",
     "profile": null,

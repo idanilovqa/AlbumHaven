@@ -7676,13 +7676,72 @@ function albumDetailsRedrawKeptPicture(pictures, rear) {
   return picture && picture.selectionId === rear.getAttribute('data-album-details-cover-selection') ? picture.image : null;
 }
 
-// Writes the cover column's markup. A rear card that keeps a decoded picture (keptPicture returns it) never loads its
-// new image: the markup is parsed inert, and those images lose their address before they join the page, where the
-// kept pictures then take their places. Parsed on the page, they fetched the pictures again whenever the browser no
-// longer held them, such as a front cover loaded through the gallery's cover cache (owner 2026-12-09).
+// The markup each button block over the album cover was built from: the page moves the block (the phone's inline layouts)
+// and edits its buttons (a busy fetch), so the block itself no longer says what it was built as.
+const albumDetailsCoverActionsBuilt = new WeakMap();
+
+const albumDetailsButtonLabels = (block) => [...block.querySelectorAll('button')]
+  .map((button) => button.getAttribute('aria-label')).join('\n');
+
+// The button block shown for this cover column: over the album cover, or beside it in the phone's inline layouts.
+function shownAlbumDetailsCoverActions(container) {
+  return container.querySelector('.track-modal-cover-shell:not(.track-modal-additional-artbox) .album-artbox__overlay')
+    || container.closest('.mobile-album-overview')?.querySelector(':scope > .mobile-album-actions') || null;
+}
+
+// Puts [content] in the cover column around the buttons already shown, when it was built with the same buttons
+// (FTC-COVERS-019P: replaced under the pointer, they faded out and in, and a press on one was lost). The block and the
+// elements that hold it never leave the page, not even within this call: that alone drops a press, hover and focus.
+// False, with nothing changed, when the buttons differ or the page holds them in another shape.
+function writeAroundAlbumDetailsCoverActions(container, content) {
+  const next = content.querySelector('.album-artbox__overlay');
+  const shown = next ? shownAlbumDetailsCoverActions(container) : null;
+  // Seeing a new automatic cover relabels its button in place, so the labels shown count as well as those built.
+  if (!shown || albumDetailsCoverActionsBuilt.get(shown) !== next.outerHTML
+    || albumDetailsButtonLabels(shown) !== albumDetailsButtonLabels(next)) return false;
+  if (!container.contains(shown)) {
+    next.remove();
+    container.replaceChildren(content);
+    return true;
+  }
+  const levels = [];
+  let kept = shown;
+  let drawn = next;
+  while (kept !== container && drawn !== content) {
+    if (kept.tagName !== drawn.tagName || kept.classList.contains('is-shuffling')) return false;
+    levels.push([kept, drawn]);
+    kept = kept.parentNode;
+    drawn = drawn.parentNode;
+  }
+  if (kept !== container || drawn !== content) return false;
+  levels.forEach(([element, replacement]) => {
+    [...element.parentNode.childNodes].forEach((node) => { if (node !== element) node.remove(); });
+    const siblings = [...replacement.parentNode.childNodes];
+    const at = siblings.indexOf(replacement);
+    element.before(...siblings.slice(0, at));
+    element.after(...siblings.slice(at + 1));
+    if (element === shown) return;
+    [...element.attributes].forEach(({ name }) => {
+      // The stack's pointer tracking stays bound to the element, with the tilt it set.
+      if (!replacement.hasAttribute(name) && !['data-pointer-tracking-bound', 'style'].includes(name)) element.removeAttribute(name);
+    });
+    [...replacement.attributes].forEach(({ name, value }) => element.setAttribute(name, value));
+  });
+  return true;
+}
+
+function rememberAlbumDetailsCoverActions(container) {
+  const actions = container?.querySelector?.('.album-artbox__overlay');
+  if (actions && !albumDetailsCoverActionsBuilt.has(actions)) albumDetailsCoverActionsBuilt.set(actions, actions.outerHTML);
+}
+
+// Writes the cover column's markup, around the buttons it already shows when they are the same. A rear card that keeps a
+// decoded picture (keptPicture returns it) never loads its new image: the markup is parsed inert, and those images lose
+// their address before they join the page, where the kept pictures then take their places. Parsed on the page, they
+// fetched the pictures again whenever the browser no longer held them, such as a front cover loaded through the
+// gallery's cover cache.
 function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
-  const template = keptPicture && typeof container?.replaceChildren === 'function'
-    ? document.createElement('template') : null;
+  const template = typeof container?.replaceChildren === 'function' ? document.createElement('template') : null;
   if (!template?.content) {
     container.innerHTML = html;
     return;
@@ -7690,11 +7749,12 @@ function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
   template.innerHTML = html;
   template.content.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
     const image = rear.querySelector('img');
-    if (!image || !keptPicture(rear)) return;
+    if (!image || !keptPicture?.(rear)) return;
     image.removeAttribute('srcset');
     image.removeAttribute('src');
   });
-  container.replaceChildren(template.content);
+  if (!writeAroundAlbumDetailsCoverActions(container, template.content)) container.replaceChildren(template.content);
+  rememberAlbumDetailsCoverActions(container);
 }
 
 const albumDetailsRearPictureSwaps = new WeakMap();
@@ -8151,13 +8211,14 @@ function syncMobileAlbumComposition(album) {
   const freshActions = cover.querySelector('.album-artbox__overlay');
   const previousActions = overview?.querySelector('.mobile-album-actions');
   if (inline) {
-    // A cover refresh creates a new overlay; retire the old, relocated one.
+    // A cover refresh that built other buttons creates a new overlay; retire the old, relocated one.
     if (freshActions && previousActions && freshActions !== previousActions) previousActions.remove();
     const actions = freshActions || previousActions;
     if (String(album.inventory_status || '').toLowerCase() === 'missing') actions?.remove();
     else if (actions) {
       actions.classList.add('mobile-album-actions');
-      overview.appendChild(actions);
+      // Appended again, buttons already in their place would lose a press, hover and focus.
+      if (actions.parentElement !== overview) overview.appendChild(actions);
     }
   } else if (overview) {
     const actions = freshActions || previousActions;

@@ -4,14 +4,19 @@ import { CompactPlayer } from './components/compactPlayer.js';
 import { PlaybackControlCluster } from './components/playbackControlCluster.js';
 import { SharedButton } from './components/sharedButton.js';
 
-export async function readDecodedPlayerCoverCheckpoint(button) {
+// Runs in the page and only reads. The player cover is a CSS background, so the page has no image element whose
+// size could be read, and loading the address into an Image of the test's own would make a request and a decode
+// the app did not make. What is proven here: the app shows this address on a rendered button, and the app's own
+// load of it ended with a body that is not empty. That those bytes are an image of positive size is proven
+// outside the page, from the same address (readImageSize in helpers/imageHeaderSize.js).
+export function readPlayerCoverLoadCheckpoint(button) {
   if (!(button instanceof HTMLButtonElement) || button.hidden) {
-    throw new Error('Player cover button is not visible for artwork decoding.');
+    throw new Error('Player cover button is not visible for its artwork.');
   }
 
   const bounds = button.getBoundingClientRect();
   if (!(bounds.width > 0 && bounds.height > 0)) {
-    throw new Error('Player cover button has no rendered size for artwork decoding.');
+    throw new Error('Player cover button has no rendered size for its artwork.');
   }
 
   const backgroundImage = String(getComputedStyle(button).backgroundImage || '');
@@ -22,11 +27,15 @@ export async function readDecodedPlayerCoverCheckpoint(button) {
   }
 
   const sourceUrl = new URL(source, document.baseURI).href;
-  const image = new Image();
-  image.src = sourceUrl;
-  await image.decode();
-  if (!(image.complete && image.naturalWidth > 0 && image.naturalHeight > 0)) {
-    throw new Error('Player cover artwork decoded without positive intrinsic dimensions.');
+  const loads = performance.getEntriesByName(sourceUrl, 'resource').filter((entry) => entry.responseEnd > 0);
+  if (!loads.length) {
+    throw new Error(
+      `The page holds no finished load of the player cover address among its ${performance.getEntriesByType('resource').length} resource entries.`,
+    );
+  }
+  const loadedBodyBytes = Math.max(...loads.map((entry) => entry.decodedBodySize));
+  if (!(loadedBodyBytes > 0)) {
+    throw new Error('The app loaded the player cover address with an empty body.');
   }
 
   return {
@@ -35,8 +44,7 @@ export async function readDecodedPlayerCoverCheckpoint(button) {
     sourceUrl,
     width: bounds.width,
     height: bounds.height,
-    naturalWidth: image.naturalWidth,
-    naturalHeight: image.naturalHeight,
+    loadedBodyBytes,
   };
 }
 
@@ -192,20 +200,24 @@ export class GlobalPlayer extends BasePage {
     };
   }
 
-  async waitForDecodedCover(options = {}) {
+  async waitForLoadedCover(options = {}) {
     await this.waitForPageCondition((selector) => {
       const button = document.querySelector(selector);
       if (!(button instanceof HTMLButtonElement) || button.hidden) return false;
       const bounds = button.getBoundingClientRect();
-      const backgroundImage = String(getComputedStyle(button).backgroundImage || '');
+      const source = /^url\((?:"([^"]+)"|'([^']+)'|([^)]+))\)$/.exec(String(getComputedStyle(button).backgroundImage || ''));
       return bounds.width > 0
         && bounds.height > 0
-        && /^url\((?:"[^"]+"|'[^']+'|[^)]+)\)$/.test(backgroundImage);
+        && Boolean(source)
+        && performance.getEntriesByName(new URL(source[1] ?? source[2] ?? source[3], document.baseURI).href, 'resource')
+          .some((entry) => entry.responseEnd > 0);
     }, {
       timeout: options.timeout || 15000,
-    }, this.coverButtonSelector);
-    // parity-check: allow-read-only-measurement-evaluate -- independently decode the production player-cover URL
-    return this.coverButton.evaluate(readDecodedPlayerCoverCheckpoint);
+    }, this.coverButtonSelector).catch(() => {
+      // The read below says which of the facts is missing.
+    });
+    // parity-check: allow-read-only-measurement-evaluate -- read the cover button's box, its computed background address and the page's own resource entry for that address
+    return this.coverButton.evaluate(readPlayerCoverLoadCheckpoint);
   }
 
   async readSeekCompletionCheckpoint() {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.220 - 2026-12-25
+
+- Artist tree: a rebuild of the tree waits while a row is pressed, so the press still opens its artist.
+- Artist view: an answer dropped because of an edit made during its load is asked for once more, so a click on an artist is not lost.
+- Album details: the buttons over the cover stay in place when a save redraws the open album, so a press held on one still works.
+- Offline copy: an address that was never kept shows that the server cannot be reached instead of another address's kept library, also when the copy's own script did not run.
+- Server start: building the Loose Tracks store and replaying waiting library changes use database connections of their own, so the start-up warm-up no longer waits up to 10 s for one. The cover source lookup takes a connection only while it works and tries again when that fails at the start.
+- Stopping the server: background work queued during the stop ends with one log line instead of an error; the next start picks the changes up.
+- Tests: a component run whose cases all passed no longer fails because a leftover Chrome helper process was not recognised.
+
 ## 0.12.219 - 2026-12-25
 
 - Stopping or cancelling a scan: a scan that is already saving its result stops between the steps of that save and has its running database statement cancelled, instead of holding the stop until the whole save has finished. A cancelled save writes nothing. A scan cancelled or stopped while it is still reading its saved file list leaves that read between two pages instead of finishing it.

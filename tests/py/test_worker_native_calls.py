@@ -1,6 +1,7 @@
 """The worker's own Windows calls: it lowers its CPU priority, and it moves the launcher's pipe off its standard input."""
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -67,3 +68,22 @@ def test_the_worker_points_its_standard_input_handle_at_nul_and_keeps_the_pipe()
     assert child.returncode == 0, child.stderr
     file_type_char = "2"
     assert child.stdout.split(maxsplit=2) == ["True", file_type_char, "from the launcher\n"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows standard handles")
+def test_a_refused_standard_input_move_is_logged_and_the_start_goes_on(caplog):
+    from music_app.worker.__main__ import _set_standard_input_handle
+
+    class RefusingKernel:
+        @staticmethod
+        def SetStdHandle(_which, _handle):
+            return 0
+
+    with caplog.at_level(logging.ERROR, logger="music_app.worker"):
+        moved = _set_standard_input_handle(1234, kernel32=RefusingKernel())
+
+    assert moved is False
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "could not move its standard input (Windows error" in record.getMessage()
+    assert "may inherit the launcher's pipe" in record.getMessage()

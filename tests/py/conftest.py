@@ -734,6 +734,28 @@ def _unpaced_cover_provider_requests(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_worker_library_outlives_its_test(monkeypatch: pytest.MonkeyPatch):
+    """A scan or cover job handler starts the worker's cover announcer, a thread that keeps a database connection
+    and retries a lost one. Left running, it logs its retries into whichever test runs next (PR Gates
+    51556371762, Python 4/8). The worker's library state is this process's too, so it ends with the test.
+
+    ``monkeypatch`` is unused but required: taking it sets it up first, so this teardown runs before its undo.
+    Tests patch ``_ANNOUNCER`` to None; an undo that ran first would put None back over a running announcer,
+    and nothing would stop it."""
+    import sys
+
+    try:
+        yield
+    finally:
+        worker_library = sys.modules.get("music_app.services.worker_library")
+        if worker_library is not None:
+            with worker_library._LOCK:
+                announcer, worker_library._ANNOUNCER, worker_library._STATE = worker_library._ANNOUNCER, None, None
+            if announcer is not None:
+                announcer.stop()
+
+
+@pytest.fixture(autouse=True)
 def _reset_transient_log_history_between_tests():
     from music_app.services import log_history
 

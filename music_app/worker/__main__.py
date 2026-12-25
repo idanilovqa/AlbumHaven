@@ -122,11 +122,15 @@ def main(argv: list[str] | None = None) -> int:
         while not stop.wait(1.0):
             pass
     finally:
+        from music_app.services.worker_library import stop_worker_library
+
         try:
-            runner.stop()
+            runner.stop()  # a running scan hands its job back here, so it runs again at the next start
         except TimeoutError:
             logger.exception("Background worker did not stop cleanly; leases expire and are recovered.")
             return 1
+        finally:
+            stop_worker_library()  # cover runs, which no job holds, stop at their next check
     return 0
 
 

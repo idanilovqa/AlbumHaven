@@ -20185,6 +20185,22 @@
       "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them, probing album presence per artist by index; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
     },
     {
+      "id": "py:services/musicbrainz_artist_sync.py#run_wake_job",
+      "action": "A MusicBrainz sync web recorded wakes the worker process's artist sync (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_sync.py#run_wake_job:worker:job:job musicbrainz.artist_sync.wake"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_artist_sync.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_enrichment.py#MusicBrainzEnrichmentScheduler.schedule",
       "action": "Run scheduler MusicBrainzEnrichmentScheduler.schedule",
       "entrypoints": [
@@ -22301,6 +22317,132 @@
       ],
       "owners": [
         "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#WorkerCoverControl.refresh",
+      "action": "Web queues Utilities > Fetch covers for the worker (worker mode): one keyed upsert",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#WorkerCoverControl.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#WorkerCoverControl.watcher",
+      "action": "Web queues the cover lookup for tracks a committed reconcile added (worker mode): one job per 200 paths of that commit",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#WorkerCoverControl.watcher:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#_CoverStateAnnouncer._run",
+      "action": "The worker announces its cover run fields to web when they change: one comparison in memory each second, one statement per change",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#_CoverStateAnnouncer._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#run_cancel_job",
+      "action": "Cancel from web stops the cover run on the worker's library state (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_cancel_job:worker:job:job covers.cancel"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#run_refresh_job",
+      "action": "Utilities > Fetch covers as the worker's covers-lane job (worker mode): the start web's route makes in process, on the worker's library state; the batch itself runs on the cover executor under its own entries",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_refresh_job:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "builder_calls": 1
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_worker_fetch_covers_job_contract_only_reserves_the_batch_at_production_track_count",
+      "testIdentity": "test_worker_fetch_covers_job_contract_only_reserves_the_batch_at_production_track_count",
+      "rollback": "Revert the commit that moves cover batches to the worker; in-process mode keeps the route's own contract."
+    },
+    {
+      "id": "py:services/worker_library.py#run_watcher_job",
+      "action": "The cover lookup for a reconcile's added tracks as the worker's covers-lane job (worker mode): queues the paths of its payload (at most 200) on the worker's library state",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_watcher_job:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#start_manual_cover_refresh_in_worker",
+      "action": "Utilities > Fetch covers in worker mode: web answers from the cover fields the worker announced and queues one row",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#start_manual_cover_refresh_in_worker:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
       ],
       "rules": [
         "BI-07",

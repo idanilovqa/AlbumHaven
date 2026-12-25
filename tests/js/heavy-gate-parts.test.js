@@ -225,10 +225,15 @@ test('a lane refuses a plan that is not the run\'s plan before anything runs', {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-lane-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const plan = path.join(directory, 'ci-plan.json');
-  fs.writeFileSync(plan, '{"jobs":[]}');
+  const planText = '{"jobs":[]}';
+  fs.writeFileSync(plan, planText);
+  const planSha256 = crypto.createHash('sha256').update(planText).digest('hex');
   const result = gateScript(['-Gate', 'search', '-Part', 'lane', '-Lane', 'functional-1', '-Plan', plan, '-PlanSha256', '0'.repeat(64)]);
   assert.notEqual(result.status, 0);
-  assert.match(`${result.stdout}${result.stderr}`.replace(/\s+/g, ' '), /is not the run's plan: its SHA-256 is [0-9a-f]{64}, the run's is 0{64}/);
+  // The whole refusal on one line of its own: the shell's error view wraps a long message, or shortens it to the
+  // script's source line, by the console's width, and the job log must show both hashes whole.
+  const refusal = `The plan ${plan} is not the run's plan: its SHA-256 is ${planSha256}, the run's is ${'0'.repeat(64)}.`;
+  assert.ok(result.stderr.split(/\r?\n/).includes(refusal), `no line of the error output is the refusal:\n${result.stderr}`);
 });
 
 test('the functional runner hands a lane\'s blobs to the caller, passed or failed, before it removes them', () => {

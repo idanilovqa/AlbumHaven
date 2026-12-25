@@ -15,8 +15,9 @@ function percentile(sorted, fraction) {
 }
 
 // Sends PRESS_SAMPLE_COUNT reads, one every PRESS_SAMPLE_INTERVAL_MS whether or not the one before it has been
-// answered, and returns how long the answers took. A read that fails or is refused fails the sampling.
-export async function samplePresses(page) {
+// answered, and returns how long the answers took. A read that fails or is refused fails the sampling. The
+// signed-in request is built once, before the first timed read.
+export async function samplePresses(page, { count = PRESS_SAMPLE_COUNT, intervalMs = PRESS_SAMPLE_INTERVAL_MS } = {}) {
   // Each read opens its own connection (the helper's Connection: close), as a first press does.
   const request = await authenticatedPageGetRequest(page, PRESS_SAMPLE_PATH, { headers: { 'Cache-Control': 'no-store' } });
   const pending = [];
@@ -33,11 +34,11 @@ export async function samplePresses(page) {
           // Held until every read has settled, then thrown below: a failure must not go unhandled meanwhile.
           .then((sample) => sample, (error) => ({ error })),
       );
-      if (pending.length >= PRESS_SAMPLE_COUNT) {
+      if (pending.length >= count) {
         clearInterval(timer);
         resolve();
       }
-    }, PRESS_SAMPLE_INTERVAL_MS);
+    }, intervalMs);
   });
   const samples = await Promise.all(pending);
   const failed = samples.find((sample) => sample.error);

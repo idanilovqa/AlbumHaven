@@ -25,6 +25,77 @@
     return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
   }
 
+  // Whether the user has scrolled past `node`: it starts above what they see (`visibleTop`, or the scroller's own
+  // top) and less than `least` of it, not one full row, is left in view.
+  function isScrolledPast(node, scroller, { visibleTop = 0, least = 0 } = {}) {
+    const edge = Math.max(0, scroller.getBoundingClientRect().top, Number(visibleTop) || 0);
+    const box = node.getBoundingClientRect();
+    return box.height > 0 && box.top < edge && box.bottom < edge + least;
+  }
+
+  // What `node` scrolls down in, once it is scrolled down: a table that only scrolls sideways reads as a scroller
+  // by its style alone.
+  function scrolledDown(node) {
+    let scroller = node.parentElement;
+    while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+    return scroller;
+  }
+
+  // Where what the user sees around `node` ends: at the bottom of what it scrolls down in, or the screen's.
+  function visibleBottom(node, scroller = scrolledDown(node)) {
+    const screen = Number(global.innerHeight);
+    return scroller ? Math.min(screen, scroller.getBoundingClientRect().bottom) : screen;
+  }
+
+  // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
+  // `node` grew or shrank.
+  function keepPlaceBelow(node, change, options) {
+    const scroller = scrolledDown(node);
+    const past = Boolean(scroller) && isScrolledPast(node, scroller, options);
+    if (!past) {
+      change(false);
+      return;
+    }
+    const top = scroller.scrollTop;
+    const height = node.getBoundingClientRect().height;
+    change(true);
+    const grown = node.getBoundingClientRect().height - height;
+    if (!grown) return;
+    // The kept room is a height of the whole page: what grew above the screen would use it up.
+    if (keptRoom?.scroller === scroller) {
+      keptRoom.top += grown;
+      setKeptRoom(keptRoom.height + grown);
+    }
+    scroller.scrollTop = top + grown;
+  }
+
+  // The room below what is on screen that a section closing at the page's end would take away (see keepRoomBelow).
+  let keptRoom = null;
+
+  function setKeptRoom(height) {
+    keptRoom.height = height;
+    keptRoom.content.style.minHeight = `${Math.max(0, height)}px`;
+  }
+
+  // Before a section inside `content` closes: the page keeps its height down to what is on screen now, so the
+  // browser has no reason to pull the clicked heading and the rows above it down. As the user scrolls up, the room
+  // left behind goes (trimKeptRoom).
+  function keepRoomBelow(content) {
+    const scroller = scrolledDown(content);
+    if (!scroller) return;
+    const below = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    keptRoom = { content, scroller, top: scroller.scrollTop };
+    setKeptRoom(content.getBoundingClientRect().height - below);
+  }
+
+  function trimKeptRoom() {
+    if (!keptRoom || keptRoom.scroller.scrollTop >= keptRoom.top) return;
+    const { top } = keptRoom;
+    keptRoom.top = keptRoom.scroller.scrollTop;
+    setKeptRoom(keptRoom.height - (top - keptRoom.top));
+    if (keptRoom.height <= 0 || !keptRoom.content.isConnected) keptRoom = null;
+  }
+
   function create({
     list,
     renderRow,
@@ -37,6 +108,8 @@
     overscan = DEFAULT_OVERSCAN,
     // Called after each render with the rendered end and the row count (paging ahead).
     onRangeRendered = null,
+    // Where the rows come into view when something is pinned over the scroller's top: its bottom edge.
+    visibleTop = null,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -44,6 +117,12 @@
 
     let items = [];
     let selectedKey = '';
+    // Rows read ahead that arrived while the list's end was on screen: they wait until it has left it (see render).
+    let heldItems = null;
+    const releaseHeld = () => {
+      if (heldItems) items = heldItems;
+      heldItems = null;
+    };
     let frame = 0;
     let scrolledSincePass = false;
     let disposed = false;
@@ -108,10 +187,24 @@
       return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
     };
 
+    // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
+    const endInView = () => {
+      const scroller = scrollsItself ? null : scrolledDown(list);
+      if (!scroller) return false;
+      const { bottom } = list.getBoundingClientRect();
+      return bottom > 0 && bottom < visibleBottom(list, scroller);
+    };
+    // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
+    // read once its end is back in view.
+    const renderNow = () => {
+      trimKeptRoom();
+      if (heldItems && !endInView()) releaseHeld();
+      if (scrollsItself || forcedOffset !== null) renderPass(2, false);
+      else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+    };
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
-    const renderNow = () => renderPass(2);
-    const renderPass = (remeasures) => {
+    const renderPass = (remeasures, past) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
@@ -187,14 +280,15 @@
       if (remeasures > 0) {
         const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
         if (settled.start !== range.start || settled.end !== range.end) {
-          renderPass(remeasures - 1);
+          renderPass(remeasures - 1, past);
           return;
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      const loaded = (heldItems || items).length;
+      if (!past && loaded && loaded <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -211,6 +305,7 @@
     resizeObserver?.observe(list);
 
     const reveal = (key) => {
+      releaseHeld();
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
       const stride = getStride();
@@ -237,7 +332,16 @@
       schedule();
     };
 
-    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '' } = {}) => {
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While that end is on screen they
+    // wait, so a heading below never moves away from under the pointer; once it has left the screen they are listed.
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
+      if (ahead && endInView()) {
+        heldItems = nextItems;
+        // The list still reads ahead as far as it would with them listed.
+        schedule();
+        return;
+      }
+      heldItems = null;
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
@@ -295,5 +399,5 @@
     return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
 }(window));

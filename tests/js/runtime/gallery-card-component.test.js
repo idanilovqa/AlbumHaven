@@ -190,7 +190,10 @@ test('GalleryCardInfo shows the album\'s genres on its tracks line: compact pill
     /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 2011<\/span><\/div><\/div>/,
     'artist and year keep their line');
   const line = html.slice(html.indexOf('<div class="gallery-card__genre">'));
-  assert.match(html, /<div class="chip-row"><span class="track-count">11 tracks<\/span><div class="gallery-card__genre">/, 'after the track count');
+  assert.match(html, /<div class="chip-row chip-row--genres"><span class="track-count">11 tracks<\/span><div class="gallery-card__genre">/, 'after the track count');
+  // The layout for genres goes by a class: a ":has()" rule restyles every card whenever the page changes.
+  assert.match(html, /<div class="album-body gallery-card-info gallery-card-info--genres">/);
+  assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: [] }), /--genres/);
   assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;folk&quot;,/);
   assert.deepEqual([...line.matchAll(/<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">([^<]*)<\/span>/g)].map((m) => m[1]),
     genres.slice(0, 4), 'the first four, most-voted first');
@@ -235,8 +238,9 @@ test('1D-3: a phone album row shows the album title\'s Latin form under the titl
   assert.match(html, /<div class="album-meta-row"><div class="album-subtitle gallery-card__title-latin" data-latin-language="jpn"><span class="gallery-artist-romanized">\(Jisoku &lt;5&gt;\)<\/span><\/div><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label>/,
     'first in the meta row, right under the title, dimmed in parentheses');
   for (const titleLatin of [undefined, null, '', '  ']) {
-    assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', titleLatin, artist: '星門', year: '2002' }), /gallery-card__title-latin/);
+    assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'Hoshi no Uta', titleLatin, artist: '星門', year: '2002' }), /gallery-card__title-latin|gallery-card-info--latin/);
   }
+  assert.match(html, /<div class="album-body gallery-card-info gallery-card-info--latin">/);
   const css = (file) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', file), 'utf8');
   assert.match(css('gallery-main.css'), /\.gallery-card-info \.gallery-card__title-latin \{ display: none; \}/, 'desktop puts it in the title instead');
   const phone = css('mobile-layout.css');
@@ -244,9 +248,9 @@ test('1D-3: a phone album row shows the album title\'s Latin form under the titl
   assert.match(phoneBlock, /\.album-card\[data-gallery-display="list"\] \.gallery-card__title-latin \{ display: block; grid-column: 1 \/ -1; font-size: 11px; line-height: 1\.25; margin: 0 0 1px; \}/);
   assert.match(phoneBlock, /\.album-card:not\(\[data-gallery-display="list"\]\) \.gallery-card__title-latin \{ display: none; \}/, 'list rows only');
   // The row keeps its height: only rows with the line tighten their gaps.
-  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \{ row-gap: 2px; padding-block: 4px; \}/);
-  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.album-title \{ margin: 0 0 1px; \}/);
-  assert.match(phoneBlock, /\.gallery-card-info:has\(\.gallery-card__title-latin\) \.chip-row \{ margin-top: 2px; \}/);
+  assert.match(phoneBlock, /\.gallery-card-info\.gallery-card-info--latin \{ row-gap: 2px; padding-block: 4px; \}/);
+  assert.match(phoneBlock, /\.gallery-card-info\.gallery-card-info--latin \.album-title \{ margin: 0 0 1px; \}/);
+  assert.match(phoneBlock, /\.gallery-card-info\.gallery-card-info--latin \.chip-row \{ margin-top: 2px; \}/);
   assert.match(phone, /\.album-card\[data-gallery-display="list"\] \{[^}]*min-height: 88px;/, 'the row height itself is unchanged');
 });
 

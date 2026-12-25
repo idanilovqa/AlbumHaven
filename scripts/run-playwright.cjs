@@ -1853,6 +1853,10 @@ function survivorDetail(survivor) {
   };
 }
 
+// The isolated app's exit code when it had to kill its background worker (WORKER_KILLED_EXIT_CODE in
+// tests/e2e/support/isolatedLibraryApp.py).
+const ISOLATED_APP_WORKER_KILLED_EXIT_CODE = 87;
+
 async function stopManagedIsolatedApp(child, ports, options = {}) {
   if (!child) return;
   const startedAt = Date.now();
@@ -1876,6 +1880,7 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
     readPortOwningProcessesFn: () => [],
   })));
   let stop = 'aborted-startup';
+  let workerKilled = false;
   let exitedAt = null;
   let portsReleased = null;
   if (!expectedCreationIdentity) {
@@ -1885,6 +1890,7 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   )) {
     stop = 'clean';
     exitedAt = Date.now();
+    workerKilled = child.exitCode === ISOLATED_APP_WORKER_KILLED_EXIT_CODE;
     // The app has exited, so its ports are checked while the one process snapshot is taken: run 51516459140
     // spent 0.5 s on the snapshot and then 0.77 s on the ports, at every stop. The check and its rule are the
     // same. Two checks never probe one port at once, so every path below waits for this one to end; a survivor
@@ -1963,6 +1969,10 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   })}\n`);
   if (unreleased !== undefined) {
     throw new Error(`Managed isolated app port ${unreleased} was not reusable after teardown.`);
+  }
+  if (workerKilled) {
+    // Thrown last, so the processes and ports above are already settled for the next start.
+    throw new Error('The background worker did not exit by itself when the app stopped, and was killed; its log tail is above.');
   }
   return stop;
 }

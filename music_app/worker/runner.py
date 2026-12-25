@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
+from music_app.worker.announcement_parts import PART_KIND, PartAssembler
 from music_app.worker.instances import WorkerInstances
 from music_app.worker.jobs import LEASE_SECONDS, Job, JobStore, LeaseLost
 
@@ -49,6 +50,9 @@ class JobKind:
     handler: Callable[["JobContext"], None]
     max_attempts: int = 5
     retry_delays: tuple[float, ...] = _DEFAULT_RETRY_DELAYS
+    # Asked before each claim: a kind only one process can serve (it holds what the job acts on) is claimed
+    # only while this returns True. None: any worker with the lane.
+    claimable: Callable[[], bool] | None = None
 
     def retry_delay(self, attempts: int) -> float:
         delays = self.retry_delays or _DEFAULT_RETRY_DELAYS
@@ -151,7 +155,10 @@ class Lane:
             job = None
             if runner.may_claim():
                 try:
-                    job = runner.store.claim(self.kinds, runner.instance_id, lease_seconds=LEASE_SECONDS)
+                    job = runner.store.claim(
+                        [name for name, kind in self.kinds.items() if kind.claimable is None or kind.claimable()],
+                        runner.instance_id, lease_seconds=LEASE_SECONDS,
+                    )
                 except Exception:
                     runner.logger.warning("Background lane %s could not claim a job.", self.name, exc_info=True)
             if job is None:
@@ -256,6 +263,7 @@ class BackgroundRunner:
         self.services: list[tuple[HostedService, object]] = []
         # What this process does when the worker announces a committed change (`announce_to_web`): kind -> handler.
         self.announcements = dict(announcements or {})
+        self._announcement_parts = PartAssembler()
         self._listen = listen
         self._listener = None
         self._maintenance: threading.Thread | None = None
@@ -280,6 +288,13 @@ class BackgroundRunner:
         """One announcement from the worker: `{"kind": ..., ...}`; an unknown kind or a bad payload is ignored."""
         try:
             message = json.loads(payload)
+            if message.get("kind") == PART_KIND:  # a large announcement: applied once its last part is here
+                whole = self._announcement_parts.take(message)
+                if whole is None:
+                    return
+                message = json.loads(whole)
+            elif self._announcement_parts.drop():
+                self.logger.warning("A background announcement arrived incomplete and was not applied.")
             handler = self.announcements.get(str(message.get("kind") or ""))
             if handler is not None:
                 handler(message)
@@ -390,6 +405,8 @@ class BackgroundRunner:
             except Exception:
                 self.logger.warning("Background runner heartbeat failed.", exc_info=True)
             self._check_version_skew()
+            if self._announcement_parts.drop_stale():
+                self.logger.warning("A background announcement arrived incomplete and was not applied.")
             if time.monotonic() < next_maintenance:
                 continue
             next_maintenance = time.monotonic() + self.maintenance_seconds

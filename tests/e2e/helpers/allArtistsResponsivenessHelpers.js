@@ -199,9 +199,15 @@ export async function measureStartupSidebarHydration(galleryActions, navigationP
   const startupMode = String(entry?.startupMode || 'unknown');
   const fullSidebarCompleteAtEntry = entry.fullTreeComplete === true;
   const fullCountCompleteAtEntry = entry.allArtistsCountSynchronized === true;
-  const sinceEntryMs = (end) => Math.max(0, Math.round(end.seenAtMs - entry.seenAtMs));
-  const fullSidebarMs = fullSidebarCompleteAtEntry ? 0 : sinceEntryMs(fullTree);
-  const fullCountSynchronizedMs = fullCountCompleteAtEntry ? 0 : sinceEntryMs(countSynchronized);
+  // An end cannot be seen before the entry it requires: an earlier stamp is a fault of this method, not a 0.
+  const sinceEntryMs = (end, name) => {
+    if (end.seenAtMs < entry.seenAtMs) {
+      throw new Error(`${name} was stamped at ${end.seenAtMs} ms, before the start-up entry at ${entry.seenAtMs} ms on the same page clock.`);
+    }
+    return Math.round(end.seenAtMs - entry.seenAtMs);
+  };
+  const fullSidebarMs = fullSidebarCompleteAtEntry ? 0 : sinceEntryMs(fullTree, 'The whole tree');
+  const fullCountSynchronizedMs = fullCountCompleteAtEntry ? 0 : sinceEntryMs(countSynchronized, 'The All artists badge');
   const fullSidebarArtistNames = await navigationPanelActions.readHydratedSidebarArtistNames();
   const fullSidebarCount = fullSidebarArtistNames.length;
   const continuationBoundaryIndex = Math.max(50, previewSidebarCount);

@@ -232,6 +232,19 @@ test('an end that comes after the entry is the gap on the page\'s clock, not the
   assert.deepEqual([mixed.startup.fullSidebarMs, mixed.startup.fullCountSynchronizedMs], [0, 48]);
 });
 
+test('an end stamped before the entry is a fault of the method and fails; it never reads as 0', async () => {
+  await assert.rejects(measureStartup({
+    entry: { seenAtMs: 900, fullTreeComplete: false, allArtistsCountSynchronized: false },
+    fullTree: { seenAtMs: 880.5, fullTreeComplete: true, allArtistsCountSynchronized: false },
+    count: { seenAtMs: 948, fullTreeComplete: true, allArtistsCountSynchronized: true },
+  }), /The whole tree was stamped at 880\.5 ms, before the start-up entry at 900 ms on the same page clock\./u);
+  await assert.rejects(measureStartup({
+    entry: { seenAtMs: 900, fullTreeComplete: true, allArtistsCountSynchronized: false },
+    fullTree: { seenAtMs: 900, fullTreeComplete: true, allArtistsCountSynchronized: false },
+    count: { seenAtMs: 899, fullTreeComplete: true, allArtistsCountSynchronized: true },
+  }), /The All artists badge was stamped at 899 ms, before the start-up entry at 900 ms/u);
+});
+
 test('the spec says in its own run that the two clocks were read on the page, and the rows say what 0 means', () => {
   const spec = read('tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js');
   const checkpoint = spec.slice(spec.indexOf("key: 'measure-method-changed'"));

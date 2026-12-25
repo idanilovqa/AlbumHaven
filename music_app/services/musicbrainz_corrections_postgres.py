@@ -1139,7 +1139,6 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
                                            from library.cue_media_sources media
                                            where media.private_path = written.audio_path)) as duration_seconds,
            roots.root_path, coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text) as root_id,
-           roots.id as library_root_id,
            releases.title as album_title, releases.artist_credit, releases.media,
            left(releases.release_date, 4) as year, decision.release_mbid::text as release_mbid,
            releases.release_group_mbid::text as release_group_mbid,
@@ -1805,8 +1804,6 @@ class MusicBrainzCorrectionsPostgresRepository:
                                                "root_path",
                                                "root_id", "album_title", "year", "release_mbid",
                                                "release_group_mbid")},
-                # The stored root's own key: a written sheet keeps it (0496).
-                "library_root_id": found.get("library_root_id"),
                 # The format a converted file's parts are made in: its approval's, else the library's choice.
                 "format": found.get("approved_format") or found.get("setting_format"),
                 "approved": {key: found.get(key) for key in ("approved_starts", "file_size_bytes", "file_mtime_ns")}

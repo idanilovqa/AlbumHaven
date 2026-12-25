@@ -519,8 +519,7 @@ class _Database:
 
 def _plan(folder: Path, name="Tidewater Hours.mp3", **extra):
     return {"library_id": 7, "album_key": "marlow kite|tidewater hours", "path": str(folder / name),
-            "duration_seconds": 6.0, "root_path": str(folder), "root_id": "root-1", "library_root_id": 41,
-            "album_title": "Tidewater Hours",
+            "duration_seconds": 6.0, "root_path": str(folder), "root_id": "root-1", "album_title": "Tidewater Hours",
             "album_artist": "Marlow Kite", "year": "2014", "release_mbid": RELEASE, "release_group_mbid": GROUP,
             "tracks": TRACKS, "written": None, **extra}
 
@@ -574,7 +573,9 @@ def _steps(database, **options):
     options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
     options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
         {"published": album_key, "action": action, "after": len(connection.statements)}))
-    steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
+    # The server's configured roots, as it holds them: none here, so each Undo's root is looked up (``_root_of``).
+    steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused",
+                          "_library_root_paths_snapshot": (), "_library_roots_snapshot": ()}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
     return steps, reconciled
 
@@ -1065,6 +1066,7 @@ def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
     steps, _reconciled = _steps(database)
     steps.write_cue(_plan(tmp_path))
     (tmp_path / "Tidewater Hours.cue").write_bytes(b"edited by hand")
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
     reason = steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
     assert reason == "The CUE sheet was changed since it was written, so it was kept."
     assert (tmp_path / "Tidewater Hours.cue").read_bytes() == b"edited by hand"
@@ -1983,27 +1985,38 @@ def test_a_scan_leaves_a_kept_originals_path_out():
     assert found.skip == frozenset({kept}) and found.ready == ()
 
 
-def test_an_undo_takes_the_root_read_with_its_sheet_and_reads_the_configured_roots_only_without_one(tmp_path):
+@pytest.mark.parametrize("case", ["held", "written before the root was kept", "root removed", "root's path changed"])
+def test_an_undo_uses_its_sheets_root_only_while_the_server_holds_it_and_touches_no_file_under_no_root(tmp_path, case):
+    """The sheet keeps the root it was written under. Undo uses it with no lookup while the server holds that root
+    at that path; any other sheet's root is looked up among the configured roots, and a sheet under none of them is
+    neither removed nor indexed."""
     from music_app.services import musicbrainz_one_file_steps as one_file_steps
 
     sql = " ".join(one_file_steps._ACTIVE_WRITTEN_CUE_SQL.split())
-    # The root the sheet was written under, by its key, while it is active and still holds the sheet: a removed
-    # root stays stored, inactive, and is no root.
-    assert ("from library.library_roots roots where roots.id = written.library_root_id"
-            " and roots.library_id = written.library_id and roots.is_active and starts_with(") in sql
-    assert "order by length(roots.root_path)" not in sql
-    assert "tracks, library_root_id, written_at)" in " ".join(one_file_steps._RECORD_CUE_SQL.split())
+    assert "written.root_id, written.root_path," in sql and "library.library_roots" not in sql
+    assert "tracks, root_id, root_path, written_at)" in " ".join(one_file_steps._RECORD_CUE_SQL.split())
 
-    for stored_root, asked in ((["root-9", str(tmp_path)], 0), (None, 1)):
-        (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
-        database = _Database()
-        steps, reconciled = _steps(database)
-        assert steps.write_cue(_plan(tmp_path)) is None
-        assert database.written["library_root_id"] == 41  # the plan's root, kept with the sheet
-        lookups = []
-        steps._root_of = lambda path: lookups.append(path) or ("root-1", str(tmp_path))
-        database.written["root"] = stored_root
-        assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
-        assert len(lookups) == asked
-        indexed = [entry for entry in reconciled if "root_id" in entry][-1]  # the Undo's read, after the write's
-        assert indexed["root_id"] == ("root-9" if stored_root else "root-1")
+    held = {"held": (("root-1", tmp_path),), "written before the root was kept": (("root-1", tmp_path),),
+            "root removed": (), "root's path changed": (("root-1", tmp_path / "moved"),)}[case]
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    steps._config.update({"_library_root_paths_snapshot": tuple(path for _, path in held),
+                          "_library_roots_snapshot": held})
+    assert steps.write_cue(_plan(tmp_path)) is None
+    assert (database.written["root_id"], database.written["root_path"]) == ("root-1", str(tmp_path))
+    if case == "written before the root was kept":
+        database.written.update(root_id=None, root_path=None)
+    lookups = []
+    # The configured roots, as the lookup finds them: the held ones.
+    steps._root_of = lambda path: lookups.append(path) or next(
+        ((root_id, str(root)) for root_id, root in held if str(path).startswith(str(root))), None)
+    sheet, before = tmp_path / "Tidewater Hours.cue", len(reconciled)
+    reason = steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
+    assert len(lookups) == (0 if case == "held" else 1)
+    if case in ("held", "written before the root was kept"):
+        assert reason is None and not sheet.exists()
+        assert [entry["root_id"] for entry in reconciled[before:] if "root_id" in entry] == ["root-1"]
+    else:
+        assert reason == "The CUE sheet could not be removed." and sheet.exists()
+        assert reconciled[before:] == [] and database.written is not None

@@ -18,6 +18,26 @@ const CASE_ROW = { field: 'title', label: 'Track 1 title', disc_number: 1, track
 const ARTIST_ROW = { field: 'album_artist', label: 'Album artist', disc_number: 0, track_number: 0,
   current_value: 'Fixture Singer', proposed_value: 'Fixture Band', kind: 'album_artist_renamed', mode: 'review', state: 'pending' };
 
+// How far the row strayed from its place, read every frame while `act` runs and for 600 ms after it started
+// (a row no longer mounted counts as gone: 1e9).
+async function rowStrayed(page, { id, top }, act) {
+  await page.evaluate(({ rowId, rowTop }) => {
+    window.rowStrayed = new Promise((resolve) => {
+      let worst = 0;
+      const startedAt = performance.now();
+      const sample = () => {
+        const row = document.querySelector(`[data-edits-queue-row="${CSS.escape(rowId)}"]`);
+        worst = Math.max(worst, row ? Math.abs(row.getBoundingClientRect().top - rowTop) : 1e9);
+        if (performance.now() - startedAt < 600) requestAnimationFrame(sample);
+        else resolve(worst);
+      };
+      requestAnimationFrame(sample);
+    });
+  }, { rowId: id, rowTop: top });
+  await act();
+  return page.evaluate(() => window.rowStrayed);
+}
+
 async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
   await page.setViewportSize({ width, height });
   await page.setContent(`<!doctype html><html><body class="has-dark-theme">
@@ -858,25 +878,7 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
       return { id: row.getAttribute('data-edits-queue-row'), top: row.getBoundingClientRect().top };
     });
   };
-  // How far the row strayed from its place, read every frame while `act` runs and for 600 ms after it started
-  // (a row no longer mounted counts as gone: 1e9).
-  const strayed = async ({ id, top }, act) => {
-    await page.evaluate(({ rowId, rowTop }) => {
-      window.rowStrayed = new Promise((resolve) => {
-        let worst = 0;
-        const startedAt = performance.now();
-        const sample = () => {
-          const row = document.querySelector(`[data-edits-queue-row="${CSS.escape(rowId)}"]`);
-          worst = Math.max(worst, row ? Math.abs(row.getBoundingClientRect().top - rowTop) : 1e9);
-          if (performance.now() - startedAt < 600) requestAnimationFrame(sample);
-          else resolve(worst);
-        };
-        requestAnimationFrame(sample);
-      });
-    }, { rowId: id, rowTop: top });
-    await act();
-    return page.evaluate(() => window.rowStrayed);
-  };
+  const strayed = (row, act) => rowStrayed(page, row, act);
   const nextPageArrives = async () => {
     const before = await rowsRead();
     await release();
@@ -901,22 +903,162 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   expect(await strayed(row, async () => { await summary.click(); await nextPageArrives(); }),
     'the kind below closed as a page arrives').toBeLessThanOrEqual(1);
 
-  // The last kind closing with the list at its end: the list cannot keep its rows in place, as nothing is left
-  // below to scroll into. It stays at its end, so the rows above come down by exactly the height the kind lost.
+  // The last kind closing with the list at its end: nothing is left below to scroll into, and still neither its
+  // heading nor the rows above move. The room it leaves goes as the user scrolls up.
   const last = page.locator('[data-edits-queue-kind-group="spacing"]');
-  const fromEnd = () => scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
   const height = () => last.evaluate((node) => node.getBoundingClientRect().height);
   row = await place({ atEnd: true });
+  const roomBelow = () => last.evaluate((node) => node.closest('.edits-queue-tables').getBoundingClientRect().bottom
+    - node.getBoundingClientRect().bottom);
   const open = await height();
+  const room = await roomBelow();
+  const headingTop = (await last.locator('> summary').boundingBox()).y;
   const moved = await strayed(row, () => last.locator('> summary').click());
   await expect(last).not.toHaveAttribute('open', /.*/);
-  const lost = open - await height();
-  expect(lost, 'the last kind closed').toBeGreaterThan(100);
-  expect(Math.abs(await fromEnd()), 'the last kind closed at the list\'s end: the list is still at its end').toBeLessThanOrEqual(1);
-  expect(Math.abs(moved - lost), 'and the rows above came down by the height it lost, no more').toBeLessThanOrEqual(1);
-  const rowTop = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)
-    .getBoundingClientRect().top, row.id);
-  expect(Math.abs(rowTop - (row.top + lost)), 'and stay there').toBeLessThanOrEqual(1);
+  expect(open - await height(), 'the last kind closed').toBeGreaterThan(100);
+  expect(moved, 'the last kind closed at the list\'s end: the rows above it').toBeLessThanOrEqual(1);
+  expect(Math.abs((await last.locator('> summary').boundingBox()).y - headingTop), 'and its heading').toBeLessThanOrEqual(1);
+  expect(await roomBelow(), 'the closed kind leaves its room').toBeGreaterThan(room + 100);
+  await scroller.evaluate((node) => { node.scrollTop -= 400; });
+  await expect.poll(roomBelow, 'which goes as the user scrolls up').toBeLessThanOrEqual(room + 1);
+});
+
+// Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
+// while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
+// kind reads no further while it is out of view, and reads on once its end is back.
+test('R27: a page arriving in a long kind the user scrolled past never moves what is on screen, and it reads no further until its end is back', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (kind, index) => ({ album_key: `${kind} ${index}`, album_title: `${kind} album ${index}`,
+      artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+        current_value: `song ${index}`, proposed_value: `Song ${index}`, kind, state: 'applied' }] });
+    const albums = (kind, count, offset = 0) => Array.from({ length: count }, (_, index) => album(kind, offset + index));
+    // Each next page of the long kind waits until the test lets it through.
+    window.pageGates = [];
+    let pagesRead = 0;
+    window.fetch = async (url) => {
+      const paged = /edits\/case\?/.test(url);
+      if (paged) await new Promise((resolve) => window.pageGates.push(resolve));
+      if (paged) pagesRead += 1;
+      const kinds = [['case', 900], ['punctuation', 30], ['small_edit', 3], ['spacing', 30]];
+      const body = paged ? { albums: albums('case', 50, 50 * pagesRead), next_after: '["x","y"]' }
+        : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+          kinds: kinds.map(([kind, count]) => ({ kind, albums: count, rows: count })),
+          pages: Object.fromEntries(kinds.map(([kind, count]) => [kind, { albums: albums(kind, Math.min(50, count)),
+            next_after: count > 50 ? '["x","49"]' : null }])) } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  });
+  const settled = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const rowsRead = () => page.evaluate(() => editsQueue.pages['applied:case'].rows.length);
+  const waiting = () => page.evaluate(() => window.pageGates.length);
+  const firstRowInView = () => page.evaluate(() => {
+    const below = document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom + 4;
+    const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().top >= below);
+    return { id: row.getAttribute('data-edits-queue-row'), top: row.getBoundingClientRect().top };
+  });
+  // Scrolls until `past` rows of the kind below the long one are above the controls (negative: rows of the long kind
+  // still in view), and names the first whole row in view and its place.
+  const placeAt = async (past) => {
+    await page.evaluate((rows) => {
+      const list = document.querySelector('#edits-queue-punctuation .compact-data-table-body');
+      const scroller = document.querySelector('#utility-problematic-detail');
+      const pinned = document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom;
+      scroller.scrollTop += list.getBoundingClientRect().top + rows * 37 - pinned;
+    }, past);
+    await settled();
+    return firstRowInView();
+  };
+  const nextPageArrives = async () => {
+    const before = await rowsRead();
+    await page.evaluate(() => window.pageGates.shift()());
+    await expect.poll(rowsRead).toBe(before + 50);
+  };
+
+  await expect.poll(waiting, 'the long kind, its end near the screen, asks for its next page').toBe(1);
+  let row = await placeAt(3);
+  expect(row.id, 'the user scrolled on into the kind below').toContain('punctuation');
+  expect(await rowStrayed(page, row, nextPageArrives), 'the page arrives above the screen').toBeLessThanOrEqual(1);
+  expect(await rowsRead(), 'the page is listed').toBe(100);
+  expect(await waiting(), 'scrolled past, the long kind reads no further').toBe(0);
+
+  // The long kind's last row half hidden behind the controls is no row in view.
+  const heading = page.locator('[data-edits-queue-kind-group="small_edit"] > summary');
+  await placeAt(-6);
+  await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
+  await page.evaluate(() => {
+    const list = document.querySelector('#edits-queue-case .compact-data-table-body');
+    const scroller = document.querySelector('#utility-problematic-detail');
+    scroller.scrollTop += list.getBoundingClientRect().bottom - 18 - document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom;
+  });
+  await settled();
+  row = await firstRowInView();
+  expect(row.id, 'the first whole row is the kind below\'s').toContain('punctuation');
+  expect(await rowStrayed(page, row, nextPageArrives), 'the page arrives just above the controls').toBeLessThanOrEqual(1);
+
+  // A kind two places below the long one, closed and opened as a page of the long one arrives above.
+  await placeAt(-6);
+  await expect.poll(waiting, 'and again').toBe(1);
+  row = await placeAt(20);
+  await expect(heading).toBeInViewport();
+  const headingTop = (await heading.boundingBox()).y;
+  expect(await rowStrayed(page, row, async () => { await heading.click(); await nextPageArrives(); }),
+    'a kind below closed as the page arrives').toBeLessThanOrEqual(1);
+  expect(Math.abs((await heading.boundingBox()).y - headingTop), 'its heading keeps its place').toBeLessThanOrEqual(1);
+  expect(await rowStrayed(page, row, () => heading.click()), 'and opened again').toBeLessThanOrEqual(1);
+  expect(Math.abs((await heading.boundingBox()).y - headingTop), 'its heading still keeps its place').toBeLessThanOrEqual(1);
+  expect(await waiting(), 'nothing more was asked while past').toBe(0);
+
+  // The long kind ends on screen, the next kind's heading below it: a heading clicked while a page arrives stays
+  // where it was clicked, as do the long kind's rows. The page's rows show once the long kind's end left the screen.
+  await placeAt(-6);
+  await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
+  row = await firstRowInView();
+  expect(row.id, 'the long kind still has rows in view').toContain('"case ');
+  const next = page.locator('[data-edits-queue-kind-group="punctuation"] > summary');
+  await expect(next).toBeInViewport();
+  const nextTop = (await next.boundingBox()).y;
+  const caseHeight = () => page.locator('#edits-queue-case').evaluate((table) => table.getBoundingClientRect().height);
+  const height = await caseHeight();
+  expect(await rowStrayed(page, row, nextPageArrives), 'a page arriving before the click: the rows on screen').toBeLessThanOrEqual(1);
+  expect(Math.abs((await next.boundingBox()).y - nextTop), 'and the next kind\'s heading, about to be clicked').toBeLessThanOrEqual(1);
+  await expect.poll(waiting, 'it still reads ahead').toBe(1);
+  for (const step of ['closed', 'opened']) {
+    expect(await rowStrayed(page, row, async () => { await next.click(); if (step === 'closed') await nextPageArrives(); }),
+      `the next kind ${step}: the rows above it`).toBeLessThanOrEqual(1);
+    expect(Math.abs((await next.boundingBox()).y - nextTop), `the next kind ${step}: its heading`).toBeLessThanOrEqual(1);
+  }
+  expect(await caseHeight(), 'the arrived rows wait').toBe(height);
+  // With its end on screen it reads ahead what the next screens need, no more.
+  const readSoFar = await rowsRead();
+  for (let page = 0; page < 6 && await waiting(); page += 1) {
+    await nextPageArrives();
+    await settled();
+  }
+  expect(await waiting(), 'the reading ahead ends by itself').toBe(0);
+  expect(await rowsRead() - readSoFar).toBeLessThanOrEqual(200);
+  expect(await caseHeight(), 'and its rows still wait').toBe(height);
+  await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop -= window.innerHeight; });
+  await expect.poll(caseHeight, 'its end off the screen, they are listed').toBeGreaterThan(height + 1000);
+
+  // The last kind closes near the page's end, and a page arrives above the screen: the room it leaves is not used up.
+  await placeAt(-6);
+  await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
+  const last = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+  await last.evaluate((summary) => {
+    const scroller = document.querySelector('#utility-problematic-detail');
+    scroller.scrollTop += summary.getBoundingClientRect().top - 500;
+  });
+  await settled();
+  row = await firstRowInView();
+  const lastTop = (await last.boundingBox()).y;
+  expect(await rowStrayed(page, row, async () => { await last.click(); await nextPageArrives(); }),
+    'the last kind closed as a page arrives above').toBeLessThanOrEqual(1);
+  expect(Math.abs((await last.boundingBox()).y - lastTop), 'and its heading').toBeLessThanOrEqual(1);
 });
 
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off

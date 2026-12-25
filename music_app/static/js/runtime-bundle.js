@@ -42852,6 +42852,77 @@ function mountAlertsAppearanceEditor(detail) {
     return visibleStart + visibleCount + Math.max(overscan, visibleCount * 4);
   }
 
+  // Whether the user has scrolled past `node`: it starts above what they see (`visibleTop`, or the scroller's own
+  // top) and less than `least` of it, not one full row, is left in view.
+  function isScrolledPast(node, scroller, { visibleTop = 0, least = 0 } = {}) {
+    const edge = Math.max(0, scroller.getBoundingClientRect().top, Number(visibleTop) || 0);
+    const box = node.getBoundingClientRect();
+    return box.height > 0 && box.top < edge && box.bottom < edge + least;
+  }
+
+  // What `node` scrolls down in, once it is scrolled down: a table that only scrolls sideways reads as a scroller
+  // by its style alone.
+  function scrolledDown(node) {
+    let scroller = node.parentElement;
+    while (scroller && !(scroller.scrollTop > 0)) scroller = scroller.parentElement;
+    return scroller;
+  }
+
+  // Where what the user sees around `node` ends: at the bottom of what it scrolls down in, or the screen's.
+  function visibleBottom(node, scroller = scrolledDown(node)) {
+    const screen = Number(global.innerHeight);
+    return scroller ? Math.min(screen, scroller.getBoundingClientRect().bottom) : screen;
+  }
+
+  // Runs `change`; when the user has scrolled past `node`, what they look at stays where it is, however much
+  // `node` grew or shrank.
+  function keepPlaceBelow(node, change, options) {
+    const scroller = scrolledDown(node);
+    const past = Boolean(scroller) && isScrolledPast(node, scroller, options);
+    if (!past) {
+      change(false);
+      return;
+    }
+    const top = scroller.scrollTop;
+    const height = node.getBoundingClientRect().height;
+    change(true);
+    const grown = node.getBoundingClientRect().height - height;
+    if (!grown) return;
+    // The kept room is a height of the whole page: what grew above the screen would use it up.
+    if (keptRoom?.scroller === scroller) {
+      keptRoom.top += grown;
+      setKeptRoom(keptRoom.height + grown);
+    }
+    scroller.scrollTop = top + grown;
+  }
+
+  // The room below what is on screen that a section closing at the page's end would take away (see keepRoomBelow).
+  let keptRoom = null;
+
+  function setKeptRoom(height) {
+    keptRoom.height = height;
+    keptRoom.content.style.minHeight = `${Math.max(0, height)}px`;
+  }
+
+  // Before a section inside `content` closes: the page keeps its height down to what is on screen now, so the
+  // browser has no reason to pull the clicked heading and the rows above it down. As the user scrolls up, the room
+  // left behind goes (trimKeptRoom).
+  function keepRoomBelow(content) {
+    const scroller = scrolledDown(content);
+    if (!scroller) return;
+    const below = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    keptRoom = { content, scroller, top: scroller.scrollTop };
+    setKeptRoom(content.getBoundingClientRect().height - below);
+  }
+
+  function trimKeptRoom() {
+    if (!keptRoom || keptRoom.scroller.scrollTop >= keptRoom.top) return;
+    const { top } = keptRoom;
+    keptRoom.top = keptRoom.scroller.scrollTop;
+    setKeptRoom(keptRoom.height - (top - keptRoom.top));
+    if (keptRoom.height <= 0 || !keptRoom.content.isConnected) keptRoom = null;
+  }
+
   function create({
     list,
     renderRow,
@@ -42864,6 +42935,8 @@ function mountAlertsAppearanceEditor(detail) {
     overscan = DEFAULT_OVERSCAN,
     // Called after each render with the rendered end and the row count (paging ahead).
     onRangeRendered = null,
+    // Where the rows come into view when something is pinned over the scroller's top: its bottom edge.
+    visibleTop = null,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -42871,6 +42944,12 @@ function mountAlertsAppearanceEditor(detail) {
 
     let items = [];
     let selectedKey = '';
+    // Rows read ahead that arrived while the list's end was on screen: they wait until it has left it (see render).
+    let heldItems = null;
+    const releaseHeld = () => {
+      if (heldItems) items = heldItems;
+      heldItems = null;
+    };
     let frame = 0;
     let scrolledSincePass = false;
     let disposed = false;
@@ -42937,8 +43016,22 @@ function mountAlertsAppearanceEditor(detail) {
 
     // A list sized by its rows grows as they mount, so the window read before mounting can be too short: the
     // pass re-measures and mounts again in the same task, so no painted frame shows only part of the rows.
-    const renderNow = () => renderPass(2);
-    const renderPass = (remeasures) => {
+    // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
+    const endInView = () => {
+      const scroller = scrollsItself ? null : scrolledDown(list);
+      if (!scroller) return false;
+      const { bottom } = list.getBoundingClientRect();
+      return bottom > 0 && bottom < visibleBottom(list, scroller);
+    };
+    // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
+    // read once its end is back in view.
+    const renderNow = () => {
+      trimKeptRoom();
+      if (heldItems && !endInView()) releaseHeld();
+      if (scrollsItself || forcedOffset !== null) renderPass(2, false);
+      else keepPlaceBelow(list, (past) => renderPass(2, past), { visibleTop: visibleTop?.(), least: getStride() });
+    };
+    const renderPass = (remeasures, past) => {
       if (frame) global.cancelAnimationFrame(frame);
       frame = 0;
       if (disposed) return;
@@ -43014,14 +43107,15 @@ function mountAlertsAppearanceEditor(detail) {
       if (remeasures > 0) {
         const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
         if (settled.start !== range.start || settled.end !== range.end) {
-          renderPass(remeasures - 1);
+          renderPass(remeasures - 1, past);
           return;
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      const loaded = (heldItems || items).length;
+      if (!past && loaded && loaded <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -43038,6 +43132,7 @@ function mountAlertsAppearanceEditor(detail) {
     resizeObserver?.observe(list);
 
     const reveal = (key) => {
+      releaseHeld();
       const index = items.findIndex((item) => String(item?.key || '') === String(key || ''));
       if (index < 0) return;
       const stride = getStride();
@@ -43064,7 +43159,16 @@ function mountAlertsAppearanceEditor(detail) {
       schedule();
     };
 
-    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '' } = {}) => {
+    // `ahead`: only rows read ahead at the list's end, which nobody asked for. While that end is on screen they
+    // wait, so a heading below never moves away from under the pointer; once it has left the screen they are listed.
+    const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
+      if (ahead && endInView()) {
+        heldItems = nextItems;
+        // The list still reads ahead as far as it would with them listed.
+        schedule();
+        return;
+      }
+      heldItems = null;
       const previousSelectedKey = selectedKey;
       items = Array.isArray(nextItems) ? nextItems : [];
       selectedKey = String(nextSelectedKey || '');
@@ -43122,7 +43226,7 @@ function mountAlertsAppearanceEditor(detail) {
     return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, readAheadExtent };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -59920,6 +60024,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
 
 // Long lists mount only the rows near the screen (the shared virtualized list); without it every row is written.
 const editsQueueVirtualList = () => window.ProblematicFilesVirtualList || null;
+// The controls stay pinned over the top of the list: the rows come into view below them.
+const editsQueueVisibleTop = () => getUtilityModalElements().detail?.querySelector?.('.edits-queue-controls')
+  ?.getBoundingClientRect().bottom || 0;
 
 function buildEditsQueueTableHtml(id, ariaLabel, rows) {
   return buildCompactDataTable({ ...EDITS_QUEUE_TABLE, id, ariaLabel,
@@ -60076,6 +60183,11 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
+  // Closing a kind never moves its heading, also at the page's end.
+  tables.addEventListener?.('click', (event) => {
+    const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
+    if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+  });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
   bindEditsQueueMoveLines(tables);
@@ -60089,8 +60201,8 @@ const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
-function loadEditsQueueKindMore(kind) {
-  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true })));
+function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
+  return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind, { more: true, ahead })));
 }
 
 // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
@@ -60119,15 +60231,16 @@ function mountEditsQueueList(key) {
     list: body,
     rowStride,
     renderRow,
+    visibleTop: editsQueueVisibleTop,
     onRangeRendered: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
-      if (body.getBoundingClientRect().top > window.innerHeight) return;
+      if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
       // ahead from the same place would take that read's place.
       const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
         .filter((kind) => !editsQueue.target?.kinds.includes(kind));
-      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
+      kinds.forEach((kind) => { void loadEditsQueueKindMore(kind, { ahead: true }); });
     },
   });
   editsQueue.lists.set(key, list);
@@ -60141,13 +60254,15 @@ function editsQueueListRows(key) {
 }
 
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
-function renderEditsQueueKind(kind) {
+function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
   const detail = getUtilityModalElements().detail;
   const key = editsQueue.view === 'flat' ? 'flat' : kind;
   const list = editsQueue.lists.get(key);
   if (list) {
-    list.render(editsQueueListRows(key), '');
+    // Rows read ahead at the end of the page's last list have nothing below to push.
+    const last = key === 'flat' || (editsQueue.kinds?.at(-1)?.kind === kind && !editsQueue.lookups?.length);
+    list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
     flashEditsQueueFoundRow();
@@ -60160,8 +60275,11 @@ function renderEditsQueueKind(kind) {
     renderUtilityEditsQueue();
     return;
   }
-  slot.outerHTML = buildEditsQueueKindTableHtml(group);
-  mountEditsQueueList(kind);
+  // A kind opened, then scrolled past before its first page arrived.
+  editsQueueVirtualList().keepPlaceBelow(slot.closest('[data-edits-queue-kind-group]'), () => {
+    slot.outerHTML = buildEditsQueueKindTableHtml(group);
+    mountEditsQueueList(kind);
+  }, { visibleTop: editsQueueVisibleTop() });
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }
@@ -60602,7 +60720,7 @@ async function dismissMusicBrainzMatcherNotice() {
 
 const EDITS_QUEUE_PAGE_SIZE = 50;
 
-function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = {}) {
+function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false } = {}) {
   const key = `${section}:${kind}`;
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
@@ -60617,7 +60735,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '' } = 
       if ((editsQueue.pages[key] || null) !== previous) return;
       editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
-      renderEditsQueueKind(kind);
+      renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
     .finally(() => editsQueue.pageReads.delete(key));
   editsQueue.pageReads.set(key, read);

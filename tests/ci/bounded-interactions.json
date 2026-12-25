@@ -1642,6 +1642,21 @@
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
     },
     {
+      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#keepAlbumTrackTableRowRevealed",
       "action": "Hold the found loose track in view while it flashes: one row revealed again when the list's height changes; released by the user's wheel, touch, press or key, or by its timer",
       "entrypoints": [
@@ -1661,21 +1676,6 @@
         "BI-09"
       ],
       "workClass": "delta",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-track-table.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -7125,6 +7125,7 @@
       "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:click",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:toggle"
       ],
       "owners": [

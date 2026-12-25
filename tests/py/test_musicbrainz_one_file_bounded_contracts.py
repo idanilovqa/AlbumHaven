@@ -53,6 +53,11 @@ class _WrittenConnection(_CueConnection):
             self._counts.count("sql_statements")
             self._counts.returned_rows += 1
             return _Cursor([self._written])
+        if "cue_mark_missing_sources" in str(sql):
+            # The written sheet was indexed: taking it away marks its one stored program unavailable.
+            cursor = super().execute(sql, params)
+            cursor.rowcount = 1
+            return cursor
         return super().execute(sql, params)
 
 

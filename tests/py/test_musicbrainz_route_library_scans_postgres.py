@@ -477,17 +477,23 @@ def _written_cue(library) -> None:
     sheet.write_bytes(content)
     library.execute(
         "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, cue_path, audio_path, content,"
-        " content_sha256, tracks, written_at) values (%s, %s, %s, %s, %s, %s, %s, now())"
+        " content_sha256, tracks, root_id, root_path, written_at)"
+        " select %s, %s, %s, %s, %s, %s, %s, coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text),"
+        "        roots.root_path, now()"
+        " from library.local_track_files files join library.library_roots roots on roots.id = files.library_root_id"
+        " where files.private_path = %s"
         " on conflict (library_id, album_key, cue_path) do nothing",
         library.library_id, library.one_file_key, str(sheet), library.one_file, content,
         hashlib.sha256(content).hexdigest(), json.dumps([
             {"disc_number": 1, "track_number": number, "title": f"Part {number}", "artist": "", "length_ms": 200_000}
-            for number in (1, 2, 3)]))
+            for number in (1, 2, 3)]), library.one_file)
 
 
 def _undo_cue(library) -> None:
+    # As the Edits Queue page sends it: with the name of the file its row shows.
     assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
-                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+                        json_body={"album_key": library.one_file_key, "part": 0,
+                                   "file": Path(library.one_file).name}) == {"undone": True}
     assert not Path(library.one_file).with_suffix(".cue").exists()
 
 
@@ -639,6 +645,48 @@ def _split_every_artist(library) -> None:
             "update library.local_artists set name = '星門', artist_key = '星門'"
             " where library_id = %(library_id)s and name = 'Artist 0000'", params)
     isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def test_an_undo_sent_without_its_rows_file_name_works_the_name_out_and_removes_the_sheet(library):
+    """A page loaded before the file name was sent names the album alone: the sheet still goes, and its row is
+    recorded undone under the file's name, worked out from the album's files."""
+    library.grow(SMALL)
+    _written_cue(library)
+    assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
+                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+    assert not Path(library.one_file).with_suffix(".cue").exists()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        undone = connection.execute(
+            "select current_value from library.local_album_musicbrainz_correction_decisions"
+            " where album_key = %s and decision = 'undone'", (library.one_file_key,)).fetchall()
+    assert [row["current_value"] for row in undone] == [Path(library.one_file).name]
+
+
+def test_an_undo_reads_no_root_row_with_two_roots_stored_and_with_five(library):
+    """The sheet keeps the root it was written under (0496) and the server holds its configured roots: an Undo reads
+    no row of the roots table, whatever their number, and looks no root up among the configured ones."""
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+
+    library.grow(SMALL)
+    read, looked_up, lookup = [], [], FileStepsPostgres._root_of
+    library.monkeypatch.setattr(FileStepsPostgres, "_root_of",
+                                lambda self, path: looked_up.append(path) or lookup(self, path))
+    for more in (0, 3):
+        _written_cue(library)
+        library.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind)"
+            " select %s, 'Z:/another root ' || n, 'main' from generate_series(1, %s::int) n"
+            " on conflict (library_id, root_path) do nothing", library.library_id, more)
+        counts = OperationCounts()
+        with counting_postgres(library.monkeypatch, counts):
+            _undo_cue(library)
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            roots = connection.execute("select count(*) as roots from library.library_roots").fetchone()["roots"]
+        assert getattr(counts, "scanned_by_table", {}).get("library.library_roots", 0) == 0, largest_reads(counts)
+        assert looked_up == [], "the server holds the sheet's root"
+        read.append((roots, counts.scanned_rows))
+    print(f"written-sheet Undo, (roots stored, rows read): {read}")
+    assert read[1][0] == read[0][0] + 3 and read[1][1] <= read[0][1], read
 
 
 def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):

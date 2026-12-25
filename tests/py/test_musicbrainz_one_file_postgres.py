@@ -336,7 +336,7 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
     folder = "/fixture-library/Amberline/Amber Cedar"
     content, previous = b"\xef\xbb\xbfFILE \"Amber Cedar.flac\" WAVE\r\n", b"FILE \"Other.wav\" WAVE\r\n"
     with isolatedPostgres._connect(setup_url) as connection:
-        written = connection.execute(steps._RECORD_CUE_SQL, {
+        written = connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
             "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": f"{folder}/Amber Cedar.cue",
             "audio_path": f"{folder}/{FLAC}", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
             "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
@@ -443,7 +443,7 @@ def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(
 
     with isolatedPostgres._connect(setup_url) as connection:
         assert written_by_app(connection, b"the user's own sheet") is False
-        connection.execute(steps._RECORD_CUE_SQL, {
+        connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
             "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": cue_path,
             "audio_path": f"{folder}/{FLAC}",
             "content": b"app sheet", "sha256": hashlib.sha256(b"app sheet").hexdigest(), "previous": None,
@@ -547,7 +547,7 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     with isolatedPostgres._connect(setup_url) as connection:
         for part, name in ((1, "Side A"), (2, "Side B")):
             content = f'FILE "{name}.mp3" MP3\r\n'.encode()
-            connection.execute(steps._RECORD_CUE_SQL, {
+            connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
                 "library_id": library_id, "album_key": "rel-cedar", "part": part, "cue_path": f"{folder}/{name}.cue",
                 "audio_path": f"{folder}/{name}.mp3", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
                 "previous": None, "inactive_path": None, "tracks": json.dumps([])})
@@ -610,7 +610,7 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
     with isolatedPostgres._connect(setup_url) as connection:
         for part, disc in ((1, "CD1"), (2, "CD2")):
             content = b'FILE "Image.flac" WAVE\r\n'
-            connection.execute(steps._RECORD_CUE_SQL, {
+            connection.execute(steps._RECORD_CUE_SQL, {"root_id": None, "root_path": None, 
                 "library_id": library_id, "album_key": "rel-cedar", "part": part,
                 "cue_path": f"{folder}/{disc}/Image.cue", "audio_path": f"{folder}/{disc}/Image.flac",
                 "content": content, "sha256": hashlib.sha256(content).hexdigest(), "previous": None,

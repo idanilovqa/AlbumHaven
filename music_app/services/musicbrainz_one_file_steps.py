@@ -52,9 +52,10 @@ _CUT_TIMEOUT_SECONDS = 600
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
       (library_id, album_key, part, cue_path, audio_path, content, content_sha256, previous_content, inactive_path,
-       tracks, written_at)
+       tracks, root_id, root_path, written_at)
     values (%(library_id)s, %(album_key)s, %(part)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s,
-            %(previous)s, %(inactive_path)s, %(tracks)s::jsonb, now())
+            %(previous)s, %(inactive_path)s, %(tracks)s::jsonb, %(root_id)s, %(root_path)s,
+            now())
     returning id
 """
 # The primary key's album answers both; an album's sheets are one per file.
@@ -64,9 +65,15 @@ _WRITTEN_CUE_SQL = """
 """
 # Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
 # (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
+# The name its rows show is the one the page sent; only a request without it works the name out from the album's
+# other files (two more rows read). With the sheet comes the library root it was written under (0496), so the
+# Undo reads no root row; ``_held_root`` says whether that root may still be used.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
-           written.content, albums.id as album_id, {shown_file_name_sql("written.audio_path", "albums.id")} as shown,
+           written.content, albums.id as album_id,
+           (case when %(file)s::text is not null then %(file)s::text
+                 else {shown_file_name_sql("written.audio_path", "albums.id")} end) as shown,
+           written.root_id, written.root_path,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -448,6 +455,7 @@ class OneFileSteps:
                       "cue_path": cue_path, "audio_path": audio,
                       "content": payload, "sha256": digest(payload), "previous": previous,
                       "inactive_path": inactive if previous is not None else None,
+                      "root_id": str(plan["root_id"]), "root_path": str(plan["root_path"]),
                       "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
                                             for track, start, guess in zip(tracks, found.starts, found.best_guess)])}
             try:
@@ -512,6 +520,11 @@ class OneFileSteps:
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         inactive = str(written.get("inactive_path") or "")
+        # The root the sheet was written under while the server still holds it, else found among the configured
+        # roots. A sheet under no root the server holds is left alone: nothing is removed or indexed there.
+        root = self._held_root(written, cue_path) or self._root_of(cue_path)
+        if root is None and written.get("expected") is not None:
+            return "The CUE sheet could not be removed." if previous is None else "The CUE sheet could not be put back."
         with suppress_library_watch_events({cue_path, *([inactive] if inactive else [])}
                                            if written.get("expected") is not None else set()):
             try:
@@ -529,7 +542,6 @@ class OneFileSteps:
                 return str(error)
             except OSError:
                 return "The CUE sheet could not be removed." if previous is None else "The CUE sheet could not be put back."
-            root = self._root_of(cue_path)
             read = None
             if root is not None:
                 # Indexed as a scan finds it now: gone, or the old sheet back with whatever problems it has.
@@ -970,6 +982,22 @@ class OneFileSteps:
     def _failed(self, step: int, reason: str) -> str:
         self._finish(step, "failed", reason)
         return reason
+
+    def _held_root(self, written: Mapping[str, object], cue_path: str) -> tuple[str, str] | None:
+        """The root a sheet was written under (id, path), while the running server holds a configured root of that
+        id at that path and the sheet still lies under it; else None (a root removed or moved since, a sheet carried
+        elsewhere, a sheet written before the root was kept). Reads the roots the server already holds."""
+        from music_app.services.library_roots import configured_library_roots_snapshot
+
+        root_id, root_path = str(written.get("root_id") or ""), str(written.get("root_path") or "").rstrip("\\/")
+        if not root_id or not root_path:
+            return None
+        root_key, key = os.path.normcase(root_path), os.path.normcase(cue_path)
+        if not (key.startswith(root_key) and key[len(root_key):len(root_key) + 1] in ("\\", "/")):
+            return None
+        held = any(held_id == root_id and os.path.normcase(str(held_path).rstrip("\\/")) == root_key
+                   for held_id, held_path in configured_library_roots_snapshot(self._config))
+        return (root_id, root_path) if held else None
 
     def _root_of(self, path: str) -> tuple[str, str] | None:
         from music_app.services.musicbrainz_file_steps import FileStepsPostgres

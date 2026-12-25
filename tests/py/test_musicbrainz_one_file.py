@@ -573,7 +573,9 @@ def _steps(database, **options):
     options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
     options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
         {"published": album_key, "action": action, "after": len(connection.statements)}))
-    steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
+    # The server's configured roots, as it holds them: none here, so each Undo's root is looked up (``_root_of``).
+    steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused",
+                          "_library_root_paths_snapshot": (), "_library_roots_snapshot": ()}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
     return steps, reconciled
 
@@ -1064,6 +1066,7 @@ def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
     steps, _reconciled = _steps(database)
     steps.write_cue(_plan(tmp_path))
     (tmp_path / "Tidewater Hours.cue").write_bytes(b"edited by hand")
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
     reason = steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
     assert reason == "The CUE sheet was changed since it was written, so it was kept."
     assert (tmp_path / "Tidewater Hours.cue").read_bytes() == b"edited by hand"
@@ -1980,3 +1983,40 @@ def test_a_scan_leaves_a_kept_originals_path_out():
 
     found = handed_off(Connection(), {kept: {"path": kept}, other: {"path": other}})
     assert found.skip == frozenset({kept}) and found.ready == ()
+
+
+@pytest.mark.parametrize("case", ["held", "written before the root was kept", "root removed", "root's path changed"])
+def test_an_undo_uses_its_sheets_root_only_while_the_server_holds_it_and_touches_no_file_under_no_root(tmp_path, case):
+    """The sheet keeps the root it was written under. Undo uses it with no lookup while the server holds that root
+    at that path; any other sheet's root is looked up among the configured roots, and a sheet under none of them is
+    neither removed nor indexed."""
+    from music_app.services import musicbrainz_one_file_steps as one_file_steps
+
+    sql = " ".join(one_file_steps._ACTIVE_WRITTEN_CUE_SQL.split())
+    assert "written.root_id, written.root_path," in sql and "library.library_roots" not in sql
+    assert "tracks, root_id, root_path, written_at)" in " ".join(one_file_steps._RECORD_CUE_SQL.split())
+
+    held = {"held": (("root-1", tmp_path),), "written before the root was kept": (("root-1", tmp_path),),
+            "root removed": (), "root's path changed": (("root-1", tmp_path / "moved"),)}[case]
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    steps._config.update({"_library_root_paths_snapshot": tuple(path for _, path in held),
+                          "_library_roots_snapshot": held})
+    assert steps.write_cue(_plan(tmp_path)) is None
+    assert (database.written["root_id"], database.written["root_path"]) == ("root-1", str(tmp_path))
+    if case == "written before the root was kept":
+        database.written.update(root_id=None, root_path=None)
+    lookups = []
+    # The configured roots, as the lookup finds them: the held ones.
+    steps._root_of = lambda path: lookups.append(path) or next(
+        ((root_id, str(root)) for root_id, root in held if str(path).startswith(str(root))), None)
+    sheet, before = tmp_path / "Tidewater Hours.cue", len(reconciled)
+    reason = steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
+    assert len(lookups) == (0 if case == "held" else 1)
+    if case in ("held", "written before the root was kept"):
+        assert reason is None and not sheet.exists()
+        assert [entry["root_id"] for entry in reconciled[before:] if "root_id" in entry] == ["root-1"]
+    else:
+        assert reason == "The CUE sheet could not be removed." and sheet.exists()
+        assert reconciled[before:] == [] and database.written is not None

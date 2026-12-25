@@ -87,6 +87,33 @@ test('a run says which clocks it took the new way: the measured-clock-probes che
   }
 });
 
+test('a run\'s machine samples are read per job and target from each result\'s ci-job.json', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maxima-machines-'));
+  const write = (target, job) => {
+    fs.mkdirSync(path.join(directory, `performance-result-${target}-1`), { recursive: true });
+    fs.writeFileSync(path.join(directory, `performance-result-${target}-1`, 'ci-job.json'), JSON.stringify(job));
+  };
+  const steady = (hashMs) => ({ version: 2, rounds: 5, hashMs, loopMs: 480, hashSpreadMs: 2, loopSpreadMs: 30, cpus: 4, model: 'Fixture CPU' });
+  try {
+    write('a', { target: 'a', shard: 'library-1', conclusion: 'success', machine: { before: steady(40), after: steady(44) } });
+    write('b', { target: 'b', shard: 'library-1', conclusion: 'success', machine: { before: steady(41), after: null } });
+    write('c', { target: 'c', shard: 'library-2', conclusion: 'success' });
+    assert.deepEqual(recorded.runMachines(directory), {
+      'library-1': {
+        model: 'Fixture CPU',
+        targets: {
+          a: { before: { hashMs: 40, loopMs: 480, hashSpreadMs: 2, loopSpreadMs: 30 }, after: { hashMs: 44, loopMs: 480, hashSpreadMs: 2, loopSpreadMs: 30 } },
+          b: { before: { hashMs: 41, loopMs: 480, hashSpreadMs: 2, loopSpreadMs: 30 }, after: null },
+        },
+      },
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('only a full run of main is recorded: a push to main, or a pull request run whose head is on main', () => {
   assert.equal(recorded.runRefusal({ event: 'push', headBranch: 'main', onMain: true }), null);
   assert.equal(recorded.runRefusal({ event: 'pull_request', headBranch: 'feature', onMain: true }), null);

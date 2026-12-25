@@ -81,6 +81,26 @@ function runReportResults(runDirectory) {
   return results;
 }
 
+// The machine samples a run's performance jobs took right before and after each target's cases (ci-job.json beside
+// each result): { job: { model, targets: { target: { before, after } } } }. Kept with the run; nothing is judged or
+// scaled by them.
+function runMachines(runDirectory) {
+  const machines = {};
+  if (!fs.existsSync(runDirectory)) return machines;
+  const figures = (taken) => (taken ? {
+    hashMs: taken.hashMs, loopMs: taken.loopMs, hashSpreadMs: taken.hashSpreadMs, loopSpreadMs: taken.loopSpreadMs,
+  } : null);
+  for (const artifact of fs.readdirSync(runDirectory).filter((name) => name.startsWith('performance-result-')).sort()) {
+    const file = path.join(runDirectory, artifact, 'ci-job.json');
+    if (!fs.existsSync(file)) continue;
+    const { target, shard, machine } = readJson(file);
+    if (!machine?.before && !machine?.after) continue;
+    const job = (machines[shard] ||= { model: (machine.before || machine.after).model, targets: {} });
+    job.targets[target] = { before: figures(machine.before), after: figures(machine.after) };
+  }
+  return machines;
+}
+
 // The time rows among them.
 function runRows(runDirectory) {
   return runReportResults(runDirectory).filter((result) => result.units === 'ms' && result.metricId);
@@ -394,6 +414,8 @@ function record({ runs, artifacts }) {
     byteResultsByRun[run] = runByteResults(directory);
     if (!resultsByRun[run].length) throw new Error(`run ${run} holds no passing "${CONTRACT_NAME}" time measure`);
     runFacts[run] = { ...readRunFacts(run), measures: new Set(resultsByRun[run].map((result) => result.metricId)).size };
+    const machines = runMachines(directory);
+    if (Object.keys(machines).length) runFacts[run].machines = machines;
   }
   const payload = {
     purpose: 'The slowest passing value of every measured "ci" time budget, and the largest of every benchmark byte measure, in the recorded full runs. Generated; do not edit.',
@@ -470,5 +492,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
-  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged, runRefusal, recordedRunErrors,
+  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged, runRefusal, recordedRunErrors, runMachines,
 };

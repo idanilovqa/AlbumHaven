@@ -50,9 +50,9 @@ async function scanPageActions(options) {
 }
 
 test('clicking the visible go-to-scan-page button as a cover run ends starts a Full Rescan', async () => {
-  const { actions, started } = await scanPageActions({ idleAfterMs: 100, clickLandsAfterMs: 300 });
-  await assert.rejects(actions.openStatusPageFromMenu(), /no status page was opened/u);
-  assert.deepEqual(started, ['full rescan']);
+  const menu = standInMenu({ idleAfterMs: 100, clickLandsAfterMs: 300 });
+  await menu.scanPage.openStatusPage.click();
+  assert.deepEqual(menu.started, ['full rescan']);
 });
 
 test('the idle-menu action opens the status page whenever the cover run ends and however late the click lands', async () => {
@@ -81,4 +81,34 @@ test('FTC-LIBROOTS-023 opens the status page only from an idle menu', () => {
   const body = spec.slice(start, spec.indexOf('\ntest(', start + 1));
   assert.equal((body.match(/scanPageActions\.openStatusPageFromIdleMenu\(\)/gu) || []).length, 2);
   assert.doesNotMatch(body, /openStatusPageFromMenu\(\)/u);
+});
+
+// Every other case that opened the status page through the visible go-to-scan-page button, moved 2026-12-24.
+function e2eSources(folder = path.join(__dirname, '..', 'e2e')) {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) return e2eSources(file);
+    return entry.name.endsWith('.js') ? [[path.relative(path.join(__dirname, '..', 'e2e'), file).replaceAll('\\', '/'), fs.readFileSync(file, 'utf8')]] : [];
+  });
+}
+
+test('no case opens the status page through a button whose action can change under the click', () => {
+  const sources = e2eSources();
+  const byName = Object.fromEntries(sources);
+  // The first menu button is go-to-scan-page only while the library is busy; a locator on that action finds it.
+  const onTheAction = sources
+    .filter(([, source]) => /\[data-status-action="go-to-scan-page"\]/u.test(source))
+    .map(([name]) => name);
+  // One is left on purpose: a timed toast must still be showing when Status opens, so that helper cannot wait
+  // for an idle library first (see its comment). Its locator stays in the scan page object for it alone.
+  assert.deepEqual(onTheAction, ['poms/scanPage.js']);
+  const users = sources.filter(([, source]) => /\bopenStatusPage\b(?!From)/u.test(source)).map(([name]) => name).sort();
+  assert.deepEqual(users, ['helpers/savedNotificationDelivery.js', 'poms/scanPage.js']);
+  assert.doesNotMatch(byName['actions/scanPageActions.js'], /openStatusPageFromMenu/u);
+
+  const statusPageButton = /page\.locator\('#status-context-menu \[data-status-role="scan-page"\]'\)/u;
+  assert.match(byName['poms/galleryRegressions.js'], new RegExp(`this\\.openScan=${statusPageButton.source}`, 'u'));
+  assert.match(byName['poms/mobileTouchFeedbackPage.js'], new RegExp(`this\\.statusPageAction = ${statusPageButton.source}`, 'u'));
+  const scanPerformance = byName['scanPerformance/scanPerformance.spec.js'];
+  assert.equal((scanPerformance.match(/scanPageActions\.openStatusPageFromIdleMenu\(\)/gu) || []).length, 3);
 });

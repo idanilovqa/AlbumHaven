@@ -602,14 +602,6 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.waitForSearchProjection(searchTerm, options);
   }
 
-  /** The items the server's answer to `searchTerm` lists, once it is drawn; none when it found nothing. */
-  async readAnsweredSearch(searchTerm, options = {}) {
-    await this.waitForServerSearchSettled(searchTerm, options);
-    const { listItems, listEmptyState, nothingFoundText } = this.utilityProblematicFilesTab;
-    await expect(listItems.first().or(listEmptyState.filter({ hasText: nothingFoundText }))).toBeVisible();
-    return this.readVisibleListItems();
-  }
-
   async clearSearch() {
     await this.utilityProblematicFilesTab.searchSection.searchInput.fill('');
     await this.waitForSearchResults('');
@@ -650,16 +642,6 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.utilityProblematicFilesTab.waitForPageCondition(() => (
       typeof state !== 'undefined' && !state.utility?.problematicServerSearchPendingQuery
     ), { timeout: options.timeout || 60000 });
-  }
-
-  /** The server has answered the search typed last: its answer is drawn in the same step. */
-  async waitForServerSearchSettled(searchTerm, options = {}) {
-    await this.utilityProblematicFilesTab.waitForPageCondition((term) => (
-      typeof state !== 'undefined' && state.utility?.searchQuery === term
-        && !state.utility.problematicServerSearchPendingQuery
-        && Boolean(state.utility.problematicServerSearchSettledQuery)
-        && state.utility.problematicServerSearchSettledQuery === problematicServerQuery().key
-    ), { timeout: options.timeout || 60000 }, searchTerm);
   }
 
   async clearProblemFilter(problemType) {

@@ -21,6 +21,11 @@ const OUTAGE = 'Provider Outage Artist';
 const CONFLICT_ASSIGN = 'Control Signal Partner';
 // Its own artist, so the Problematic Files case never shares rows with the Gallery cases.
 const UNCONFIRMED = 'Album Rating Contract';
+// Every album the seed gives it, in name order.
+const UNCONFIRMED_ALBUMS = [
+  'Rating Absent', 'Rating Cleared Authority', 'Rating Import Candidate', 'Rating Malformed',
+  'Rating Numeric Authority', 'Rating Out Of Range', 'Rating Zero',
+];
 const MBID = {
   leadUk: '0e2e0001-0000-4000-8000-000000000003',
   leadSweden: '0e2e0001-0000-4000-8000-000000000004',
@@ -485,17 +490,22 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       });
     });
 
-    await stepLogger.step('MBD1-39: a manually resolved Unconfirmed row stays absent after the re-check projection reloads', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.search(UNCONFIRMED);
-      // The artist row is gone. Its albums have no problem of their own (a file rating tag that differs is none)
-      // until the background comparison with MusicBrainz, which has no release for them, reaches them: the
-      // answered search finds nothing, or only albums listed as "MusicBrainz has no info" (C2).
-      const listed = await utilityProblematicFilesActions.readAnsweredSearch(UNCONFIRMED);
+    await stepLogger.step('MBD1-39: a resolved Unconfirmed artist stays gone and its albums are listed as unknown to MusicBrainz', async () => {
+      // The assignment has its albums compared in the background. MusicBrainz has no release for any of them, so
+      // each is listed under its own label (C2). An open list keeps its answer: it is opened again until the
+      // comparison shows.
+      await expect(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('problematic-files');
+        await utilityProblematicFilesActions.waitForReady();
+        await utilityProblematicFilesActions.search(UNCONFIRMED);
+        await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED, { timeout: 5000 });
+        const titles = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.title);
+        expect(titles.sort()).toEqual(UNCONFIRMED_ALBUMS);
+      }).toPass({ timeout: 60000 });
+      const listed = await utilityProblematicFilesActions.readVisibleListItems();
       expect(listed.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
       for (const item of listed) {
         expect(item.meta.startsWith(UNCONFIRMED)).toBe(true);

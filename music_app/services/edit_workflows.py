@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
 from time import perf_counter, sleep
+from typing import NamedTuple
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
@@ -41,10 +42,18 @@ _RESTORE_ATTEMPTS = 5
 _RESTORE_RETRY_SECONDS = 0.2
 
 
+class _RetriedWrite(NamedTuple):
+    path: str
+    tries: int
+    waited_seconds: float
+    error: str
+
+
 def restore_media_tag_values(
     apply_repairs_worker: RepairWorker,
     path: str,
     previous_values: dict[str, str],
+    retried: list[_RetriedWrite] | None = None,
 ) -> None:
     """Write previous tag values back; the writer reads them back and raises on a mismatch.
 
@@ -53,7 +62,7 @@ def restore_media_tag_values(
     restore is retried before it counts as failed.
     """
     _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
-        apply_repairs_worker, path, previous_values,
+        apply_repairs_worker, path, previous_values, retried,
     )
     if not changed or set(changed_fields) != set(previous_values):
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
@@ -88,22 +97,46 @@ def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
     values: dict[str, str],
+    retried: list[_RetriedWrite] | None = None,
 ) -> tuple[str, bool, list[str]]:
     """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
     scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
-    back-off (about 3 s in all) before it counts as failed."""
+    back-off (about 3 s in all) before it counts as failed. A write that waited is added to ``retried``."""
+    waited_seconds, error = 0.0, ""
     for attempt in range(_RESTORE_ATTEMPTS):
         try:
-            return apply_repairs_worker(path, values)
+            result = apply_repairs_worker(path, values)
         except Exception as exc:
             # A missing file does not come back by waiting, so only a passing lock is retried.
             transient = (
                 isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
             ) and not _is_missing_file(exc)
+            if transient:
+                error = type(exc if isinstance(exc, OSError) else exc.__cause__).__name__
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
+                if attempt and retried is not None:
+                    retried.append(_RetriedWrite(path, attempt + 1, waited_seconds, error))
                 raise
-        sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+        else:
+            if attempt and retried is not None:
+                retried.append(_RetriedWrite(path, attempt + 1, waited_seconds, error))
+            return result
+        wait_seconds = _RESTORE_RETRY_SECONDS * (2 ** attempt)
+        sleep(wait_seconds)
+        waited_seconds += wait_seconds
     raise AssertionError("unreachable")
+
+
+def _log_retried_media_writes(logger: object, retried: list[_RetriedWrite]) -> None:
+    """One line for a save whose tag writes were retried: the waits are summed over its files, which are written
+    beside each other, and no path is named."""
+    if retried:
+        logger.warning(
+            "Edit Tags media writes retried files=%d tries=%d waited_ms=%d errors=%s",
+            len({write.path for write in retried}), sum(write.tries for write in retried),
+            round(sum(write.waited_seconds for write in retried) * 1000),
+            ",".join(sorted({write.error for write in retried})),
+        )
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -265,13 +298,13 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
-def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs, retried=None):
     """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
     loaded (design 2026-12-08, section 4)."""
     if verified_media_write is None:
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs, retried)
     with verified_media_write(raw_path, entry):
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs, retried)
 
 
 def _run_edit_jobs(
@@ -302,10 +335,11 @@ def _run_edit_jobs(
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
+    retried: list[_RetriedWrite] = []
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs, retried,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -364,7 +398,7 @@ def _run_edit_jobs(
                     continue
                 try:
                     restore_media_tag_values(
-                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields), retried,
                     )
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
@@ -380,6 +414,7 @@ def _run_edit_jobs(
         )
         if not partial:
             put_back(change for change in completed_changes if change[1] not in failed_paths)
+        _log_retried_media_writes(logger, retried)
 
         _job_index, failed_path, failure = min(failures)
         error_text = f"{failure_prefix} {failed_path}: {failure}"
@@ -430,6 +465,7 @@ def _run_edit_jobs(
             )
         return [], [], failure_payload
 
+    _log_retried_media_writes(logger, retried)
     return _keep_completed_changes(
         completed_changes, updated_file_cache, update_cache_entry_after_repairs,
     ), skipped_files, None

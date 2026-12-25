@@ -3428,6 +3428,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     multiDisc: grouped.multiDisc,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
+    albumListens: album?.album_popularity?.is_visible ? album.album_popularity.scrobble_count : 0,
+    albumListensEstimated: Boolean(album?.album_popularity?.estimated),
     mainLength: hasMainAndBonusDiscs && durationForGroups(false) > 0 ? (formatTrackDuration(durationForGroups(false)) || formatAlbumDuration(durationForGroups(false))) : '',
     bonusLength: hasMainAndBonusDiscs && durationForGroups(true) > 0 ? (formatTrackDuration(durationForGroups(true)) || formatAlbumDuration(durationForGroups(true))) : '',
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',

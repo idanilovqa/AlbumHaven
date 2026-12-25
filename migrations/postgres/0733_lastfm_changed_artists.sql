@@ -63,6 +63,10 @@ create trigger local_artists_lastfm_changed
   for each row when (old.name is distinct from new.name)
   execute function integration.lastfm_note_changed_artist();
 
+-- A Last.fm page joins the local artists matched to its MusicBrainz id: read by that id.
+create index if not exists local_artist_musicbrainz_matches_mbid_idx
+  on library.local_artist_musicbrainz_matches (artist_mbid) where state = 'matched';
+
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then

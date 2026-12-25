@@ -914,6 +914,14 @@ def create_asgi_app():
                 _app.state.musicbrainz_artist_sync.start()
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
+                # The Last.fm catalogue's schedule, which the worker process starts in `worker` mode: one keyed
+                # upsert, and nothing without a Last.fm key. A database that is away never stops the start.
+                try:
+                    from music_app.services.lastfm_catalogue_refresh import start_catalogue_schedule
+
+                    start_catalogue_schedule(runtime.config)
+                except Exception:
+                    runtime.logger.exception("Could not queue the Last.fm catalogue schedule.")
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
             from music_app.services.library_roots_postgres import is_library_roots_postgres_available
 

@@ -357,6 +357,10 @@ function buildAlbumTrackTableHtml(config = {}) {
   const totalLength = String(config.totalLength || '').trim();
   const mainLength = String(config.mainLength || '').trim();
   const bonusLength = String(config.bonusLength || '').trim();
+  // Everyone's plays of the album on Last.fm; shown with the songs' listens (data-track-listens).
+  const albumListens = Number(config.albumListens) || 0;
+  const albumListensDisplay = albumListens
+    ? `${config.albumListensEstimated ? '~' : ''}${albumListens.toLocaleString('en-US')}` : '';
   const summaryLine = (className, label, value) => (
     `<div class="${className}">${escapeHtml(label)}: ${escapeHtml(value)}</div>`
   );
@@ -382,12 +386,16 @@ function buildAlbumTrackTableHtml(config = {}) {
     const label = groupLabel(group) || `CD ${groupIndex + 1}`;
     return length ? summaryBox([summaryLine('album-track-table__disc-total', `${label} Length`, length)]) : '';
   };
+  const listensLine = albumListensDisplay
+    ? summaryLine('album-track-table__album-listens', 'Listens on Last.fm', albumListensDisplay) : '';
   const finalSummaryHtml = summaryBox(perDiscLengths ? [
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
+    listensLine,
   ] : [
     !splitTotals && mainLength ? summaryLine('album-track-table__main-total', 'Total Main Album Length', mainLength) : '',
     bonusLength ? summaryLine('album-track-table__bonus-total', `${bonusLabel} Length`, bonusLength) : '',
     totalLength ? summaryLine('album-track-table__aggregate-total', 'Total Length', totalLength) : '',
+    listensLine,
   ]);
   const tableSections = groups.map((group, groupIndex) => {
     const label = groupLabel(group);

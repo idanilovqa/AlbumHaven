@@ -49,7 +49,7 @@ from music_app.services.gallery_scope import (
     normalize_visible_categories,
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
-from music_app.services.lastfm_track_numbers import track_numbers_sql
+from music_app.services.lastfm_track_numbers import album_numbers_sql, album_popularity, track_numbers_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -10900,6 +10900,7 @@ def _selected_artist_album_payloads(
                 "open_directory_ref": [],
                 "preview_only": False,
                 "artist_relationship": _album_artist_relationship([row_payload]),
+                **album_popularity(row_payload.get("album_lastfm")),
             }
             albums[album_identity] = album
             track_ids_by_album[album_identity] = set()
@@ -12671,6 +12672,7 @@ def _album_detail_sql() -> str:
           ) as ignored_repair_keys,
           coalesce(scrobble_counts.scrobble_count, 0) as track_scrobble_count,
           __TRACK_LASTFM__ as track_lastfm,
+          __ALBUM_LASTFM__ as album_lastfm,
           track_preferences.rating as track_preference_rating,
           track_preferences.love_tier as track_preference_love_tier
         from library.local_albums
@@ -12755,6 +12757,8 @@ def _album_detail_sql() -> str:
     """
     return query.replace(
         "__TRACK_LASTFM__", track_numbers_sql("library.local_tracks.id", "bootstrap_context.account_id"),
+    ).replace(
+        "__ALBUM_LASTFM__", album_numbers_sql("library.local_albums.id"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),

@@ -353,14 +353,16 @@ async function validateRepository({ root = REPO_ROOT, registry = loadRegistry(ro
 // Contracts to rerun for a change: an entry is selected when a changed path is
 // one of its owners or hosts any hazard reachable from its entrypoints, so a
 // helper change reruns every contract that reaches it without listing helpers.
-function interactionsForPaths(registry, changedPaths, discovery = { hazards: [] }) {
+function interactionsForPaths(registry, changedPaths, discovery) {
+  return entriesForPaths(registry, changedPaths, discovery).filter(entry => entry.proof === 'contract').map(entry => entry.id);
+}
+
+function entriesForPaths(registry, changedPaths, discovery = { hazards: [] }) {
   const changed = new Set((changedPaths || []).map(normalizePath));
   const reached = new Set(discovery.hazards.filter(hazard => changed.has(hazard.path)).map(hazard => hazard.entrypoint));
-  return (registry.interactions || [])
-    .filter(entry => entry.proof === 'contract' && (
-      entry.owners.some(owner => changed.has(owner)) || entry.entrypoints.some(key => reached.has(key))
-    ))
-    .map(entry => entry.id);
+  return (registry.interactions || []).filter(entry => (
+    entry.owners.some(owner => changed.has(owner)) || entry.entrypoints.some(key => reached.has(key))
+  ));
 }
 
 // The paths a --changed-paths file lists, one per line. A line git does not know (tracked, new, or deleted on this
@@ -388,8 +390,17 @@ function readChangedPaths(file, root = REPO_ROOT) {
   return paths;
 }
 
-const describeSelection = (changedPaths, ids) => (
-  [`changed paths read: ${changedPaths.length}; contracts selected: ${ids.length}`, ...ids, ''].join('\n'));
+// What a run with these paths proves: per path the contracts it selected, or why it selected none.
+function describeSelection(registry, changedPaths, discovery) {
+  const lines = changedPaths.map((changed) => {
+    const contracts = interactionsForPaths(registry, [changed], discovery);
+    if (contracts.length) return `${changed}: ${contracts.join(', ')}`;
+    const ids = entriesForPaths(registry, [changed], discovery).map(entry => entry.id);
+    return `${changed}: ${ids.length ? `has registry entries, all proven statically (${ids.join(', ')})` : 'no registry entry'}`;
+  });
+  const selected = interactionsForPaths(registry, changedPaths, discovery).length;
+  return [`changed paths read: ${changedPaths.length}; contracts selected: ${selected}`, ...lines, ''].join('\n');
+}
 
 async function main(argv = process.argv.slice(2)) {
   const registry = loadRegistry();
@@ -405,7 +416,7 @@ async function main(argv = process.argv.slice(2)) {
   if (argv.includes('--changed-paths')) {
     const changed = readChangedPaths(argv[argv.indexOf('--changed-paths') + 1]);
     const discovery = await discoverRepository({ registry });
-    process.stdout.write(describeSelection(changed, interactionsForPaths(registry, changed, discovery)));
+    process.stdout.write(describeSelection(registry, changed, discovery));
     return 0;
   }
   const { errors, discovery } = await validateRepository({ registry });

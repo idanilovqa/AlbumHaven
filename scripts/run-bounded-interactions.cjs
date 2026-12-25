@@ -254,7 +254,7 @@ async function main(argv = process.argv.slice(2)) {
   const nodeEvidence = nodeEvidenceIndex >= 0 ? path.resolve(argv[nodeEvidenceIndex + 1]) : null;
   const registry = loadRegistry(REPO_ROOT);
   const discovery = changedPaths ? await discoverRepository({ registry }) : undefined;
-  if (changedPaths) process.stdout.write(describeSelection(changedPaths, interactionsForPaths(registry, changedPaths, discovery)));
+  if (changedPaths) process.stdout.write(describeSelection(registry, changedPaths, discovery));
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-interactions-'));
   process.env[EVIDENCE_ENV] = evidencePath(reportDir);
   try {

@@ -347,7 +347,21 @@ test('both guard commands refuse a source file passed as the list', () => {
   }
 });
 
-test('the count of paths read and contracts selected is said, zero included', () => {
-  assert.equal(describeSelection(['README.md'], []), 'changed paths read: 1; contracts selected: 0\n');
-  assert.equal(describeSelection(['a.js', 'b.js'], ['BI-H01-a', 'BI-H02-b']), 'changed paths read: 2; contracts selected: 2\nBI-H01-a\nBI-H02-b\n');
+test('each changed path says which contracts it selected, or why it selected none', () => {
+  const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`js:${owner}#${id}`] });
+  const reg = { interactions: [entry('drag', 'contract', 'a.js'), entry('click', 'static', 'a.js'), entry('open', 'static', 'b.js')] };
+  const discovery = { hazards: [
+    { entrypoint: 'js:a.js#drag', path: 'helper.js' },
+    { entrypoint: 'js:b.js#open', path: 'one-shot.js' },
+  ] };
+  assert.equal(describeSelection(reg, ['a.js', 'helper.js', 'b.js', 'one-shot.js', 'README.md'], discovery), [
+    'changed paths read: 5; contracts selected: 1',
+    'a.js: drag',
+    'helper.js: drag',
+    'b.js: has registry entries, all proven statically (open)',
+    'one-shot.js: has registry entries, all proven statically (open)',
+    'README.md: no registry entry',
+    '',
+  ].join('\n'));
+  assert.equal(describeSelection(reg, ['README.md'], discovery), 'changed paths read: 1; contracts selected: 0\nREADME.md: no registry entry\n');
 });

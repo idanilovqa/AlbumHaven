@@ -301,10 +301,10 @@ class _DataError(Exception):
     sqlstate = "21000"
 
 
-def _marked_store(monkeypatch, fails):
+def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
     from music_app.services import musicbrainz_corrections_postgres as store
 
-    marks = {number: number for number in range(1, 6)}
+    marks = {number: number for number in range(1, count + 1)}
 
     class Connection:
         def __enter__(self):
@@ -317,11 +317,13 @@ def _marked_store(monkeypatch, fails):
             rows = []
             if sql is store._MARKS_SQL:
                 after = (params or {}).get("after", 0)
-                rows = [{"id": key, "album_id": value} for key, value in sorted(marks.items())
+                rows = [{"id": key, "album_id": value, "run_id": run_id} for key, value in sorted(marks.items())
                         if key > after][:params["limit"]]
             elif sql is store._CLEAR_MARKS_SQL:
                 for key in params["mark_ids"]:
                     marks.pop(key, None)
+            elif sql is store._CHECK_RUNS_SQL and counted is not None:
+                counted.append(params["run_ids"])
             return type("Result", (), {"fetchall": lambda _self: rows})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(
@@ -362,6 +364,71 @@ def test_a_database_outage_is_not_retried_album_by_album(monkeypatch):
     with pytest.raises(ConnectionError):
         repository.refresh()
     assert attempts == [1] and len(marks) == 5
+
+
+def test_a_run_s_progress_is_counted_with_every_batch(monkeypatch):
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    counted = []
+    repository, _marks = _marked_store(monkeypatch, lambda _album: None, count=25, run_id=7, counted=counted)
+
+    assert repository.refresh() == 25
+    assert [len(runs) for runs in counted] == [store.REFRESH_BATCH_MARKS, store.REFRESH_BATCH_MARKS, 5]
+    assert {run for runs in counted for run in runs} == {7}
+
+
+def test_a_request_waits_for_one_small_batch_of_a_refresh_and_no_other_batch_starts_beside_it(monkeypatch):
+    # 500 marked albums at the 22 ms a real comparison takes: whatever the request needs (the corrections lock, the
+    # interpreter) is free after the batch it arrived in, well inside the 1000 ms an interactive change may take.
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    seconds_an_album, compared, aside = 0.022, [], []
+    request = foreground_requests.foreground_request()
+
+    def album(album_id):
+        compared.append(album_id)
+        if album_id == 215:  # a request arrives in the middle of the work
+            request.__enter__()
+
+    def step_aside():
+        if foreground_requests.busy():
+            aside.append(len(compared))
+            request.__exit__(None, None, None)
+
+    monkeypatch.setattr(store.foreground_requests, "step_aside", step_aside)
+    repository, marks = _marked_store(monkeypatch, album, count=500)
+
+    assert repository.refresh() == 500 and not marks and compared == sorted(compared)
+    assert len(aside) == 1, "the refresh steps aside at the end of the batch the request arrived in"
+    assert (aside[0] - 215 + store.REFRESH_BATCH_MARKS) * seconds_an_album < 0.5
+
+
+def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):
+    # A request needing the corrections lock is never waited for while the refresh holds it, and steady traffic only
+    # slows the refresh.
+    from contextlib import contextmanager
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    held, seen = [], []
+
+    @contextmanager
+    def transaction(_connection):
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(store, "_transaction", transaction)
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", lambda seconds, stop=None: seen.append((seconds, len(held))))
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    repository, marks = _marked_store(monkeypatch, lambda _album: None, count=35)
+
+    assert repository.refresh() == 35 and not marks
+    assert seen and set(seen) == {(foreground_requests.STEP_ASIDE_MAX_SECONDS, 0)}
 
 
 def test_a_failed_background_refresh_logs_its_cause(monkeypatch, caplog):

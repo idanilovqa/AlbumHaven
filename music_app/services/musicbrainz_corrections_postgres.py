@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -58,7 +59,9 @@ _WRITES_AUTOMATIC_SQL = """(%(may_write)s and coalesce((
       from library.library_root_settings settings
       where settings.library_id = (select library_id from active_library)), false))"""
 _WRITE_GROUP_SQL = f"case when {_WRITES_AUTOMATIC_SQL} then '{WRITE_GROUP}' else '{WRITE_CHOSEN_GROUP}' end"
-REFRESH_BATCH_MARKS = 200
+# Marks a refresh works through at a time. A batch holds the corrections lock, which an approval or Undo waits for,
+# and a comparison of a real album takes about 20 ms.
+REFRESH_BATCH_MARKS = 10
 # A change is approved or undone. 0198 still allows "skipped", the old way to clear a
 # waiting change; such a decision reads as undone.
 DECISIONS = frozenset({"undone", "approved"})
@@ -1967,6 +1970,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         try:
             with self._connect(self._database_url) as connection:
                 while True:
+                    # Between batches, the corrections lock released: a request in flight goes first.
+                    foreground_requests.step_aside()
                     # Read in a transaction of its own, so each batch below commits by itself.
                     with _transaction(connection):
                         marks = [_row_mapping(row) for row in connection.execute(

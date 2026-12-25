@@ -2338,6 +2338,47 @@ def test_a_refresh_of_every_compared_album_is_checked_off_as_the_refresh_drains_
     assert shown["refresh_total"] is None and shown["refresh_checked"] is None
 
 
+def test_an_owners_change_is_not_held_up_by_a_refresh_working_through_marks(monkeypatch):
+    # Every album marked 100 times over and changed anew for each batch: the refresh compares throughout, and each
+    # decision made meanwhile, which needs the same lock, answers within an interactive change's 1000 ms.
+    import threading
+    import time
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                           " select albums.id from generate_series(1, 100), library.local_albums albums")
+    refresh_albums, batches = MusicBrainzCorrectionsPostgresRepository._refresh_albums, []
+
+    def compared(self, connection, album_ids, now):
+        batches.append(len(album_ids))
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'changed'")
+        time.sleep(0.022 * store.REFRESH_BATCH_MARKS)  # as many albums of a real library
+        return refresh_albums(self, connection, album_ids, now)
+
+    monkeypatch.setattr(MusicBrainzCorrectionsPostgresRepository, "_refresh_albums", compared)
+    worker = threading.Thread(target=repository.refresh)
+    worker.start()
+    try:
+        while not batches:
+            time.sleep(0.005)
+        waited = []
+        for _ in range(5):
+            started = time.perf_counter()
+            with foreground_requests.foreground_request():
+                repository.clear_applied(actor_account_id=None, observed_at=NOW)
+            waited.append(time.perf_counter() - started)
+            assert worker.is_alive(), "the marks were still being worked through"
+    finally:
+        worker.join()
+    assert max(waited) < 1.0
+
+
 def _album_rows(repository, album_key):
     return [row[:3] for row in _rows(repository, album_key) if row[0] == "album"]
 

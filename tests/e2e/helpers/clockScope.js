@@ -6,19 +6,55 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // the same place, only noticed sooner. Outside a clock they wait as they always did.
 const clocks = new AsyncLocalStorage();
 
-// Everything `run` awaits, however deep, belongs to the clock; what runs beside it does not.
-export function whileClockRuns(run) {
-  return clocks.run(true, run);
+const newClock = () => ({ running: true, verdicts: [], waits: [] });
+
+// Ends a clock: what it still awaits waits as it always did, and every verdict asked for while it ran must agree.
+// Gives its waits: what each waited for, how many looks it took, and how late its end can be at most.
+async function endClock(clock) {
+  const failed = (await Promise.all(clock.verdicts)).find(Boolean);
+  if (failed) throw failed;
+  return clock.waits;
+}
+
+// Everything `run` awaits, however deep, belongs to the clock; what runs beside it does not. `readEnd` reads the
+// clock at its end, before the verdicts are awaited.
+export async function whileClockRuns(run, readEnd = () => undefined) {
+  const clock = newClock();
+  await clocks.run(clock, run);
+  clock.running = false;
+  const end = await readEnd();
+  return { end, waits: await endClock(clock) };
+}
+
+// For a clock a spec reads by hand: marks it running from here in the calling function and gives its start.
+export function startClock() {
+  clocks.enterWith(newClock());
+  return performance.now();
+}
+
+// Awaited after the last reading of a hand-read clock.
+export async function stopClock() {
+  const clock = clocks.getStore();
+  if (!clock?.running) throw new Error('No clock is running here.');
+  clock.running = false;
+  return endClock(clock);
+}
+
+// Keeps a verdict for the clock's end; its failure is thrown there.
+export function askAfterClock(verdict) {
+  clocks.getStore().verdicts.push(verdict.then(() => null, (error) => error));
 }
 
 export function clockIsRunning() {
-  return clocks.getStore() === true;
+  return clocks.getStore()?.running === true;
 }
+
+export class FrameWaitTimeout extends Error {}
 
 function rejectAfter(remainingMs, message) {
   let timer;
   const expired = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), Math.max(0, remainingMs));
+    timer = setTimeout(() => reject(new FrameWaitTimeout(message)), Math.max(0, remainingMs));
   });
   return { expired, clear: () => clearTimeout(timer) };
 }
@@ -35,12 +71,24 @@ async function nextFrame(page) {
 }
 
 // Ends when `look` first gives true, and looks again at each next frame of `page`. A page too busy to paint is not
-// asked again before its next frame, so looking never queues up work behind a long task.
+// asked again before its next frame, so looking never queues up work behind a long task. Records how many looks it
+// took and `latestMs`: the time from the start of the last look that failed to the end, which is the most the end can be
+// late. It is 0 when the first look held.
 export async function waitAtEachFrame(page, look, { timeout = 30000, message = 'The awaited condition did not hold' } = {}) {
   const deadline = rejectAfter(timeout, `${message} (looked once per frame for ${timeout} ms)`);
   const beforeDeadline = (promise) => Promise.race([promise, deadline.expired]);
+  let looks = 0;
+  let missedAt = null;
   try {
-    while (!await beforeDeadline(Promise.resolve().then(look))) {
+    for (;;) {
+      const lookedAt = performance.now();
+      looks += 1;
+      if (await beforeDeadline(Promise.resolve().then(look))) {
+        const wait = { what: message, looks, latestMs: missedAt === null ? 0 : performance.now() - missedAt };
+        clocks.getStore()?.waits.push(wait);
+        return wait;
+      }
+      missedAt = lookedAt;
       await beforeDeadline(nextFrame(page));
     }
   } finally {

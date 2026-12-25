@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';

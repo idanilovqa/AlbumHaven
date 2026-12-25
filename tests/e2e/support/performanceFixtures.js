@@ -3,7 +3,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test as base } from './baseFixtures.js';
+import { expect } from '../helpers/clockExpect.js';
+import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { selectedPerformanceContractName } from '../helpers/timingBudget.js';

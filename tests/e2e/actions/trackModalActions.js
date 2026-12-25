@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { clockIsRunning, waitAtEachFrame } from '../helpers/clockScope.js';
 import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
 import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';

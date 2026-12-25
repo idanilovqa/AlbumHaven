@@ -26,22 +26,23 @@ test('a clock covers everything it awaits, and nothing beside or after it', asyn
   const clock = whileClockRuns(async () => {
     await new Promise((resolve) => { release = resolve; });
     await Promise.all([1, 2].map(async () => { await null; assert.equal(clockIsRunning(), true); }));
-    return 'ended';
   });
   assert.equal(clockIsRunning(), false, 'work beside a running clock is not in it');
   release();
-  assert.equal(await clock, 'ended');
+  assert.deepEqual(await clock, { end: undefined, waits: [] });
   assert.equal(clockIsRunning(), false);
 });
 
 test('inside a clock the wait looks again at each next frame and ends at the first that holds', async () => {
   const { waitAtEachFrame } = await load('helpers/clockScope.js');
   const { page, locator, seen } = paintedPage({ visibleFrom: 7 });
-  await waitAtEachFrame(page, () => locator.isVisible(), { timeout: 5000 });
+  const wait = await waitAtEachFrame(page, () => locator.isVisible(), { timeout: 5000, message: 'the dialog' });
   assert.deepEqual([seen.frames, seen.looks], [7, 8]);
+  assert.deepEqual([wait.what, wait.looks], ['the dialog', 8]);
+  assert.ok(wait.latestMs > 0 && wait.latestMs < 1000, String(wait.latestMs));
 
   const ready = paintedPage({ visibleFrom: 0 });
-  await waitAtEachFrame(ready.page, () => ready.locator.isVisible(), { timeout: 5000 });
+  assert.equal((await waitAtEachFrame(ready.page, () => ready.locator.isVisible(), { timeout: 5000 })).latestMs, 0);
   assert.deepEqual([ready.seen.frames, ready.seen.looks], [0, 1], 'a condition that already holds costs one look');
 });
 
@@ -91,4 +92,34 @@ test('a timed album open ends at the first frame whose snapshot is interactive',
   await measureActionTime(async () => {}, async () => { result = await TrackModalActions.prototype.waitForInteractiveSummary.call(actions, { timeout: 5000 }); });
   assert.equal(result, summary);
   assert.deepEqual([seen.frames, seen.looks], [6, 7]);
+});
+
+test('a verdict is awaited after the end is read, and one that disagrees fails the clock', async () => {
+  const { askAfterClock, startClock, stopClock, whileClockRuns } = await load('helpers/clockScope.js');
+  const order = [];
+  const { end } = await whileClockRuns(async () => {
+    askAfterClock(new Promise((resolve) => { setTimeout(() => { order.push('verdict'); resolve(); }, 30); }));
+  }, () => { order.push('end'); return 7; });
+  assert.deepEqual([end, order], [7, ['end', 'verdict']]);
+  await assert.rejects(whileClockRuns(async () => { askAfterClock(Promise.reject(new Error('not the text'))); }), /not the text/u);
+  await assert.rejects((async () => {
+    startClock();
+    askAfterClock(Promise.reject(new Error('not the text')));
+    await stopClock();
+  })(), /not the text/u);
+});
+
+test('a clock read by hand runs from its start to its stop, and does not leak into the caller', async () => {
+  const { clockIsRunning, startClock, stopClock } = await load('helpers/clockScope.js');
+  const step = async () => {
+    const startedAt = startClock();
+    await null;
+    assert.equal(clockIsRunning(), true);
+    assert.ok(performance.now() - startedAt < 1000);
+    assert.deepEqual(await stopClock(), []);
+    assert.equal(clockIsRunning(), false);
+  };
+  await step();
+  assert.equal(clockIsRunning(), false);
+  await assert.rejects(stopClock(), /No clock is running here/u);
 });

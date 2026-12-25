@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { expect } from '@playwright/test';
+import { expect } from './clockExpect.js';
 
 export const SCAN_FIXTURE = Object.freeze({
   artistCount: 100,

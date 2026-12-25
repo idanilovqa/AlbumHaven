@@ -419,6 +419,9 @@ def test_live_musicbrainz_artist_lists_read_one_page_of_rows(library, interactio
         interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
         run=lambda size: _measured(library, size, interaction),
         budgets=budgets, growth=growth,
+        # A first assignment also writes the rows a repeated one leaves alone. PostgreSQL reads a library of 20 whole
+        # for each, so that size is held to reading by key; the limit and the growth bound hold at 14,000.
+        small_reads_by_key=interaction is _assign_first,
     )
 
 

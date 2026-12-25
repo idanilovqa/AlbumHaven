@@ -577,6 +577,11 @@ def start_manual_cover_refresh(
     """Reserves one batch over the albums `get_file_cache_snapshot` names (their entries, read by key: the
     indexed poor-art set), then plans and queues it, on the cover executor when `defer_preparation`."""
     if _reservation is None:
+        from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY, start_manual_cover_refresh_in_worker
+
+        worker_covers = get_state().get(COVERS_RUN_IN_WORKER_KEY)
+        if worker_covers is not None:  # worker mode: the worker runs the batch on its own library state
+            return start_manual_cover_refresh_in_worker(get_state(), worker_covers, cache_lock, force_search=force_search)
         with cache_lock:
             library_state = get_state()
             if library_state.get("covers_in_progress"):
@@ -764,13 +769,20 @@ def cancel_cover_refresh(get_state: StateGetter, *, cache_lock=None) -> bool:
 
 
 def cancel_cover_refresh_status(*, get_state: StateGetter, cache_lock=None) -> dict[str, object]:
+    from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY
+
     with cache_lock if cache_lock is not None else nullcontext():
         cancelled = cancel_cover_refresh(get_state)
         library_state = get_state()
-        return {
+        status = {
             "cancelled": bool(cancelled),
             "covers_in_progress": is_cover_refresh_busy(library_state),
         }
+    worker_covers = library_state.get(COVERS_RUN_IN_WORKER_KEY)
+    if worker_covers is not None:
+        # Worker mode: web showed the run cancelled above; the worker stops it and announces what it did.
+        worker_covers.cancel()
+    return status
 
 
 def refresh_cover_artwork_request(

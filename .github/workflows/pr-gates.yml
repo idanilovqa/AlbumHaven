@@ -731,6 +731,12 @@ jobs:
       - name: Verify bounded interaction JavaScript contract evidence
         run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
 
+      # Report only: each count limit above what its test measured, widest first.
+      - name: Report the count limits of the JavaScript contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/node-tests/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
+
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
       - name: Enforce Android release order
@@ -4313,6 +4319,12 @@ jobs:
           node scripts/ci/python-evidence.cjs --dir "$RUNNER_TEMP/python-shards" --out "$evidence"
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
+
+      # Report only: each count limit above what its test measured, widest first. Without the evidence it prints none.
+      - name: Report the count limits of the Python contracts
+        continue-on-error: true
+        shell: bash
+        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
 
       # The gate's own check of scope's reuse claim: the named run must still prove every job and leg main skipped.
       - name: Verify main-run reuse

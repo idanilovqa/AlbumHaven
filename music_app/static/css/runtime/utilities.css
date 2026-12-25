@@ -2263,6 +2263,9 @@
 #utility-modal[data-active-tab="edits-queue"] .utility-modal-body { grid-template-columns: minmax(0, 1fr); }
 #utility-modal[data-active-tab="edits-queue"] .utility-sidebar { display: none; }
 .edits-queue-body { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
+/* The queue's lists mount and unmount rows and grow as pages arrive: nothing in it may anchor the scroll, or the
+   browser moves the rows on screen when a page arrives. */
+.utility-detail:has(.edits-queue) { overflow-anchor: none; }
 /* Data Correction: the top Approve / Undo pair at the start, the switch and Write to files at the end. */
 .edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }

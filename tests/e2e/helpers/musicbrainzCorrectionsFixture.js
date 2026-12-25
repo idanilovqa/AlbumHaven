@@ -23,7 +23,6 @@ from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorre
 
 database_url, listed_count, synthetic_count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 namespace = uuid.UUID("5d1e4c0a-0000-4000-8000-00000000c0de")
-group = str(uuid.uuid5(namespace, "group"))
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     library_id = connection.execute(
         "select library.libraries.id from app.bootstrap_owners join library.libraries"
@@ -48,9 +47,6 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " union all (select album_key, title from library.local_albums where library_id = %(library)s"
         "  and album_key like 's4-correction::%%' order by album_key limit %(count)s)",
         {"library": library_id, "listed": listed_count, "count": synthetic_count}).fetchall()
-    connection.execute(
-        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at) values (%s, 'Fixture', now())"
-        " on conflict (mbid) do nothing", (group,))
     # The measured shape of a full library's stored corrections, by a synthetic album's number:
     #   1 .. applied_end        a certain match whose title differs: the title applies by itself, with song rows
     #   .. held_end             a match held back on (about 1 in 38 matches): its title waits for review
@@ -64,25 +60,39 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
     def number(album_key):
         return int(album_key.rsplit("::", 1)[1]) if album_key.startswith("s4-correction::") else 0
 
+    # Each album has a release group of its own, as albums do: the database marks a group's other albums on every
+    # match stored, so one group shared by every album would cost a pass over all of them per album.
     rows = [{"album_key": row["album_key"], "release": str(uuid.uuid5(namespace, row["album_key"])),
+             "release_group": str(uuid.uuid5(namespace, "group::" + row["album_key"])),
              "title": row["title"] if number(row["album_key"]) > held_end else f"{row['title']} (Remastered)",
              "tier": "cautious" if applied_end < number(row["album_key"]) <= held_end else None} for row in albums]
     connection.execute(
+        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+        " select rows.release_group, 'Fixture', now()"
+        " from jsonb_to_recordset(%s::jsonb) as rows(release_group uuid) on conflict (mbid) do nothing",
+        (json.dumps(rows),))
+    connection.execute(
         "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
-        " select rows.release, %s, rows.title, now()"
-        " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, title text) on conflict (mbid) do nothing",
-        (group, json.dumps(rows)))
+        " select rows.release, rows.release_group, rows.title, now()"
+        " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, release_group uuid, title text)"
+        " on conflict (mbid) do nothing", (json.dumps(rows),))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
         " release_mbid, matcher_version, observed_at, certainty_tier, uncertain_evidence)"
-        " select %s, rows.album_key, 'release', %s, rows.release, 2, now(), rows.tier,"
+        " select %s, rows.album_key, 'release', rows.release_group, rows.release, 2, now(), rows.tier,"
         "        case when rows.tier is not null then array['closest_edition'] end"
-        " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release uuid, tier text)"
-        " on conflict (library_id, album_key) do nothing", (library_id, group, json.dumps(rows)))
+        " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release_group uuid, release uuid, tier text)"
+        " on conflict (library_id, album_key) do nothing", (library_id, json.dumps(rows)))
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))
+# The tables just filled are analysed before each bulk step that reads them: planned as still empty, a statement
+# over every album rescans a whole table once per album.
+with psycopg.connect(database_url, autocommit=True) as connection:
+    connection.execute("analyze")
 repository.refresh()
+with psycopg.connect(database_url, autocommit=True) as connection:
+    connection.execute("analyze")
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (idempotent;
     # no tracks or files added): an applied album gets five automatic track-title case changes (one more for most),

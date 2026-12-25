@@ -1489,6 +1489,31 @@ _SYNC_SQL = _active_library_cte() + f"""
     select album_key from albums_changed union select album_key from tracks_changed;
 """
 
+# Whether the library holds another edition of the given albums and of those they may be an edition of (0766), found
+# by key through the database's own rule. Returns the albums whose flag changed.
+_OTHER_EDITIONS_SQL = """
+    with scope as (
+      select unnest(%(album_ids)s::bigint[]) as id
+      union
+      select partner.id
+      from library.local_albums albums
+      left join library.local_album_musicbrainz_releases decision
+        on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+       and decision.state = 'release'
+      cross join lateral library.local_album_edition_partners(
+        albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid) partner(id)
+      where albums.id = any(%(album_ids)s::bigint[])
+    ), judged as materialized (
+      select id, library.local_album_has_other_edition(id) as held from scope
+    )
+    update library.local_albums albums
+    set other_local_edition = judged.held
+    from judged
+    where albums.id = any(array(select id from scope)) and albums.id = judged.id
+      and albums.other_local_edition is distinct from judged.held
+    returning albums.album_key;
+"""
+
 # With the settings, the library's open refresh of every compared album (0456), by key on its partial index, and how
 # far the measuring of one-file albums is (0466).
 _SETTINGS_SQL = _active_library_cte() + """
@@ -2112,7 +2137,9 @@ class MusicBrainzCorrectionsPostgresRepository:
         if albums:  # Before the groups are stored: they tell which albums already waited.
             connection.execute(_RAISE_NOTICE_SQL, {"now": now, "album_keys": [album["album_key"] for album in albums]})
         # Every given album, also one whose signature held: it may have lost its match or been renamed.
-        return len(changed), self._store_derived(connection, keys)
+        editions = {str(_row_mapping(row)["album_key"])
+                    for row in connection.execute(_OTHER_EDITIONS_SQL, scope).fetchall()}
+        return len(changed), tuple(sorted(editions.union(self._store_derived(connection, keys))))
 
     def settings(self) -> dict[str, object]:
         with self._connect(self._database_url) as connection:

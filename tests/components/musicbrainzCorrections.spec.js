@@ -899,6 +899,23 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   expect(await strayed(row, () => summary.click()), 'the kind below opened').toBeLessThanOrEqual(1);
   expect(await strayed(row, async () => { await summary.click(); await nextPageArrives(); }),
     'the kind below closed as a page arrives').toBeLessThanOrEqual(1);
+
+  // The last kind closing with the list at its end: the list cannot keep its rows in place, as nothing is left
+  // below to scroll into. It stays at its end, so the rows above come down by exactly the height the kind lost.
+  const last = page.locator('[data-edits-queue-kind-group="spacing"]');
+  const fromEnd = () => scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  const height = () => last.evaluate((node) => node.getBoundingClientRect().height);
+  row = await place({ atEnd: true });
+  const open = await height();
+  const moved = await strayed(row, () => last.locator('> summary').click());
+  await expect(last).not.toHaveAttribute('open', /.*/);
+  const lost = open - await height();
+  expect(lost, 'the last kind closed').toBeGreaterThan(100);
+  expect(Math.abs(await fromEnd()), 'the last kind closed at the list\'s end: the list is still at its end').toBeLessThanOrEqual(1);
+  expect(Math.abs(moved - lost), 'and the rows above came down by the height it lost, no more').toBeLessThanOrEqual(1);
+  const rowTop = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)
+    .getBoundingClientRect().top, row.id);
+  expect(Math.abs(rowTop - (row.top + lost)), 'and stay there').toBeLessThanOrEqual(1);
 });
 
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off

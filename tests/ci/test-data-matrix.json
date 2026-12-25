@@ -77463,6 +77463,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on a phone (390 px) a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on desktop a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D1: a data correction entry shows its label and its changes with their status, and no Add to queue",
     "profile": null,
     "setupScope": "suite",

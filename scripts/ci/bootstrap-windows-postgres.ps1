@@ -3,8 +3,8 @@ param(
     # Ready: only the provision preflight's service start and readiness wait (a functional job's lane servers
     # back up the service before any provision, scripts/ci/run-functional-job.ps1).
     [Parameter(Mandatory = $true)][ValidateSet('Contract', 'Ready', 'Provision', 'Teardown')][string]$Mode,
-    [string]$ServiceName = 'postgresql-x64-17',
-    [ValidateSet('17', '18')][string]$ExpectedMajorVersion = '17',
+    [string]$ServiceName,
+    [ValidateSet('17', '18')][string]$ExpectedMajorVersion = '18',
     [string]$Pgbin = $env:PGBIN,
     [string]$HostName = 'localhost',
     [string]$DatabaseSuffix,
@@ -896,6 +896,7 @@ function Invoke-Teardown {
     Remove-Item -LiteralPath $StatePath -Force
 }
 
+if (-not $ServiceName) { $ServiceName = "postgresql-x64-$ExpectedMajorVersion" }
 if ([string]::IsNullOrWhiteSpace($StatePath)) { $StatePath = Join-Path $RunnerTemp "album-haven-postgres-$DatabaseSuffix.state.json" }
 Assert-ContractInputs
 if ($Mode -cne 'Contract') { Assert-DisposableServer }

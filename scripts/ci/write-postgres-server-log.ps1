@@ -8,7 +8,7 @@ service; with it, a server pg_ctl started from that data directory (a functional
 GitHub runners only: on a developer's machine the service is their own server, so this prints nothing.
 #>
 param(
-    [ValidatePattern('^\d+$')][string]$PostgresMajor = '17',
+    [ValidatePattern('^\d+$')][string]$PostgresMajor = '18',
     [string]$DataDirectory = '',
     [string]$ServerLogFile = '',
     [string]$Label = ''

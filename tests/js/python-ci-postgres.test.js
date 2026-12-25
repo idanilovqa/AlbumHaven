@@ -18,7 +18,7 @@ function jobSource(jobName) {
   return job;
 }
 
-test('Python CI provisions and tears down an exact disposable PostgreSQL 17 database', () => {
+test('Python CI provisions and tears down an exact disposable PostgreSQL 18 database', () => {
   const job = jobSource('test_python');
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /needs:\s*[\s\S]*?- review_scope[\s\S]*?- review_prerequisites[\s\S]*?- pr_agent_review[\s\S]*?- codex_review/);
@@ -28,7 +28,7 @@ test('Python CI provisions and tears down an exact disposable PostgreSQL 17 data
   assert.match(job, /-Mode\s+Teardown/);
   assert.equal((job.match(/album-haven-python-postgres\.state\.json/g) || []).length, 2);
   assert.match(job, /-DatabaseSuffix\s+["']py_\$\{\{\s*github\.run_id\s*\}\}_\$\{\{\s*github\.run_attempt\s*\}\}["']/);
-  assert.match(job, /-ExpectedMajorVersion\s+17/);
+  assert.match(job, /-ExpectedMajorVersion\s+18/);
   assert.match(job, /-Pgbin\s+\$env:PGBIN/);
   assert.equal((job.match(/-HostName\s+127\.0\.0\.1/g) || []).length, 4);
   assert.match(job, /-SkipFixtureLoad/);

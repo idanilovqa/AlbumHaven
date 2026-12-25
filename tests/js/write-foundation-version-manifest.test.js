@@ -29,7 +29,7 @@ function fakeExecutor(tools) {
         ? `${chromeVersion}\n`
         : `Google Chrome for Testing ${chromeVersion}\n`;
     }
-    const postgresMajor = tools.postgresMajor || 17;
+    const postgresMajor = tools.postgresMajor || 18;
     if (args.includes('--version')) return `psql (PostgreSQL) ${postgresMajor}.7\n`;
     if (args.includes('show server_version_num')) return `${postgresMajor}0007\n`;
     const script = args.at(-1);
@@ -79,8 +79,8 @@ test('Windows manifest verifies the complete pinned CI toolchain and FFmpeg prov
 
   assert.equal(manifest.chrome, EXPECTED.windowsChrome);
   assert.equal(manifest.python, EXPECTED.python);
-  assert.match(manifest.postgresClient, /^psql \(PostgreSQL\) 17\./);
-  assert.equal(manifest.postgresServerVersionNumber, 170007);
+  assert.match(manifest.postgresClient, /^psql \(PostgreSQL\) 18\./);
+  assert.equal(manifest.postgresServerVersionNumber, 180007);
   assert.equal(manifest.imageioFfmpeg, EXPECTED.imageioFfmpeg);
   assert.equal(manifest.ffmpeg, EXPECTED.ffmpeg);
   assert.equal(manifest.ffmpegExecutable, tools.ffmpegPath);

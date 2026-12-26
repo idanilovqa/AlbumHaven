@@ -60,6 +60,8 @@ _RELOCATED = "relocate"
 
 NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
 ALREADY_APART = "These bonus songs are already back on their own album."
+BONUS_ALBUM_GONE = ("The album these bonus songs came from is no longer in the library, so they cannot be given back"
+                    " to it. Nothing was changed.")
 
 
 def _taken_apart_message(title: str, count: int) -> str:
@@ -299,8 +301,8 @@ _UNDONE_SQL = f"""
     values (%(library_id)s, %(undo_ref)s, now(), %(actor)s)
     on conflict (library_id, undo_ref) do nothing
 """
-# The join taken apart by the user, if still applied: the ids of its two albums, and the files of its songs that
-# go back (those still on the main album, while the bonus album has its row).
+# The join taken apart by the user, if still applied: the ids of its two albums, whether the bonus album still has
+# its row, and the files of its songs still on the main album (those go back).
 _TAKE_APART_SQL = """
     with taken as (
       update library.album_bonus_joins set state = 'apart', reason = 'user_apart', decided_at = now()
@@ -314,9 +316,9 @@ _TAKE_APART_SQL = """
             from library.local_albums main
             join library.local_tracks tracks on tracks.album_id = main.id and tracks.id = any(taken.bonus_track_ids)
             join library.local_track_files files on files.track_id = tracks.id
-            where main.library_id = taken.library_id and main.album_key = taken.main_album_key
-              and exists (select 1 from library.local_albums bonus where bonus.library_id = taken.library_id
-                          and bonus.album_key = taken.bonus_album_key)) as paths
+            where main.library_id = taken.library_id and main.album_key = taken.main_album_key) as paths,
+           exists (select 1 from library.local_albums bonus where bonus.library_id = taken.library_id
+                   and bonus.album_key = taken.bonus_album_key) as bonus_exists
     from taken
 """
 # The undone mark alone, beside a statement that writes the entry (the CUE sheet's undo).
@@ -657,6 +659,10 @@ class HistoryUndo:
                 return LIBRARY_BUSY if context is None else ALREADY_APART
             row = _mapping(row)
             songs = [str(path) for path in row["paths"] or []]
+            if songs and not row["bonus_exists"]:
+                # No album to give the songs back to: the join stays as it is.
+                connection.rollback()
+                return BONUS_ALBUM_GONE
             changed = apply_bonus_joins(connection, library_id, [int(album_id) for album_id in row["album_ids"] or []])
             try:
                 if changed:

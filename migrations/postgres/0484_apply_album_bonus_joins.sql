@@ -119,6 +119,44 @@ create trigger album_bonus_joins_queue_rekeyed_main after update of album_key on
 
 revoke all on function library.queue_album_bonus_joins_of_rekeyed_main() from public;
 
+-- A join stored before these triggers existed (0476 alone) waits in no queue. The one-time pass 'bonus_joins'
+-- (album_bonus_join_queue_pass, after the three passes of 0464) queues them once per library: the next stored joins
+-- by id after its resume point, and the albums of those joined and not applied queued in the same statement.
+alter table library.one_time_grouping_passes drop constraint if exists one_time_grouping_passes_pass_check;
+alter table library.one_time_grouping_passes add constraint one_time_grouping_passes_pass_check
+  check (pass in ('regroup', 'carry', 'copy_labels', 'bonus_joins'));
+
+create or replace function library.queue_stored_album_bonus_joins(
+  target_library_id bigint, after_id bigint, batch_rows integer
+) returns table (last_id bigint, seen integer, queued integer)
+language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  album_keys text[];
+begin
+  select max(stored.id), count(*)::integer, (count(*) filter (where stored.waiting))::integer,
+         array_agg(stored.bonus_album_key) filter (where stored.waiting)
+           || array_agg(stored.main_album_key) filter (where stored.waiting)
+    into last_id, seen, queued, album_keys
+  from (select joins.id, joins.bonus_album_key, joins.main_album_key,
+               joins.state = 'joined' and joins.applied_at is null as waiting
+        from library.album_bonus_joins joins
+        where joins.library_id = target_library_id and joins.id > after_id
+        order by joins.id limit batch_rows) stored;
+  if album_keys is not null then
+    perform library.queue_album_separation_families(
+      array_fill(target_library_id, array[cardinality(album_keys)]), album_keys, false);
+  end if;
+  return next;
+end $$;
+
+revoke all on function library.queue_stored_album_bonus_joins(bigint, bigint, integer) from public;
+do $privileges$
+begin
+  if pg_catalog.to_regrole('album_haven_app') is not null then
+    grant execute on function library.queue_stored_album_bonus_joins(bigint, bigint, integer) to album_haven_app;
+  end if;
+end $privileges$;
+
 -- Undo of a join from Log History is recorded as the other undone writes are, named "bonus_join:<record id>".
 alter table library.musicbrainz_undone_writes
   drop constraint if exists musicbrainz_undone_writes_undo_ref_check;

@@ -1,5 +1,5 @@
 """The state of the one-time grouping passes (0464, library.one_time_grouping_passes), and the runner that does
-them once per library, in order: regroup, carry, copy labels.
+them once per library, in order: regroup, carry, copy labels, bonus joins (0484).
 
 A pass records the rules version it runs under, its resume point (the last id of its last committed batch), its
 counts and its completion marker. A row of an older version starts the pass again from the beginning; a row of
@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 JOB_KIND = "library.grouping-passes"
 # On unless set to 0 (an operator holding the passes back; the Python tests run them directly).
 ENABLED_KEY = "ALBUM_HAVEN_GROUPING_PASSES_ENABLED"
-PASSES = ("regroup", "carry", "copy_labels")
+PASSES = ("regroup", "carry", "copy_labels", "bonus_joins")
 
 _STATE_SQL = """
     select * from library.one_time_grouping_passes where library_id = %(library_id)s and pass = %(pass)s for update
@@ -85,10 +85,11 @@ def mark_ready(connection: Any, library_id: int, pass_name: str) -> None:
 
 
 def _versions() -> dict[str, int]:
-    from music_app.services import album_copy_label_pass, album_part_carry_over, album_regroup_backfill
+    from music_app.services import (
+        album_bonus_join_queue_pass, album_copy_label_pass, album_part_carry_over, album_regroup_backfill)
 
     return {"regroup": album_regroup_backfill.VERSION, "carry": album_part_carry_over.PASS_VERSION,
-            "copy_labels": album_copy_label_pass.VERSION}
+            "copy_labels": album_copy_label_pass.VERSION, "bonus_joins": album_bonus_join_queue_pass.VERSION}
 
 
 def pending_passes(connection: Any) -> list[str]:
@@ -110,10 +111,11 @@ def run_passes(config: Mapping[str, object], connection: Any, *, report: Callabl
     the seconds it took and its result."""
     from time import perf_counter
 
-    from music_app.services import album_copy_label_pass, album_part_carry_over, album_regroup_backfill
+    from music_app.services import (
+        album_bonus_join_queue_pass, album_copy_label_pass, album_part_carry_over, album_regroup_backfill)
 
     runners = {"regroup": album_regroup_backfill.apply, "carry": album_part_carry_over.carry_pass,
-               "copy_labels": album_copy_label_pass.apply}
+               "copy_labels": album_copy_label_pass.apply, "bonus_joins": album_bonus_join_queue_pass.apply}
     for name in pending_passes(connection):
         connection.commit()
         started = perf_counter()

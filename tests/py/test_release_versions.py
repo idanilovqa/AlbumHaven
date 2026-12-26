@@ -7,7 +7,7 @@ import pytest
 
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import compare_album
-from music_app.services.musicbrainz_discogs_fallback import release_by_lengths
+from music_app.services.musicbrainz_discogs_fallback import _certain_album, release_by_lengths
 from music_app.services.musicbrainz_release_identity import (
     _complete, _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
@@ -106,6 +106,27 @@ def test_the_client_marks_an_instrumental_release_disc_or_recording():
     assert [[bool(item.get("instrumental")) for item in medium["tracks"]] for medium in media] == [[False, True], [True]]
 
 
+@pytest.mark.parametrize(("title", "note", "discs", "marked"), [
+    ("Lantern Gate", "limited edition with Instrumental Tides bonus disc", ["Studio", "Pier", "Instrumental Tides"],
+     [False, False, True]),
+    ("Lantern Gate", "limited edition with instrumental bonus disc", ["", ""], [False, False]),
+    ("Lantern Gate", "vocal and instrumental versions", ["", ""], [False, False]),
+    ("Lantern Gate", "instrumental", ["", "Instrumentals"], [False, True]),
+    ("Lantern Gate + Instrumentals", "", ["", "Instrumentals"], [False, True]),
+    # Of the whole release.
+    ("Lantern Gate", "instrumental", ["", ""], [True, True]),
+    ("Lantern Gate", "limited edition, instrumental", [""], [True]),
+    ("Lantern Gate (Instrumentals)", "", ["One", "Two"], [True, True]),
+    ("Lantern Gate: Bonus Instrumentals", "", [""], [True])])
+def test_a_note_of_an_instrumental_disc_marks_that_disc_alone(title, note, discs, marked):
+    payload = {"title": title, "disambiguation": note, "media": [
+        {"position": place, "format": "CD", "title": name, "track-count": 1, "tracks": [{"title": "Shore", "length": 1000}]}
+        for place, name in enumerate(discs, 1)]}
+    client = MusicBrainzClient(user_agent="Test", get_json=lambda *_args, **_kwargs: (payload, {}))
+    media = client.lookup_release_tracklist("11111111-1111-4111-8111-111111111111")["release"]["media"]
+    assert [bool(medium["tracks"][0].get("instrumental")) for medium in media] == marked
+
+
 @pytest.mark.parametrize(("title", "names", "disc", "refused"), [
     ("Harbour Vol. 2", ["Harbour"], None, True),
     ("Harbour Vol. 2", ["Harbour, Volume 3"], None, True),
@@ -134,13 +155,17 @@ def test_a_numbered_part_needs_its_number_on_the_release(title, names, disc, ref
 _AGREES = {"signals": ["durations", "track_count", "track_list"]}
 
 
+# A release with any length asks for nothing more.
+_NOTHING_ASKED = object()
+
+
 def test_a_release_names_its_part_in_its_group_note_disc_or_series():
     album, plain = {"title": "Harbour Vol. 2"}, {"title": "Harbour"}
-    assert _is_another_part(album, {"signals": []}, plain, {"title": "Harbour"})
+    assert _is_another_part(album, {"signals": []}, plain, {"title": "Harbour"}, _NOTHING_ASKED)
     for release, group in ((plain, {"title": "Harbour, Volume 2"}), ({**plain, "disambiguation": "volume II"}, {}),
                            ({**plain, "media": [{"position": 1, "title": "Harbour 2"}]}, {}),
                            ({**plain, "series": [{"name": "Tides", "number": "2"}]}, {})):
-        assert not _is_another_part(album, {"signals": []}, release, group)
+        assert not _is_another_part(album, {"signals": []}, release, group, _NOTHING_ASKED)
 
 
 @pytest.mark.parametrize(("title", "release", "signals", "refused"), [
@@ -158,9 +183,11 @@ def test_a_release_names_its_part_in_its_group_note_disc_or_series():
     ("Harbour III", {"title": "Harbour", "series": [{"name": "Tide Archive", "number": "41"}]},
      ["durations", "track_list"], False)])
 def test_a_release_naming_no_part_is_the_numbered_album_where_songs_and_lengths_agree(title, release, signals, refused):
-    assert _is_another_part({"title": title}, {"signals": signals}, release, {"title": release["title"]}) is refused
+    assert _is_another_part({"title": title}, {"signals": signals}, release, {"title": release["title"]},
+                            _NOTHING_ASKED) is refused
     # The release group is asked as the release is.
-    assert _is_another_part({"title": "Harbour III"}, _AGREES, {"title": "Harbour"}, {"title": "Harbour, Vol. 2"})
+    assert _is_another_part({"title": "Harbour III"}, _AGREES, {"title": "Harbour"}, {"title": "Harbour, Vol. 2"},
+                            _NOTHING_ASKED)
 
 
 def test_the_numbered_album_of_a_release_naming_no_part_keeps_its_title():
@@ -190,6 +217,17 @@ def test_a_discogs_release_of_the_same_lengths_is_no_other_part_or_take():
     assert release_by_lengths(album, [("title", release)])["discogs_release_id"] == 5
     for title in ("Harbour Vol. 2", "Harbour (Instrumental)"):
         assert release_by_lengths({**album, "title": title}, [("title", release)]) is None
+
+
+@pytest.mark.parametrize(("title", "listed", "seconds", "found"), [
+    ("Harbour", SONGS, 0, True), ("Harbour", SONGS, 25, False), ("Harbour", tuple("abcd"), 0, False),
+    ("Harbour Vol. 3", SONGS, 0, False), ("Harbour Vol. 2", SONGS, 25, True)])
+def test_a_discogs_release_naming_no_part_is_the_numbered_album_where_songs_and_lengths_agree(title, listed, seconds, found):
+    tracks = [{**track, "disc": 1, "length": track["length"] + seconds * 1000 * (-1) ** track["position"]}
+              for track in _listed(listed)]
+    release = {"id": 5, "title": title, "year": "1999", "artists": [{"name": "Ada North"}], "barcodes": [], "tracks": tracks}
+    album = {"id": 1, "title": "Harbour Vol. 2", "local_name": "Ada North", "tracks": _files()}
+    assert bool(_certain_album(album, "exact", release, "1999")) is found
 
 
 @pytest.mark.parametrize(("tag", "source", "kept"), [
@@ -285,6 +323,8 @@ def test_a_whole_album_of_other_versions_is_not_the_plain_album(title, songs, re
     ("Lantern Gate", [], "release_group")])
 def test_a_live_album_does_not_keep_the_plain_album_s_group(title, kinds, state):
     class Mirror:
+        refused = ()
+
         def call(self, name, group_id):
             assert name == "lookup_release_group"
             return {"release_group": {"mbid": group_id, "title": "Lantern Gate", "secondary_types": kinds}}

@@ -279,17 +279,25 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 9)
     monkeypatch.setattr(done, "RELEASE_MATCHER_VERSION", 9)
 
-    def decided(title, state, *, version=8, quality=None):
+    def decided(title, state, *, version=8, quality=None, edition=None, note=None):
         """Whether the album, so titled and decided, is asked again; read alike by "the matcher is done"."""
         with isolatedPostgres._connect(setup_url) as connection:
             library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
-            connection.execute("update library.local_albums set title = %s where album_key = 'rel-else'", (title,))
+            connection.execute("update library.local_albums set title = %s, metadata = jsonb_strip_nulls("
+                               " metadata || jsonb_build_object('edition', %s::text)) where album_key = 'rel-else'",
+                               (title, edition))
             connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
                                " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
             connection.execute(
                 "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
                 " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
                 (RELEASE, GROUP, NOW))
+            # Another release of the group, one the matcher read before.
+            connection.execute(
+                "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, disambiguation,"
+                " artist_credit, media, refreshed_at) values (%s, %s, 'Amber Cedar', %s, '[]'::jsonb, '[]'::jsonb, %s)"
+                " on conflict (mbid) do update set disambiguation = excluded.disambiguation",
+                (RELEASE[:-1] + ("0" if RELEASE[-1] != "0" else "1"), GROUP, note, NOW))
             connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-else'")
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
@@ -308,6 +316,13 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
         assert decided(title, "release_group") and decided(title, "unresolved")
         assert not decided(title, "release", quality="reordered") and not decided(title, "release_group", version=9)
     assert not decided("Harbour", "release_group") and not decided("Harbour", "unresolved")
+    # The year of its edition refused every release of another year.
+    assert decided("Harbour", "unresolved", edition="2005 remaster")
+    assert not decided("Harbour", "release", edition="2005 remaster", quality="order_exact")
+    # A release's note on one instrumental disc refused that release for all of its discs.
+    assert decided("Harbour", "release", quality="order_exact", note="with instrumental bonus disc")
+    assert not decided("Harbour", "release", quality="order_exact", note="with bonus disc")
+    assert not decided("Harbour", "release", quality="order_exact", note="with instrumental bonus disc", version=9)
     # What an older version left is asked again as before.
     assert decided("Harbour", "release", version=7, quality="reordered")
 
@@ -2074,3 +2089,57 @@ def test_an_album_no_job_finishes_is_asked_first_once_and_then_waits_for_the_usu
         connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
                            " where album_key = 'rel-harbor'")
     assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(days=31)) == 1
+
+
+def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    clock, seen = {"now": NOW}, []
+    results = {"unfinished": False}
+
+    def resolve(context, client):
+        seen.append({album["title"]: (album["stored_state"], album["stored_release"]) for album in context["albums"]})
+        outcome = _outcome(context)
+        if results["unfinished"]:
+            for album in outcome["albums"]:
+                album.update(state="unresolved", release_mbid=None, release_group_mbid=None, diagnostic="no_title_match",
+                             unfinished=True)
+        return outcome
+
+    monkeypatch.setattr(module, "resolve_album_releases", resolve)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: clock["now"])
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    processor.queue_artist(ids["amber"])
+    processor.process_next(worker_id="w")
+
+    def held():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return {row["album_key"]: dict(row) for row in connection.execute(
+                "select * from library.local_album_musicbrainz_releases where state = 'release'").fetchall()}
+
+    before = held()
+    assert before
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set matcher_version = matcher_version - 1")
+    results["unfinished"], clock["now"] = True, NOW + timedelta(days=1)
+    processor.queue_artist(ids["amber"])
+    for _job in range(4):
+        processor.process_next(worker_id="w")
+        clock["now"] += module.ASK_WAITING_AGAIN_IN
+
+    after = held()
+    assert after.keys() == before.keys()
+    for key, row in after.items():
+        assert set(row["signals"]) == {*before[key]["signals"], "asked_first"}
+        assert row["matcher_version"] == module.RELEASE_MATCHER_VERSION
+        changed = {"signals", "observed_at", "updated_at"}
+        assert {name: value for name, value in row.items() if name not in changed} == {
+            name: value for name, value in before[key].items() if name not in changed}
+    assert len(seen) <= 4 and repository.enqueue(
+        reason="album_release_sweep", local_artist_id=ids["amber"], observed_at=clock["now"]) == 0
+    # A whole comparison clears the mark.
+    results["unfinished"] = False
+    processor.queue_artist(ids["amber"])
+    processor.process_next(worker_id="w")
+    assert {key: row["signals"] for key, row in held().items()} == {key: row["signals"] for key, row in before.items()}

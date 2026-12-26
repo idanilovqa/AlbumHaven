@@ -28,7 +28,7 @@ class _Mirror:
                  title="Lantern Gate", date="2016-03-01"):
         self.credit, self.aliases, self.tracks = credit, list(aliases), list(tracks)
         self.primary_type, self.title, self.date = primary_type, title, date
-        self.calls = []
+        self.calls, self.refused = [], set()
 
     def call(self, method, *args, **kwargs):
         self.calls.append(method)

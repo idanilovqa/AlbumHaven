@@ -148,3 +148,39 @@ def test_an_album_the_user_unlinked_stores_no_turn_and_queues_no_job_after_the_n
     library.record = without_unlinked
     assert _run(monkeypatch, library, cost={1: 2, 2: 99, 3: 2}, requests=4) <= 3
     assert library.stored[3]["diagnostic"] == "no_title_match"
+
+
+def _held(*states, diagnostic="no_title_match", state="unresolved", unfinished=True, continues=False):
+    """The outcome for albums 1, 2, .. that hold a release, their next decision ``unfinished``."""
+    from music_app.services.musicbrainz_waiting_albums import settle_waiting
+
+    context = {"albums": [{"id": key, "stored_state": stored, "stored_release": True} for key, stored in enumerate(states, 1)]}
+    outcome = {"albums": [{"local_album_id": key, "state": state, "diagnostic": diagnostic, "signals": [],
+                           **({"unfinished": True} if unfinished else {})} for key in range(1, len(states) + 1)]}
+    queued = settle_waiting(context, outcome, continues=continues)
+    return queued, outcome["kept"], [album["local_album_id"] for album in outcome["albums"]]
+
+
+@pytest.mark.parametrize("result", [{"diagnostic": "budget_exhausted", "unfinished": False}, {"diagnostic": "no_title_match"},
+                                    {"diagnostic": None, "state": "release_group"}, {"diagnostic": None, "state": "release"}])
+def test_a_request_left_out_never_replaces_the_release_an_album_holds(result):
+    # The first had its turn; the next job asks the second first.
+    assert _held(None, None, **result) == (True, {1: "asked_first", 2: "asked_again"}, [])
+    # That job, and the one after it, where the same requests are left out again.
+    assert _held("waiting", "asked_first", continues=True, **result) == (False, {1: "asked_first", 2: "asked_first"}, [])
+    # Decided by the job before: nothing changes, not even its mark.
+    assert _held("waiting", "decided", continues=True, **result) == (False, {1: "asked_first"}, [])
+
+
+def test_a_decision_every_request_was_asked_for_replaces_the_release():
+    assert _held(None, unfinished=False) == (False, {}, [1])
+
+
+def test_an_album_without_a_release_is_decided_on_what_was_asked():
+    from music_app.services.musicbrainz_waiting_albums import settle_waiting
+
+    outcome = {"albums": [{"local_album_id": 1, "state": "release", "diagnostic": None, "signals": ["durations"],
+                           "unfinished": True}]}
+    assert settle_waiting({"albums": [{"id": 1}]}, outcome, continues=False) is False
+    assert outcome == {"kept": {}, "albums": [{"local_album_id": 1, "state": "release", "diagnostic": None,
+                                               "signals": ["durations"]}]}

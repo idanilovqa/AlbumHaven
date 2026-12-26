@@ -1,8 +1,8 @@
 """Which recordings and which part an album or a release names itself.
 
-An instrumental take is never the vocal one, and a part of a series is never another part or the unnumbered album,
-whatever else agrees. A file is instrumental when its title or its album's says so; a release track when its title,
-its recording's note, its disc's title, the release's title or the release's note does.
+An instrumental take is never the vocal one, and a part of a series is never another part, whatever else agrees. A
+file is instrumental when its title or its album's says so; a release track when its title, its recording's note, its
+disc's title, the release's title or the release's note does.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from music_app.services.musicbrainz_evidence import (
 
 _WORD = r"\b(?:instrumentals?|instr?|karaoke|инструментал\w*|инстр)\b"
 _INSTRUMENTAL = re.compile(_WORD, re.IGNORECASE)
+# The same word as SQL finds it, in a note or title of a release.
+INSTRUMENTAL_IN_TITLE = "instr|karaoke|инстр"
 _BRACKETED = re.compile(r"[(\[][^)\]]*[)\]]")
 # What may stand between the word and the end of a title it describes whole.
 _TAKE = re.compile(_WORD + r"[\s.]*(?:version|mix|edit|take|demo|версия)?[\s.]*$", re.IGNORECASE)
@@ -23,6 +25,19 @@ _TAKE = re.compile(_WORD + r"[\s.]*(?:version|mix|edit|take|demo|версия)?[
 def names_instrumental(*texts: object) -> bool:
     """Whether a title or note of an album, a release or a disc says it is instrumental."""
     return any(_INSTRUMENTAL.search(str(text or "")) for text in texts)
+
+
+# A text that speaks of instrumental tracks beside others: "with an instrumental bonus disc", "Harbour + Instrumentals",
+# "vocal and instrumental versions".
+_BESIDE_OTHERS = re.compile(
+    r"\b(?:with|incl\w*|plus)\b[^,;()]*" + _WORD + r"|(?:\band\b|[+&/])\s*" + _WORD
+    + "|" + _WORD + r"\s*(?:\band\b|[+&/])\s*vocals?\b|" + _WORD + r"[^,;()]*\bbonus (?:dis[ck]|cd|tracks?)\b"
+    r"|\bbonus (?:dis[ck]|cd|tracks?)\b[^,;()]*" + _WORD, re.IGNORECASE)
+
+
+def whole_instrumental(text: object) -> bool:
+    """Whether a release's title or note says so of the whole release, not of a disc or some tracks of it."""
+    return names_instrumental(text) and not _BESIDE_OTHERS.search(str(text or ""))
 
 
 def _instrumental_title(title: object) -> bool:
@@ -179,6 +194,11 @@ def names_another_part(album_title: object, names: Iterable[object], *, disc: ob
     if number in _numbers(name for name in names if name):
         return False
     return not (disc and int(disc) == number and series and _with_digits(release_title).startswith(series))
+
+
+def songs_prove_part(signals: Iterable[str]) -> bool:
+    """Whether a release that names no part is the numbered album all the same: its songs and their lengths agree."""
+    return {"track_list", "durations"} <= set(signals)
 
 
 def names_other_part(album_title: object, names: Iterable[object]) -> bool:

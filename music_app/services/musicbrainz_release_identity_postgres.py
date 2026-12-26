@@ -42,8 +42,9 @@ from music_app.services.musicbrainz_release_identity import (
     certainty_marker,
 )
 from music_app.services.musicbrainz_track_order import track_order_proposals
-from music_app.services.musicbrainz_waiting_albums import asked_again_sql, stored_state_sql
-from music_app.services.release_versions import PART_IN_TITLE
+from music_app.services.musicbrainz_waiting_albums import (
+    ASKED_AGAIN, ASKED_FIRST, asked_again_sql, stored_state_sql)
+from music_app.services.release_versions import INSTRUMENTAL_IN_TITLE, PART_IN_TITLE
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
 JOB_KIND = ALBUM_COMPARISON_JOB_KIND
@@ -244,6 +245,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'stored_state', """ + stored_state_sql("decision") + """,
+                     'stored_release', coalesce(decision.state = 'release' and decision.decision_source = 'automatic', false),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
@@ -402,6 +404,12 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                          for discogs_release_id, answer in (outcome.get("discogs_links") or {}).items()]
                 if links:
                     connection.execute(_UPSERT_DISCOGS_LINKS, {"links": json.dumps(links), "observed_at": observed})
+                kept = {str(key): mark for outcome in outcomes for key, mark in (outcome.get("kept") or {}).items()}
+                if kept:
+                    connection.execute(_KEEP_RELEASES, {
+                        "job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
+                        "job_kind": JOB_KIND, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION,
+                        "kept": json.dumps(kept)})
                 for outcome in outcomes:
                     if "artist_rename" in outcome:
                         _store_artist_rename(connection, job_id, outcome["artist_rename"], observed)
@@ -1330,13 +1338,17 @@ _UPSERT_DISCOGS_LINKS = """
 
 # A decision an older matcher made that the versions since can change: any made before the last
 # version that re-checks everything; before the last "uncertain" one, any but a release whose tracks pair in
-# order; else one without a release of an album whose title names a part.
+# order; else one without a release of an album whose title or edition names a number, or a release of a group with one
+# whose title or note says "instrumental" (read by the group, musicbrainz_releases_release_group_idx).
 def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_before: str, version: str) -> str:
     return f"""({decision}.matcher_version < {all_before}
          or ({decision}.matcher_version < {uncertain_before}
              and not ({decision}.state = 'release' and {decision}.match_quality is not distinct from 'order_exact'))
-         or ({decision}.matcher_version < {version} and {decision}.state <> 'release'
-             and {albums}.title ~ '{PART_IN_TITLE}'))"""
+         or ({decision}.matcher_version < {version} and case when {decision}.state <> 'release'
+             then concat_ws(' ', {albums}.title, {albums}.metadata ->> 'edition') ~ '{PART_IN_TITLE}'
+             else exists (select 1 from integration.musicbrainz_releases noted
+                          where noted.release_group_mbid = {decision}.release_group_mbid
+                            and concat_ws(' ', noted.title, noted.disambiguation) ~* '{INSTRUMENTAL_IN_TITLE}') end))"""
 
 
 def last_scoped(scope: str) -> int:
@@ -1928,6 +1940,28 @@ _UPSERT_RELEASE = """
         barcode = excluded.barcode, status = excluded.status, disambiguation = excluded.disambiguation,
         artist_credit = excluded.artist_credit, media = excluded.media, refreshed_at = excluded.refreshed_at,
         updated_at = excluded.updated_at;
+"""
+
+# The release an album holds stays where the job's requests ended before it was compared whole (settle_waiting):
+# only when it was asked, and whether the next job asks it first, are stored. kept: {album id: mark}.
+_KEEP_RELEASES = _active_library_cte() + """
+    , job as (
+      select jobs.library_id, jobs.local_artist_id, jobs.local_album_id, jobs.target_kind
+      from ops.metadata_enrichment_jobs jobs
+      join active_library on active_library.library_id = jobs.library_id
+      where jobs.id = %(job_id)s and jobs.job_kind = %(job_kind)s and jobs.state = 'leased'
+        and jobs.lease_owner = %(worker_id)s
+    )
+    update library.local_album_musicbrainz_releases decision
+    set signals = array_append(array(select signal from unnest(decision.signals) signal
+                                     where signal <> all(array['""" + ASKED_AGAIN + """', '""" + ASKED_FIRST + """'])), kept.mark),
+        matcher_version = %(matcher_version)s, observed_at = %(observed_at)s, updated_at = %(observed_at)s
+    from job
+    cross join jsonb_each_text(%(kept)s::jsonb) as kept(album_id, mark)
+    join library.local_albums albums on albums.library_id = job.library_id and albums.id = kept.album_id::bigint
+     and """ + _job_albums_sql("job") + """
+    where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+      and decision.state = 'release' and decision.decision_source = 'automatic'
 """
 
 # Rows only for the leased job's own artist's albums; the artist MBID must be stored (a

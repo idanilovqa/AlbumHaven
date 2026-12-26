@@ -491,10 +491,13 @@ class _ProviderFailure(Exception):
 class _Mirror:
     """The client behind a per-artist budget of mirror requests; a provider failure stops the artist. A request
     the job already asked is answered from the job's own copy and spends nothing (matcher 12: six editions of
-    one release group ask the same questions); the copies end with the job."""
+    one release group ask the same questions); the copies end with the job. ``refused`` holds what the job was
+    ``asking`` for (an album's index, None for all of them) wherever the budget left a request out."""
 
     def __init__(self, client, budget: int) -> None:
         self.remaining = budget
+        self.asking: int | None = None
+        self.refused: set[int | None] = set()
         self._client = copy.copy(client)
         get_json = client.get_json
         answered: dict[str, object] = {}
@@ -510,6 +513,7 @@ class _Mirror:
 
     def call(self, method: str, *args, accept=("complete", "not_found"), **kwargs):
         if self.remaining <= 0:
+            self.refused.add(self.asking)
             return None
         result = getattr(self._client, method)(*args, **kwargs)
         if result.get("classification") not in accept:

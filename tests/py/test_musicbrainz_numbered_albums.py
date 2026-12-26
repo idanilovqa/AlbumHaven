@@ -35,7 +35,7 @@ def _client(listed):
         title, year, songs, seconds, edition = listed[number]
         return {"id": _id(kind, number), "title": edition if kind == "d" else title, "date": year if kind == "c" else "2010", "status": "Official", "artist-credit": credit,
                 "release-group": group(number), "media": [{"position": 1, "format": "CD",
-                    "track-count": len(songs), "tracks": [{"position": place, "title": song, "length": length * 1000}
+                    "track-count": len(songs), "tracks": [{"position": place, "title": song, "length": length and length * 1000}
                         for place, (song, length) in enumerate(zip(songs, seconds), start=1)]}]}
 
     def releases(numbers):
@@ -105,3 +105,26 @@ def test_a_numbered_album_found_by_a_byname_alone_still_needs_its_own_songs():
     # The group of the first album has an edition under the second one's byname.
     listed = {1: ("Varrow", "1977", SONGS[1], SECONDS[1], "Slate")}
     assert _decided(listed, ALBUMS[1]) == {2: None}
+
+
+NO_LENGTHS = [None] * 5
+
+
+@pytest.mark.parametrize(("others", "found"), [
+    ({}, True),
+    # The next volume, with songs of its own; then one listing the same songs, and an album of the same name that does.
+    ({8: ("Tide Chest 8", "2003", SONGS[2], NO_LENGTHS, None)}, True),
+    ({8: ("Tide Chest 8", "2003", SONGS[1], NO_LENGTHS, None)}, False),
+    ({8: ("Slow Tide II", "2003", SONGS[1], NO_LENGTHS, None)}, False),
+    ({8: ("Far Shore", "1990", SONGS[1], [length + 40 for length in SECONDS[1]], None)}, False)])
+def test_a_release_without_any_length_is_the_numbered_album_whose_songs_no_other_release_lists(others, found):
+    listed = {7: ("Far Shore", "2002", SONGS[1], NO_LENGTHS, None), **others}
+    assert _decided(listed, (1, "Tide Chest 7: Far Shore", 2002)) == {1: _id("b", 7) if found else None}
+
+
+@pytest.mark.parametrize(("songs", "seconds"), [
+    (SONGS[1][:4] + ["Other Song"], NO_LENGTHS), (SONGS[1][1:] + SONGS[1][:1], NO_LENGTHS),
+    (SONGS[1] + ["Extra Song"], [*NO_LENGTHS, None]), (SONGS[1], [None] * 4 + [30])])
+def test_without_lengths_every_song_pairs_in_order_or_the_release_is_refused(songs, seconds):
+    listed = {7: ("Far Shore", "2002", songs, seconds, None)}
+    assert _decided(listed, (1, "Tide Chest 7: Far Shore", 2002)) == {1: None}

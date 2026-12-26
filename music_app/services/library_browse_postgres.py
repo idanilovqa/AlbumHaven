@@ -4633,12 +4633,15 @@ class PostgresLibraryBrowseRepository:
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-        if connection is not None:
-            rows = _rows_with_artist_facts(connection, _selected_artist_sql, params, artist_keys=artist_keys)
-        else:
-            with self._connect_to_database() as owned_connection:
-                rows = _rows_with_artist_facts(owned_connection, _selected_artist_sql, params, artist_keys=artist_keys)
+        rows = self._artist_facts_rows(connection, _selected_artist_sql, params, artist_keys)
         return _selected_split_group_rows(rows, requested_keys, added_keys)
+
+    def _artist_facts_rows(self, connection: Any | None, sql, params, artist_keys) -> list[object]:
+        """The statement's rows with their artists' facts, on the caller's connection or one leased for it."""
+        if connection is not None:
+            return _rows_with_artist_facts(connection, sql, params, artist_keys=artist_keys)
+        with self._connect_to_database() as owned_connection:
+            return _rows_with_artist_facts(owned_connection, sql, params, artist_keys=artist_keys)
 
     def _load_selected_artist_preview_rows(
         self,
@@ -4650,16 +4653,7 @@ class PostgresLibraryBrowseRepository:
     ) -> list[object]:
         artist_keys, requested_keys, added_keys = _selected_artist_query_keys(selected_artists)
         params = {"artist_keys": artist_keys, **_root_sidebar_params(view_state)}
-
-        def load_rows(active_connection: Any) -> list[object]:
-            return _rows_with_artist_facts(
-                active_connection, _selected_artist_preview_sql, params, artist_keys=artist_keys)
-
-        if connection is not None:
-            rows = load_rows(connection)
-        else:
-            with self._connect_to_database() as owned_connection:
-                rows = load_rows(owned_connection)
+        rows = self._artist_facts_rows(connection, _selected_artist_preview_sql, params, artist_keys)
         # Local names from the tree's start (not its labels) keep every group of a split name.
         return rows if keep_split_groups else _selected_split_group_rows(rows, requested_keys, added_keys)
 
@@ -4680,17 +4674,8 @@ class PostgresLibraryBrowseRepository:
             "artist_keys": artist_keys,
             **_root_sidebar_params(view_state),
         }
-
-        def load_rows(active_connection: Any) -> list[object]:
-            return _rows_with_artist_facts(
-                active_connection, partial(_artist_preview_rows_sql, family_only=family_only), params,
-                artist_keys=artist_keys)
-
-        if connection is not None:
-            rows = load_rows(connection)
-        else:
-            with self._connect_to_database() as owned_connection:
-                rows = load_rows(owned_connection)
+        rows = self._artist_facts_rows(
+            connection, partial(_artist_preview_rows_sql, family_only=family_only), params, artist_keys)
         return _selected_split_group_rows(rows, requested_keys, added_keys)
 
     def _load_album_detail_rows(

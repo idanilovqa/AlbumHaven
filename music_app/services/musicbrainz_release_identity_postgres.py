@@ -1575,20 +1575,34 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
 # album that now has none (no larger album in its group) goes. A joined bonus album, emptied, is not in the
-# job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed.
+# job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed. The user's
+# choice holds for the songs, whatever key their album has: a decision for songs of a record the user took apart
+# (album_bonus_joins_user_apart_songs_idx) is stored apart as the user's, and the record under the key the album
+# had goes.
 _STORE_BONUS_JOINS = """
     with incoming as (
-      select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*
+      select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*,
+             exists (select 1 from library.album_bonus_joins apart
+                     where apart.reason = 'user_apart' and apart.bonus_track_ids && rows.bonus_track_ids
+                       and apart.library_id = bonus.library_id) as user_apart
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
         bonus_track_ids bigint[], bonus_signature text, main_signature text)
       join library.local_albums bonus on bonus.id = rows.bonus_album_id
       left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
+    ), left_key as (
+      delete from library.album_bonus_joins apart
+      using incoming
+      where incoming.user_apart and apart.reason = 'user_apart'
+        and apart.bonus_track_ids && incoming.bonus_track_ids and apart.library_id = incoming.library_id
+        and apart.bonus_album_key <> incoming.bonus_album_key
     ), stored as (
       insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
                                              release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at)
-      select library_id, bonus_album_key, state, reason, 'musicbrainz', main_album_key, release_mbid,
-             bonus_track_ids, bonus_signature, main_signature, %(observed_at)s
+      select library_id, bonus_album_key, case when user_apart then 'apart' else state end,
+             case when user_apart then 'user_apart' else reason end, 'musicbrainz',
+             case when not user_apart then main_album_key end, case when not user_apart then release_mbid end,
+             bonus_track_ids, bonus_signature, case when not user_apart then main_signature end, %(observed_at)s
       from incoming
       on conflict (library_id, bonus_album_key) do update
       set state = excluded.state, reason = excluded.reason, source = excluded.source,

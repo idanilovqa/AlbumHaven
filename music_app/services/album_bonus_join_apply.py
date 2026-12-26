@@ -7,14 +7,16 @@ song is on.
   every bonus song on the bonus album, moves the bonus songs onto the main album. While the two albums hold user
   choices that differ (CHOICES_DIFFER_SQL) or the songs changed, it stays decided and not applied; the pass looks
   again when either album changes or the matcher decides it again (0484).
-- An applied join stands while its main album holds a song of its own with a file. The matcher does not decide
-  it again: the emptied bonus album is in none of its jobs.
-- ``end`` (``album_changed``): an applied join whose main album is gone (renamed, re-keyed or removed) or holds
-  none of its own songs any more. Its songs go back to the bonus album, except a song whose album tag names the
+- An applied join stands while its main album holds a song of its own with a file and at least one of the bonus
+  songs. The matcher does not decide it again: the emptied bonus album is in none of its jobs.
+- ``end`` (``album_changed``): an applied join whose main album is gone (renamed, re-keyed or removed), holds
+  none of its own songs any more, or holds none of the bonus songs any more (their files were deleted, or their
+  tags put them on another album). Its songs go back to the bonus album, except a song whose album tag names the
   album it is on (Edit Tags renamed the joined album, the bonus songs with it): that song is where its tags put
   it, as a scan would have it.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
-- ``back``: the songs of a join the user took apart (Undo) go back to the bonus album.
+- ``back``: a join the user took apart (Undo) is no longer applied, and its songs still on the main album go back
+  to the bonus album (none when they already left it, or when the bonus album's row is gone).
 
 Each record is read by its albums' keys and locked for the transaction; nothing reads the library.
 
@@ -52,12 +54,12 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         bonus_key, main_key = str(record["bonus_album_key"]), str(record.get("main_album_key") or "")
         songs = list(record.get("bonus_songs") or [])
         away = [song for song in songs if song.get("current_key") != bonus_key]
+        on_main = tuple(sorted(int(song["track_id"]) for song in away if song.get("current_key") == main_key))
         if record["state"] != "joined":
-            on_main = tuple(sorted(int(song["track_id"]) for song in away if song.get("current_key") == main_key))
-            if record.get("applied") and record.get("bonus_exists") and on_main:
-                steps.append(Step("back", bonus_key, on_main))
+            if record.get("applied"):
+                steps.append(Step("back", bonus_key, on_main if record.get("bonus_exists") else ()))
         elif record.get("applied"):
-            if record.get("main_exists") and record.get("main_own_live"):
+            if record.get("main_exists") and record.get("main_own_live") and on_main:
                 continue
             back = tuple(sorted(int(song["track_id"]) for song in away if not song.get("tag_names_album")))
             steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
@@ -104,10 +106,10 @@ select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins
   artists.name as artist_name, editions.title as edition_title,
   -- A song of its own that is compared (COMPARED_TRACK_SQL's first rule): one with a file not gone, or with none.
   exists (select 1 from library.local_tracks own
+          cross join lateral (select count(*) as files, coalesce(bool_or(files.scan_cache_stale is false), false) as live
+                              from library.local_track_files files where files.track_id = own.id) held
           where own.album_id = main.id and own.id <> all(joins.bonus_track_ids)
-            and (not exists (select 1 from library.local_track_files files where files.track_id = own.id)
-                 or exists (select 1 from library.local_track_files files
-                            where files.track_id = own.id and files.scan_cache_stale is false))) as main_own_live,
+            and (held.files = 0 or held.live)) as main_own_live,
   (select coalesce(jsonb_agg(jsonb_build_object(
             'track_id', tracks.id, 'title', tracks.title, 'disc_number', tracks.disc_number,
             'track_number', tracks.track_number, 'duration_seconds', tracks.duration_seconds,
@@ -142,28 +144,37 @@ for update of joins
 
 
 # Joined: its album ratings carried to the main album, which holds none for that account (one statement for the
-# batch).
+# batch). The main album takes one rating per account: of several bonus albums joined to it in one batch, the first
+# by key carries its rating, and that record alone names it (it leaves with that record's songs).
 _JOINED_SQL = """
 with joined as (
   select joins.library_id, joins.bonus_album_key, joins.main_album_key
   from library.album_bonus_joins joins
   where joins.library_id = %(library_id)s and joins.bonus_album_key = any(%(keys)s::text[])
     and joins.state = 'joined'
-), carried as (
-  insert into app.album_ratings (account_id, library_id, album_key, rating, provenance, metadata)
-  select rated.account_id, joined.library_id, joined.main_album_key, rated.rating, rated.provenance, rated.metadata
+), carrying as (
+  select distinct on (rated.account_id, joined.main_album_key)
+         rated.account_id, joined.library_id, joined.main_album_key, joined.bonus_album_key, rated.rating,
+         rated.provenance, rated.metadata
   from joined
   join app.album_ratings rated on rated.library_id = joined.library_id and rated.album_key = joined.bonus_album_key
   where rated.rating is not null and not exists (
     select 1 from app.album_ratings held where held.library_id = joined.library_id
       and held.album_key = joined.main_album_key and held.account_id = rated.account_id)
+  order by rated.account_id, joined.main_album_key, joined.bonus_album_key
+), carried as (
+  insert into app.album_ratings (account_id, library_id, album_key, rating, provenance, metadata)
+  select account_id, library_id, main_album_key, rating, provenance, metadata from carrying
   returning id, account_id, album_key, rating, updated_at
 )
 update library.album_bonus_joins joins
 set applied_at = now(),
     carried = (select jsonb_agg(jsonb_build_object('id', carried.id, 'account_id', carried.account_id,
                                                    'rating', carried.rating, 'updated_at', carried.updated_at))
-               from carried where carried.album_key = joins.main_album_key)
+               from carried
+               join carrying on carrying.account_id = carried.account_id
+                and carrying.main_album_key = carried.album_key
+               where carrying.bonus_album_key = joins.bonus_album_key)
 from joined
 where joins.library_id = joined.library_id and joins.bonus_album_key = joined.bonus_album_key
 """
@@ -225,11 +236,12 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         joined = [step.bonus_key for step in steps if step.kind == "join"]
         if joined:
             cursor.execute(_JOINED_SQL, {**parameters, "keys": joined})
-        # A join that ended keeps no empty row: the bonus album none of whose songs came back (its ratings go to
-        # the one album its songs are on), and a main album left without a song. The retirement's own rule
+        # A join no longer applied keeps no empty row: the bonus album none of whose songs came back (its ratings
+        # go to the one album its songs are on), and a main album left without a song. The retirement's own rule
         # (no track, no applied join) decides; a row that holds a track stays.
         retire_vacated_local_albums(connection, [
-            vacated for step in steps if step.kind == "end" for vacated in _left_empty(records[step.bonus_key])])
+            vacated for step in steps if step.kind in ("end", "back")
+            for vacated in _left_empty(records[step.bonus_key])])
         entries = [_history_entry(step, records[step.bonus_key]) for step in steps]
         if any(entries):
             append_many(connection, int(library_id), [entry for entry in entries if entry])

@@ -9,7 +9,6 @@ go through the shared Log History append; recording one never fails a write.
 from __future__ import annotations
 
 import json
-
 import logging
 import ntpath
 from collections.abc import Iterable, Mapping

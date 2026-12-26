@@ -191,7 +191,8 @@ left join family_waiting on family_waiting.base_key = albums.base_key
 join family_state on family_state.base_key = albums.base_key
 left join lateral unnest(albums.track_ids, albums.titles, albums.disc_numbers, albums.track_numbers, albums.lengths)
   tracks(id, title, disc_number, track_number, duration_seconds) on true
-left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+left join lateral (select found.library_root_id, found.private_path from library.local_track_files found
+                   where found.track_id = tracks.id and found.scan_cache_stale is false offset 0) files on true
 union all
 select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, null, false, false
 from family_releases

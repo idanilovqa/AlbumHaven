@@ -60,6 +60,20 @@ _RELOCATED = "relocate"
 
 NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
 ALREADY_APART = "These bonus songs are already back on their own album."
+
+
+def _taken_apart_message(title: str, count: int) -> str:
+    """The Undo's Log History line, by the songs that went back: none when they had already left the joined album."""
+    if not count:
+        return (f"The join of {title} is taken apart. None of its bonus songs was on the joined album any more, so"
+                " nothing was moved. It is not joined again by itself.")
+    from music_app.services.album_bonus_join_apply import songs_text
+
+    if count == 1:
+        return (f"{songs_text(1)} is on {title} again, apart from the album it was joined to. It is not joined again"
+                " by itself. No file was moved.")
+    return (f"{songs_text(count)} are on {title} again, apart from the album they were joined to. They are not"
+            " joined again by themselves. No file was moved.")
 LIBRARY_BUSY = "The library is being updated. Try again in a moment."
 
 
@@ -285,7 +299,8 @@ _UNDONE_SQL = f"""
     values (%(library_id)s, %(undo_ref)s, now(), %(actor)s)
     on conflict (library_id, undo_ref) do nothing
 """
-# The join taken apart by the user, if still applied: the ids of its two albums and its songs' files.
+# The join taken apart by the user, if still applied: the ids of its two albums, and the files of its songs that
+# go back (those still on the main album, while the bonus album has its row).
 _TAKE_APART_SQL = """
     with taken as (
       update library.album_bonus_joins set state = 'apart', reason = 'user_apart', decided_at = now()
@@ -295,8 +310,13 @@ _TAKE_APART_SQL = """
     select (select array_agg(albums.id) from library.local_albums albums
             where albums.library_id = taken.library_id
               and albums.album_key in (taken.bonus_album_key, taken.main_album_key)) as album_ids,
-           (select array_agg(files.private_path order by files.private_path) from library.local_track_files files
-            where files.track_id = any(taken.bonus_track_ids)) as paths
+           (select array_agg(files.private_path order by files.private_path)
+            from library.local_albums main
+            join library.local_tracks tracks on tracks.album_id = main.id and tracks.id = any(taken.bonus_track_ids)
+            join library.local_track_files files on files.track_id = tracks.id
+            where main.library_id = taken.library_id and main.album_key = taken.main_album_key
+              and exists (select 1 from library.local_albums bonus where bonus.library_id = taken.library_id
+                          and bonus.album_key = taken.bonus_album_key)) as paths
     from taken
 """
 # The undone mark alone, beside a statement that writes the entry (the CUE sheet's undo).
@@ -653,10 +673,7 @@ class HistoryUndo:
             title = str(record["album"].get("album_title") or "")
             logged = append_params(history.entry(
                 "album_bonus_join_undo", album=record["album"], files=songs, count=len(songs),
-                message=(f"1 bonus song is on {title} again, apart from the album it was joined to. It is not"
-                         " joined again by itself. No file was moved.") if len(songs) == 1 else (
-                    f"{len(songs)} bonus songs are on {title} again, apart from the album they were joined to."
-                    " They are not joined again by themselves. No file was moved.")),
+                message=_taken_apart_message(title, len(songs))),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

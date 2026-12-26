@@ -23,6 +23,11 @@ alter table library.album_bonus_joins drop constraint if exists album_bonus_join
 alter table library.album_bonus_joins add constraint album_bonus_joins_reason_check check (reason in (
   'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'album_changed', 'user_apart'));
 
+-- A join the user took apart holds for its songs, whatever key their album has later (a scan adopting a canonical
+-- key, an album-tag edit): the matcher finds the user's record by a song of its decision.
+create index if not exists album_bonus_joins_user_apart_songs_idx on library.album_bonus_joins
+  using gin (bonus_track_ids) where reason = 'user_apart';
+
 drop index if exists library.album_bonus_joins_main_idx;
 create index if not exists album_bonus_joins_main_album_idx on library.album_bonus_joins (library_id, main_album_key);
 

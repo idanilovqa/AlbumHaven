@@ -2,10 +2,20 @@
 
 A request counts from its arrival until its response starts: a long streamed body (audio) is no longer
 doing the work a warm-up would compete with.
+
+The background worker is a process of its own and answers no requests, so the server tells it whether one is in
+flight: one byte of shared memory (`share_with_worker`, handed over by the worker's supervisor; `follow_server`).
+The server only stores the byte, so a request never waits for the worker, and every wait here has its own limit, so
+a byte that stays set can slow background work but never stop it. The memory is the pair's own: it ends with them,
+and a worker that is started again is given the same one.
 """
 from __future__ import annotations
 
 import logging
+import mmap
+import os
+import secrets
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition, get_ident
@@ -17,6 +27,11 @@ from starlette.routing import Match
 _LOGGER = logging.getLogger(__name__)
 _changed = Condition()
 _in_flight = 0
+# The byte this server sets for its worker, by the name the worker opens it under; and the one a worker reads.
+_shared: tuple[str, mmap.mmap] | None = None
+_server: mmap.mmap | None = None
+# How often a worker's wait looks at the server's byte: nothing wakes it across processes.
+_SERVER_POLL_SECONDS = 0.01
 # Set while a request's own code runs (its threadpool work inherits it), so request code never waits for requests.
 _handling_request: ContextVar[bool] = ContextVar("album_haven_handling_request", default=False)
 # Seconds each thread inside counting_steps_aside() has waited for requests in flight (a catch-up pass's progress
@@ -107,21 +122,45 @@ def foreground_request():
         _finished()
 
 
+def share_with_worker() -> str | None:
+    """Server side: the name under which a worker process can follow this process's requests, the same on every call.
+    None outside Windows, where only an unnamed mapping needs no file: that worker knows of no request."""
+    global _shared
+    if sys.platform != "win32":
+        return None
+    with _changed:
+        if _shared is None:
+            name = f"Local\\album-haven-requests-{os.getpid()}-{secrets.token_hex(8)}"
+            _shared = (name, mmap.mmap(-1, 1, tagname=name))
+            _shared[1][0] = _in_flight > 0
+        return _shared[0]
+
+
+def follow_server(name: str) -> None:
+    """Worker side: from now on the server's requests count here as well."""
+    global _server
+    _server = mmap.mmap(-1, 1, tagname=name)
+
+
 def _started() -> None:
     global _in_flight
     with _changed:
         _in_flight += 1
+        if _shared is not None and _in_flight == 1:
+            _shared[1][0] = 1
 
 
 def _finished() -> None:
     global _in_flight
     with _changed:
         _in_flight -= 1
+        if _shared is not None and _in_flight == 0:
+            _shared[1][0] = 0
         _changed.notify_all()
 
 
 def busy() -> bool:
-    return _in_flight > 0
+    return _in_flight > 0 or (_server is not None and _server[0] != 0)
 
 
 def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
@@ -150,14 +189,15 @@ def wait_until_idle(timeout_seconds: float, stop=None) -> bool:
     started = monotonic()
     deadline = started + timeout_seconds
     with _changed:
-        if not _in_flight:
+        if not busy():
             return True
+        look_again = 0.1 if _server is None else _SERVER_POLL_SECONDS
         try:
-            while _in_flight:
+            while busy():
                 remaining = deadline - monotonic()
                 if remaining <= 0 or (stop is not None and stop.is_set()):
                     return False
-                _changed.wait(min(remaining, 0.1))
+                _changed.wait(min(remaining, look_again))
             return True
         finally:
             ident = get_ident()

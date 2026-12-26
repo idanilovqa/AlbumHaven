@@ -16,7 +16,7 @@ from music_app.services.library_indexing import (
     reset_scan_stage_timings,
     start_scan_stage,
 )
-from music_app.services.library_roots import pin_library_scan_roots
+from music_app.services.library_roots import library_root_cache_identity, pin_library_scan_roots
 from music_app.services.library_watch_health import FORCED_FULL_SCAN_MODE
 from music_app.services.local_cover_inventory import LocalCoverScanCheck
 from music_app.services.progressive_scan_publication import ProgressiveScanPublisher, contiguous_revision
@@ -39,8 +39,24 @@ def album_key_snapshot(albums) -> set[str]:
     }
 
 
+# In a state just loaded from Postgres for one scan: what `stored_library_revisions` said before that load.
+LOADED_REVISIONS_KEY = "_loaded_library_revisions"
+
+
 def _scan_cache_adapter(config: dict[str, object]):
     return select_scan_cache_adapter(config)
+
+
+def _stored_revisions(adapter) -> tuple[int | None, int | None]:
+    """The cover and the inventory revision; None where the adapter keeps none."""
+    cover, inventory = (getattr(adapter, name, None) for name in (
+        "load_cover_mutation_revision", "load_inventory_mutation_revision"))
+    return int(cover()) if callable(cover) else None, int(inventory()) if callable(inventory) else None
+
+
+def stored_library_revisions(config: dict[str, object]) -> tuple[str, int | None, int | None]:
+    """What the stored library's files and covers are at: unchanged, a library loaded after this is the stored one."""
+    return library_root_cache_identity(config), *_stored_revisions(_scan_cache_adapter(config))
 
 
 _ACTIVE_SCAN_PREVIEW_KEY = "active_scan_preview_state"
@@ -381,6 +397,7 @@ def refresh_library_state(
         library_state["_file_error_history_counts"] = {}
         cache_max_age = cfg["CACHE_MAX_AGE_SECONDS"]
         scan_cache_adapter = _scan_cache_adapter(cfg)
+        loaded_revisions = library_state.pop(LOADED_REVISIONS_KEY, None)
         existing_cache = dict(library_state.get("file_cache") or {})
         previous_album_keys = album_key_snapshot(library_state.get("albums", []))
         previous_albums = list(library_state.get("albums") or [])
@@ -424,37 +441,24 @@ def refresh_library_state(
             queue_utility_rules_prewarm()
         return
 
-    load_cover_mutation_revision = getattr(
-        scan_cache_adapter,
-        "load_cover_mutation_revision",
-        None,
-    )
-    expected_cover_mutation_revision = (
-        int(load_cover_mutation_revision())
-        if callable(load_cover_mutation_revision)
-        else None
-    )
-    load_inventory_mutation_revision = getattr(
-        scan_cache_adapter,
-        "load_inventory_mutation_revision",
-        None,
-    )
-    expected_inventory_mutation_revision = (
-        int(load_inventory_mutation_revision())
-        if callable(load_inventory_mutation_revision)
-        else None
-    )
+    expected_cover_mutation_revision, expected_inventory_mutation_revision = _stored_revisions(scan_cache_adapter)
     relations_refreshed_from_disk = False
-    snapshot_started_at = time.perf_counter()
-    try:
-        # A scan cancelled during this read (a Cancel, a stopping worker) leaves it between two pages.
-        with stoppable_snapshot_read(lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
-            file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = (
-                scan_cache_adapter.load_snapshot(root_identity))
-    except ScanCacheReadStopped:
-        return  # as the generation check below returns once the read is over
-    logger.info("Library scan cache loaded file_count=%d elapsed_ms=%.1f", len(file_cache or {}),
-                (time.perf_counter() - snapshot_started_at) * 1000)
+    # A state loaded for this scan (the worker's) is read again only if something was published since that load;
+    # the scan then starts from the new read, whatever its scan time says.
+    published_since_load = loaded_revisions is not None and loaded_revisions != (
+        str(root_identity), expected_cover_mutation_revision, expected_inventory_mutation_revision)
+    file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = {}, 0.0, {}, 0.0, None
+    if loaded_revisions is None or published_since_load or not existing_cache:
+        snapshot_started_at = time.perf_counter()
+        try:
+            # A scan cancelled during this read (a Cancel, a stopping worker) leaves it between two pages.
+            with stoppable_snapshot_read(lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
+                file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = (
+                    scan_cache_adapter.load_snapshot(root_identity))
+        except ScanCacheReadStopped:
+            return  # as the generation check below returns once the read is over
+        logger.info("Library scan cache loaded file_count=%d elapsed_ms=%.1f", len(file_cache or {}),
+                    (time.perf_counter() - snapshot_started_at) * 1000)
     if disk_error:
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:
@@ -469,7 +473,7 @@ def refresh_library_state(
             scan_generation=scan_generation,
          history_scope=history_scope)
 
-    if file_cache and (not existing_cache or disk_last_scan > last_scan):
+    if file_cache and (not existing_cache or published_since_load or disk_last_scan > last_scan):
         albums_started_at = time.perf_counter()
         rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
         logger.info("Library scan cache grouped album_count=%d elapsed_ms=%.1f", len(rebuilt_albums),

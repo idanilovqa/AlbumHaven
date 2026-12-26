@@ -107,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--normal-priority", action="store_true", help="Keep normal CPU priority.")
     parser.add_argument("--stop-when-stdin-closes", action="store_true",
                         help="Stop when stdin closes (the launcher's stop; needs no console).")
+    parser.add_argument("--follow-requests", default=None, metavar="NAME",
+                        help="The server's shared memory that says whether it is answering a request.")
     args = parser.parse_args(argv)
 
     logger = logging.getLogger("music_app.worker")
@@ -118,6 +120,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stop_when_stdin_closes:
         _stop_when_stdin_closes(request_stop)  # first: before anything starts a thread or a child
+
+    if args.follow_requests:
+        from music_app.services.foreground_requests import follow_server
+
+        follow_server(args.follow_requests)
 
     from music_app import _create_asgi_runtime_state
     from music_app.worker import build_runner, parse_roles, worker_roles

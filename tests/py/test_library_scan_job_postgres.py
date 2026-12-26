@@ -325,3 +325,47 @@ def test_live_in_worker_mode_cancel_in_web_stops_the_workers_cover_batch(worker_
     finally:
         worker.stop(timeout_seconds=30)
         web.stop(timeout_seconds=30)
+
+
+@pytest.mark.parametrize("published_meanwhile", (False, True))
+def test_live_the_worker_scan_reads_the_stored_library_once_and_again_only_after_a_publication(
+    worker_scan, monkeypatch, published_meanwhile,
+):
+    """The job loads the library and its scan starts from that. Only what was published since that load makes it read
+    again, and the scan then starts from the new read."""
+    from music_app.services import state as state_service
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    fixture, web_state, kept = worker_scan
+    observed = {root["id"] for root in fixture.roots}
+    fixture.adapter.save_snapshot({kept["path"]: kept}, library_root_cache_identity(fixture.config), 1.0,
+                                  observed_library_root_ids=observed)
+    saved = {**fixture.entry("Newcomer/Arrival/01.flac", artist="Newcomer", album="Arrival"), "album_artist": "Newcomer"}
+    _walk(monkeypatch, fixture, {kept["path"]: kept, saved["path"]: saved}, changed=False)
+    walk, started_from = state_service.scan_music_incremental, []
+    monkeypatch.setattr(state_service, "scan_music_incremental", lambda **options: (
+        started_from.append(set(options["publication_state"]["file_cache"])), walk(**options))[1])
+    read, reads = PostgresScanCacheAdapter.load_snapshot_strict, []
+    monkeypatch.setattr(PostgresScanCacheAdapter, "load_snapshot_strict", lambda adapter, identity: (
+        reads.append(identity), read(adapter, identity))[1])
+    announce = worker_library.announce_cover_state
+
+    def between_the_load_and_the_scan(*args):
+        if published_meanwhile:
+            fixture.adapter.persist_targeted_inventory_mutation({saved["path"]: saved}, [])
+        return announce(*args)
+
+    monkeypatch.setattr(worker_library, "announce_cover_state", between_the_load_and_the_scan)
+    web, worker, heard = _web_and_worker(fixture.config, web_state)
+    try:
+        assert state_service.start_background_refresh_for_state(
+            web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
+        assert _wait(lambda: web_state["scan_outcome"] == "completed" and not web_state["scan_in_progress"]), (
+            web_state["scan_outcome"], web_state["last_error"], heard)
+    finally:
+        worker.stop(timeout_seconds=30)
+        web.stop(timeout_seconds=30)
+
+    assert len(reads) == (2 if published_meanwhile else 1)
+    assert started_from == [{kept["path"], saved["path"]} if published_meanwhile else {kept["path"]}]

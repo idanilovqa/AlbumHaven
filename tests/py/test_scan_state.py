@@ -991,6 +991,50 @@ def test_refresh_library_state_defers_atomic_save_to_relation_refresh(
     assert library_state["albums"] == rebuilt_albums
 
 
+@pytest.mark.parametrize(("meanwhile", "reads", "starts_from"), (
+    (None, 0, "loaded"), ("inventory", 1, "published"), ("cover", 1, "published"), ("roots", 1, "loaded"),
+))
+def test_a_library_loaded_for_the_scan_is_read_again_only_when_something_was_published_since(
+    runtime_config, runtime_logger, library_state, monkeypatch, meanwhile, reads, starts_from,
+):
+    """By the revisions of that load, never by time: the publication here keeps the scan time."""
+    adapter = _install_scan_cache_adapter(monkeypatch, FakeScanCacheAdapter(
+        file_cache={"published": {"path": "published"}}, last_scan=1.0, relation_views={"artists": ["Artist"]},
+        root_identity=library_root_cache_identity(runtime_config)))
+    at = {"cover": 5, "inventory": 7}
+    adapter.load_cover_mutation_revision = lambda: at["cover"]
+    adapter.load_inventory_mutation_revision = lambda: at["inventory"]
+    library_state.update({
+        "file_cache": {"loaded": {"path": "loaded"}}, "albums": [SimpleNamespace(key="loaded")], "last_scan": 1.0,
+        "relation_views": {"artists": ["Artist"]},
+        scan_state.LOADED_REVISIONS_KEY: scan_state.stored_library_revisions(runtime_config),
+    })
+    if meanwhile == "roots":
+        settings = FakePostgresLibraryRootSettingsStore(runtime_config).load_settings()
+        settings["main_library_roots"].append({"id": "added", "path": str(Path(runtime_config["MUSIC_DIR"]).parent / "added")})
+        FakePostgresLibraryRootSettingsStore(runtime_config).save_settings(settings)
+    elif meanwhile:
+        at[meanwhile] += 1
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda *_args: [])
+    walked = []
+
+    def walk(**options):
+        walked.append(set(options["publication_state"]["file_cache"]))
+        raise scan_state.ScanCancelled()
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=walk, refresh_relation_views=lambda **_kwargs: None,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert [call[0] for call in adapter.calls] == ["load"] * reads
+    assert walked == [{starts_from}]
+    assert scan_state.LOADED_REVISIONS_KEY not in library_state, "it speaks for one scan"
+
+
 def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
     runtime_config,
     runtime_logger,

@@ -216,12 +216,15 @@ _KEPT_ACROSS_SCANS = ("covers_", "cover_", "_watcher_cover_", "_scan_cover_", "p
 
 def _hydrated_library_state(config: dict[str, object], logger: Any) -> dict[str, object]:
     """The worker's library state with the library loaded from Postgres for this scan. Each job loads it again,
-    so saves and watcher changes web published since the last scan are in it (one load beside the scan's own
-    whole-library walk); the load is swapped in under the lock, so a cover run sees the old or the new one."""
+    so saves and watcher changes web published since the last scan are in it (the scan reads it again only if
+    something was published meanwhile); the load is swapped in under the lock, so a cover run sees the old or the
+    new one."""
+    from music_app.services.scan_state import LOADED_REVISIONS_KEY, stored_library_revisions
     from music_app.services.state import _CACHE_LOCK, empty_library_state, hydrate_library_state_for_config
     from music_app.services.worker_library import worker_library_state
 
     loaded = empty_library_state()
+    loaded[LOADED_REVISIONS_KEY] = stored_library_revisions(config)  # before the load, so a later change shows
     hydrate_library_state_for_config(loaded, config, ensure_relations=False, validate_cache=False)
     logger.info("Worker scan loaded the library files=%s albums=%s",
                 len(loaded.get("file_cache") or {}), len(loaded.get("albums") or []))

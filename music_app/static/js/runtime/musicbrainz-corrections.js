@@ -672,7 +672,8 @@ function buildEditsQueueCorrectionsHtml() {
   const flat = editsQueue.view === 'flat' && groups.length;
   const sections = [...(flat ? [] : kinds), ...(lookups ? [lookups] : [])];
   const listed = `${flat ? buildEditsQueueFlatHtml() : ''}${sections.length ? buildAlbumTrackSectionsHtml(sections) : ''}`;
-  const phone = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  // The phone page's three lines need the small switch; the same mark its styles go by.
+  const phone = Boolean(getUtilityModalElements().overlay?.classList?.contains?.('is-mobile-page'));
   const empty = editsQueue.query ? 'No matching changes.' : 'Nothing is waiting for approval, and nothing was applied automatically.';
   return `<div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
       <span class="edits-queue-search" data-edits-queue-search></span>

@@ -2152,3 +2152,65 @@ test('no stylesheet reaches every element after a sibling', () => {
   });
   assert.deepEqual(broad, []);
 });
+
+test('the search box\'s key of a name is the server\'s: the shared examples give the same keys', () => {
+  const { context } = queueContext();
+  const { keys } = JSON.parse(read('tests/fixtures/edits-queue-search-keys.json'));
+  assert.ok(keys.length >= 10);
+  for (const [name, key] of keys) assert.equal(vm.runInContext('editsQueueSearchKey', context)(name), key, name);
+});
+
+test('a search reads the queue once with the typed words, lists what it found, and switches the whole queue\'s buttons off', async () => {
+  const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, writes_enabled: true, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
+  const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=sail%20out': { status: 200, body: found } });
+  await context.loadUtilityEditsQueue(true);
+  requests.length = 0;
+
+  await context.searchEditsQueue('  sail   out ');
+
+  assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/corrections/')),
+    ['/api/musicbrainz/corrections/edits?section=all&query=sail%20out'], 'one read, with the words as typed and single spaces');
+  const html = detail.innerHTML;
+  assert.match(text(html), /Case only 1 album, 1 change/);
+  assert.doesNotMatch(text(html), /Edition or version suffix/, 'kinds with nothing found are not listed');
+  assert.match(html, /data-edits-queue-search/, 'the search box keeps its place');
+  for (const action of ['data-edits-queue-top-action="undo"', 'data-edits-queue-clear-applied']) {
+    assert.match(html, new RegExp(`<button[^>]*${action}[^>]*disabled|<button[^>]*disabled[^>]*${action}`), `${action} is off during a search`);
+  }
+  // Write to files writes the whole queue: off while only a part is listed, and it says how to go on.
+  assert.match(html, /data-edits-queue-write-slot title="Clear the search, or select the changes to write\."><button[^>]*disabled[^>]*><span[^>]*>Write to files \(7\)</);
+  // The same words again read nothing.
+  requests.length = 0;
+  assert.equal(context.searchEditsQueue('sail out'), null);
+  assert.deepEqual(requests, []);
+});
+
+test('a search that finds nothing says so and keeps the search box, and one the server cut short says it shows a part', async () => {
+  const none = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false,
+    sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} } } };
+  const part = { ...none, partial: true, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
+  const { context, detail } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=all&query=lighthouse': { status: 200, body: none },
+    'GET /api/musicbrainz/corrections/edits?section=all&query=a': { status: 200, body: part } });
+  await context.loadUtilityEditsQueue(true);
+
+  await context.searchEditsQueue('lighthouse');
+  assert.match(text(detail.innerHTML), /No matching changes\./);
+  assert.match(detail.innerHTML, /data-edits-queue-search/);
+  assert.doesNotMatch(text(detail.innerHTML), /Nothing is waiting for approval/);
+  assert.doesNotMatch(text(detail.innerHTML), /MusicBrainz look ups/, 'look ups the search does not find are not listed');
+
+  await context.searchEditsQueue('a');
+  assert.match(text(detail.innerHTML), /Showing only the first matches.*Type more to narrow the search\./);
+});
+
+test('the small text switch is the shared switch with its small size, and the default has none', () => {
+  const small = ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true, onLabel: 'Grouped', offLabel: 'Flat',
+    onValue: 'grouped', offValue: 'flat', on: true, size: 'small' });
+  const usual = ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true, onLabel: 'Grouped', offLabel: 'Flat', on: true });
+  assert.match(small, /class="ui-text-switch ui-text-switch--full ui-text-switch--choice ui-text-switch--small"/);
+  assert.doesNotMatch(usual, /ui-text-switch--small/);
+  assert.equal(small.replace(' ui-text-switch--small', '').replace(/data-view="(grouped|flat)"/g, ''), usual.replace(/data-view="(on|off)"/g, ''));
+});

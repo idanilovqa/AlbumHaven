@@ -1,0 +1,105 @@
+"""The Edits Queue's search on real isolated PostgreSQL (0780): what a comparison stores for a change, and what a typed
+query lists and counts."""
+from __future__ import annotations
+
+import json
+import uuid
+
+from music_app.services import replaced_files_postgres
+from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_corrections_postgres import _corrections
+from tests.py.test_musicbrainz_release_identity_postgres import NOW
+
+
+def _queue(service, query=""):
+    """The queue as its page shows it: every listed row by where it stands, and each kind's counts."""
+    queue = service.edits_queue_sections(**({"query": query} if query else {}))
+    rows, counts = set(), {}
+    for section, part in queue["sections"].items():
+        for kind in part["kinds"]:
+            counts[(section, kind["kind"])] = (kind["albums"], kind["rows"])
+            albums = part["pages"][kind["kind"]]["albums"]
+            assert (len(albums), sum(len(album["rows"]) for album in albums)) == (kind["albums"], kind["rows"]), \
+                "a kind counts exactly the rows its page lists"
+            rows |= {(section, kind["kind"], album["album_key"], row["field"], row["disc_number"], row["track_number"])
+                     for album in albums for row in album["rows"]}
+    return rows, counts, queue
+
+
+def _searched(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    return setup_url, MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+
+def test_a_comparison_stores_what_each_change_is_found_by(monkeypatch):
+    setup_url, _service = _searched(monkeypatch)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = {(row["album_key"], row["field"], row["track_number"]): row["search_text"] for row in connection.execute(
+            "select album_key, field, track_number, search_text"
+            " from library.local_album_musicbrainz_correction_rows").fetchall()}
+
+    assert stored and all(stored.values()), "every stored change has its search text"
+    # The album's artist and title, the song as its tag names it, and the new value; each once.
+    assert stored[("rel-cedar", "title", 1)] == "amberline\nambercedar\ndontwander"
+    assert stored[("rel-harbor", "album", 0)] == "amberline\nharborfield\nharbourfield"
+
+
+def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):
+    _setup_url, service = _searched(monkeypatch)
+    whole, counts, queue = _queue(service)
+    cedar = {row for row in whole if row[2] == "rel-cedar"}
+    assert cedar and cedar < whole and "partial" not in queue
+
+    # By the artist: both albums are that artist's, so every change.
+    assert _queue(service, "amberline")[:2] == (whole, counts)
+    # By the album: only that album's changes, in both sections.
+    found, found_counts, queue = _queue(service, "Amber  CEDAR")
+    assert found == cedar and queue["partial"] is False
+    assert sum(rows for _albums, rows in found_counts.values()) == len(cedar)
+    # By a song, as its tag names it and without its apostrophe: only that song's changes.
+    song = {row for row in cedar if row[5] == 1}
+    assert song and _queue(service, "dont wander")[0] == song
+    # By a value, before or after the change.
+    title = {row for row in whole if row[2] == "rel-harbor" and row[3] == "album"}
+    assert title and _queue(service, "harbour")[0] == title == _queue(service, "harbor field")[0]
+    # Every word must be found in the change; a word found nowhere lists nothing.
+    assert _queue(service, "cedar harbour")[0] == set()
+    nothing, no_counts, queue = _queue(service, "lighthouse")
+    assert (nothing, no_counts) == (set(), {}) and queue["sections"]["review"]["pages"] == {}
+    # Write to files writes the whole queue: its count is the same, searched or not.
+    assert queue["write_count"] == service.edits_queue_sections()["write_count"]
+
+
+def test_a_searchs_page_holds_only_the_found_rows_of_its_albums(monkeypatch):
+    _setup_url, service = _searched(monkeypatch)
+    whole, _counts, _queue_read = _queue(service)
+    section, kind = next((row[0], row[1]) for row in whole if row[2] == "rel-cedar" and row[5] == 1)
+
+    page = service.edits_queue_page(section=section, kind=kind, after=None, limit=1, query="wander")
+    other = service.edits_queue_page(section=section, kind=kind, after=None, limit=1, query="lighthouse")
+
+    assert [album["album_key"] for album in page["albums"]] == ["rel-cedar"] and page["more"] is False
+    assert {row["track_number"] for row in page["albums"][0]["rows"]} == {1}
+    assert other == {"albums": [], "more": False}
+
+
+def test_a_finished_file_change_keeps_the_search_text_of_its_queue_row(monkeypatch):
+    setup_url, _service = _searched(monkeypatch)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = dict(connection.execute(
+            "select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, search_text"
+            " from library.local_album_musicbrainz_correction_rows where album_key = 'rel-cedar' and track_number = 1"
+            " and field = 'title'").fetchone())
+        connection.execute(replaced_files_postgres._START_CHANGE_SQL, {
+            **{name: row[name] for name in ("library_id", "album_key", "field", "disc_number", "track_number",
+                                            "current_value", "proposed_value")},
+            "kind": "one_file_split", "made": None, "run_id": str(uuid.uuid4()),
+            "old_file": json.dumps({"1": {"name": "One.ape", "state": "in_bin", "reason": None}})})
+        kept = connection.execute(
+            "select search_text from library.replaced_file_changes where album_key = 'rel-cedar'").fetchone()
+
+    assert kept["search_text"] == row["search_text"] == "amberline\nambercedar\ndontwander"

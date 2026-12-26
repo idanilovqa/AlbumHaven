@@ -5,6 +5,7 @@
 --
 -- Only the compared albums these rules may change are marked, as one run per library (0456): one disc of a release that
 -- names it, one disc whose album title has a correction, and a release titled with a closing bracket its group lacks.
+-- A library that has such a run is left as it is, so a second run marks nothing.
 -- Data only: marks and run rows are inserted; no decision, correction row or tag is changed.
 
 do $runs$
@@ -13,7 +14,12 @@ declare
   run bigint;
   marked bigint;
 begin
-  for library in select id from library.libraries order by id loop
+  for library in
+    select libraries.id from library.libraries
+    where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
+                      where earlier.library_id = libraries.id and earlier.reason = 'rules-15')
+    order by libraries.id
+  loop
     insert into library.musicbrainz_correction_refresh_runs (library_id, reason)
     values (library, 'rules-15') returning id into run;
     insert into library.musicbrainz_correction_refresh_marks (album_id, run_id)

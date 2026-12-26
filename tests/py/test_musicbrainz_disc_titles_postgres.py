@@ -10,7 +10,7 @@ from music_app.services import musicbrainz_correction_kinds as kinds
 from music_app.services import musicbrainz_corrections_postgres as store
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import (
-    NOW, RELEASE, MusicBrainzCorrectionsPostgresRepository, _credit, _decide, _medium, _rows, _seed, _store_group,
+    BOX, NOW, RELEASE, MusicBrainzCorrectionsPostgresRepository, _credit, _decide, _medium, _rows, _seed, _store_group,
     _store_release)
 
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations" / "postgres" / \
@@ -30,6 +30,9 @@ def _refreshed_by_rules_14(monkeypatch, *, release_title, disc_title, disc_posit
             _medium(1, ("One", "Amberline")), {**_medium(2, ("Two", "Amberline")), "title": disc_title}])
         connection.execute("update library.local_albums set title = %s where album_key = 'rel-cedar'", (tag,))
         _decide(connection, "rel-cedar", disc_position=disc_position)
+        # Another decided album with a title correction, which these rules leave alone.
+        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"), [_medium(1, ("One", "Amberline"))])
+        _decide(connection, "rel-harbor", release=BOX)
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
     with monkeypatch.context() as old_rules:
@@ -41,6 +44,8 @@ def _refreshed_by_rules_14(monkeypatch, *, release_title, disc_title, disc_posit
         repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        # A second run, and one after the refresh, mark nothing.
         connection.execute(MIGRATION.read_text(encoding="utf-8"))
         marked = connection.execute(
             "select albums.album_key, runs.reason, runs.total_albums from library.musicbrainz_correction_refresh_marks marks"
@@ -63,6 +68,9 @@ def test_0771_marks_an_album_the_new_title_rules_change_and_the_refresh_corrects
     assert marked == [("rel-cedar", "rules-15", 1)]
     assert repository.refresh(observed_at=NOW) == 1
     assert _own_rows(repository) == after
+    with repository._connect(repository._database_url) as connection:
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+    assert repository.refresh(observed_at=NOW) == 0
 
 
 @pytest.mark.parametrize("disc_position", [None, 2])

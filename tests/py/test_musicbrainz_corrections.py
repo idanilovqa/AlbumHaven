@@ -682,6 +682,7 @@ def test_0771_only_inserts_marks_and_its_run_for_rules_version_15():
     assert not any(word in code for word in ("delete ", "truncate", "alter ", "create ", "drop "))
     assert code.count("insert into") == 2 and code.count("update ") == 1
     assert "'rules-15'" in code and COMPARE_RULES_VERSION >= 15
+    assert "not exists" in code, "a library marked once is not marked again"
 
 
 def test_the_original_year_applies_when_only_the_release_group_is_known():

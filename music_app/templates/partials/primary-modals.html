@@ -33,6 +33,8 @@
           </div>
           <div class="utility-list" id="utility-problematic-list"></div>
         </aside>
+        {# The Edits Queue's search box: the shared search field, placed in the queue's controls by its script. #}
+        <template id="edits-queue-search-template">{{ search_input('edits-queue-search', placeholder='Filter artist, album, or track', label='Search changes', button_type='button') }}</template>
         <section class="utility-detail" id="utility-problematic-detail">
           <div class="utility-empty-state" id="utility-empty-state">Loading problematic albums...</div>
         </section>

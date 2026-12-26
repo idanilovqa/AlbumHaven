@@ -16,6 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.musicbrainz_corrections_search import SEARCH_ROW_LIMIT, search_patterns
 from music_app.services.replaced_file_texts import old_files_text
 
 DATA_CORRECTION_LABEL = "Data Correction Needed"
@@ -110,41 +111,56 @@ class MusicBrainzCorrectionService:
             album["writes_automatic"] = rows[0].get("writes_automatic") is True
         return album
 
-    def edits_queue(self, *, section: str, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+    def edits_queue(self, *, section: str, collapsed: frozenset[str] = frozenset(),
+                    query: str = "") -> dict[str, object]:
         """The "Applied automatically" history or the rows waiting for approval, by kind, how many rows
-        Write to files writes, and the first page of each kind not ``collapsed``, read together."""
+        Write to files writes, and the first page of each kind not ``collapsed``, read together. With a ``query``,
+        only the changes it finds."""
         _section(section)
-        kinds, write_count = self._repository.kinds(section=section)
-        shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
-        settings = self._repository.settings()
-        return {"section": section, "kinds": kinds, "write_count": write_count,
-                "settings": self._settings_payload(settings), "refreshing": _queue_progress(settings),
-                "measuring": _measuring_progress(settings),
-                "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
-                if shown else {}}
+        read = self._queue_read((section,), collapsed, query)
+        return {"section": section, **read.pop("sections")[section], **read}
 
-    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset(), query: str = "") -> dict[str, object]:
         """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
-        ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
+        ``collapsed`` (waiting for approval first), and the settings and Write to files count once. With a
+        ``query``, only the changes it finds."""
+        return self._queue_read(("review", "applied"), collapsed, query)
+
+    def _queue_read(self, names: tuple[str, ...], collapsed: frozenset[str], query: str) -> dict[str, object]:
+        patterns = search_patterns(query)
+        found, partial = self._repository.search(
+            sections=names, patterns=patterns, limit=SEARCH_ROW_LIMIT) if patterns else ([], False)
         sections, write_count = {}, 0
-        for section in ("review", "applied"):
+        for section in names:
+            # Write to files writes the whole queue, searched or not: its count is the stored one.
             kinds, write_count = self._repository.kinds(section=section)
+            if patterns:
+                kinds = _found_kinds(found, section)
             shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
-            sections[section] = {"kinds": kinds, "pages": self._pages(
-                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+            sections[section] = {"kinds": kinds, "pages": (
+                self._found_pages(found, section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS,
+                                  patterns=patterns) if patterns else
+                self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)) if shown else {}}
         settings = self._repository.settings()
         return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
-                "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings)}
+                "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
+                **({"partial": partial} if patterns else {})}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
         return self._repository.kinds(section="applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
-                         limit: int, through: str | None = None) -> dict[str, object]:
+                         limit: int, through: str | None = None, query: str = "") -> dict[str, object]:
         """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
-        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row)."""
+        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row). With a
+        ``query``, the next page of the changes it finds."""
         _section(section)
+        patterns = search_patterns(query)
+        if patterns:
+            found, _partial = self._repository.search(sections=(section,), patterns=patterns, limit=SEARCH_ROW_LIMIT)
+            return self._found_pages(found, section=section, kinds=[kind], after=after, limit=limit,
+                                     patterns=patterns)[kind]
         return self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
@@ -152,9 +168,24 @@ class MusicBrainzCorrectionService:
         through_album = {"through": through} if through is not None else {}
         pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
                                             rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
-        return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
-                       "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
-                for kind, page in pages.items()}
+        return _labelled_pages(pages, reached=bool(through_album))
+
+    def _found_pages(self, found: list[Mapping[str, object]], *, section: str, kinds: list[str],
+                     after: tuple[str, str] | None, limit: int, patterns: list[str]) -> dict[str, dict[str, object]]:
+        """The next page of each of ``kinds`` among a search's ``found`` groups, in the queue's own order and
+        length: at most ``limit`` albums after ``after``, ending at about EDITS_QUEUE_PAGE_ROWS rows."""
+        listed = []
+        for kind in kinds:
+            running = 0
+            entries = sorted(((str(group["sort_title"]), str(group["album_key"]), int(group["rows"]))
+                              for group in found if group["section"] == section and group["kind"] == kind))
+            for title, key, rows in [entry for entry in entries if after is None or entry[:2] > tuple(after)][:limit + 1]:
+                listed.append({"kind": kind, "album_key": key, "sort_title": title,
+                               "kept": running < EDITS_QUEUE_PAGE_ROWS})
+                running += rows
+        pages = self._repository.search_pages(section=section, listed=listed, patterns=patterns, limit=limit) \
+            if listed else {}
+        return {**{kind: {"albums": [], "more": False} for kind in kinds}, **_labelled_pages(pages)}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None, split_format: str | None = None) -> int:
@@ -296,6 +327,24 @@ class MusicBrainzCorrectionService:
                 # The library's "Convert rare lossless formats to", where the settings were read with it.
                 **({"rare_lossless_format": "mp3" if settings["rare_lossless_format"] == "mp3" else "flac"}
                    if "rare_lossless_format" in settings else {})}
+
+
+def _labelled_pages(pages: Mapping[str, Mapping[str, object]], *, reached: bool = False) -> dict[str, dict[str, object]]:
+    """The repository's pages as the queue shows them: each row with its label and its old file's line."""
+    return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
+                   "more": page["more"], **({"reached": page["reached"]} if reached else {})}
+            for kind, page in pages.items()}
+
+
+def _found_kinds(found: list[Mapping[str, object]], section: str) -> list[dict[str, object]]:
+    """A search's groups of one section as the queue's kinds: each with its found albums and rows."""
+    kinds: dict[str, dict[str, object]] = {}
+    for group in found:
+        if group["section"] == section:
+            kind = kinds.setdefault(str(group["kind"]), {"kind": str(group["kind"]), "albums": 0, "rows": 0})
+            kind["albums"] += 1
+            kind["rows"] += int(group["rows"])
+    return [kinds[kind] for kind in sorted(kinds)]
 
 
 def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:

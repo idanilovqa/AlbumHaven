@@ -29,6 +29,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
+from music_app.services.musicbrainz_corrections_search import row_search_text
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -95,7 +96,7 @@ DECISIONS = frozenset({"undone", "approved"})
 # albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
 # album titled as its release, or by a name of its disc's own, keeps that title, a disc's label ("bonus disc") is never
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
-COMPARE_RULES_VERSION = 15
+COMPARE_RULES_VERSION = 16
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (
@@ -715,17 +716,17 @@ _STORE_ROWS_SQL = """
     )
     insert into library.local_album_musicbrainz_correction_rows (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      shown_only, local_track_id, applied_at)
+      shown_only, local_track_id, search_text, applied_at)
     select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
            rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
-           rows.local_track_id,
+           rows.local_track_id, rows.search_text,
            case when rows.mode <> 'auto' then null
                 when applied.album_key is not null then applied.applied_at
                 else %(now)s end
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
       current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
-      local_track_id bigint)
+      local_track_id bigint, search_text text)
     left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value);
 """
 
@@ -1281,9 +1282,38 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
      and target.local_track_id = listed.local_track_id
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[]) and not listed.cleared
       and listed.leaves_at > %(now)s
+      -- A search lists only the changes it found (0780).
+      and (%(patterns)s::text[] is null or listed.search_text like all(%(patterns)s::text[]))
     group by listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
              local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
              local.corrected_album_artist, local.corrected_title, local.shown_edition;
+"""
+
+# A search (0780). First the albums of the changes whose stored text holds every typed word, by the text's trigram
+# index, at most %(limit)s changes of each table; then those albums' listed rows that hold them, counted by section,
+# kind and album, each with the title its page sorts by. Both read by key, whatever the queue holds.
+_SEARCH_ALBUMS_SQL = _active_library_cte() + """
+    (select 'rows' as origin, correction.album_key
+     from library.local_album_musicbrainz_correction_rows correction
+     where correction.library_id = (select library_id from active_library)
+       and correction.search_text like all(%(patterns)s::text[])
+     limit %(limit)s)
+    union all
+    (select 'files', finished.album_key
+     from library.replaced_file_changes finished
+     where finished.library_id = (select library_id from active_library)
+       and finished.search_text like all(%(patterns)s::text[])
+     limit %(limit)s);
+"""
+_SEARCH_GROUPS_SQL = _LISTED_SQL + """
+    select listed.section, listed.grouping as kind, listed.album_key, count(*)::integer as rows,
+           coalesce((select max(groups.sort_title) from library.local_album_musicbrainz_correction_groups groups
+                     where groups.library_id = listed.library_id and groups.album_key = listed.album_key
+                       and groups.section = listed.section and groups.grouping = listed.grouping), '') as sort_title
+    from listed
+    where listed.section = any(%(sections)s::text[]) and not listed.cleared and listed.leaves_at > %(now)s
+      and listed.search_text like all(%(patterns)s::text[])
+    group by listed.library_id, listed.section, listed.grouping, listed.album_key;
 """
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
@@ -1997,10 +2027,38 @@ class MusicBrainzCorrectionsPostgresRepository:
                   "limit": limit + 1, "rows": max(1, int(rows)), "through": through, "now": _utc_now()}
         with self._connect(self._database_url) as connection:
             listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
-            kept = [entry for entry in listed if entry["kept"]]
-            albums = {(row["kind"], row["album_key"]): row for row in map(_row_mapping, connection.execute(
-                _KIND_PAGE_SQL, {"section": section, "kinds": list(kinds), "now": params["now"],
-                                 "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall())} if kept else {}
+            return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"])
+
+    def search(self, *, sections: Iterable[str], patterns: list[str], limit: int) -> tuple[list[dict[str, object]], bool]:
+        """The changes of the active library that hold every pattern, counted by section, kind and album (each with
+        its ``sort_title``), and whether more than ``limit`` changes hold them, so that this is only a part."""
+        with self._connect(self._database_url) as connection:
+            found = [_row_mapping(row) for row in connection.execute(
+                _SEARCH_ALBUMS_SQL, {"patterns": list(patterns), "limit": int(limit) + 1}).fetchall()]
+            keys = sorted({str(row["album_key"]) for row in found})
+            groups = [_row_mapping(row) for row in connection.execute(_SEARCH_GROUPS_SQL, {
+                "album_keys": keys, "sections": list(sections), "patterns": list(patterns),
+                "now": _utc_now()}).fetchall()] if keys else []
+        partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
+        return groups, partial
+
+    def search_pages(self, *, section: str, listed: list[Mapping[str, object]], patterns: list[str],
+                     limit: int) -> dict[str, dict[str, object]]:
+        """The pages of a search's ``listed`` albums (``kind``, ``album_key``, ``sort_title``, ``kept``, in page
+        order), each album with only the rows that hold every pattern."""
+        kinds = list(dict.fromkeys(str(entry["kind"]) for entry in listed))
+        with self._connect(self._database_url) as connection:
+            return self._pages_of(connection, [{**entry, "before_through": False} for entry in listed],
+                                  section=section, kinds=kinds, limit=max(1, int(limit)), now=_utc_now(),
+                                  patterns=list(patterns))
+
+    def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
+                  limit: int, now: datetime, patterns: list[str] | None = None) -> dict[str, dict[str, object]]:
+        """``listed`` albums as pages by kind: the kept ones' rows in one read by their keys."""
+        kept = [entry for entry in listed if entry["kept"]]
+        albums = {(row["kind"], row["album_key"]): row for row in map(_row_mapping, connection.execute(
+            _KIND_PAGE_SQL, {"section": section, "kinds": list(kinds), "now": now, "patterns": patterns,
+                             "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall())} if kept else {}
         pages = {kind: {"albums": [], "more": False, "reached": True} for kind in kinds}
         for entry in listed:
             page = pages[entry["kind"]]
@@ -2350,8 +2408,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "correction_count": len(result["rows"]), "auto_count": auto,
                            "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
                            "remote_update_reasons": result["remote_update_reasons"]})
-            rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"]}
-                        for row in result["rows"])
+            rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"],
+                         "search_text": row_search_text(compared, row)} for row in result["rows"])
         if albums:
             connection.execute(_STORE_SQL, {
                 "albums": json.dumps(albums), "now": now,

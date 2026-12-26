@@ -45,9 +45,15 @@ _ONE_SQL = """
 _START_CHANGE_SQL = """
     insert into library.replaced_file_changes as change (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, made, run_id,
-      old_files)
+      old_files, search_text)
     select albums.library_id, albums.album_key, %(field)s, %(disc_number)s, %(track_number)s, %(current_value)s,
-           %(proposed_value)s, %(kind)s, %(made)s, %(run_id)s::uuid, %(old_file)s::jsonb
+           %(proposed_value)s, %(kind)s, %(made)s, %(run_id)s::uuid, %(old_file)s::jsonb,
+           -- What its queue row was found by, so a search still finds it (0780). Read by the row's own key.
+           (select correction.search_text from library.local_album_musicbrainz_correction_rows correction
+            where correction.library_id = albums.library_id and correction.album_key = albums.album_key
+              and correction.field = %(field)s and correction.disc_number = %(disc_number)s
+              and correction.track_number = %(track_number)s and correction.current_value = %(current_value)s
+              and correction.proposed_value = %(proposed_value)s limit 1)
     from library.local_albums albums
     where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
     on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value) do update

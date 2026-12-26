@@ -59833,7 +59833,10 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null,
+  // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
+  // search found more changes than it reads.
+  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -60177,27 +60180,30 @@ function isOwnDialogRow(row) {
   return isOneFileRow(row) || row.kind === EDITS_QUEUE_CONVERT_KIND;
 }
 
-function buildEditsQueueApproveHtml(label, approved, attributes) {
+function buildEditsQueueApproveHtml(label, approved, attributes, { disabled = false } = {}) {
   return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
-    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
+    disabled: disabled || editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
 }
 
 // The one Approve / Undo pair: all of the page, or the selection with its count and a reset. Approve decides only
 // changes waiting for approval.
 function buildEditsQueueTopActionsHtml() {
-  if (!(editsQueue.kinds || []).length) return '';
+  // A search acts on what it shows: the buttons for the whole queue stay in their places, switched off.
+  const searching = Boolean(editsQueue.query);
+  if (!(editsQueue.kinds || []).length && !searching) return '';
   const picked = editsQueueSelectedRows();
+  const whole = searching && !picked.length;
   const scope = picked.length ? 'selected' : 'all';
   const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
-    approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
-      disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      disabled: searching || editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
@@ -60468,7 +60474,7 @@ function buildEditsQueueFlatHtml() {
 
 // The queued MusicBrainz look ups: the page's last section, while something is queued.
 function editsQueueLookupsSection() {
-  const items = editsQueue.lookups || [];
+  const items = (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title]));
   return items.length ? { title: 'MusicBrainz look ups', count: `${items.length} queued`, open: true,
     bodyHtml: buildEditsQueueLookupsHtml(items), attributes: { 'data-edits-queue-lookups': '1' } } : null;
 }
@@ -60489,17 +60495,91 @@ function buildEditsQueueCorrectionsHtml() {
   const flat = editsQueue.view === 'flat' && groups.length;
   const sections = [...(flat ? [] : kinds), ...(lookups ? [lookups] : [])];
   const listed = `${flat ? buildEditsQueueFlatHtml() : ''}${sections.length ? buildAlbumTrackSectionsHtml(sections) : ''}`;
+  const phone = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
+  const empty = editsQueue.query ? 'No matching changes.' : 'Nothing is waiting for approval, and nothing was applied automatically.';
   return `<div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
-      ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
-    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
+      <span class="edits-queue-search" data-edits-queue-search></span>
+      ${groups.length || editsQueue.query ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
+    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat', ...(phone ? { size: 'small' } : {}) }) : ''}
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
       <span class="edits-queue-output"><span class="edits-queue-auto-submit" title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}
-    ${listed ? `<div class="edits-queue-tables">${listed}</div>`
-    : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
+    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}${buildEditsQueuePartialHtml()}
+    ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
+}
+
+// A search that found more changes than it reads says so: what is listed is only a part.
+function buildEditsQueuePartialHtml() {
+  return editsQueue.query && editsQueue.partial ? `<div data-edits-queue-partial>${buildOnPageAlertHtml({ severity: 'info',
+    role: 'status', flat: true, className: 'on-page-alert--compact', title: 'Showing only the first matches',
+    message: 'Type more to narrow the search.' })}</div>` : '';
+}
+
+// The search box is the shared search field (partials/search-input.html), taken once from the page's template and
+// kept as one node: each render puts it back in the controls, so what is being typed and its caret stay.
+const EDITS_QUEUE_SEARCH_PAUSE_MS = 250;
+const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
+
+function editsQueueSearchBox() {
+  if (editsQueue.searchBox) return editsQueue.searchBox;
+  const box = document.getElementById?.('edits-queue-search-template')?.content?.firstElementChild?.cloneNode(true) || null;
+  const input = box?.querySelector?.('input[type="search"]');
+  if (!input) return null;
+  input.maxLength = EDITS_QUEUE_SEARCH_MAX_LENGTH;
+  // One read after a pause in typing; Enter and the search button read at once.
+  input.addEventListener('input', () => {
+    clearTimeout(editsQueue.searchTimer);
+    editsQueue.searchTimer = setTimeout(() => searchEditsQueue(input.value), EDITS_QUEUE_SEARCH_PAUSE_MS);
+  });
+  const now = (event) => {
+    event.preventDefault();
+    clearTimeout(editsQueue.searchTimer);
+    searchEditsQueue(input.value);
+  };
+  input.addEventListener('keydown', (event) => { if (event.key === 'Enter') now(event); });
+  box.querySelector?.('[data-search-submit]')?.addEventListener('click', now);
+  editsQueue.searchBox = box;
+  return box;
+}
+
+function mountEditsQueueSearch(detail, typing) {
+  const slot = detail.querySelector?.('[data-edits-queue-search]');
+  const box = slot && editsQueueSearchBox();
+  if (!box) return;
+  const input = box.querySelector('input[type="search"]');
+  if (!typing && input.value.trim().replace(/\s+/g, ' ') !== editsQueue.query) input.value = editsQueue.query;
+  slot.append(box);
+  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
+  if (typing) {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(typing.start, typing.end);
+  }
+}
+
+// The search's key of a name, as the server stores it (musicbrainz_corrections_search.py): case, Latin accents,
+// punctuation and spacing ignored.
+const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().normalize('NFD')
+  .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
+
+// Whether the typed search finds something by these names: every word in one of them. What this device alone holds
+// (queued look ups, unsaved saves) is searched here; the stored changes are searched by the server.
+function editsQueueSearchFinds(names) {
+  const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
+  if (!words.length) return true;
+  const keys = names.map(editsQueueSearchKey).filter(Boolean);
+  return words.every((word) => keys.some((key) => key.includes(word)));
+}
+
+function searchEditsQueue(value) {
+  const query = String(value || '').trim().replace(/\s+/g, ' ').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH);
+  if (query === editsQueue.query) return null;
+  editsQueue.query = query;
+  // Nothing acts on a row the search no longer shows.
+  editsQueue.selected = new Set();
+  editsQueue.searchCollapsed.clear();
+  return refreshEditsQueueAfterChange();
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -60578,7 +60658,10 @@ function renderUtilityEditsQueue() {
   editsQueue.selection?.destroy();
   editsQueue.selection = null;
   disposeEditsQueueLists();
+  const typed = editsQueue.searchBox?.querySelector('input[type="search"]');
+  const typing = typed && document.activeElement === typed ? { start: typed.selectionStart, end: typed.selectionEnd } : null;
   els.detail.innerHTML = buildEditsQueueHtml();
+  mountEditsQueueSearch(els.detail, typing);
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
   installEditsQueueSelection(tables);
@@ -60600,7 +60683,10 @@ function renderUtilityEditsQueue() {
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
-const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
+// During a search every kind with a match is open, whatever was closed before; one closed meanwhile stays closed for
+// that search only.
+const editsQueueClosedKinds = () => (editsQueue.query ? editsQueue.searchCollapsed : editsQueue.collapsed);
+const editsQueueKindOpen = (kind) => !editsQueueClosedKinds().has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
@@ -60692,10 +60778,10 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
 // of the next first read.
 function toggleEditsQueueKind(kind, open) {
   if (!open) {
-    editsQueue.collapsed.add(kind);
+    editsQueueClosedKinds().add(kind);
     return null;
   }
-  editsQueue.collapsed.delete(kind);
+  editsQueueClosedKinds().delete(kind);
   mountEditsQueueList(kind);
   return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind)));
 }
@@ -60708,8 +60794,12 @@ function installEditsQueueSelection(root) {
   const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
     if (editsQueue.selection !== selection) return;
     editsQueue.selected = new Set(ids);
-    const top = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-top]');
+    const detail = getUtilityModalElements().detail;
+    const top = detail?.querySelector?.('[data-edits-queue-top]');
     if (top) top.innerHTML = buildEditsQueueTopActionsHtml();
+    // During a search Write to files writes only selected changes.
+    const write = editsQueue.query ? detail?.querySelector?.('[data-edits-queue-write-slot]') : null;
+    if (write) write.outerHTML = buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections());
   } });
   selection.sync([...editsQueue.selected]);
   editsQueue.selection = selection;
@@ -60737,8 +60827,11 @@ async function readEditsQueueLookups() {
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened.
 function editsQueueSectionUrl(collapsedKinds) {
   const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
-  return `/api/musicbrainz/corrections/edits?section=all${collapsed}`;
+  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
 }
+
+// A read while the search box holds something asks for the changes it finds.
+const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
 // own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
@@ -60752,8 +60845,12 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     return null;
   }
   if (options.render !== false) renderUtilityEditsQueue();
-  const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueue.collapsed])).then((payload) => {
+  const asked = editsQueue.query;
+  const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueueClosedKinds()])).then((payload) => {
+    // An answer to an older search is dropped: the read after it (refreshEditsQueueAfterChange) asks the new one.
+    if (asked !== editsQueue.query) return;
     editsQueue.failed = false;
+    editsQueue.partial = payload.partial === true;
     applyEditsQueueCounts(payload);
   }, () => {
     // Nothing stored is shown without its read; only the device's own unsaved saves.
@@ -60872,7 +60969,9 @@ function editsQueueUnsavedRows(saves) {
 function applyEditsQueueUnsavedKind() {
   Object.keys(editsQueue.pages).filter((key) => key.startsWith(`${EDITS_QUEUE_DEVICE}:`)).forEach((key) => { delete editsQueue.pages[key]; });
   const byKind = new Map();
-  editsQueueUnsavedRows(editsQueueUnsavedSaves()).forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
+  editsQueueUnsavedRows(editsQueueUnsavedSaves())
+    .filter((row) => editsQueueSearchFinds([row.artist_name, row.album_title, row.track_title, row.current_value, row.proposed_value]))
+    .forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
   editsQueue.sections[EDITS_QUEUE_DEVICE] = [...byKind].map(([kind, rows]) => {
     editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${kind}`] = { rows, nextAfter: null };
     return { kind, albums: new Set(rows.map((row) => row.album_key)).size, rows: rows.length };
@@ -60946,7 +61045,9 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
   const count = editsQueue.writeCount + unsaved;
   const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
   const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
-    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
+    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.'
+      // With nothing selected it writes the whole queue, not what a search shows.
+      : editsQueue.query && !editsQueue.selected.size ? 'Clear the search, or select the changes to write.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary', size: 'small',
     disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
@@ -61134,7 +61235,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
-    through ? `&through=${encodeURIComponent(through)}` : ''}`)
+    through ? `&through=${encodeURIComponent(through)}` : editsQueueQueryParam()}`)
     .then((payload) => {
       // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
       if ((editsQueue.pages[key] || null) !== previous) return;
@@ -61463,6 +61564,11 @@ function openEditsQueueRow(key) {
   row.track_number = Number(row.track_number);
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
+  // The row is opened in the whole queue: a search would hide it.
+  if (editsQueue.query) {
+    editsQueue.query = '';
+    editsQueue.kinds = null;
+  }
   editsQueue.found = null;
   editsQueue.target = { id: editsQueueRowId(row), album_key: row.album_key, kinds };
   openEditsQueueDataCorrection();

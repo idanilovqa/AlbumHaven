@@ -682,9 +682,10 @@
 }
 .utility-detail {
   --utility-detail-inset-top: 14px;
+  --utility-detail-inset-side: 18px;
   position: relative;
   overflow-y: auto;
-  padding: var(--utility-detail-inset-top) 18px 18px;
+  padding: var(--utility-detail-inset-top) var(--utility-detail-inset-side) 18px;
 }
 #utility-modal[data-active-tab="appearance"] .utility-detail {
   overflow-x: hidden;
@@ -2264,17 +2265,41 @@
 /* Settings → Edits Queue (MusicBrainz Delivery 2, S4): one full-width page, no sidebar. */
 #utility-modal[data-active-tab="edits-queue"] .utility-modal-body { grid-template-columns: minmax(0, 1fr); }
 #utility-modal[data-active-tab="edits-queue"] .utility-sidebar { display: none; }
-.edits-queue-body { display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
-/* Data Correction: the top Approve / Undo pair at the start, the switch and Write to files at the end. */
-.edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
-.edits-queue-top-actions { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; }
+.edits-queue-body { display: flex; flex-direction: column; gap: 12px; }
+/* The controls, one line close to the panel's top: the search box first, the view, the Approve / Undo pair, then the
+   switch and Write to files at the end. */
+.edits-queue-controls { justify-content: flex-end; align-items: center; flex-wrap: nowrap; gap: 8px 16px; }
+/* Pinned, they hide what scrolls under them: one solid surface out to the scroll area's top and side edges. */
+.edits-queue-controls::before {
+  content: ""; position: absolute; z-index: -1; background: var(--appearance-panel-background, var(--panel));
+  inset: calc(-1 * var(--utility-detail-inset-top, 0px)) calc(-1 * var(--utility-detail-inset-side, 0px)) 0;
+}
+/* The search box takes the room the other controls leave, up to its own width. */
+.edits-queue-search { display: flex; flex: 1 1 300px; min-width: 120px; max-width: 300px; }
+.edits-queue-search > * { flex: 1 1 auto; min-width: 0; }
+.edits-queue-top-actions { display: inline-flex; flex: none; align-items: center; gap: 8px; margin-right: auto; }
 /* Auto submit bulks, then Write to files at the end; on a phone they take their own line, Write to files at the
    left edge and the switch at the right, right under the page header. */
-.edits-queue-output { display: inline-flex; align-items: center; gap: 20px; }
-#utility-modal.is-mobile-page .edits-queue-body { margin-top: 0; }
-#utility-modal.is-mobile-page .edits-queue-output { flex: 1 0 100%; justify-content: space-between; }
+.edits-queue-output { display: inline-flex; flex: none; align-items: center; gap: 16px; }
+.edits-queue-selected-count { color: var(--muted); white-space: nowrap; }
+/* A phone pins exactly three lines: the search box (with the selection's count and its reset beside it, in small
+   type); the Approve / Undo pair and the view; Write to files and Auto submit bulks. The pair's buttons are the
+   controls' own items there, so the count can sit on the first line. */
+#utility-modal.is-mobile-page .edits-queue-controls { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+/* A phone's page has no insets of its own around the list: the surface is the controls' own box. */
+#utility-modal.is-mobile-page .edits-queue-controls::before { inset: 0; }
+#utility-modal.is-mobile-page .edits-queue-search { flex: 1 1 100%; max-width: none; }
+#utility-modal.is-mobile-page .edits-queue-controls:has(.edits-queue-selected-count) .edits-queue-search { flex-basis: calc(100% - 128px); }
+#utility-modal.is-mobile-page .edits-queue-top-actions { display: contents; }
+#utility-modal.is-mobile-page .edits-queue-selected-count { order: 1; font-size: .6875rem; }
+#utility-modal.is-mobile-page [data-edits-queue-clear-selection] { order: 1; }
+#utility-modal.is-mobile-page :is([data-edits-queue-top-action], [data-edits-queue-clear-applied]) { order: 2; }
+/* Clear applied clears the whole queue, not a selection: with rows selected the line keeps to the selection's pair. */
+#utility-modal.is-mobile-page .edits-queue-controls:has(.edits-queue-selected-count) [data-edits-queue-clear-applied] { display: none; }
+#utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 3; margin-left: auto; }
+#utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; }
 #utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
-.edits-queue-selected-count { color: var(--muted); }
+#utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */
 .edits-queue-row-actions { display: inline-flex; align-items: center; gap: 8px; }

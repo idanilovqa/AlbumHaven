@@ -10,7 +10,6 @@ import pytest
 from music_app.services import musicbrainz_release_identity as identity
 from music_app.services.library_browse_postgres import _album_musicbrainz_detail
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
-from music_app.services.musicbrainz_enrichment_postgres import _transaction
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_info import GROUP as INFO_GROUP, RELEASE as INFO_RELEASE
 from tests.py.test_musicbrainz_album_info_postgres import _verified, album  # noqa: F401 (fixture)
@@ -138,7 +137,7 @@ def _answer():
 def test_an_album_without_an_edition_sends_no_request_and_one_that_gets_its_edition_is_read_once(waiting):
     nothing = _Client()
     assert waiting.due() == [] and identity.read_due_editions(waiting.repository, nothing) is None
-    assert nothing.asked == [] and set(_stored(waiting.url).values()) == {(None, [])}
+    assert nothing.asked == [] and all(stored == (None, []) for stored in _stored(waiting.url).values())
 
     waiting.tag("Deluxe Edition", "rel-cedar", "rel-harbor", "rel-else")
     waiting.corrections.refresh(observed_at=NOW)
@@ -228,16 +227,33 @@ def test_a_release_chosen_by_hand_is_placed_from_the_stored_releases(album):  # 
     assert [tuple(row.values()) for row in album["rows"](placed)] == [("none", [])]
 
     album["rows"]("delete from integration.musicbrainz_release_group_editions returning release_group_mbid")
+    assert album["save"](_verified(), at=NOW) == "unchanged"
+    assert [tuple(row.values()) for row in album["rows"](placed)] == [("none", [])], "the same choice writes nothing"
+
+    # The matcher's own choice, placed by a read of the group, then confirmed by hand.
+    album["rows"]("update library.local_album_musicbrainz_releases set decision_source = 'automatic',"
+                  " decided_by_account_id = null, decided_at = null returning album_key")
     assert album["save"](_verified(), at=NOW) == "saved"
-    assert [row["edition_read_due"] for row in album["rows"](
-        "select edition_read_due from library.local_album_musicbrainz_releases")] == [True], "lost, so read again"
+    assert [tuple(row.values()) for row in album["rows"](placed.replace("edition_own_tracks", "edition_read_due"))] == [
+        (None, True)], "lost, so read again"
 
 
 def test_waiting_editions_are_read_by_key(waiting):
     from music_app.services.musicbrainz_release_identity_postgres import _DUE_EDITIONS, _EDITIONS_LEFT
 
-    with isolatedPostgres._connect(waiting.url) as connection, _transaction(connection):
-        connection.execute("set local enable_seqscan = off")  # Shows a missing index whatever the table's size.
+    with isolatedPostgres._connect(waiting.url) as connection, connection.transaction(force_rollback=True):
+        # In a table of a few rows every index costs the same: 3,000 more matched albums, none of them waiting.
+        for table in ("local_albums", "local_album_musicbrainz_releases"):
+            connection.execute(f"alter table library.{table} disable trigger user")
+        connection.execute("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                           " select library_id, artist_id, 'more-' || number, 'More ' || number, '{}'::jsonb"
+                           " from library.local_albums, generate_series(1, 3000) number where album_key = 'rel-cedar'")
+        connection.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                           " release_group_mbid, release_mbid, decision_source, matcher_version, observed_at)"
+                           " select library_id, 'more-' || number, state, release_group_mbid, release_mbid,"
+                           " decision_source, matcher_version, observed_at from library.local_album_musicbrainz_releases,"
+                           " generate_series(1, 3000) number where album_key = 'rel-cedar'")
+        connection.execute("analyze library.local_album_musicbrainz_releases")
         plans = [json.dumps(connection.execute("explain (format json) " + sql, {"limit": 20}).fetchone()["QUERY PLAN"])
                  for sql in (_DUE_EDITIONS, _EDITIONS_LEFT)]
     assert all("local_album_musicbrainz_releases_edition_read_idx" in plan for plan in plans)

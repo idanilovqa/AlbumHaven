@@ -13,6 +13,10 @@ from __future__ import annotations
 from music_app.services.folder_file_counts import BACKFILL_JOB_KIND as FOLDER_COUNT_JOB_KIND
 from music_app.services.folder_file_counts import run_backfill_job as run_folder_count_backfill_job
 from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
+from music_app.services.lastfm_catalogue_refresh import REFRESH_JOB_KIND as LASTFM_PAGE_JOB_KIND
+from music_app.services.lastfm_catalogue_refresh import SCHEDULE_JOB_KIND as LASTFM_SCHEDULE_JOB_KIND
+from music_app.services.lastfm_catalogue_refresh import run_refresh_page_job as run_lastfm_page_job
+from music_app.services.lastfm_catalogue_refresh import run_schedule_job as run_lastfm_schedule_job
 from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
 from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
 from music_app.services.lastfm_love_sync import LOVE_SEND_JOB_KIND as LASTFM_LOVE_SEND_JOB_KIND
@@ -62,6 +66,12 @@ def _lastfm_retry_worker(runner):
     return LastfmRetryService(runner)
 
 
+def _lastfm_catalogue_schedule(runner):
+    from music_app.services.lastfm_catalogue_refresh import CatalogueScheduleStarter, catalogue_refresh_enabled
+
+    return CatalogueScheduleStarter(runner.config) if catalogue_refresh_enabled(runner.config) else None
+
+
 def _welcome_mail_worker(runner):
     from music_app.services.auth_welcome_worker import build_welcome_retry_worker
 
@@ -88,6 +98,12 @@ def register(registry: Registry) -> None:
     # The import of an account's Last.fm history and loved songs: page by page from its state row, so a stopped or
     # failed run continues; each finished run queues the next one half an hour later.
     registry.add_kind(JobKind(LASTFM_IMPORT_JOB_KIND, "integrations", run_lastfm_import_job))
+    # The Last.fm catalogue: the schedule that decides which artist pages are due (it queues its own next run), and
+    # the read of one page with its similar artists' totals. Off without a Last.fm key. On the maintenance lane, so
+    # a long pass over the library never keeps scrobbles, imports or love changes waiting.
+    registry.add_service(HostedService("lastfm-catalogue", "maintenance", _lastfm_catalogue_schedule))
+    registry.add_kind(JobKind(LASTFM_SCHEDULE_JOB_KIND, "maintenance", run_lastfm_schedule_job))
+    registry.add_kind(JobKind(LASTFM_PAGE_JOB_KIND, "maintenance", run_lastfm_page_job))
     # Love turned on or off for a song, sent to Last.fm: the waiting rows of one account, the last state of each.
     registry.add_kind(JobKind(LASTFM_LOVE_SEND_JOB_KIND, "integrations", run_lastfm_love_send_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.

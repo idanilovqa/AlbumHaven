@@ -19139,6 +19139,102 @@
       "rollback": "The drain reads and writes only the kept intents, plus one stuck check (6.5, 11-24: due since the lock was free, a partial index on due_since); reading or rewriting every ignored repair makes sql_statements grow."
     },
     {
+      "id": "py:services/lastfm_catalogue_refresh.py#_refresh_page",
+      "action": "Run refresh _refresh_page",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#_refresh_page:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_refresh.py#_schedule",
+      "action": "Run scheduler _schedule",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#_schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_refresh.py#catalogue_refresh_enabled",
+      "action": "Run refresh catalogue_refresh_enabled",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#catalogue_refresh_enabled:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_refresh.py#run_refresh_page_job",
+      "action": "Run refresh run_refresh_page_job",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#run_refresh_page_job:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_refresh.py#run_schedule_job",
+      "action": "Run scheduler run_schedule_job",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#run_schedule_job:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_catalogue_refresh.py#start_catalogue_schedule",
+      "action": "Run scheduler start_catalogue_schedule",
+      "entrypoints": [
+        "py:music_app/services/lastfm_catalogue_refresh.py#start_catalogue_schedule:scheduler:name"
+      ],
+      "owners": [
+        "music_app/services/lastfm_catalogue_refresh.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/lastfm_history_import.py#run_import_job",
       "action": "Import an account's Last.fm history and loved songs in the worker: page by page from its state row, the first run matching every play once (a backfill with progress on the job row), later runs matching only the artists newly played or gained",
       "entrypoints": [

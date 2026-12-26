@@ -253,3 +253,30 @@ def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(wa
         (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
         assert undone["count"] == 0 and "again" not in undone["message"], "it names no song as put back"
         assert "nothing was moved" in undone["message"].casefold()
+
+
+def test_live_undo_is_refused_when_the_bonus_album_row_is_gone_and_changes_nothing(watcher_repair_inventory):
+    """The bonus songs are on the joined album and their own album's row is gone: there is no album to give them
+    back to, so Undo says so and leaves the join, the songs and Log History as they are."""
+    import asyncio
+
+    from music_app.services import musicbrainz_history_undo
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("delete from library.local_albums where id = %s", (bonus["id"],))
+        connection.commit()
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    refused = asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None))
+
+    assert refused != {"undone": True}
+    assert musicbrainz_history_undo.BONUS_ALBUM_GONE in str(refused)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert stored["state"] == "joined" and stored["applied_at"] is not None, "the join is as it was"
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _logged(connection, library_id, "album_bonus_join_undo") == []

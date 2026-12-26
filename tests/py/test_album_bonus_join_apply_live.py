@@ -437,3 +437,34 @@ def test_live_a_join_the_user_took_apart_stays_apart_when_the_bonus_album_gets_a
         assert apply_bonus_joins(connection, library_id, [bonus["id"], main["id"]]) == ()
         assert _on(connection, bonus["track_ids"]) == {rekeyed["album_key"]}, "still its own album"
         connection.rollback()
+
+
+def test_live_the_one_time_pass_queues_a_join_stored_before_stored_joins_queued_themselves(pair):
+    """A join stored by 0476 alone waits in no queue: the one-time pass (album_bonus_join_queue_pass) queues its
+    two albums for the separation pass, once, and leaves applied joins and joins kept apart alone."""
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    setup_url, library_id, main, bonus = pair
+    woken = []
+    with isolatedPostgres._connect(setup_url) as connection:
+        second = _second_bonus(connection, library_id, main)
+        _record(connection, library_id, main, bonus)
+        _record(connection, library_id, main, second, state="apart", reason="songs_overlap", main_album_key=None,
+                main_signature=None, release_mbid=None)
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where pass = 'bonus_joins'")
+        queue_drain, album_separation_drain.queue_drain = album_separation_drain.queue_drain, woken.append
+        try:
+            result = queue_pass.apply(connection, {}, report=lambda _line: None)
+        finally:
+            album_separation_drain.queue_drain = queue_drain
+
+        assert (result["ready"], result["queued"]) == (True, 1)
+        queued = {row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
+        assert queued == {main["id"], bonus["id"]}, "the joined record's two albums, not the one kept apart"
+        assert woken == [{}]
+        assert apply_bonus_joins(connection, library_id, sorted(queued)) == (bonus["album_key"], main["album_key"])
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        connection.rollback()

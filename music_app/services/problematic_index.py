@@ -366,7 +366,8 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
                 include_loose: bool, *, duplicates: bool = True,
                 loose_folders: list[tuple[int, str]] | None = None,
                 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[int]]:
-    """Fresh items and duplicate results of ``album_ids`` (plus duplicate peers), and the
+    """Fresh items and duplicate results of ``album_ids`` (plus duplicate peers), never of another album that
+    shares a folder with them (its labels and copies are not read here, so its row stays as it is), and the
     loose-track items of ``loose_folders`` (root id, folder), or of every loose group with
     ``include_loose``. Loose groups are read under every root: a read applies root activity.
 
@@ -430,11 +431,12 @@ def _index_rows(repository: Any, connection: Any, library_id: int, album_ids: li
         missing_rows=missing_rows,
         include_initial_detail=False,
         cache_albums=True,
+        album_ids=scoped_ids,
     )
     album_id_by_key: dict[str, int] = {}
     album_id_by_path: dict[str, int] = {}
     for row in [*rows, *missing_rows]:
-        if (album_id := _value(row, "album_id")) is None:
+        if (album_id := _value(row, "album_id")) is None or int(album_id) not in identities_by_album:
             continue
         if key := _value(row, "album_key"):
             album_id_by_key[str(key)] = int(album_id)
@@ -2043,6 +2045,7 @@ def _rebuilt_items(repository: Any, connection: Any, album_ids: list[int]) -> di
         ),
         missing_rows=[],
         include_initial_detail=False,
+        album_ids=album_ids,
     )
     return {str(item.get("key") or ""): item for item in rebuilt.get("items") or []}
 

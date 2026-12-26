@@ -93,9 +93,13 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
         await utilityIntegrationsActions.waitForReady();
         const integrations = new SettingsIntegrations(page);
         await integrations.navigation('Library').click();
-        // The destination is a choice only with a second Main Library folder and Auto Move on. Neither is saved.
-        await integrations.add('Main Library');
-        await integrations.roots('Main Library').last().fill('Unsaved second Main Library folder');
+        // The destination is a choice only with a second Main Library folder and Auto Move on. A third keeps
+        // the side line in the open colour over the 12 px the join is measured on: its fade is a share of the
+        // list's height. None of this is saved.
+        for (const folder of ['Unsaved second Main Library folder', 'Unsaved third Main Library folder']) {
+          await integrations.add('Main Library');
+          await integrations.roots('Main Library').last().fill(folder);
+        }
         await integrations.setMovePolicyEnabled('Library destination', true);
         await actions.toggleSettingsChoice();
         await expectJoinedOutline(page,

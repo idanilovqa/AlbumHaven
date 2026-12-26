@@ -1064,7 +1064,7 @@ function handleMobileSettingsClick(event) {
       closeGalleryMainSurface(false);
       // The original tab's action owns data loading, draft guards, and selection.
       const selected = setUtilityActiveTab(key);
-      if (selected === key) { void loadActiveUtilityTab(); renderUtilityModalContent(); }
+      if (selected === key) { void loadActiveUtilityTab(false, { render: false }); renderUtilityModalContent(); }
     }
     return true;
   }

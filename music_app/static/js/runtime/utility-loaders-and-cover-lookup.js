@@ -503,6 +503,25 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   return `/utilities/problematic-files?${params}`;
 }
 
+// A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
+function replaceOlderProblematicRows(items) {
+  const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
+    .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
+  const newer = new Map(items.filter((item) => item?.key && !saving.has(String(item.key)))
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  for (const owner of ['problematicFiles', 'problematicArtistItems']) {
+    const loaded = state.utility[owner] || [];
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
+    if (loaded.some(isOlder)) {
+      state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
+    }
+  }
+}
+
 function scheduleProblematicServerSearch() {
   if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
   problematicServerSearchTimer = 0;
@@ -564,6 +583,7 @@ async function searchProblematicFilesOnServer(query) {
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -592,6 +612,7 @@ async function loadNextProblematicServerSearchPage() {
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
       const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
       const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      replaceOlderProblematicRows(pageItems);
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
         ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
@@ -2075,7 +2096,8 @@ function prefetchProblematicFilesForSettingsIntent() {
   void loadProblematicFiles(true, { render: 'when-open' });
 }
 
-function loadActiveUtilityTab(force = false) {
+// `render: false`: the caller renders the tab itself (the Edits Queue, whose every render is a full one).
+function loadActiveUtilityTab(force = false, options = {}) {
   if (typeof window !== 'undefined' && window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsUtilityTab(state.utility.activeTab)) return null;
   if (state.utility.activeTab === 'rules') {
     return loadUtilityRules(force);
@@ -2097,7 +2119,7 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
-  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force);
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force, options);
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);
@@ -2224,7 +2246,7 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
     if (generation !== utilityOpenGeneration || !els.overlay || els.overlay.hidden) return;
     renderUtilityModalContent();
     if (!forceLoad) return;
-    loadActiveUtilityTab(true);
+    loadActiveUtilityTab(true, { render: false });
   };
   if (typeof scheduleBrowserAnimationFrame !== 'function') {
     run();

@@ -596,6 +596,20 @@ test('Undo on an unanswered Edit Tags save discards it: its rows leave, nothing 
   assert.match(text(detail.innerHTML), /Write to files \(7\)/);
 });
 
+test('the Edits Queue opened again shows its rows once before its read and once with the answer', async () => {
+  const { context, detail } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  let renders = 0;
+  let html = detail.innerHTML;
+  Object.defineProperty(detail, 'innerHTML', { get: () => html, set: (value) => { renders += 1; html = value; } });
+  const read = context.loadUtilityEditsQueue(true, { render: false });
+  assert.equal(renders, 0, 'the tab that opens it renders it');
+  context.renderUtilityEditsQueue();
+  assert.match(text(html), /Write to files \(7\)/, 'the rows of the last read show at once');
+  await read;
+  assert.equal(renders, 2);
+});
+
 test('a save that settles while the Edits Queue is open leaves its rows at once, with no read', async () => {
   const { context, detail, requests } = queueContext();
   const saves = [UNSAVED];

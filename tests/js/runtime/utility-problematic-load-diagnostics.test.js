@@ -637,6 +637,115 @@ test('a search before the complete list arrives adds the server matches beyond t
   assert.equal(calls.renders, 1);
 });
 
+function loadFilterHelper(items) {
+  const helper = loadSearchHelper({ has_more: false, items });
+  vm.runInContext(listBuilderSource.slice(
+    listBuilderSource.indexOf('function normalizeProblemFilterReason('),
+    listBuilderSource.indexOf('function getProblematicAlbumIssueLabel('),
+  ), helper.context, { filename: listBuilderPath });
+  const filterBy = async (reasons) => {
+    helper.context.state.utility.selectedProblemFilters = reasons;
+    helper.context.scheduleProblematicServerSearch();
+    await helper.runTimers();
+  };
+  const shown = () => Array.from(helper.context.getFilteredProblematicAlbums(), (item) => (
+    [item.key, Array.from(item.problem_reasons).join(), item.detail_loaded === true]));
+  return { ...helper, filterBy, shown };
+}
+
+test('a filter answer replaces the rows loaded before it, so an album whose problem changed is listed', async () => {
+  const gone = { key: 'gone', name: 'Gone Album', problem_reasons: ['Album not found'], detail_loaded: false };
+  const { context, filterBy, shown } = loadFilterHelper([gone]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...gone, problem_reasons: ['Missing cover art'], detail_loaded: true },
+    { key: 'other', name: 'Other Album', problem_reasons: ['Missing cover art'] },
+  ];
+  await filterBy(['Album not found']);
+  assert.deepEqual(shown(), [['gone', 'Album not found', false]]);
+  await filterBy([]);
+  assert.deepEqual(shown(), [['gone', 'Album not found', false], ['other', 'Missing cover art', false]],
+    'the cleared filter shows the newer row too');
+
+  // Read again since: the list's row is the newer one until the search answers again.
+  await filterBy(['Album not found']);
+  utility.problematicFiles = [{ ...gone, problem_reasons: ['Missing cover art'] }];
+  assert.deepEqual(shown(), []);
+});
+
+test('a filter answer renews what else the list shows of an album, and an open detail whose problems changed', async () => {
+  const answer = (key) => ({ key, name: 'New Title', album_artist: 'New Artist', problem_reasons: ['Album not found'], detail_loaded: false });
+  const { context, filterBy } = loadFilterHelper([answer('listed'), answer('open')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...answer('listed'), name: 'Old Title', album_artist: 'Old Artist' },
+    { ...answer('open'), name: 'Old Title', problem_reasons: ['Missing cover art'], detail_loaded: true },
+  ];
+  await filterBy(['Album not found']);
+  assert.deepEqual(Array.from(utility.problematicFiles, (item) => [item.name, item.album_artist, item.detail_loaded]),
+    [['New Title', 'New Artist', false], ['New Title', 'New Artist', false]]);
+});
+
+test('a filter answer keeps an open detail with the same problems and the album a running save makes', async () => {
+  const row = (key, reason) => ({ key, name: key, problem_reasons: [reason], detail_loaded: false });
+  const { context, filterBy, shown } = loadFilterHelper([row('open', 'Album not found'), row('saving', 'Album not found')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...row('open', 'Album not found'), detail_loaded: true }, row('saving', 'Year mismatch'),
+  ];
+  utility.pendingProblematicSaveTasks = { 7: { optimisticAlbums: [{ key: 'saving' }] } };
+  await filterBy(['Album not found']);
+  assert.deepEqual(shown(), [['open', 'Album not found', true]]);
+});
+
+test('a filter answer asked before the list was refreshed never replaces the refreshed rows', async () => {
+  const row = (reason) => ({ key: 'album', name: 'Album', problem_reasons: [reason], detail_loaded: false });
+  for (const olderAnswerFirst of [false, true]) {
+    const { context, runTimers } = loadFilterHelper([]);
+    const { utility } = context.state;
+    utility.problematicFiles = [row('Missing cover art')];
+    const asked = [];
+    const answers = [];
+    context.fetch = (url) => {
+      asked.push(String(url));
+      answers.push(createDeferred());
+      return answers.at(-1).promise;
+    };
+    const reply = async (index, item) => {
+      answers[index].resolve({ ok: true, status: 200, async json() {
+        return { ok: true, complete: true, has_more: false, items: [item], operational_items: [] };
+      } });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    utility.selectedProblemFilters = ['Missing cover art'];
+    context.scheduleProblematicServerSearch();
+    await runTimers();
+    const refresh = context.loadProblematicFiles(true, { render: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, ['/utilities/problematic-files?limit=50&reason=Missing+cover+art', '/utilities/problematic-files?limit=50']);
+
+    if (olderAnswerFirst) await reply(0, row('Missing cover art'));
+    await reply(1, row('Album not found'));
+    await refresh;
+    if (!olderAnswerFirst) await reply(0, row('Missing cover art'));
+    assert.deepEqual(Array.from(utility.problematicFiles, (item) => Array.from(item.problem_reasons).join()), ['Album not found']);
+    assert.notEqual(utility.problematicServerSearchPendingQuery, '', 'the filter is asked again after the refresh');
+  }
+});
+
+test('a later page of a filter answer replaces older loaded rows too', async () => {
+  const { context, filterBy, shown } = loadFilterHelper([]);
+  const { utility } = context.state;
+  utility.problematicFiles = [{ key: 'late', name: 'Late', problem_reasons: ['Missing cover art'] }];
+  await filterBy(['Album not found']);
+  utility.problematicServerSearchHasMore = true;
+  context.fetch = async () => ({ ok: true, async json() {
+    return { items: [{ key: 'late', name: 'Late', problem_reasons: ['Album not found'] }] };
+  } });
+  await context.loadNextProblematicServerSearchPage();
+  assert.deepEqual(shown(), [['late', 'Album not found', false]]);
+});
+
 test('a settled zero-result server search stops the pending state', async () => {
   const { context, calls, runTimers } = loadSearchHelper({
     complete: true,

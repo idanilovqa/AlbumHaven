@@ -881,16 +881,17 @@ function editsQueueSectionUrl(collapsedKinds) {
 }
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
-// own service: the page shows without them when it fails).
-async function loadUtilityEditsQueue(force = false) {
+// own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
+// the rows of the last read; every render builds and measures every open kind.
+async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
   if (!force && !editsQueue.failed && editsQueue.kinds) {
     applyEditsQueueUnsavedKind();
-    renderUtilityEditsQueue();
+    if (options.render !== false) renderUtilityEditsQueue();
     return null;
   }
-  renderUtilityEditsQueue();
+  if (options.render !== false) renderUtilityEditsQueue();
   const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueue.collapsed])).then((payload) => {
     editsQueue.failed = false;
     applyEditsQueueCounts(payload);

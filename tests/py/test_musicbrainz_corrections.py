@@ -169,7 +169,7 @@ def test_tag_edits_refresh_stored_corrections_in_the_background(monkeypatch):
     )
 
     scheduled = []
-    monkeypatch.setattr(store, "schedule_correction_refresh", scheduled.append)
+    monkeypatch.setattr(store, "schedule_correction_refresh", lambda url, **_options: scheduled.append(url))
     monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: None)
     monkeypatch.setattr(library_browse_postgres, "invalidate_postgres_utility_projection_cache", lambda **_: None)
     for name in ("queue_journaled_relation_drain", "invalidate_problematic_albums_payload_cache",
@@ -221,6 +221,40 @@ def test_background_refreshes_run_only_where_enabled_and_fold_requests_into_one_
         threading.Event().wait(0.05)
 
     assert runs == ["postgresql://s4", "postgresql://s4"]
+
+
+def test_a_saves_refresh_starts_after_the_save_and_one_run_takes_every_request_made_meanwhile(monkeypatch):
+    """Started at once, the refresh ran beside the save that asked for it, and the save's last steps waited for it."""
+    import threading
+
+    from music_app.services import library_browse_postgres
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    waits, waiting, go_on, runs = [], threading.Event(), threading.Event(), []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        waiting.set()
+        assert go_on.wait(5)
+
+    monkeypatch.setattr(store, "sleep", sleep)
+    monkeypatch.setattr(store.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: runs.append(self._database_url) or 0)
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", {"postgresql://s4"})
+    monkeypatch.setattr(store, "_REFRESH_RUNNING", {})
+
+    library_browse_postgres.schedule_musicbrainz_correction_refresh("postgresql://s4")
+    assert waiting.wait(5)
+    library_browse_postgres.schedule_musicbrainz_correction_refresh("postgresql://s4")
+    assert runs == [], "The refresh ran while its save was finishing."
+    go_on.set()
+    for _ in range(100):
+        if not store._REFRESH_RUNNING:
+            break
+        threading.Event().wait(0.05)
+
+    assert waits == [store.AFTER_SAVE_SECONDS] and store.AFTER_SAVE_SECONDS >= 1
+    assert runs == ["postgresql://s4"]
 
 
 class _Cursor:

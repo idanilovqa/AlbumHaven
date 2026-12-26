@@ -24,9 +24,8 @@ def _owners(fixture, title):
 
 def _gallery_artists(fixture, album_key):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        return {row["name"] for row in connection.execute(
-            "select artists.name from library.gallery_membership_entries entries"
-            " join library.local_artists artists on artists.id = entries.artist_id where entries.album_key = %s",
+        return {row["artist_display"] for row in connection.execute(
+            "select artist_display from library.gallery_membership_entries where album_key = %s",
             (album_key,)).fetchall()}
 
 
@@ -37,7 +36,8 @@ def _albums_of(fixture):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         keys = [row["artist_key"] for row in connection.execute("select artist_key from library.local_artists").fetchall()]
         found = {}
-        for row in connection.execute(_selected_artist_sql(), {"artist_keys": keys}).fetchall():
+        for row in connection.execute(_selected_artist_sql(), {
+                "artist_keys": keys, "category_count": 0, "visible_categories": []}).fetchall():
             found.setdefault(row["artist_name"], set()).add(row["album_title"])
         return found
 

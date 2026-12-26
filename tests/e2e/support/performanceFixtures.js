@@ -870,6 +870,9 @@ export const test = base.extend({
     const clocks = takeEndedClocks();
     if (clocks.length) {
       await testInfo.attach('clock-ends', { body: JSON.stringify(clocks, null, 1), contentType: 'application/json' });
+      // A passing run keeps no attachment, only its log.
+      console.log(`[clock-ends] at most this late, ms: ${clocks
+        .map(({ at, waits }) => `${at} ${Math.ceil(waits.at(-1)?.latestMs ?? 0)}`).join(', ')}`);
     }
   }, { auto: true }],
   syntheticSearchInventory: [async ({}, use) => {

@@ -8318,6 +8318,64 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/render-markup-helpers.js#endSidebarRowPress",
+      "action": "Draw the tree rebuild that a pressed row held, on the timer the end of the press schedules",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#endSidebarRowPress:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/navigation-tree.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 160,
+        "renderCommits": 1,
+        "domMutations": 1,
+        "markupBytes": 66500,
+        "domQueries": 2,
+        "animationFrames": 1,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-row-press.test.js",
+      "testIdentity": "bounded interaction: a rebuild held under a pressed row renders only the tree window at 14,000 artists",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Revert the press hold in render-markup-helpers.js and its redraw option in core-state-and-helpers.js; the tree then rebuilds under a pressed row again and this entry is removed with it."
+    },
+    {
+      "id": "js:runtime/render-markup-helpers.js#ensureSidebarRowPressListeners",
+      "action": "Mark a press on a tree row, and end it at pointerup, pointercancel or window blur",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:blur",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointercancel",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerdown",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/save-fold-decisions.js#<top-level>",
       "action": "Show another page's save in this page: storage listeners installed by <top-level>",
       "entrypoints": [

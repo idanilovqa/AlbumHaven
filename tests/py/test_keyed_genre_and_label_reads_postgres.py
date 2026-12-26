@@ -42,6 +42,41 @@ def test_the_genre_read_looks_the_artists_tags_up_by_the_albums_own_artist():
     assert " join integration.musicbrainz_artist_display_genres" not in statement
 
 
+def test_album_details_work_an_albums_genres_out_once_not_for_each_song():
+    statement = " ".join(browse._album_detail_sql().split())
+    read, rows = statement.split("coalesce( nullif(library.local_albums.metadata ->> 'album_artist'", 1)
+    assert read.count("as album_genres") == 1
+    assert "genre_decision" not in rows
+    assert "(select opened_album_genres.album_genres from opened_album_genres)" in rows
+
+
+def test_live_album_details_read_an_albums_genres_once_for_all_its_songs(library):
+    setup_url, _ids, _albums = library
+    with isolatedPostgres._connect(setup_url) as connection:
+        run = connection.execute
+        _tag(connection, AMBER, ("Folk", 7))
+        run("insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " select library_id, 'fixture-root', 'main_library', true from library.local_albums limit 1")
+        run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) select library_id, id, artist_id, 'rel-cedar-' || number,"
+            " 'Song ' || number, 1, number, 200, '{}' from library.local_albums, generate_series(3, 12) number"
+            " where album_key = 'rel-cedar'")
+        run("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key || '.flac',"
+            " '{\"scan_cache\": {\"stale\": false, \"file_entry\": {}}}' from library.local_tracks")
+        params = {"album_key": "rel-cedar"}
+        rows = run(browse._album_detail_sql(), params).fetchall()
+        assert [row["album_genres"] for row in rows] == [["Folk"]] * 12
+        (plan,) = run("explain (analyze, format json) " + browse._album_detail_sql(), params).fetchone().values()
+    loops, nodes = {}, [plan[0]["Plan"]]
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("Plans", ()))
+        if node.get("Alias") in ("genre_decision", "genre_match"):
+            loops[node["Alias"]] = node["Actual Loops"]
+    assert loops == {"genre_decision": 1, "genre_match": 1}
+
+
 def test_live_an_albums_genre_reads_its_own_artists_tags_however_many_artists_have_tags(library):
     setup_url, _ids, albums = library
     statement = f"select {browse._album_genre_sql('%(album_id)s::bigint')}"

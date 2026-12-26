@@ -13722,6 +13722,13 @@ def _album_detail_sql() -> str:
           limit 1
         ),
         __SPLIT_ALBUM_GROUPS__,
+        -- The album's genres, once: as a column of the rows they were worked out again for each song.
+        opened_album_genres as materialized (
+          select __ALBUM_GENRE__
+          from library.local_albums opened_album
+          join bootstrap_context on bootstrap_context.library_id = opened_album.library_id
+          where opened_album.album_key = %(album_key)s
+        ),
         legacy_scrobble_counts as (
           select
             integration.listen_history.track_key,
@@ -13826,7 +13833,7 @@ def _album_detail_sql() -> str:
           library.local_albums.cover_path as album_cover_path,
           library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
-          __ALBUM_GENRE__,
+          (select opened_album_genres.album_genres from opened_album_genres),
           __ARTIST_MUSICBRAINZ_COLUMNS__
           (select array_agg(release_key) from library.separate_releases
            where library_id = library.local_albums.library_id) as separate_release_keys,
@@ -13999,7 +14006,7 @@ def _album_detail_sql() -> str:
     ).replace(
         # The gallery card's genre, which the Album Details header shows too.
         "__ALBUM_GENRE__",
-        _album_genre_sql("library.local_albums.id", album="library.local_albums"),
+        _album_genre_sql("opened_album.id", album="opened_album"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),

@@ -352,3 +352,29 @@ def test_live_undo_gives_the_songs_back_from_a_main_album_that_got_another_key(w
     drain(fixture.config, connect=isolatedPostgres._connect)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}, "the queued pass leaves them there"
+
+
+def test_live_undo_after_the_joined_album_was_renamed_names_the_album_the_songs_are_on(watcher_repair_inventory):
+    """Edit Tags renamed the joined album, the bonus songs with it: they are that album's songs now. Undo moves
+    none, and its line names the album they are on instead of saying they left the joined album."""
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        renamed = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, artist_id, album_key || ' ii', 'Solenium II' from library.local_albums where id = %s
+            returning id, album_key""", (main["id"],)).fetchone()
+        connection.execute("update library.local_tracks set album_id = %s where album_id = %s",
+                           (renamed["id"], main["id"]))
+        connection.execute("""update library.local_track_files set metadata = jsonb_set(
+              metadata, '{scan_cache,file_entry,album}', '"Solenium II"')
+            where track_id = any(%s)""", (bonus["track_ids"],))
+        connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {renamed["album_key"]}, "where their tags put them"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 0
+        assert "Solenium II" in undone["message"] and "any more" not in undone["message"]

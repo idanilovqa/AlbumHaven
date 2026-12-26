@@ -495,3 +495,56 @@ def test_live_a_song_of_a_join_taken_apart_does_not_keep_another_album_apart_whi
         assert _stored(connection, library_id, second)["state"] == "joined", "decided on its own"
         assert _stored(connection, library_id, bonus)["reason"] == "user_apart", "the user's record stays"
         connection.rollback()
+
+
+def test_live_songs_the_user_put_on_a_third_album_stay_there_and_the_bonus_albums_rating_follows_them(pair):
+    """The join ends without moving a song: the songs stay on the album they were put on, the emptied bonus album
+    is retired into it, and the rating the user gave the bonus album is that album's now, not dropped."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        third = _second_bonus(connection, library_id, main, name="Another Album")
+        _rate(connection, library_id, bonus, 8)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        connection.execute("update library.local_tracks set album_id = %s where id = any(%s)",
+                           (third["id"], bonus["track_ids"]))
+
+        assert apply_bonus_joins(connection, library_id, [main["id"]]) == (), "no song moves"
+
+        assert _on(connection, bonus["track_ids"]) == {third["album_key"]}, "the user's move stands"
+        assert _album(connection, library_id, bonus["album_key"]) is None, "retired into the album its songs are on"
+        assert _rating(connection, library_id, third) == 8, "the user's rating follows the songs"
+        assert _rating(connection, library_id, main) is None, "the carried copy left the main album"
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert "Another Album" in ended["message"] and "are gone" not in ended["message"]
+        connection.rollback()
+
+
+def test_live_a_join_taken_apart_stays_apart_for_an_album_holding_most_of_its_songs(pair):
+    """The user's choice follows the songs: an album that holds more than half of the songs of a join taken apart
+    is that album, whether or not a row is left under the key it had."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        _take_apart(connection, library_id, bonus)
+        renamed = _second_bonus(connection, library_id, main, name="Solenium Extras II")
+        connection.execute("update library.local_tracks set album_id = %s where id = any(%s)",
+                           (bonus["id"], renamed["track_ids"]))  # one song stays under the key it had
+        connection.execute("update library.local_tracks set album_id = %s where id = any(%s)",
+                           (renamed["id"], bonus["track_ids"]))
+
+        decided = {"state": "joined", "reason": None, "bonus_album_id": renamed["id"], "main_album_id": main["id"],
+                   "release_mbid": str(uuid4()), "bonus_track_ids": bonus["track_ids"],
+                   "bonus_signature": songs_signature(_songs(connection, bonus["track_ids"])),
+                   "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+        _store_bonus_joins(connection, [{"bonus_joins": [decided]}], [renamed["id"], main["id"]],
+                           datetime.now(timezone.utc))
+
+        stored = _stored(connection, library_id, renamed)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        assert apply_bonus_joins(connection, library_id, [renamed["id"], main["id"]]) == ()
+        assert _on(connection, bonus["track_ids"]) == {renamed["album_key"]}
+        connection.rollback()

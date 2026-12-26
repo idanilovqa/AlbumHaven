@@ -23,13 +23,18 @@ def _record(**changes):
     record = {"bonus_album_key": BONUS, "main_album_key": MAIN, "state": "joined", "reason": None, "applied": False,
               "bonus_track_ids": [11, 12], "bonus_signature": songs_signature(bonus),
               "main_signature": songs_signature(main), "main_exists": True, "main_own_live": True,
-              "bonus_exists": True, "bonus_songs": bonus, "main_songs": main, "choices_differ": False}
+              "bonus_exists": True, "bonus_songs": bonus, "main_songs": main, "choices_differ": False,
+              "joined_row_id": 7, "main_album_id": 7, "bonus_album_id": 8}
     return {**record, **changes}
 
 
-def _applied(on=MAIN, **changes):
+def _applied(on=MAIN, row=None, **changes):
+    """An applied join with its bonus songs on the album ``on``: the joined album's row (7) when that is the main
+    album, or when ``row`` says the row was re-keyed in place; else another album's row (9)."""
     record = _record(applied=True, **changes)
-    record["bonus_songs"] = [{**song, "current_key": on, **changes.get("song", {})} for song in record["bonus_songs"]]
+    row = row or (7 if on == MAIN else 9)
+    record["bonus_songs"] = [{**song, "current_key": on, "current_album_id": row, **changes.get("song", {})}
+                             for song in record["bonus_songs"]]
     return record
 
 
@@ -69,7 +74,7 @@ def test_a_join_never_applied_whose_main_album_is_gone_ends():
 def test_an_applied_join_whose_main_album_is_gone_ends_and_its_songs_go_back():
     """The main album re-keyed in place: the songs are on another key and their tags still name the bonus album."""
     renamed = "vessel choir::solenium (remaster)"
-    assert bonus_join_steps([_applied(on=renamed, main_exists=False)]) == [
+    assert bonus_join_steps([_applied(on=renamed, row=7, main_exists=False)]) == [
         Step("end", BONUS, (11, 12), "album_changed")]
 
 
@@ -125,8 +130,68 @@ def test_songs_put_on_a_third_album_stay_there_when_the_join_ends_and_the_line_d
 def test_a_join_taken_apart_after_its_main_album_got_another_key_gives_the_songs_back():
     """The main album was re-keyed and the pass has not ended the join yet: the songs are on the album under its
     new key, and the user's Undo still gives them back."""
-    rekeyed = _applied(on=MAIN + " (canonical)", state="apart", reason="user_apart", main_exists=False)
+    rekeyed = _applied(on=MAIN + " (canonical)", row=7, state="apart", reason="user_apart", main_exists=False)
     assert bonus_join_steps([rekeyed]) == [Step("back", BONUS, (11, 12))]
+
+
+def test_a_song_on_another_albums_row_is_never_moved_whatever_became_of_the_main_album():
+    """The one rule: a step moves only songs on the joined album's row. With the main album's key gone too (renamed
+    or removed), a song the user put on a third album stays there, on Undo and when the pass ends the join."""
+    for main_exists in (True, False):
+        ended = _applied(on=THIRD, main_exists=main_exists)
+        assert bonus_join_steps([ended]) == [Step("end", BONUS, (), "album_changed")]
+        undone = _applied(on=THIRD, main_exists=main_exists, state="apart", reason="user_apart")
+        assert bonus_join_steps([undone]) == [Step("back", BONUS, ())]
+    # One song on the joined row (re-keyed in place), one on a third album: only the first goes back.
+    mixed = _applied(on=MAIN + " (canonical)", row=7, main_exists=False)
+    mixed["bonus_songs"][1].update(current_key=THIRD, current_album_id=9)
+    assert bonus_join_steps([mixed]) == [Step("end", BONUS, (11,), "album_changed")]
+
+
+def test_an_emptied_bonus_album_gives_its_ratings_to_the_one_album_its_songs_are_on_or_keeps_its_row():
+    """The rating rule: the bonus album's row keeps what it holds while a song is on it; left without songs, it is
+    retired into the one album all its songs are on, kept when they are on several, and retired alone only when
+    none of its songs exists any more."""
+    from music_app.services.album_bonus_join_apply import _left_empty
+
+    end = Step("end", BONUS, (), "album_changed")
+    assert _left_empty(_applied(on=THIRD), end) == [(8, 9), (7, None)], "all on one album: its ratings follow"
+    several = _applied(on=THIRD)
+    several["bonus_songs"][1].update(current_key="vessel choir::fourth", current_album_id=10)
+    assert _left_empty(several, end) == [(7, None)], "on several albums: the row is kept"
+    assert _left_empty({**_applied(), "bonus_songs": []}, end) == [(8, None), (7, None)]
+    assert _left_empty(_applied(), Step("end", BONUS, (11, 12), "album_changed")) == [(7, None)], "it has songs again"
+    assert _left_empty(_applied(), end) == [(8, 7), (7, None)], "still on the joined album: its ratings go there"
+
+
+def _line(record):
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    (step,) = bonus_join_steps([record])
+    return step, _history_entry(step, record)
+
+
+_NAMES = {"id": 7, "bonus_title": "Solenium Extras", "main_title": "Solenium", "main_shown": None}
+
+
+def test_songs_left_on_the_joined_album_without_their_own_album_are_not_said_to_have_left_it():
+    """The bonus album's row is gone and the join ends: the songs stay on the joined album, and the line says so."""
+    stay = _applied(main_own_live=False, bonus_exists=False, song={"current_title": "Solenium"}, **_NAMES)
+    step, entry = _line(stay)
+    assert step == Step("end", BONUS, (), "album_changed")
+    assert "no longer of Solenium" not in entry["message"] and "stay" in entry["message"]
+
+
+def test_a_join_that_ends_with_one_song_back_and_one_staying_elsewhere_counts_only_the_song_that_came_back():
+    mixed = _applied(on=MAIN + " (canonical)", row=7, main_exists=False, main_songs=[],
+                     song={"path": "/music/extras/01.flac"}, **_NAMES)
+    mixed["bonus_songs"][1].update(current_key=THIRD, current_album_id=9, current_title="Another Album",
+                                   path="/music/another/02.flac")
+    step, entry = _line(mixed)
+    assert step.track_ids == (11,)
+    assert entry["count"] == 1 and entry["file_names"] == ["01.flac"]
+    assert entry["message"].startswith("1 bonus song of Solenium Extras is on its own album again")
+    assert "Another Album" in entry["message"]
 
 
 def test_a_join_taken_apart_is_no_longer_applied_even_when_no_song_moves():

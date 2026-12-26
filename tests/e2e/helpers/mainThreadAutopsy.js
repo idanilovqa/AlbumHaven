@@ -15,9 +15,9 @@ const KINDS = [
   ['image decoding', /Decode/u],
   ['raster', /Raster/u],
   ['hit test', /HitTest|MouseHover|FakeMouse/iu],
-  ['style', /UpdateLayoutTree|RecalculateStyles|[Uu]pdateStyle|StyleRecalc|StyleEngine/u],
-  ['layout', /Layout(?!Shift)/u],
-  ['paint', /Paint|Layerize|UpdateLayer|Composit|^Commit/u],
+  ['style', /UpdateLayoutTree|RecalculateStyles|[Uu]pdateStyle|[Rr]ecalcStyle|StyleRecalc|StyleEngine/u],
+  ['layout', /Layout(?!Shift)|ShapeText/u],
+  ['paint', /Paint|Layerize|UpdateLayer|Composit|CullRect|^Commit/u],
   ['compile', /[Cc]ompile|v8\.parse|V8\.Parse/u],
   ['html parsing', /ParseHTML/u],
   ['script', /FunctionCall|EvaluateScript|^v8\.|^V8\.|TimerFire|FireAnimationFrame|FireIdleCallback|EventDispatch|RunMicrotasks/u],
@@ -74,7 +74,7 @@ function partsOf(node, from, to) {
   return [...parts].map(([kind, { us, names }]) => ({
     kind,
     ms: rounded(us),
-    top: [...names].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name, spent]) => `${name} ${rounded(spent)}`),
+    top: [...names].sort((a, b) => b[1] - a[1]).slice(0, 4).filter(([, spent]) => rounded(spent) > 0).map(([name, spent]) => `${name} ${rounded(spent)}`),
   })).filter((part) => part.ms > 0).sort((a, b) => b.ms - a.ms);
 }
 

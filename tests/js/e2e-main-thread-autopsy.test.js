@@ -22,12 +22,13 @@ test('a long task is split into its parts by innermost event, each with its own 
     event('Layout', 220, 40, 39),
     event('V8.GC_SCAVENGER', 262, 10, 10),
     event('Paint', 280, 20, 20),
+    event('Document::recalcStyle', 300, 5, 5),
   ]).longTasks;
   assert.equal(task.startMs, 20);
   assert.equal(task.durationMs, 200);
   assert.equal(task.verdict, 'running');
   assert.deepEqual(Object.fromEntries(task.parts.map((part) => [part.kind, part.ms])), {
-    style: 90, layout: 40, other: 30, paint: 20, script: 10, 'garbage collection': 10,
+    style: 95, layout: 40, other: 25, paint: 20, script: 10, 'garbage collection': 10,
   });
   assert.deepEqual(task.scripts, [{ file: 'runtime-bundle.js', name: 'draw', line: 12, ms: 150 }]);
   assert.equal(task.elements, 4000);

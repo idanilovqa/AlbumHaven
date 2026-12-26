@@ -14,7 +14,8 @@ from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.artist_credits import alternative_names
-from music_app.services.edition_title_normalization import split_edition, with_edition
+from music_app.services.disc_album_title import is_disc_label, keeps_own_title, takes_disc_title
+from music_app.services.edition_title_normalization import split_added_edition, split_edition, with_edition
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
@@ -850,14 +851,15 @@ def album_title_target(tag: object, release_title: object, group_title: object) 
 
 
 def edition_rows(rows: list[dict[str, object]], *, title: object, proposed: object, edition: object, source: str,
-                 known: object = "", exceptions: Mapping[tuple[object, ...], str] | None = None,
+                 released_edition: str = "", known: object = "", exceptions: Mapping[tuple[object, ...], str] | None = None,
                  shown_only: bool = False) -> list[dict[str, object]]:
     """``rows`` with the album's edition row, for every source: the edition ``title`` (the album's) names moves to the
     edition tag, which holds ``edition``. The title's row and it are one change, decided together, so where one cannot
     be proposed the other is not. A title naming none lets an empty tag take the one ``proposed`` (the source's title,
-    ``known`` without its edition) names. ``shown_only``: neither is written to files, as a CUE sheet keeps its title."""
+    ``known`` without its edition) names, or the ``released_edition`` taken out of it before. ``shown_only``: neither is written to files, as a CUE sheet keeps its title."""
     exceptions = exceptions or {}
     plain, released = split_edition(proposed, known=known)
+    released = ", ".join(filter(None, (released, released_edition)))
     named = split_edition(title, known=plain)[1]
     row = next((row for row in rows if row["field"] == "album"), None)
     if named and row is None:
@@ -983,21 +985,35 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          **({"local_track_id": track_id} if track_id else {})})
 
     # An album that is one disc of a larger release (a collection's fourth disc) is that disc's own title where it
-    # has one (matcher 12; a bare "CD 4" names nothing), unless other local albums hold the release's other discs:
-    # one album split in two, proposed to be combined instead.
-    disc_title = None if album.get("other_discs_local") else next(
-        (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
-         if disc["position"] == int(album.get("disc_position") or 0)), None)
+    # has one (matcher 12; a bare "CD 4" names nothing) and the tag is not the release's title already
+    # (disc_album_title), unless other local albums hold the release's other discs: one album split in two, proposed
+    # to be combined instead. A disc MusicBrainz gives no name of its own keeps one its tag gives it.
+    position, titles = int(album.get("disc_position") or 0), (album.get("release_title"), album.get("release_group_title"))
+    disc_name = next((disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
+                      if disc["position"] == position), "")
+    disc_title = disc_name if disc_name and not album.get("other_discs_local") \
+        and takes_disc_title(album.get("title"), disc_name, titles) else ""
+    own_title = bool(position and not disc_title and album.get("release_title")
+                     and (not disc_name or is_disc_label(disc_name)) and keeps_own_title(album.get("title"), titles))
     # An edition is no part of a title: the tag's and the release's are compared without it (edition_rows moves it).
     group_title = split_edition(album.get("release_group_title"))[0]
-    named_title = disc_title or album.get("release_title")
+    # Nor are edition words the release alone adds ("[Bonus Tracks]").
+    named_title, added_edition = split_added_edition(
+        disc_title or album.get("release_title"), album.get("title"), album.get("release_group_title"))
     release_title = split_edition(named_title, known=group_title)[0]
     if release_title:
         title = split_edition(album.get("title"), known=release_title)[0]
-        add("album", 0, 0, album.get("title"),
-            release_title if disc_title else album_title_target(title, release_title, group_title), read=title)
+        if own_title:
+            target = title
+        elif disc_title:
+            target = release_title
+        elif position and plain_letters(comparable(title)) == plain_letters(comparable(group_title)):
+            target = group_title  # A box named otherwise than its group: the tag is the group's title already.
+        else:
+            target = album_title_target(title, release_title, group_title)
+        add("album", 0, 0, album.get("title"), target, read=title)
         rows = edition_rows(rows, title=album.get("title"), proposed=named_title, edition=album.get("edition"),
-                            source=source, known=group_title, exceptions=exceptions,
+                            released_edition=added_edition, source=source, known=group_title, exceptions=exceptions,
                             # A CUE sheet has no field for an edition and is not rewritten for one.
                             shown_only=any(track.get("cue") for track in album.get("tracks") or ()))
     # "Various Artists" is proposed like any album artist; tracks keep their own.

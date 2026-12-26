@@ -42531,6 +42531,33 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:saved-cover-second-tab"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:saved-cover-second-tab"
+    ],
+    "expectedContracts": [
+      "saved-cover-shows-in-second-tab",
+      "saved-cover-loads-no-whole-view",
+      "saved-cover-costs-one-album-read-per-tab"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:saved-cover-second-tab",
+      "filesystemCopy": "media/cases/saved-cover-second-tab"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification",
     "profile": "functional-core",
     "setupScope": "isolated",

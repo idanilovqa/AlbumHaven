@@ -19,6 +19,7 @@ import {
   setPastedCoverSaveHeld,
 } from '../helpers/coverLookupProviderHelpers.js';
 import { isDisplayedImageEvidenceReady, waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
+import { GalleryPage } from '../poms/galleryPage.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
@@ -1156,6 +1157,71 @@ test('FTC-COVERS-063 one Other art cover saves at once and reopens selected and 
     await taskCard.getByRole('button', { name: 'Delete notification', exact: true }).click();
     await expect(taskCard).toHaveCount(0);
     await coverLookupActions.closeDrawer();
+  });
+});
+
+// A cover save made every open page load its whole album list again, the saving page too, while the person was
+// already opening the next window. Both pages now read the one album: the other tab shows the saved picture on its
+// card, keeps its place and its cards, and neither tab asks for the view.
+test('FTC-COVERS-075 a saved cover reaches another tab\'s gallery without either tab loading its whole view', { tag: '@area:cover-providers' }, async ({
+  coverLookupActions,
+  galleryActions,
+  page,
+  stepLogger,
+  trackModalActions,
+}) => {
+  test.setTimeout(180_000);
+  const lookup = coverLookupActions.coverLookup;
+  const otherTab = await page.context().newPage();
+  const otherGallery = new GalleryPage(otherTab, test.info());
+  const otherCover = otherGallery.albumCard.coverImageByAlbumName(COVER_LOOKUP_TARGET.album);
+  const requests = [];
+  let chosen = null;
+  let before = null;
+
+  await stepLogger.step('A second tab shows the album in its gallery', async () => {
+    await otherTab.goto(COVER_LOOKUP_FILTERED_URL);
+    before = await coverLookupActions.readDisplayedImageEvidence(otherCover, 'second tab card before the save');
+    await page.bringToFront();
+  });
+
+  await stepLogger.step('Open Cover Look Up and choose another picture of the album', async () => {
+    await galleryActions.goto(COVER_LOOKUP_FILTERED_URL);
+    await galleryActions.waitForGalleryReady();
+    expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET)).toEqual(COVER_LOOKUP_TARGET);
+    await trackModalActions.waitForLoadedSummary();
+    await trackModalActions.openCoverLookup();
+    await coverLookupActions.waitForModalResultsReady();
+    const otherArt = await coverLookupActions.readOtherArtCoverCandidates();
+    chosen = otherArt.find((candidate) => candidate.image.sha256 !== before.sha256);
+    expect(chosen, 'the album has a picture its gallery card does not show').toBeTruthy();
+    const card = lookup.localCoverCardByReference(await coverReferenceForPath(chosen.sourcePath));
+    await lookup.localCoverActionWithin(card).click();
+    await expect(card).toHaveClass(/\bis-active\b/);
+  });
+
+  await stepLogger.step('Save it: the second tab shows it on its card, and neither tab loads its view', async () => {
+    for (const [tab, watched] of [['saving tab', page], ['second tab', otherTab]]) {
+      watched.on('request', (request) => requests.push(`${tab} ${new URL(request.url()).pathname}`));
+    }
+    await lookup.saveRemoteButton.click();
+    await expect(lookup.modal).toBeHidden();
+    await otherTab.bringToFront();
+    await expect.poll(async () => (await coverLookupActions.readDisplayedImageEvidence(
+      otherCover, 'second tab card after the save',
+    )).sha256, { message: 'the second tab shows the saved picture', timeout: 15_000 }).toBe(chosen.image.sha256);
+    await page.bringToFront();
+    // The saving tab gets the same event; its one album read is the end of its own refresh.
+    await expect.poll(() => requests.filter((request) => request === 'saving tab /album-details').length).toBe(1);
+    await expect.poll(async () => (await coverLookupActions.readDisplayedImageEvidence(
+      trackModalActions.trackModal.detailedCoverImage, 'Album Details cover after the save',
+    )).sha256).toBe(chosen.image.sha256);
+    // Longer than the pages wait before a refresh, so a whole load would have been asked for by now.
+    await page.waitForTimeout(2000);
+    expect(requests.filter((request) => request.endsWith(' /view-data')), 'no tab loaded its whole view').toEqual([]);
+    expect(requests.filter((request) => request.endsWith(' /album-details')).sort(), 'one album read per tab')
+      .toEqual(['saving tab /album-details', 'second tab /album-details']);
+    await otherTab.close();
   });
 });
 

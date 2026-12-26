@@ -812,6 +812,14 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/coverLookup.spec.js",
+      "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
+      "area": "cover-providers",
+      "suite": "cover-providers"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/coverLookup.spec.js",
       "case": "FTC-COVERS-022 cover gallery loading starts before the task list responds",
       "area": "cover-providers",
       "suite": "cover-providers",

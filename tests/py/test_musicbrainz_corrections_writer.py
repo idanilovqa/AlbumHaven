@@ -180,13 +180,47 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     row = {**_row(field, "3", current="Harbor Lights.flac"), "kind": kind}
     repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
     writer = _writer(monkeypatch, repository)
-    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded: recorded.append(4))
+    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded, _finished: recorded.append(4))
     monkeypatch.setattr(writer, "_sheet_before_split", lambda album, album_key, rows, recorded: (None, None))
     _run(writer, actor_account_id=7, total_rows=1)
     [(recorded, _album, entry)] = logged
     assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)
     # A split's original is gone, so it has no Undo; a written sheet names its record.
     assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
+
+
+def _convert_row():
+    return {**_row("convert", "2", current="WavPack"), "kind": "files_convert"}
+
+
+def test_an_albums_converted_files_are_one_log_history_entry_without_undo(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "rows": [_convert_row()]}})
+    writer = _writer(monkeypatch, repository)
+    plans = []
+    repository.conversion_plan = lambda **kwargs: plans.append(kwargs) or {
+        "format": "flac", "files": [{"path": r"C:\fixture\Tide Tables\01 - Low Water.wv", "track_id": 1},
+                                    {"path": r"C:\fixture\Tide Tables\02 - Slack.wv", "track_id": 2},
+                                    {"path": r"C:\fixture\Tide Tables\03 - Spring Tide.flac", "track_id": 3}]}
+    converted = []
+    monkeypatch.setattr("music_app.services.musicbrainz_one_file_steps.OneFileSteps.convert_files",
+                        lambda _steps, plan: converted.append(plan))
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert plans == [{"library_id": 1, "album_key": "lumor"}] and len(converted) == 1
+    [(event, _album, entry)] = logged
+    assert (event, entry["count"], entry.get("undo_ref")) == ("files_convert", 2, None)
+    assert entry["files"] == ["01 - Low Water.flac", "02 - Slack.flac"]
+    assert entry["message"] == "Tide Tables: 2 files → FLAC"
+
+
+def test_files_that_were_not_converted_fail_the_album_with_the_reason(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "rows": [_convert_row()]}})
+    writer = _writer(monkeypatch, repository)
+    repository.conversion_plan = lambda **kwargs: {"format": "flac", "files": [{"path": "/fixture/a/01.wv"}]}
+    monkeypatch.setattr("music_app.services.musicbrainz_one_file_steps.OneFileSteps.convert_files",
+                        lambda _steps, plan: "01.flac already exists, so the files were not converted.")
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert [(event, entry.get("reason")) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "01.flac already exists, so the files were not converted.")]
 
 
 def test_a_tag_write_names_its_record_for_undo_each_field_read_before_and_after(monkeypatch, saves, logged):
@@ -269,8 +303,19 @@ def saves(monkeypatch):
     return calls
 
 
+class _NoOpenSteps:
+    def recover(self, **_options):
+        return []
+
+
+_STORED_FILE_STEPS = writer_module._file_steps
+
+
 def _writer(monkeypatch, repository, *, enabled=True, now=NOW):
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    if writer_module._file_steps is _STORED_FILE_STEPS:
+        # A test that names no file steps has none open: the writer's retry never reaches a database here.
+        monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _NoOpenSteps())
     return MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: now)
 
 
@@ -578,9 +623,9 @@ class Steps:
         self.events.append(("renamed", step_id))
         return None
 
-    def recover(self):
-        self.events.append(("recover",))
-        return []
+    def recover(self, **options):
+        self.events.append(("recover", *options.items()))
+        return list(getattr(self, "open_steps", ()))
 
     def relocate(self, *, library_id, album_key, move, recorded=None):
         self.events.append(("relocate", dict(move)))
@@ -604,6 +649,45 @@ def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12
 def _with_steps(monkeypatch, steps):
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
     return steps
+
+
+def test_unfinished_file_steps_are_tried_again_by_the_writers_task_with_no_run_asked_for(monkeypatch):
+    steps = _with_steps(monkeypatch, Steps())
+    clock = {"now": NOW}
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: Repository({}))
+    writer = MusicBrainzCorrectionsWriter(_app(enabled=True), now=lambda: clock["now"])
+
+    def passes(minutes):
+        clock["now"] += timedelta(minutes=minutes)
+        before = len(steps.events)
+        asyncio.run(writer.write_requested())
+        return steps.events[before:]
+
+    # At the start, then every five minutes; only steps left alone for two minutes, so none another request is
+    # making right now.
+    retry = ("recover", ("idle_seconds", 120))
+    assert passes(0) == [retry] and passes(1) == [] and passes(4) == [retry]
+    # While a step stays open (a locked original, an offline drive) the wait doubles, up to an hour.
+    steps.open_steps = [(4, None)]
+    assert passes(5) == [retry]
+    assert passes(5) == [] and passes(5) == [retry]
+    assert passes(19) == [] and passes(1) == [retry]
+    assert passes(39) == [] and passes(1) == [retry]
+    assert passes(59) == [] and passes(1) == [retry]
+    assert passes(59) == [] and passes(1) == [retry], "never longer than an hour"
+    # Nothing left open: back to five minutes.
+    steps.open_steps = []
+    assert passes(60) == [retry] and passes(5) == [retry]
+
+
+def test_nothing_is_recovered_or_moved_while_writing_to_files_is_off(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": ALBUM}), enabled=False)
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    asyncio.run(writer.write_requested())
+
+    assert steps.events == [] and saves == []
 
 
 def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path, logged):
@@ -1107,10 +1191,12 @@ class _SheetFirstSteps:
         return None
 
 
-def _one_file_split(monkeypatch, steps, parts):
+def _one_file_split(monkeypatch, steps, parts, *, kinds=("one_file_split",)):
     from music_app.services import musicbrainz_one_file_steps
 
-    rows = [{**_row("split", "3", track=part, current=f"Side {part}.mp3"), "kind": "one_file_split"} for part in parts]
+    fields = {"one_file_cue": "cue", "one_file_split": "split"}
+    rows = [{**_row(fields[kind], "3", track=part, current=f"Side {part}.mp3"), "kind": kind}
+            for part in parts for kind in kinds]
     repository = Repository({"lumor": {**ALBUM, "rows": rows}})
     repository.one_file_plan = lambda *, library_id, album_key, part=0: {
         "library_id": library_id, "album_key": album_key, "part": part, "path": f"X:/Album/Side {part}.mp3"}
@@ -1131,6 +1217,26 @@ def test_a_split_whose_file_lacks_its_sheets_songs_writes_the_sheet_as_its_own_s
     assert [(event, entry["undo_ref"], entry["message"]) for event, _album, entry in logged] == [
         ("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", "cue_sheet:41", "Side 1.mp3 → 3 tracks"),
         ("file_split", None, "Side 1.mp3 → 3 files")]
+
+
+def test_a_file_with_its_sheet_row_and_its_approved_split_gets_one_sheet_step_and_one_entry_each(
+        monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1], kinds=("one_file_cue", "one_file_split")), actor_account_id=7,
+         total_rows=2)
+
+    # The split's own sheet step stands for the sheet row: one sheet, then the cut, each logged once.
+    assert steps.calls == [("write_cue", 1, False), ("split", 1)]
+    assert [(event, entry["message"]) for event, _album, entry in logged] == [
+        ("cue_sheet_write", "Side 1.mp3 → 3 tracks"), ("file_split", "Side 1.mp3 → 3 files")]
+
+
+def test_a_sheet_row_is_written_on_its_own_while_its_files_split_waits(monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1], kinds=("one_file_cue",)), actor_account_id=7, total_rows=1)
+
+    assert steps.calls == [("write_cue", 1, False)]
+    assert [(event, entry["undo_ref"]) for event, _album, entry in logged] == [("cue_sheet_write", "cue_sheet:41")]
 
 
 def test_every_file_of_an_album_gets_its_sheets_songs_before_any_file_is_cut(monkeypatch, saves, logged):

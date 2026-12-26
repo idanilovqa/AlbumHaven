@@ -36,3 +36,14 @@ class EasyDsf:
 
     def save(self) -> None:
         self._audio.save()
+
+
+def dsf_front_cover(path) -> bytes | None:
+    """The front-cover picture in the file's ID3 chunk (else its first picture), or None."""
+    try:
+        tags = DSF(path).tags
+    except Exception:  # mutagen raises its own errors for a damaged file
+        return None
+    pictures = tags.getall("APIC") if tags is not None else []
+    picture = next((found for found in pictures if found.type == 3), pictures[0] if pictures else None)
+    return bytes(picture.data) if picture is not None and picture.data else None

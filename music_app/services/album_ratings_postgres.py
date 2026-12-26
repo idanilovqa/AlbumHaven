@@ -46,8 +46,11 @@ class PostgresAlbumRatingsService:
         *,
         connection: Any | None = None,
     ) -> dict[str, list[dict[str, object]]]:
+        """Read after the same albums' ``load_album_ratings``, which has checked the owner context."""
         disc_ratings: dict[str, list[dict[str, object]]] = {}
-        for row in self._load_owner_rows(_load_album_disc_ratings_sql(), album_keys, connection):
+        for row in self._load_owner_rows(
+            _load_album_disc_ratings_sql(), album_keys, connection, context_checked=True,
+        ):
             payload = _row_mapping(row, ("album_key", "disc_key", "rating"))
             album_key = _album_key(payload.get("album_key"))
             if album_key:
@@ -119,6 +122,8 @@ class PostgresAlbumRatingsService:
         sql: str,
         album_keys: Iterable[object],
         connection: Any | None,
+        *,
+        context_checked: bool = False,
     ) -> list[object]:
         normalized_keys = _normalized_album_keys(album_keys)
         if not normalized_keys:
@@ -129,7 +134,8 @@ class PostgresAlbumRatingsService:
             else nullcontext(connection)
         )
         with connection_context as ratings_connection:
-            _ensure_bootstrap_context(ratings_connection)
+            if not context_checked:
+                _ensure_bootstrap_context(ratings_connection)
             return list(ratings_connection.execute(sql, (normalized_keys,)).fetchall())
 
     def _connect_to_database(self) -> Any:

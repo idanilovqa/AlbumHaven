@@ -12,6 +12,7 @@ import pytest
 
 from music_app.services.utils import artist_collation_key
 
+from tests.py.search_doubles import search_statement_on_a_double
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
@@ -24,6 +25,7 @@ def _search_answers_without_the_loose_tracks_store(monkeypatch):
     monkeypatch.setattr(
         browse.PostgresLibraryBrowseRepository, "_library_loose_tracks_search_match", lambda *_args: None,
     )
+    monkeypatch.setattr(browse, "execute_on_one_plan", search_statement_on_a_double)
 
 
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):
@@ -138,7 +140,7 @@ class _NoopSearchSnapshotConnection:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
-    def execute(self, sql, params=None):
+    def execute(self, sql, params=None, **_options):
         sql_text = " ".join(str(sql).split()).lower()
         if sql_text.startswith("set transaction isolation level repeatable read"):
             return _InventoryCursor()
@@ -294,7 +296,7 @@ class _EmptyMissingAlbumConnection:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
-    def execute(self, sql, params=None):
+    def execute(self, sql, params=None, **_options):
         from music_app.services.album_release_candidates import _release_candidates_sql
         if sql == _release_candidates_sql():
             return _InventoryCursor()
@@ -9778,11 +9780,12 @@ def test_postgres_album_detail_payload_loads_tracks_for_album_key(monkeypatch):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def execute(self, sql, params=None):
+        def execute(self, sql, params=None, **_options):
             if _is_missing_album_query(sql) or any(table in str(sql) for table in (
                     "library.local_album_musicbrainz_series", "library.local_album_musicbrainz_correction_rows")):
                 return _InventoryCursor()
-            executed.extend([sql, params])
+            if params is not None:  # not the planner setting before the statement
+                executed.extend([sql, params])
             return FakeCursor()
 
     def connect(database_url: str):
@@ -19951,7 +19954,7 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     executed = []
 
     class Connection:
-        def execute(self, sql, params):
+        def execute(self, sql, params, **_options):
             executed.append(params)
             return SimpleNamespace(fetchall=lambda: [{"album_id": 42}])
 
@@ -20702,7 +20705,7 @@ def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
             self.discogs_id = discogs_id
             self.sql = ""
 
-        def execute(self, sql, params):
+        def execute(self, sql, params, **_options):
             self.sql = sql
             return Rows([{"artist": {"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
                                      "disambiguation": None, "discogs_artist_id": self.discogs_id,

@@ -444,7 +444,16 @@ async function handleUtilityBootstrapClick(event) {
     const field = name => String(foobarSection.querySelector(`[data-foobar-source-field="${name}"]`)?.value || '').trim();
     const sync = event.target.closest('#foobar-source-sync');
     const backward = event.target.closest('[data-foobar-source-backward]');
-    if (event.target.closest('[data-foobar-source-choose]')) {
+    if (event.target.closest('[data-foobar-source-browse]')) {
+      event.preventDefault();
+      const onError = error => { if (foobarSection.isConnected) showToast(error.message || 'Folder picker unavailable.', 'error'); };
+      try {
+        const chosen = await window.AlbumHavenPathInput.choose({
+          title: 'Choose the foobar2000 folder', isCurrent: () => foobarSection.isConnected, onError,
+        });
+        if (chosen) foobarSection.querySelector('[data-foobar-source-field="location"]').value = chosen;
+      } catch (error) { onError(error); }
+    } else if (event.target.closest('[data-foobar-source-choose]')) {
       event.preventDefault();
       owner.draft = { location: field('location'), zone: field('zone') };
       await loadFoobarSource({ action: 'choose', body: owner.draft });

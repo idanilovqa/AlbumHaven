@@ -108,7 +108,7 @@ from music_app.services.track_preferences import (
     default_track_preference_overlay,
     save_track_preference,
 )
-from music_app.services.policy_asgi import allowed_actions_for_request, require_action
+from music_app.services.policy_asgi import allowed_actions_for_request, can_browse_server_folders, require_action
 
 
 router = APIRouter()
@@ -672,7 +672,10 @@ async def _foobar_source_response(request: Request, scope) -> JSONResponse:
     can_manage = allowed_actions_for_request(
         request, ("integration.foobar.manage",),
     ).allows("integration.foobar.manage")
-    return JSONResponse({"ok": True, **status, "can_manage": can_manage})
+    return JSONResponse({
+        "ok": True, **status, "can_manage": can_manage,
+        "can_browse": can_manage and can_browse_server_folders(request),
+    })
 
 
 @router.get("/utilities/integrations/foobar/source")

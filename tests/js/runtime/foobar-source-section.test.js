@@ -13,8 +13,9 @@ function load(status, owner = {}) {
     Intl,
   };
   context.window = context;
-  context.ButtonComponent = { renderButton: options => `<button${options.disabled ? ' disabled' : ''} ${Object.keys(options.attributes || {}).join(' ')}>${options.label}</button>` };
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(runtime, '..', 'path-input.js'), 'utf8'), context);
+  context.ButtonComponent = { renderActionButton: options => `<button${options.disabled ? ' disabled' : ''} ${Object.keys(options.attributes || {}).join(' ')}></button>`, renderButton: options => `<button${options.disabled ? ' disabled' : ''} ${Object.keys(options.attributes || {}).join(' ')}>${options.label}</button>` };
   for (const name of ['gallery-main-components.js', 'utility-list-builders.js', 'album-track-table.js']) {
     vm.runInContext(fs.readFileSync(path.join(runtime, name), 'utf8'), context);
   }
@@ -30,10 +31,17 @@ test('before a source is chosen the section asks for a path and a time zone', ()
   assert.match(html, /<button data-foobar-source-choose>Read<\/button>/);
 });
 
+test('the folder button works only where the server offers folder browsing', () => {
+  const section = status => load({ phase: 'not_chosen', can_manage: true, ...status }).buildFoobarSourceSection();
+  assert.match(section({ can_browse: true }), /<button data-path-input-browse[^>]* data-foobar-source-browse>/);
+  assert.match(section({ can_browse: false }), /<button disabled [^>]*data-foobar-source-browse>/);
+  assert.match(section({ can_browse: false }), /<button data-foobar-source-choose>Read<\/button>/);
+});
+
 test('someone who may not manage the source can read the section but not act', () => {
   const html = load({ phase: 'not_chosen', can_manage: false }).buildFoobarSourceSection();
   assert.match(html, /<button disabled data-foobar-source-choose>/);
-  assert.match(html, /data-foobar-source-field="location"[^>]*disabled/);
+  assert.match(html, /<input[^>]* disabled data-foobar-source-field="location"/);
 });
 
 test('the preview shows what would be imported and changes nothing until Import', () => {

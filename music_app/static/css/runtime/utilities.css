@@ -2053,6 +2053,7 @@
 .settings-playback-statistics dl { display: grid; gap: 12px; }
 .settings-playback-statistics dl > div { display: flex; gap: 24px; justify-content: space-between; }
 .settings-playback-statistics dd { margin: 0; }
+[data-foobar-source] .lastfm-inline-field { grid-template-columns: 88px minmax(0, 420px); }
 .settings-foobar-backward { display: flex; gap: 8px; align-items: center; }
 .settings-foobar-backward.is-disabled { opacity: .45; }
 .settings-foobar-format-menu { box-sizing: border-box; width: min(280px, calc(100vw - 16px)); display: flex; flex-direction: column; }

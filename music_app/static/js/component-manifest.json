@@ -1312,6 +1312,7 @@
       "requires": [
         "js/button-component.js",
         "js/navigation-tree.js",
+        "js/path-input.js",
         "js/runtime/album-artbox.js",
         "js/runtime/album-details-cache.js",
         "js/runtime/album-details-components.js",
@@ -1784,6 +1785,7 @@
     },
     "js/runtime/bootstrap-utility-event-handlers.js": {
       "requires": [
+        "js/path-input.js",
         "js/runtime/appearance-backgrounds-bridge.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",

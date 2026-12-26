@@ -35225,7 +35225,11 @@ function buildFoobarSourceSection() {
     const draft = owner.draft || {};
     const zone = draft.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
     return wrap(`<p data-foobar-source-status>Give the foobar2000 folder (the one that holds metadb.sqlite), or an export file: Playback Statistics XML or a Text Tools text file. The folder holds the most: every exact play time foobar2000 kept.</p>
-      <label class="lastfm-inline-field"><span>Folder or export file</span><input class="utility-search-input" type="text" value="${escapeHtml(draft.location || '')}" data-foobar-source-field="location" autocomplete="off" placeholder="Path on the server" ${locked ? 'disabled' : ''}></label>
+      <label class="lastfm-inline-field"><span>Folder or export file</span>${window.AlbumHavenPathInput.render({
+        value: draft.location, ariaLabel: 'Folder or export file', placeholder: 'Path on the server', disabled: locked,
+        canBrowse: status.can_browse === true, browseLabel: 'Browse for the foobar2000 folder',
+        inputAttributes: { 'data-foobar-source-field': 'location' }, browseAttributes: { 'data-foobar-source-browse': true },
+      })}</label>
       <label class="lastfm-inline-field"><span>Time zone of that computer</span><input class="utility-search-input" type="text" value="${escapeHtml(zone)}" data-foobar-source-field="zone" autocomplete="off" placeholder="Europe/Riga" ${locked ? 'disabled' : ''}></label>
       ${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Reading...' : 'Read', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-choose': '1' } })}</div>`);
   }
@@ -71128,7 +71132,16 @@ async function handleUtilityBootstrapClick(event) {
     const field = name => String(foobarSection.querySelector(`[data-foobar-source-field="${name}"]`)?.value || '').trim();
     const sync = event.target.closest('#foobar-source-sync');
     const backward = event.target.closest('[data-foobar-source-backward]');
-    if (event.target.closest('[data-foobar-source-choose]')) {
+    if (event.target.closest('[data-foobar-source-browse]')) {
+      event.preventDefault();
+      const onError = error => { if (foobarSection.isConnected) showToast(error.message || 'Folder picker unavailable.', 'error'); };
+      try {
+        const chosen = await window.AlbumHavenPathInput.choose({
+          title: 'Choose the foobar2000 folder', isCurrent: () => foobarSection.isConnected, onError,
+        });
+        if (chosen) foobarSection.querySelector('[data-foobar-source-field="location"]').value = chosen;
+      } catch (error) { onError(error); }
+    } else if (event.target.closest('[data-foobar-source-choose]')) {
       event.preventDefault();
       owner.draft = { location: field('location'), zone: field('zone') };
       await loadFoobarSource({ action: 'choose', body: owner.draft });

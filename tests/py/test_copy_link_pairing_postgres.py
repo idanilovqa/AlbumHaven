@@ -14,6 +14,7 @@ import pytest
 from music_app.services import copy_folder_links as links
 from tests.e2e.support import isolatedPostgres
 from tests.py.bounded_interactions import scanned_table_rows
+from tests.py.test_library_route_scanned_rows_postgres import published_library  # noqa: F401
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 _LIBRARY_SQL = """select library.libraries.id from app.bootstrap_owners join library.libraries
@@ -219,3 +220,53 @@ def test_live_a_copy_link_batch_is_bounded_by_its_source_albums_whatever_the_pla
     grown = [(index, small, large) for index, (small, large) in enumerate(zip(before, after))
              if large - small > GROWTH_ROWS]
     assert not grown, f"Batches read more rows in a larger library (batch, before, after): {grown}"
+
+
+def _work(node):
+    """What every node of a plan did: the rows it read or produced over all its loops, and those loops."""
+    loops = node.get("Actual Loops", 0)
+    rows = loops * sum(node.get(key, 0) for key in (
+        "Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter", "Rows Removed by Index Recheck"))
+    for child in node.get("Plans", ()):
+        child_rows, child_loops = _work(child)
+        rows, loops = rows + child_rows, loops + child_loops
+    return rows, loops
+
+
+def test_live_a_journal_replay_batch_does_the_same_work_in_a_library_three_times_as_large(
+        published_library, monkeypatch):  # noqa: F811
+    """A first scan and a journal replay publish every album, 250 at a time, and in a generated library every album
+    holds the same songs at the same places and lengths. A batch that met every holder of its songs grew with the
+    library, and the replay with its square (10,000 albums of 16 tracks did not end in 25 minutes). The replay's own
+    statement is measured, on the plan it runs with, as the replay sends it; what the measuring wrote is rolled back.
+    The smaller library already holds more albums than one batch and the albums it can link to.
+    """
+    execute = psycopg.Connection.execute
+    batches: list[tuple[float, float]] = []
+
+    def measured(self, query, params=None, *args, **kwargs):
+        if links.COPY_LINK_CTES in str(query) and len(params["copy_album_ids"]) >= 200:
+            with self.transaction(force_rollback=True):
+                # Ends a batch that would run for minutes; the counts below are what the test holds.
+                execute(self, "set local statement_timeout = '120s'")
+                try:
+                    document = execute(self, "explain (analyze, timing off, format json) " + query, params).fetchone()
+                except psycopg.errors.QueryCanceled:
+                    pytest.fail(f"Replay batch {len(batches) + 1} did not end in 120 seconds.")
+            document = next(iter(document.values()))
+            batches.append(_work((json.loads(document) if isinstance(document, str) else document)[0]["Plan"]))
+        return execute(self, query, params, *args, **kwargs)
+
+    def largest(albums):
+        batches.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(psycopg.Connection, "execute", measured)
+            published_library(albums, tracks_per_album=4)
+        assert len(batches) == albums // 250, batches
+        return max(rows for rows, _loops in batches), max(loops for _rows, loops in batches)
+
+    (small_rows, small_loops), (large_rows, large_loops) = largest(1000), largest(3000)
+    print(f"largest replay batch at 1,000 and 3,000 albums: rows {small_rows:.0f}, {large_rows:.0f}; "
+          f"loops {small_loops:.0f}, {large_loops:.0f}")
+    assert large_rows <= small_rows * 1.25, f"A replay batch produced {small_rows:.0f}, then {large_rows:.0f} rows."
+    assert large_loops <= small_loops * 1.25, f"A replay batch ran {small_loops:.0f}, then {large_loops:.0f} loops."

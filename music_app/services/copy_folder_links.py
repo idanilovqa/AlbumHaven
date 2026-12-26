@@ -37,10 +37,11 @@ _PLACED_TRACKS = """
           from library.local_tracks tracks
           where tracks.album_id = any(%(album_ids)s::bigint[])
 """
-# Those, each with whether it has a live file (``live``).
+# Those, each with whether it has a live file (``live``), looked up per track: "offset 0" keeps it so. Without it
+# (a "limit 1" is dropped inside an exists) the planner may read the live files of the whole library into a hash.
 _GIVEN_TRACKS = _PLACED_TRACKS.format(live=""",
             exists (select 1 from library.local_track_files files
-                    where files.track_id = tracks.id and files.scan_cache_stale is false limit 1) as live""")
+                    where files.track_id = tracks.id and files.scan_cache_stale is false offset 0) as live""")
 
 
 # The same rows for the albums the array ``album_ids_sql`` names, and no read when it names none. A statement
@@ -136,7 +137,7 @@ def _copies_among(songs: str, held: str, carried: str = "") -> str:
 #   when holders not read would have kept it as it was.
 # A song every album holds therefore reads 3 files, never its holders.
 _AFFECTED_FOLDERS = f"""
-    select library_root_id, folder_key from mine_files
+    select library_root_id, folder_key from mine_files where track_id is not null
     union
     select holders.library_root_id, holders.folder_key from (
       select distinct title_identity, track_number, disc, duration_seconds from mine
@@ -248,7 +249,8 @@ _CLASSIFY_SQL = "with " + _classify_ctes(
 
 # Each candidate (the albums ``album_ids_sql`` names) gets its desired link, written where it changed. A folder's
 # class is the stored one, or with ``counted`` the one this statement counted where it counted one. The statement
-# has read the tracks of the albums ``near_albums`` names into ``near_tracks``; other albums' are read here.
+# has read the tracks of the albums ``near_albums`` names, every candidate among them, into ``near_tracks``; other
+# albums' are read here.
 # Returns the albums whose link changed with the albums they linked to before and after, whose duplicates changed
 # too.
 def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
@@ -263,7 +265,6 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
     ), """ if counted else "")
     # The album's own entry of ``desired_by_id``: its link, and the album it linked to before.
     link = "nullif(desired_by_id.links -> albums.id::text -> 'link', 'null'::jsonb)"
-    seen = "(select * from near_tracks union all select * from fetched_tracks)"
     return f"""
     {counted_classes}candidates as materialized (
       select albums.id, albums.album_key, albums.release_year,
@@ -276,9 +277,6 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
                          where artists.id = albums.artist_id offset 0) artists on true
       where albums.library_id = %(library_id)s and albums.id = any({album_ids_sql})
         and {STRAY_NAMED_ALBUM_SQL}
-    ), fetched_tracks as materialized (
-      -- The tracks of the candidates outside ``near_albums``.{_tracks_of(
-          'array(select id from candidates where id not in (select id from near_albums))')}
     ), copy_tracks as materialized (
       -- Each candidate's live tracks with its album's counts and what the pairing needs of the candidate itself,
       -- which a window over the album hands from the candidate's row to its tracks. No step joins one CTE to
@@ -296,7 +294,7 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
             from (select tracks.id, tracks.album_id, tracks.title_identity, tracks.track_number, tracks.disc,
                     tracks.duration_seconds, null::text as album_title_identity, null::text as artist_identity,
                     null::integer as release_year, null::boolean as folded
-                  from {seen} tracks
+                  from near_tracks tracks
                   where tracks.live and tracks.album_id = any(array(select id from candidates))
                   union all
                   select null, id, null, null, null, null, title_identity, artist_identity, release_year, folded
@@ -333,10 +331,9 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
       -- Those albums' live tracks, each with its album's live track count: the tracks read already, and the
       -- other albums' read here.
       select tracks.*, count(*) over (partition by tracks.album_id) as track_count
-      from (select * from {seen} seen where seen.album_id = any(array(select id from source_albums))
+      from (select * from near_tracks where album_id = any(array(select id from source_albums))
             union all
-            ({_tracks_of('array(select id from source_albums where id not in (select id from near_albums) '
-                         'and id not in (select id from candidates))')})) tracks
+            ({_tracks_of('array(select id from source_albums except select id from near_albums)')})) tracks
       where tracks.live
     ), source_songs as materialized (
       -- The live tracks holding the candidates' songs in albums of their title or artist (only those qualify)
@@ -459,8 +456,8 @@ _LINKED = """
     union select owner_id from changed where owner_id is not null
     union select previous_owner_id from changed where previous_owner_id is not null"""
 
-# The batch's tracks are asked for by a sub-select: from the list itself the planner knows its length, and for
-# a whole batch it may read every track of the library instead of theirs.
+# The batch's tracks are asked for by a sub-select, here and in the relation pass's ``mine``: from the list itself
+# the planner knows its length, and for a whole batch it may read every track of the library instead of theirs.
 _LINKS_SQL = (f"""with near_albums as materialized (
       select unnest(%(album_ids)s::bigint[]) as id
     ), near_tracks as materialized ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]',
@@ -474,13 +471,16 @@ _LINKS_SQL = (f"""with near_albums as materialized (
 # statement's own write is not visible to it) and the stored ones elsewhere. ``copy_linked`` names the albums
 # whose links changed and the albums linked. It writes only folder classes and albums' links.
 COPY_LINK_CTES = (f"""
-    mine as materialized ({_PLACED_TRACKS.format(live="")}
+    mine as materialized ({_PLACED_TRACKS.format(live="").replace(
+        '%(album_ids)s::bigint[]', 'array(select unnest(%(album_ids)s::bigint[]))')}
     ), mine_files as materialized (
-      -- Their files, read once: the folders they are in, and which of the tracks are live.
-      select files.* from mine
-      cross join lateral (select files.track_id, files.library_root_id, {_FOLDER} as folder_key,
-                            files.scan_cache_stale is false as live
-                          from library.local_track_files files where files.track_id = mine.id offset 0) files
+      -- Each with its files, read once: the folders they are in, and which of the tracks are live. A track without
+      -- a file keeps one row.
+      select mine.*, files.track_id, files.library_root_id, files.folder_key, coalesce(files.live, false) as live
+      from mine
+      left join lateral (select files.track_id, files.library_root_id, {_FOLDER} as folder_key,
+                           files.scan_cache_stale is false as live
+                         from library.local_track_files files where files.track_id = mine.id offset 0) files on true
     ), affected as materialized ({_AFFECTED_FOLDERS}
     ), {_classify_ctes("select library_root_id, folder_key from affected")},
     relinked as materialized (
@@ -492,13 +492,21 @@ COPY_LINK_CTES = (f"""
       where coalesce(previous.is_copy_container, false) <> counted.is_copy_container
         and tracks.album_id is not null
     ), relinked_related as materialized ({_related_albums('array(select album_id from relinked)')}
+    ), relinked_copies as materialized (
+      -- The copies linked to them now.
+      select linked.id from library.local_albums linked
+      where linked.library_id = %(library_id)s
+        and linked.metadata #>> '{{incomplete_copy_of,album_id}}' = any(array(select album_id::text from relinked))
     ), near_albums as materialized (
-      select album_id as id from relinked union select id from relinked_related
+      select album_id as id from relinked union select id from relinked_related union select id from relinked_copies
     ), near_tracks as materialized (
       -- Their tracks: the given albums' as ``mine`` read them, the others' read here.
-      select mine.*, mine.id in (select track_id from mine_files where live) as live from mine
+      -- One row per track from its file rows, never a look into ``mine_files`` per track: a large batch's look was
+      -- not hashed, and each track read half the batch's files.
+      (select distinct on (id) id, album_id, title_identity, track_number, disc, duration_seconds, live
+       from mine_files order by id, live desc)
       union all
-      ({_tracks_of('array(select id from near_albums where id not in (select unnest(%(album_ids)s::bigint[])))')})
+      ({_tracks_of('array(select id from near_albums except select unnest(%(album_ids)s::bigint[]))')})
     ), link_candidates as materialized (
       -- Themselves, the albums of their title or artist holding copies of their songs (a copy of a fuller album
       -- holds copies of its songs, and so does the fuller album of a copy; only those can link to them or have
@@ -509,9 +517,7 @@ COPY_LINK_CTES = (f"""
       from ({_copies_among('(select * from near_tracks where album_id = any(array(select album_id from relinked)))',
                            'near_tracks')}) other
       union
-      select linked.id from library.local_albums linked
-      where linked.library_id = %(library_id)s
-        and linked.metadata #>> '{{incomplete_copy_of,album_id}}' = any(array(select album_id::text from relinked))
+      select id from relinked_copies
     ), {_links_ctes("array(select album_id from link_candidates)", counted=True)},
     copy_linked as ({_LINKED}
     )""").replace("%(album_ids)s", "%(copy_album_ids)s")

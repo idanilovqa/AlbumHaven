@@ -1997,6 +1997,151 @@ test('an undo while the queue is still being read marks that read outdated: show
   assert.equal(queue('loading'), null);
 });
 
+// An album whose songs are separate files in a rare lossless format: its conversion, waiting for its Convert dialog.
+const CONVERT_ROW = { field: 'convert', disc_number: 0, track_number: 0, current_value: 'WavPack', proposed_value: '3',
+  kind: 'files_convert', mode: 'review', state: 'pending' };
+const CONVERT_PLAN_URL = 'GET /api/musicbrainz/corrections/convert-plan?album_key=tide';
+const CONVERT_ALBUM = { ...ALBUM, album_key: 'tide', album_title: 'Tide Tables' };
+const CONVERT_PLAN = { formats: 'WavPack', format: 'flac', dsd: false, files: [
+  { name: '01 - Low Water.wv', new_name: '01 - Low Water.flac', length_seconds: 185 },
+  { name: '02 - Slack.wv', new_name: '02 - Slack.flac', length_seconds: 62 },
+  { name: '03 - Spring Tide.wv', new_name: '03 - Spring Tide.flac', length_seconds: 240 }] };
+
+function convertQueue({ row = CONVERT_ROW, plan = CONVERT_PLAN, allowed = [MOVE_ACTION], settings = {}, only = false } = {}) {
+  const review = only ? { ...REVIEW, kinds: [], pages: {} } : { ...REVIEW, pages: { ...FIRST_PAGES.review } };
+  return queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...review,
+      settings: { ...(REVIEW.settings || {}), ...settings },
+      kinds: [...review.kinds, { kind: 'files_convert', albums: 1, rows: 1 }],
+      pages: { ...review.pages, files_convert: { albums: [{ ...CONVERT_ALBUM, rows: [row] }], next_after: null } } } },
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, kinds: [], pages: {},
+      settings: { ...(APPLIED.settings || {}), ...settings } } },
+    [CONVERT_PLAN_URL]: plan ? { status: 200, body: plan } : { status: 404, body: { detail: 'This album has no file to convert.' } } },
+  { allowed });
+}
+const convertRow = (html) => html.split('data-cdt-row-key=').find((part) => /\d+ files? → (FLAC|MP3)/.test(text(part))) || '';
+
+test('an album of rare lossless files lists one waiting row with Convert, named by the library\'s format', async () => {
+  const { context, detail } = convertQueue({ settings: { rare_lossless_format: 'flac' } });
+  await context.loadUtilityEditsQueue(true);
+
+  assert.match(text(detail.innerHTML), /Album in a rare lossless format: conversion suggested 1 album, 1 change/);
+  const row = convertRow(detail.innerHTML);
+  assert.match(text(row), /3 files → FLAC/);
+  assert.match(text(row.match(/<button[^>]*data-edits-queue-row-action="approve"[^>]*>[\s\S]*?<\/button>/)?.[0] || ''), /^Convert$/);
+
+  const mp3 = convertQueue({ row: { ...CONVERT_ROW, proposed_value: '1' }, settings: { rare_lossless_format: 'mp3' } });
+  await mp3.context.loadUtilityEditsQueue(true);
+  assert.match(text(convertRow(mp3.detail.innerHTML)), /1 file → MP3/);
+
+  // With no format read (an older server), FLAC: the setting's default.
+  const plain = convertQueue();
+  await plain.context.loadUtilityEditsQueue(true);
+  assert.match(text(convertRow(plain.detail.innerHTML)), /3 files → FLAC/);
+});
+
+test('without moving files allowed a conversion row offers no Convert', async () => {
+  const { context, detail } = convertQueue({ allowed: [] });
+  await context.loadUtilityEditsQueue(true);
+  const row = convertRow(detail.innerHTML);
+
+  assert.match(text(row), /3 files → FLAC/);
+  assert.doesNotMatch(row, /data-edits-queue-row-action="approve"/);
+});
+
+test('a conversion is never approved by Approve all: alone in the queue it leaves Approve all nothing to do', async () => {
+  const { context } = convertQueue({ only: true });
+  await context.loadUtilityEditsQueue(true);
+
+  assert.equal(context.editsQueueHasApprovable(), false);
+  assert.equal(context.editsQueueAllApproved(), false);
+});
+
+test('Convert opens its dialog with each file and its new file: Approve keeps the format, Cancel changes nothing', async () => {
+  const { context, requests } = convertQueue();
+  const dialogs = [];
+  let answer = null;
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return answer; };
+  await context.loadUtilityEditsQueue(true);
+  const row = () => context.editsQueueShownListedRows().find((entry) => entry.kind === 'files_convert');
+  const press = async () => {
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+      'data-edits-queue-row-id': row().id }), preventDefault() {} });
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const decisions = () => requests.filter(([method, url]) => method === 'POST' && /\/rows\/(un)?approve$/.test(url))
+    .map(([, url, body]) => [url.split('/').pop(), body.rows.map((entry) => entry.field), body.split_format ?? null]);
+
+  await press();
+  assert.equal(dialogs[0].title, 'Convert 3 files to FLAC?');
+  assert.equal(dialogs[0].submitLabel, 'Approve');
+  assert.equal(dialogs[0].description, '3 WavPack files are converted to FLAC files, without quality loss. '
+    + 'Each new file keeps its track\'s tags and cover. '
+    + 'Each original file is removed only after every new file is written and checked.');
+  const table = text(dialogs[0].contentHtml);
+  assert.match(table, /# File New file Length/);
+  assert.match(table, /1 01 - Low Water\.wv 01 - Low Water\.flac 3:05/);
+  assert.match(table, /3 03 - Spring Tide\.wv 03 - Spring Tide\.flac 4:00/);
+  assert.deepEqual(decisions(), [], 'Cancel decides nothing');
+
+  answer = true;
+  await press();
+  assert.deepEqual(decisions(), [['approve', ['convert'], 'flac']]);
+});
+
+test('the Convert dialog says how its new files are made: 24-bit for DSD, with loss for MP3, and one file in the singular', async () => {
+  const said = {};
+  for (const [key, plan] of [
+    ['dsd', { ...CONVERT_PLAN, formats: 'DSD', dsd: true }],
+    ['mp3', { ...CONVERT_PLAN, format: 'mp3' }],
+    ['dsdMp3', { ...CONVERT_PLAN, format: 'mp3', dsd: true }],
+    ['one', { ...CONVERT_PLAN, files: CONVERT_PLAN.files.slice(0, 1) }]]) {
+    const { context } = convertQueue({ plan });
+    context.showAppFormDialog = async (options) => { said[key] = [options.title, options.description]; return null; };
+    await context.loadUtilityEditsQueue(true);
+    const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'files_convert');
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.match(said.dsd[1], /^3 DSD files are converted to 24-bit FLAC files\. Each new file keeps/);
+  assert.doesNotMatch(said.dsd[1], /without quality loss/);
+  assert.deepEqual([said.mp3[0], said.dsdMp3[0]], ['Convert 3 files to MP3?', 'Convert 3 files to MP3?']);
+  assert.match(said.mp3[1], /are converted to MP3 files \(320 kbps\), with some quality loss\. Each new file/);
+  assert.match(said.dsdMp3[1], /are converted to MP3 files \(320 kbps\), with some quality loss\./);
+  assert.deepEqual(said.one, ['Convert 1 file to FLAC?', '1 WavPack file is converted to a FLAC file, without quality loss. '
+    + 'The new file keeps its track\'s tags and cover. The original file is removed only after the new file is written and checked.']);
+});
+
+test('an approved conversion shows a solid Convert whose dialog offers Unapprove', async () => {
+  const { context, detail, requests } = convertQueue({ row: { ...CONVERT_ROW, state: 'approved' } });
+  const dialogs = [];
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return true; };
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'files_convert');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.ok(detail);
+  assert.equal(dialogs[0].submitLabel, 'Unapprove');
+  const sent = requests.filter(([method, url]) => method === 'POST' && /\/rows\/(un)?approve$/.test(url));
+  assert.deepEqual(sent.map(([, url, body]) => [url.split('/').pop(), body.split_format ?? null]), [['unapprove', null]]);
+});
+
+test('a conversion that cannot be read says so and opens no dialog', async () => {
+  const { context } = convertQueue({ plan: null });
+  let opened = 0;
+  context.showAppFormDialog = async () => { opened += 1; return null; };
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'files_convert');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(opened, 0);
+});
+
 // "x ~ * *" is tried on every element of the app, with every sibling of each of its ancestors.
 test('no stylesheet reaches every element after a sibling', () => {
   const root = path.join(__dirname, '../../../music_app/static/css');

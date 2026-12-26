@@ -77703,6 +77703,66 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "on a phone (390 px) a finished split and conversion say what became of the old file, with no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-finished-old-file-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "on desktop a finished split and conversion say what became of the old file, with no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-finished-old-file-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on a phone (390 px) a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on desktop a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D1: a data correction entry shows its label and its changes with their status, and no Add to queue",
     "profile": null,
     "setupScope": "suite",
@@ -77741,6 +77801,111 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-row-selection"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "D2-08: a row's text highlights with the mouse and copies without selecting the row, and a hold or a drag off the text still selects rows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-text-selection"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-08: on a phone (390 px) Clear applied takes the applied changes off the list, and one undone from Log History is listed again as Undone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-clear-applied-then-log-history-undo"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "P1-08: on desktop Clear applied takes the applied changes off the list, and one undone from Log History is listed again as Undone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-clear-applied-then-log-history-undo"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "D2-05: on a phone (390 px) a change that is the same for every song of an album is one row, and its Undo takes back every song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-one-row-for-a-whole-album-change"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "D2-05: on desktop a change that is the same for every song of an album is one row, and its Undo takes back every song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-one-row-for-a-whole-album-change"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "D2-04: on a phone (390 px) Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-grouped-and-flat-list-the-same-changes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "D2-04: on desktop Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-grouped-and-flat-list-the-same-changes"
     ],
     "ownerApproval": "approved"
   },
@@ -85777,6 +85942,114 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-named-discs"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-named-discs",
+      "mbid-shown-disc-numbering-restarts"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-named-discs"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-022 a song tagged with a placeholder shows its release's title",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-placeholder-title"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-placeholder-title-filled"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-placeholder-title"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-guest-credit"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-guest-credit-parts",
+      "mbid-shown-guest-opens-gallery"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-guest-credit"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-corrected-titles"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-corrected-album-title",
+      "mbid-shown-song-closing-words-kept"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-corrected-titles"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-025 cards name the edition where the library holds two editions of an album",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-card-editions"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-card-edition-of-two-editions"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-card-editions"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists",
     "profile": "functional-core",
@@ -87656,6 +87929,87 @@
     "mutationOwnership": {
       "databaseIdentity": "case:unsaved-save-edits-queue",
       "filesystemCopy": "media/cases/unsaved-save-edits-queue"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+    "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "one-file-split-written",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:one-file-split-written"
+    ],
+    "filesystemScenarios": [
+      "media-copy:one-file-split-written"
+    ],
+    "expectedContracts": [
+      "split-approved-in-dialog-written-sheet-first",
+      "split-songs-play-new-files-rating-kept",
+      "split-log-history-sheet-then-split"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:one-file-split-written",
+      "filesystemCopy": "media/cases/one-file-split-written"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+    "case": "FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "one-file-split-refused",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:one-file-split-refused"
+    ],
+    "filesystemScenarios": [
+      "media-copy:one-file-split-refused"
+    ],
+    "expectedContracts": [
+      "split-refusal-reason-in-log-history",
+      "split-refusal-leaves-original-untouched"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:one-file-split-refused",
+      "filesystemCopy": "media/cases/one-file-split-refused"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
+    "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-write-clear-undo",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-write-clear-undo"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-write-clear-undo"
+    ],
+    "expectedContracts": [
+      "write-to-files-writes-applied-title-only",
+      "clear-applied-takes-changes-off-the-list",
+      "log-history-undo-puts-old-tag-back-in-file",
+      "undone-write-listed-again-as-undone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-write-clear-undo",
+      "filesystemCopy": "media/cases/edits-queue-write-clear-undo"
     },
     "ownerApproval": "approved"
   },

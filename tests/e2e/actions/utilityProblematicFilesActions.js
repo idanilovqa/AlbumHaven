@@ -834,7 +834,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
     await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
-    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.listItemByTitle(albumTitle), { state: 'detached', timeout: 60000 });
   }
 
   async keepCurrentMusicBrainzIdentity(artistName) {
@@ -1185,8 +1185,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   }
 
   async waitForMusicBrainzCorrectionRows(options = {}) {
-    await this.utilityProblematicFilesTab.musicBrainzCorrectionListItems.first()
-      .waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(this.utilityProblematicFilesTab.musicBrainzCorrectionListItems.first(), { timeout: options.timeout || 60000 });
   }
 
   async expectMusicBrainzHasNoInfo({ key, title }) {

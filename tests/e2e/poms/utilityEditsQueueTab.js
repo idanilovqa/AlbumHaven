@@ -22,6 +22,7 @@ export class UtilityEditsQueueTab extends BasePage {
     this.openKindGroups = page.locator(`${KIND_GROUP}[open]`);
     this.kindGroups = page.locator(KIND_GROUP);
     this.writeButton = page.locator('[data-edits-queue-write]');
+    this.clearAppliedButton = page.locator('[data-edits-queue-clear-applied]');
     // An album in one file's Split dialog (the shared app form dialog), and its table of new files.
     this.splitDialog = page.locator('#app-form-modal');
     this.splitDialogFiles = this.splitDialog.locator('[data-cdt-column="file"]');

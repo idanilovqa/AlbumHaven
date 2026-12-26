@@ -68,6 +68,37 @@ export class UtilityEditsQueueActions {
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
   }
 
+  // The one row of `kind` naming `album` whose change holds `value`.
+  changeRow(kind, album, value) {
+    return this.utilityEditsQueueTab.kindRows(kind).filter({ hasText: album }).filter({ hasText: value });
+  }
+
+  // That row shows `label` (Applied, Undone) beside its buttons.
+  async expectChangeState(kind, album, value, label, { timeout = 30000 } = {}) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1, { timeout });
+    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
+  }
+
+  // Undo on that row: it stays listed, as Undone.
+  async undoChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Undone');
+  }
+
+  async clearApplied() {
+    await expect(this.utilityEditsQueueTab.clearAppliedButton).toBeEnabled();
+    await this.utilityEditsQueueTab.clearAppliedButton.click();
+  }
+
+  // No kind lists a change of `album`.
+  async expectNoChangesOf(album, { timeout = 30000 } = {}) {
+    await this.expectLoaded();
+    await expect(this.utilityEditsQueueTab.rows.filter({ hasText: album })).toHaveCount(0, { timeout });
+  }
+
   // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
   // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
   async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {

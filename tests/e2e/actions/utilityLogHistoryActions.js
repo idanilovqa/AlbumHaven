@@ -56,6 +56,15 @@ export class UtilityLogHistoryActions {
     );
   }
 
+  // Undo of the selected entry's write, as a person presses it: Undo, then Undone in its place.
+  async undoSelectedWrite({ timeout = 60000 } = {}) {
+    const tab = this.utilityLogHistoryTab;
+    await expect(tab.undoWriteButton).toBeEnabled({ timeout });
+    await tab.undoWriteButton.click();
+    await expect(tab.undoneBadge).toBeVisible({ timeout });
+    await expect(tab.undoWriteButton).toHaveCount(0);
+  }
+
   async readSelectedEntryId() {
     return String(
       await this.utilityLogHistoryTab.activeListItem.getAttribute('data-utility-log-history-id')

@@ -276,7 +276,8 @@ test('FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it 
 // Hosted FTC-PLAYER-031: the reload cut off the paused page's request that gives playback back, so the server
 // still named that page as playing. The next page came back as another client and showed "Playing in another tab"
 // with Play here over its own paused song. Here the relay holds that request on every run until the page has
-// read the shared state and Play was pressed; then it arrives, late, and must not end the new playback.
+// read the shared state and Play was pressed; then it arrives, late, and must not end the new playback. The server
+// does not learn meanwhile that the old page has gone, so a wrong label stays instead of righting itself in 4 s.
 test('FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place', { tag: '@area:playback' }, async ({
   appBarActions,
   context,
@@ -321,7 +322,7 @@ test('FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back sh
         const shared = await (await firstRead).json();
         expect(shared.is_playing_here || shared.is_playing_elsewhere, 'the server still names the paused page').toBe(true);
         await expect(player.title).toContainText(TRACKS[1]);
-        await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
+        await expect(player.playButton, 'the reloaded page offers Play').toHaveAttribute('aria-label', 'Play');
         await expect(player.elsewhereOverlay).toBeHidden();
       });
 

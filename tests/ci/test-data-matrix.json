@@ -122221,6 +122221,267 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-order-desktop",
+    "databaseScenarios": [
+      "series:owned-two-series-of-five-reordered"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "series-gallery-year-then-series-number",
+      "series-order-survives-reload"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-order-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-order-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups and 2 series of five (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), then renumbers and re-dates the five of one series (orderSeriesAlbums), removed in finally (removeSeriesTreeSeries)",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "the series gallery lists the seeded albums in the seeded order: earliest year first, then the number in the series (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series <nnn>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "series-featured-in-desktop",
+    "databaseScenarios": [
+      "series:owned-one-series-one-list"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "featured-in-heading-holds-lists",
+      "album-details-series-and-featured-in-lines",
+      "series-tree-menu-marks-kind",
+      "series-kind-default-restored"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-featured-in-desktop"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group series-featured-in-desktop): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 10 decided albums, 10 release groups, 1 series of five and 1 list of five (tests/e2e/helpers/seriesTreeFixture.js seedSeriesTreeSeries), removed in finally (removeSeriesTreeSeries)",
+          "PUT /api/musicbrainz/series/<mbid>/kind sets and clears owner_kind on the seeded series row; the row is removed in finally",
+          "derived: the Series tree projection (migration 0398) evaluates the marked albums on GET /series-tree"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": [
+          "the Series tree projection pass queued by GET /series-tree"
+        ]
+      },
+      "ownedResources": [
+        "Series Tree Performance release groups, series, links and decisions"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeSeriesTreeSeries deletes every seeded row and checks none is left",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/seriesTreeFixture.js removeSeriesTreeSeries"
+      },
+      "integrity": "the list is under Featured In, each album names its series on the right line, and the menu moves the series to Featured In and back (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds MusicBrainz decisions and series that the Series tree projection derives from"
+      },
+      "evidence": [
+        "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+        "tests/e2e/helpers/seriesTreeFixture.js",
+        "music_app/static/js/runtime/modal-and-overlay-helpers.js",
+        "music_app/services/musicbrainz_release_identity_postgres.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the projection rows the Series tree pass writes are not traced statement by statement here",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Series Tree Performance <n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_series",
+            "key": {
+              "name": "Series Tree Performance Series 001, Series Tree Performance List 01"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_group_series",
+            "key": {
+              "release_group_mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "album_key": "<first 10 undecided albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/seriesTreeFixture.js (seedSeriesTreeSeries / removeSeriesTreeSeries)",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",

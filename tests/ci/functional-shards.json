@@ -3736,6 +3736,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
       "area": "tag-edit",

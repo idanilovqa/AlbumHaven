@@ -115,6 +115,9 @@ export class MobileLayoutPage {
     this.settingsDrawer = page.locator('#mobile-settings-drawer');
     this.subsectionButton = page.locator('#mobile-settings-section-button');
     this.subsectionMenu = page.locator('#mobile-settings-subsection-menu');
+    // Album Details' Series and Featured In lines; each name on them is a link to that series' gallery.
+    this.albumSeriesLine = page.locator('#track-modal [data-album-details-series="series"]');
+    this.albumFeaturedInLine = page.locator('#track-modal [data-album-details-series="featured_in"]');
     this.albumCover = page.locator('#track-modal-cover');
     this.albumThumbnail = page.locator('#mobile-page-cover');
     this.albumOverview = page.locator('#track-modal .mobile-album-overview');

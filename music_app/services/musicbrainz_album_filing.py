@@ -1,9 +1,10 @@
 """Which artist's page lists an album whose release a person saved in MusicBrainz Info.
 
-The gallery lists an album under the artist its owner credit names. A saved release of another band replaces the
-owner credits the tags gave the album with one naming that band, marked ``filed_by_choice``; its value keeps the
-tags' owners, for the way back. A publication writes no owner credit from the tags beside a marked one
-(``not_filed_sql``) and keeps the marked one, until a tag save renames the album's artist. Tags, files, the album key and ``local_albums.artist_id`` stay.
+The gallery lists an album under the artist its owner credit names. A saved release of another band replaces the owner
+credits the tags gave the album with one naming that band, marked ``filed_by_choice``; its value keeps the tags'
+owners by name, for the way back: a band left without albums is retired meanwhile. A publication writes no owner
+credit from the tags beside a marked one (``not_filed_sql``) and keeps the marked one, until a tag save renames the
+album's artist. Tags, files, the album key and ``local_albums.artist_id`` stay.
 """
 from __future__ import annotations
 
@@ -86,12 +87,15 @@ _FILE_SQL = f"""
           select 1 from library.local_album_featured_artists held
           where held.album_id = %(album_id)s and held.featured_kind = 'owner' and held.artist_id = %(artist_id)s)
       returning credits.artist_id
+    ), kept as (
+      select jsonb_agg(jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
+                                          'sort_name', artists.sort_name) order by artists.id) as owners
+      from left_owners join library.local_artists artists on artists.id = left_owners.artist_id
     )
     insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
     select %(library_id)s, %(album_id)s, %(artist_id)s, 'owner', jsonb_build_object(
              'source', 'runtime_scan_cache', '{FILED}',
-             coalesce((select jsonb_agg(left_owners.artist_id order by left_owners.artist_id) from left_owners),
-                      '[]'::jsonb))
+             coalesce((select owners from kept), '[]'::jsonb))
     on conflict (library_id, album_id, artist_id, featured_kind) do nothing;
 """
 
@@ -103,16 +107,26 @@ _UNFILE_SQL = f"""
       where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
         and credits.album_id = albums.id and credits.featured_kind = 'owner' and credits.metadata ? '{FILED}'
       returning albums.library_id, albums.id as album_id, albums.artist_id, credits.metadata -> '{FILED}' as owners
+    ), kept as (
+      select left_choice.library_id, owner.artist_key, owner.name, owner.sort_name
+      from left_choice
+      cross join lateral jsonb_to_recordset(left_choice.owners) as owner(artist_key text, name text, sort_name text)
+      where left_choice.artist_id is null
+         or left_choice.owners @> jsonb_build_array(jsonb_build_object('id', left_choice.artist_id))
+    ), returned as (
+      insert into library.local_artists (library_id, artist_key, name, sort_name, metadata)
+      select library_id, artist_key, name, sort_name, '{{"source": "runtime_scan_cache"}}'::jsonb from kept
+      on conflict (library_id, artist_key) do update set last_seen_at = now()
+      returning id
     )
     insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
-    select left_choice.library_id, left_choice.album_id, artists.id, 'owner', '{{"source": "runtime_scan_cache"}}'::jsonb
+    select left_choice.library_id, left_choice.album_id, owner.id, 'owner', '{{"source": "runtime_scan_cache"}}'::jsonb
     from left_choice
     cross join lateral (
       select left_choice.artist_id as id
       union
-      select kept.value::bigint from jsonb_array_elements_text(left_choice.owners) kept
-      where left_choice.artist_id is null or left_choice.owners @> to_jsonb(left_choice.artist_id)
+      select returned.id from returned
     ) owner
-    join library.local_artists artists on artists.id = owner.id
+    where owner.id is not null
     on conflict (library_id, album_id, artist_id, featured_kind) do nothing;
 """

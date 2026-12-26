@@ -203,7 +203,10 @@ def test_the_album_joins_the_band_the_library_already_has(owned, matched):
         owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                       f" values ('{BAND}', 'Harbourline', now()) returning mbid")
         owned["rows"]("insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state,"
-                      f" artist_mbid, decision_source) select library_id, id, 'matched', '{BAND}', 'automatic'"
+                      f" artist_mbid, decision_source, confidence, evidence_summary, matcher_version, first_observed_at,"
+                      " last_observed_at, created_at, updated_at, selected_at, last_verified_at)"
+                      f" select library_id, id, 'matched', '{BAND}', 'automatic', 1, 'ok', 5, now(), now(), now(), now(),"
+                      " now(), now()"
                       " from library.local_artists where name = 'The Harbourline' returning id")
     assert owned["save"](_verified()) == "saved"
     assert _filed_under(owned) == ["The Harbourline" if matched else "harbourline"]
@@ -215,11 +218,11 @@ def test_an_album_shared_by_several_bands_returns_to_all_and_stays_where_the_ban
     assert owned["save"](_verified()) == "saved"
     assert _filed_under(owned) == ["Harbourline"]
     assert owned["save"](None, at=NOW + timedelta(hours=1)) == "saved"
-    assert _filed_under(owned) == ["Rowan Vale", "Guest Swell"]
+    assert _filed_under(owned) == ["Guest Swell", "Rowan Vale"], "the band only this album named is back too"
 
     _credit(owned, "Harbourline")
     assert owned["save"](_verified(), at=NOW + timedelta(hours=2)) == "saved"
-    assert _filed_under(owned) == ["Rowan Vale", "Guest Swell", "Harbourline"]
+    assert _filed_under(owned) == ["Guest Swell", "Harbourline", "Rowan Vale"]
     assert len(owned["rows"]("select 1 from library.local_album_featured_artists"
                              " where featured_kind = 'featured_track_artist'")) == 1
 

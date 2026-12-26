@@ -9,7 +9,7 @@ from functools import partial
 
 from music_app.services.musicbrainz_http import count_json_matches
 from music_app.services.musicbrainz_http import get_json as _shared_get_json
-from music_app.services.release_versions import marked_instrumental, names_instrumental
+from music_app.services.release_versions import marked_instrumental, names_instrumental, whole_instrumental
 
 # Identity enrichment never remembers failures: a direct-entity 404 after a
 # successful search is mirror catch-up and must be retried on the next run.
@@ -334,8 +334,11 @@ def _recording_mark(track: JsonDict) -> JsonDict:
 
 
 def _marked_tracks(tracks: list[JsonDict], release: JsonDict, medium: JsonDict) -> list[JsonDict]:
-    """A medium's tracks, marked instrumental where its title, the release's or the release's note says so."""
-    return marked_instrumental(tracks, medium.get("title"), release.get("title"), release.get("disambiguation"))
+    """A medium's tracks, marked instrumental where its title says so, or the release's title or note of the whole
+    release: a note beside a disc titled so ("Instrumentals") speaks of that disc."""
+    titled = any(names_instrumental(other.get("title")) for other in release.get("media") or [] if isinstance(other, dict))
+    whole = whole_instrumental(release.get("title")) or not titled and whole_instrumental(release.get("disambiguation"))
+    return marked_instrumental(tracks, medium.get("title"), "instrumental" if whole else None)
 
 
 def _tracklist_track(position: int, track: JsonDict) -> JsonDict:

@@ -88,6 +88,32 @@ def split_edition(title: object, *, known: object = "") -> tuple[str, str]:
     return plain, ", ".join(editions)
 
 
+# The words of a release title's closing bracket that only say what it was sold with, or as which disc.
+_SOLD_AS = re.compile(r"(?:bonus|tracks?|cds?|dis[ck]s?|dvds?|version|digipac?k|with|and|\d{1,4}"
+                      r"|бонус\w*|трек(?:и|ами|ов)?|диски?|с|и)", re.IGNORECASE)
+_SOLD_WITH = re.compile(r"\b(?:bonus|digipac?k|бонус\w*)\b", re.IGNORECASE)
+_DISC_NUMBER = re.compile(r"(?:cd|dis[ck]|диск)\s*\d+", re.IGNORECASE)
+
+
+def split_added_edition(release_title: object, *others: object) -> tuple[str, str]:
+    """A release's title without a closing bracket of edition words that none of ``others`` (the tag and the release
+    group's title) has, and that edition: "Harbour [Bonus Tracks]" is "Harbour" and "Bonus Tracks". A disc's number is
+    no edition. Any other bracket stays: it may say which recording this is, or be another name."""
+    text = str(release_title or "").strip()
+    match = _TERMINAL_DESCRIPTOR.fullmatch(text)
+    if match is None:
+        return text, ""
+    words = (match["paren"] or match["bracket"]).strip()
+    if any(_words(words) in _words(other) for other in others) or _versions_named(words):
+        return text, ""
+    if _DISC_NUMBER.fullmatch(words):
+        return match["title"].strip(), ""
+    named = re.fullmatch(r"[\w ]*\b\w*edition", words, re.IGNORECASE) and not _keeps(words)
+    if named or _SOLD_WITH.search(words) and all(map(_SOLD_AS.fullmatch, _words(words).split())):
+        return match["title"].strip(), words
+    return text, ""
+
+
 def with_edition(tag: object, edition: str) -> str:
     """The edition tag with ``edition`` added after what it holds, without what it says already, in the same or other
     words: a tag "2011 Remaster" takes nothing from "Remastered" and "Deluxe" from "Remastered, Deluxe"."""

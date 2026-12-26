@@ -2,8 +2,9 @@
 a user's release choice or clear, written in one transaction.
 
 A save writes only that album's release decision and artist identity (both manual, with who and when),
-the catalogue rows they name, and an audit row. The album's journal marks follow from the identity
-triggers (0424), as for Assign artist; nothing here touches the gallery generation, a tag or a file.
+the artist it is listed under (``musicbrainz_album_filing``), the catalogue rows they name, and an audit
+row. The album's journal marks follow from the identity and credit triggers (0424, 0108), as for Assign
+artist; nothing here touches the gallery generation, a tag or a file.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from typing import Any
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
+from music_app.services.musicbrainz_album_filing import file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_enrichment_postgres import (
     _ARTIST_ENRICHMENT_LOCK_SQL,
@@ -136,8 +138,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         placement, own_tracks = settled_placement(
             listed.get("releases") or [], release_mbid=decision["release_mbid"], disc_position=None,
             pairing=edition.get("track_pairing") or []) or (None, [])
+    matches = verified["check"]["outcome"] == "match"
     write = {
-        **params, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
+        **params, "matches": matches, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
         "release_group_mbid": group_mbid, "release_mbid": decision.get("release_mbid"),
         "match_quality": quality,
         "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality == "reordered" else []),
@@ -153,6 +156,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     }
     connection.execute(_UPSERT_RELEASE_DECISION_SQL, write)
     connection.execute(_UPSERT_IDENTITY_SQL, write)
+    # Only a release that is these files' album moves it; one that differs is stored and leaves it where its tags say.
+    file_album(connection, album, first["artist_mbid"], first.get("artist_name") or first.get("name") or "",
+               another_band=write["tag_differs"] and matches)
     end_suggestions_only(connection, album["library_id"], params["album_key"])
     connection.execute(_DELETE_SUGGESTIONS_SQL, write)
     connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_saved", "metadata": json.dumps({
@@ -352,6 +358,10 @@ _UPSERT_RELEASE_DECISION_SQL = """
         edition_read_due = excluded.edition_placement is null
           and library.local_album_musicbrainz_releases.edition_placement is not null,
         decision_source = 'manual',
+        -- A saved release that is the album leaves no doubt of the matcher's about an earlier one.
+        certainty_tier = case when not %(matches)s then library.local_album_musicbrainz_releases.certainty_tier end,
+        uncertain_evidence = case when not %(matches)s
+                                  then library.local_album_musicbrainz_releases.uncertain_evidence end,
         decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
         matcher_version = excluded.matcher_version, observed_at = excluded.observed_at,
         updated_at = excluded.updated_at;

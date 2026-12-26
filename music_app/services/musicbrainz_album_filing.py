@@ -1,0 +1,132 @@
+"""Which artist's page lists an album whose release a person saved in MusicBrainz Info.
+
+The gallery lists an album under the artist its owner credit names. A saved release of another band replaces the owner
+credits the tags gave the album with one naming that band, marked ``filed_by_choice``; its value keeps the tags'
+owners by name, for the way back: a band left without albums is retired meanwhile. A publication writes no owner
+credit from the tags beside a marked one (``not_filed_sql``) and keeps the marked one, until a tag save renames the
+album's artist. Tags, files, the album key and ``local_albums.artist_id`` stay.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from music_app.services.musicbrainz_enrichment_postgres import _row_mapping
+
+FILED = "filed_by_choice"
+
+
+def not_filed_sql(album_id: str) -> str:
+    """A condition: no saved choice files this album."""
+    return f"""not exists (
+            select 1 from library.local_album_featured_artists filed
+            where filed.album_id = {album_id} and filed.featured_kind = 'owner' and filed.metadata ? '{FILED}')"""
+
+
+def filed_sql(album_id: str) -> str:
+    """A condition: a saved choice files this album."""
+    return f"not ({not_filed_sql(album_id)})"
+
+
+def album_artist_sql(albums: str) -> str:
+    """The artist an album is listed under: a saved choice's, else the tags' own. One keyed read per album."""
+    return f"""coalesce((
+              select filed.artist_id from library.local_album_featured_artists filed
+              where filed.album_id = {albums}.id and filed.featured_kind = 'owner' and filed.metadata ? '{FILED}'
+              limit 1), {albums}.artist_id)"""
+
+
+def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool) -> None:
+    """In the transaction that saves the choice, with the album's row locked: its owner is ``artist_name``, or
+    the tags' own where ``another_band`` is false or an owner credit names that artist already."""
+    unfile_album(connection, album["library_id"], album["album_key"])
+    if not another_band:
+        return
+    params = {"library_id": album["library_id"], "album_id": album["album_id"], "artist_mbid": artist_mbid,
+              "artist_name": " ".join(artist_name.split()), "artist_key": local_inventory_identity_key(artist_name)}
+    found = _row_mapping(connection.execute(_FIND_ARTIST_SQL, params).fetchone())
+    if not found:
+        found = _row_mapping(connection.execute(_INSERT_ARTIST_SQL, params).fetchone())
+    connection.execute(_FILE_SQL, {**params, "artist_id": found["id"]})
+
+
+def unfile_album(connection: Any, library_id: int, album_key: str) -> None:
+    """The album goes back to its tags' owners; nothing for an album no choice filed."""
+    connection.execute(_UNFILE_SQL, {"library_id": library_id, "album_key": album_key})
+
+
+# The library's artist matched to this MusicBrainz artist, one spelled alike first; else the one of that name.
+_FIND_ARTIST_SQL = """
+    select artists.id
+    from (
+      select matches.local_artist_id as id, 0 as rank from library.local_artist_musicbrainz_matches matches
+      where matches.library_id = %(library_id)s and matches.artist_mbid = %(artist_mbid)s::uuid
+        and matches.state = 'matched'
+      union all
+      select named.id, 1 from library.local_artists named
+      where named.library_id = %(library_id)s and named.artist_key = %(artist_key)s
+    ) found
+    join library.local_artists artists on artists.id = found.id
+    order by found.rank, artists.artist_key <> %(artist_key)s, artists.id
+    limit 1;
+"""
+
+_INSERT_ARTIST_SQL = """
+    insert into library.local_artists (library_id, artist_key, name, sort_name, metadata)
+    values (%(library_id)s, %(artist_key)s, %(artist_name)s, lower(%(artist_name)s),
+            '{"source": "runtime_scan_cache"}'::jsonb)
+    on conflict (library_id, artist_key) do update set last_seen_at = now()
+    returning id;
+"""
+
+_FILE_SQL = f"""
+    with left_owners as (
+      delete from library.local_album_featured_artists credits
+      where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
+        and not exists (
+          select 1 from library.local_album_featured_artists held
+          where held.album_id = %(album_id)s and held.featured_kind = 'owner' and held.artist_id = %(artist_id)s)
+      returning credits.artist_id
+    ), kept as (
+      select jsonb_agg(jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
+                                          'sort_name', artists.sort_name) order by artists.id) as owners
+      from left_owners join library.local_artists artists on artists.id = left_owners.artist_id
+    )
+    insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
+    select %(library_id)s, %(album_id)s, %(artist_id)s, 'owner', jsonb_build_object(
+             'source', 'runtime_scan_cache', '{FILED}',
+             coalesce((select owners from kept), '[]'::jsonb))
+    on conflict (library_id, album_id, artist_id, featured_kind) do nothing;
+"""
+
+# The tags may name another artist since: the owners kept with the choice then no longer hold, but the tags' does.
+_UNFILE_SQL = f"""
+    with left_choice as (
+      delete from library.local_album_featured_artists credits
+      using library.local_albums albums
+      where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+        and credits.album_id = albums.id and credits.featured_kind = 'owner' and credits.metadata ? '{FILED}'
+      returning albums.library_id, albums.id as album_id, albums.artist_id, credits.metadata -> '{FILED}' as owners
+    ), kept as (
+      select left_choice.library_id, owner.artist_key, owner.name, owner.sort_name
+      from left_choice
+      cross join lateral jsonb_to_recordset(left_choice.owners) as owner(artist_key text, name text, sort_name text)
+      where left_choice.artist_id is null
+         or left_choice.owners @> jsonb_build_array(jsonb_build_object('id', left_choice.artist_id))
+    ), returned as (
+      insert into library.local_artists (library_id, artist_key, name, sort_name, metadata)
+      select library_id, artist_key, name, sort_name, '{{"source": "runtime_scan_cache"}}'::jsonb from kept
+      on conflict (library_id, artist_key) do update set last_seen_at = now()
+      returning id
+    )
+    insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
+    select left_choice.library_id, left_choice.album_id, owner.id, 'owner', '{{"source": "runtime_scan_cache"}}'::jsonb
+    from left_choice
+    cross join lateral (
+      select left_choice.artist_id as id
+      union
+      select returned.id from returned
+    ) owner
+    where owner.id is not null
+    on conflict (library_id, album_id, artist_id, featured_kind) do nothing;
+"""

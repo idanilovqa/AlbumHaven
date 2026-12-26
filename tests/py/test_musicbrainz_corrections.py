@@ -673,6 +673,18 @@ def test_0493_only_inserts_jobs_marks_and_its_run_for_rules_version_13():
     assert "'rules-13'" in code and COMPARE_RULES_VERSION >= 13
 
 
+def test_0771_only_inserts_marks_and_its_run_for_rules_version_15():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0771_compare_album_titles_of_single_discs_again.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert not any(word in code for word in ("delete ", "truncate", "alter ", "create ", "drop "))
+    assert code.count("insert into") == 2 and code.count("update ") == 1
+    assert "'rules-15'" in code and COMPARE_RULES_VERSION >= 15
+    assert "not exists" in code, "a library marked once is not marked again"
+
+
 def test_the_original_year_applies_when_only_the_release_group_is_known():
     from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
 

@@ -98,6 +98,13 @@ def test_an_applied_correction_still_wins():
     assert _details("Brackenfold Choir", "Brackenfold Choir", CREDITED_DUO, applied=applied)["display_artist"] == "Corrected"
 
 
+def test_an_album_artist_change_that_is_not_shown_keeps_the_tag_over_the_credit_and_the_main_name():
+    waiting = [{"field": "album_artist", "disc_number": 0, "track_number": 0, "proposed_value": "Ada North & Ben South",
+                "shown": False}]
+    album = _details("Ada North", "Ada North Trio", JOINT, applied=waiting)
+    assert album["display_artist"] == "Ada North" and "artist_credit_links" not in album
+
+
 def test_a_split_names_group_label_gives_way_only_to_a_really_different_credit():
     typographic = [_credit("TWIN NAME", "Twin Name")]
     assert "display_artist" not in _details("Twin Name", "Twin Name", typographic, group="Twin Name (North)")

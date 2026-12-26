@@ -71,6 +71,7 @@ from music_app.services.library_roots import (
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
+from music_app.services.musicbrainz_album_filing import FILED, album_artist_sql
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
 from music_app.services import foreground_requests
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
@@ -14820,15 +14821,18 @@ def _search_preview_sql(
         matched_album_rows as (
           select
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_id end,
               library.local_artists.id,
               featured_credits.owner_artist_id
             ) as artist_id,
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_name end,
               library.local_artists.name,
               featured_credits.owner_artist_name,
               nullif(btrim(library.local_albums.metadata ->> 'album_artist'), '')
             ) as display_artist,
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_sort_name end,
               library.local_artists.sort_name,
               featured_credits.owner_artist_sort_name
             ) as artist_sort_name,
@@ -14898,7 +14902,9 @@ def _search_preview_sql(
                 order by credited_artists.sort_name, credited_artists.name, credited_artists.id
               ) filter (
                 where library.local_album_featured_artists.featured_kind = 'owner'
-              ))[1] as owner_artist_sort_name
+              ))[1] as owner_artist_sort_name,
+              -- A saved MusicBrainz release lists the album under its band, not under the tags' artist.
+              bool_or(library.local_album_featured_artists.metadata ? '{FILED}') as filed_by_choice
             from library.local_album_featured_artists
              join library.local_artists as credited_artists
                on credited_artists.library_id = library.local_album_featured_artists.library_id
@@ -15099,7 +15105,7 @@ def _search_preview_sql(
              and library.local_albums.id = missing_album_ids.album_id
             left join library.local_artists
               on library.local_artists.library_id = missing_album_ids.library_id
-             and library.local_artists.id = library.local_albums.artist_id
+             and library.local_artists.id = {album_artist_sql("library.local_albums")}
             left join missing_album_featured_artists
               on missing_album_featured_artists.library_id = missing_album_ids.library_id
              and missing_album_featured_artists.album_id = missing_album_ids.album_id

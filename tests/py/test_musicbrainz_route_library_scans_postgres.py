@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import pytest
 
+from music_app.services.musicbrainz_album_filing import unfile_album
 from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, largest_reads, measure_scale_pair
@@ -428,6 +429,8 @@ _INFO = "/api/musicbrainz/albums/identity"
 def _unlinked(library) -> None:
     library.execute("delete from library.local_album_musicbrainz_releases where album_key = %s", library.info_key)
     library.execute("delete from library.local_album_artist_identities where album_key = %s", library.info_key)
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:  # each save moves the album to its band
+        unfile_album(connection, library.library_id, library.info_key)
     library.state["revision"] = library.json("GET", _INFO, query={"album_key": library.info_key})["revision"]
 
 

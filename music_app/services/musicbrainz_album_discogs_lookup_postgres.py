@@ -23,10 +23,12 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     EnrichmentJobQueue,
     _job_albums_sql,
 )
+from music_app.services.musicbrainz_waiting_albums import asked_again_sql
+from music_app.services.release_versions import PART_IN_TITLE
 
 JOB_KIND = "album_discogs_lookup"
-# A matched band has no release of this title. "Waiting" (budget_exhausted) and a copy of another
-# local album's tracks (duplicate) are never asked.
+# A matched band has no release of this title. An album MusicBrainz's next job asks again (budget_exhausted, until it
+# had its turn) and a copy of another local album's tracks (duplicate) are never asked.
 LOOKUP_DIAGNOSTICS = ("no_title_match", "musicbrainz_tracklist_malformed")
 # An artist MusicBrainz is unsure of: its automatic match is ambiguous, in conflict, waiting for
 # review or not made.
@@ -37,7 +39,17 @@ _ASK_AGAIN_AFTER = "30 days"
 # How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
 # search after the fielded ones (matcher 12). 3: a title search, then title and artist, by track count and lengths (G8).
 # 4: headings, karaoke copies, a master's editions, a song's title and the artist's discography (discogs_album_search).
-SEARCH_VERSION = 4
+# 5: a release naming no part is a numbered album's where songs and lengths agree: only the answers for a title naming a
+# part are asked again.
+SEARCH_VERSION = 5
+_ALL_ASKED_AGAIN_BEFORE = 4
+
+
+def _asked_again_sql(lookup: str, album: str) -> str:
+    """True for a not-found answer of an earlier search that the searches since can change."""
+    return (f"({lookup}.search_version < {_ALL_ASKED_AGAIN_BEFORE}"
+            f" or ({lookup}.search_version < %(search_version)s and {album}.title ~ '{PART_IN_TITLE}'))")
+
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
@@ -103,7 +115,7 @@ _DUE_ALBUMS = f"""
                when fallback.state = 'not_found' then 'no_artist_found' end
         when decision.album_key is null or decision.decision_source <> 'automatic' then null
         when decision.state in ('unresolved', 'release_group') then
-          case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
+          case when decision.diagnostic = 'duplicate' or {asked_again_sql("decision")} then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
                when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state in ('per_album', 'collaboration')
@@ -138,7 +150,7 @@ _DUE_ALBUMS = f"""
            -- An unfound artist's album keeps its answer until the album or the search changes (G8).
            or (stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
                and asked.reason <> 'no_artist_found')
-           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
+           or (stored.state = 'not_found' and {_asked_again_sql("stored", "albums")})
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))
@@ -326,6 +338,7 @@ _OUTDATED = _active_library_cte() + """
           limit %(limit)s) batch
     left join library.local_albums albums
       on albums.library_id = batch.library_id and albums.album_key = batch.album_key
+     and """ + _asked_again_sql("batch", "albums") + """
     order by batch.search_version, batch.album_key
 """
 

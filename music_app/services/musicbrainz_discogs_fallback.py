@@ -41,7 +41,8 @@ from music_app.services.musicbrainz_track_order import (
     release_signals,
 )
 from music_app.services.release_versions import (
-    is_instrumental, is_other_performance, marked_files, mostly_other_recordings, names_another_part)
+    is_instrumental, is_other_performance, marked_files, mostly_other_recordings, names_another_part, names_other_part,
+    songs_prove_part)
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -187,9 +188,9 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     if len(discs) > 1:
         candidates += [(disc, [track for track in release["tracks"] if track["disc"] == disc]) for disc in discs]
     for disc, tracks in candidates:
-        if _another_part(album, release, disc):
-            continue
         signals = release_signals(album, {"first_release_date": year, "tracks": tracks})
+        if _another_part(album, release, signals, disc):
+            continue
         if "durations" not in signals and is_other_performance(album, tracks, release["title"], *{
                 track.get("section") for track in tracks}):
             continue
@@ -200,11 +201,13 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     return None
 
 
-def _another_part(album, release, disc: int | None = None) -> bool:
-    """Whether the album's title names a part of a series that neither the release's title nor a heading of it does."""
-    return names_another_part(album.get("title"), [release["title"], *{
-        track.get("section") for track in release["tracks"] if disc in (None, track["disc"])}],
-        disc=disc, release_title=release["title"])
+def _another_part(album, release, signals, disc: int | None = None) -> bool:
+    """Whether the album's title names a part of a series and the release's title or headings another, or none where
+    the songs and their lengths (``signals``) do not both agree: the matcher's own rule (``_is_another_part``)."""
+    title, names = album.get("title"), [release["title"], *{
+        track.get("section") for track in release["tracks"] if disc in (None, track["disc"])}]
+    return names_another_part(title, names, disc=disc, release_title=release["title"]) and (
+        names_other_part(title, names) or not songs_prove_part(signals))
 
 
 def _found_album(album, release, tracks, disc, signals, *, titled: bool = True) -> dict[str, object]:
@@ -250,7 +253,7 @@ def release_by_lengths(album: dict[str, object], fetched: list[tuple[str, dict[s
         for searched, release in fetched:
             if searched != kind or not _agreement(local_title, release["title"], names) \
                     or (kind != "artist" and not _credits(str(album.get("local_name") or ""), release)) \
-                    or _another_part(album, release):
+                    or _another_part(album, release, ()):
                 continue
             files = marked_files(album.get("tracks") or [], local_title)
             difference = None if mostly_other_recordings(files, release["tracks"]) \

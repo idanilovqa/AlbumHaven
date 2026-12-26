@@ -13,12 +13,12 @@ KEYS = ("rel-cedar", "rel-harbor", "rel-else")
 
 
 def _decide(connection, album_key, *, state="unresolved", diagnostic=None, version=RELEASE_MATCHER_VERSION,
-            source="automatic"):
+            source="automatic", signals=()):
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
         " matcher_version, observed_at, signals, diagnostic, decision_source)"
-        " select library_id, album_key, %s, %s, %s, %s, '{}', %s, %s from library.local_albums where album_key = %s",
-        (state, GROUP if state == "release_group" else None, version, NOW, diagnostic, source, album_key))
+        " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums where album_key = %s",
+        (state, GROUP if state == "release_group" else None, version, NOW, list(signals), diagnostic, source, album_key))
 
 
 def _done(setup_url):
@@ -45,16 +45,18 @@ def test_an_album_without_a_decision_or_decided_by_an_older_matcher_is_not_done(
     assert _done(setup_url) == {"rel-cedar"}, "a release group by the current matcher is done; rel-else has no row"
 
 
-@pytest.mark.parametrize("diagnostic,answered,done", [
-    ("no_title_match", False, False),  # the Discogs lookup has stored no answer yet
-    ("no_title_match", True, True),
-    ("duplicate", False, True),  # a copy of another album is never asked on Discogs
-    ("budget_exhausted", True, False),  # its artist's next job asks it again
+@pytest.mark.parametrize("diagnostic,signals,answered,done", [
+    ("no_title_match", (), False, False),  # the Discogs lookup has stored no answer yet
+    ("no_title_match", (), True, True),
+    ("duplicate", (), False, True),  # a copy of another album is never asked on Discogs
+    ("budget_exhausted", (), True, False),  # its artist's next job asks it again
+    ("budget_exhausted", ("asked_first",), False, False),  # it had its turn: Discogs is asked, not MusicBrainz
+    ("budget_exhausted", ("asked_first",), True, True),
 ])
-def test_an_unresolved_album_is_done_once_nothing_more_is_asked_for_it(monkeypatch, diagnostic, answered, done):
+def test_an_unresolved_album_is_done_once_nothing_more_is_asked_for_it(monkeypatch, diagnostic, signals, answered, done):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        _decide(connection, "rel-cedar", diagnostic=diagnostic)
+        _decide(connection, "rel-cedar", diagnostic=diagnostic, signals=signals)
         if answered:
             connection.execute(
                 "insert into library.local_album_discogs_lookups (library_id, album_key, state, searched_signature,"

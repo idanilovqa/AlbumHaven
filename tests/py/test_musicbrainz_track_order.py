@@ -147,12 +147,13 @@ class _Mirror:
     """The resolver's budgeted mirror, replaying hand-built answers."""
 
     def __init__(self, editions, tracklists, remaining=100, group_date=None, translates=()):
-        self.remaining, self.calls = remaining, []
+        self.remaining, self.calls, self.asking, self.refused = remaining, [], None, set()
         self._editions, self._tracklists, self._group_date = editions, tracklists, group_date
         self._translates = list(translates)
 
     def call(self, method, *args, **_kwargs):
         if self.remaining <= 0:
+            self.refused.add(self.asking)
             return None
         self.remaining -= 1
         self.calls.append((method, *args))

@@ -8,8 +8,8 @@ recompares only those that differ; refreshes run when a release decision is reco
 background after Problematic Files is invalidated (tag edits, rescans, watcher). Each album's
 Edits Queue groups and their totals are stored (0260): nothing here reads the whole library. The
 owner's undo and approval decisions are kept by the exact change, so a refresh never
-reapplies an undone change. Every change is shown at once, a waiting one too; approval decides only
-the write, and nothing here writes media tags.
+reapplies an undone change. Which waiting changes are shown is ``_SHOWN_SQL``'s one rule; approval
+decides the write, and nothing here writes media tags.
 """
 from __future__ import annotations
 
@@ -27,8 +27,9 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
+from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
@@ -52,6 +53,8 @@ NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 # The stored groups of each album's rows Write to files writes, whose totals are the button's count (0392): with
 # "Write in tags" the rows applied automatically or approved; with Display only the approved rows alone.
 WRITE_SECTION, WRITE_GROUP, WRITE_CHOSEN_GROUP = "write", "rows", "chosen"
+# An album's own fields, as SQL literals.
+_ALBUM_OWN_FIELDS_SQL = ", ".join(f"'{field}'" for field in sorted(ALBUM_OWN_FIELDS))
 # The library's Data Corrections setting, read in the statement that needs it: "Write in tags" (true) writes the
 # automatic changes too; Display only (false, also when nothing is stored) writes the approved ones alone. A process
 # that only browses a shared library never writes (%(may_write)s).
@@ -87,8 +90,10 @@ DECISIONS = frozenset({"undone", "approved"})
 # own wording where the source's would end inside its bracket (0489 marks every compared album once); 13, a title
 # keeps its version words and part number (release_versions.py) and takes only the capitals its language writes
 # (title_capitals.py), no tag loses an accent, and a known release group's original year applies (0493 marks the
-# albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums).
-COMPARE_RULES_VERSION = 14
+# albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
+# album titled as its release, or by a name of its disc's own, keeps that title, a disc's label ("bonus disc") is never
+# an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
+COMPARE_RULES_VERSION = 15
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (
@@ -104,9 +109,7 @@ _DECISION_MATCH = """
     and decision.current_value = correction.current_value and decision.proposed_value = correction.proposed_value
 """
 # A row is applied when automatic and not undone, or approved; pending while it waits for approval.
-# Both are shown in place of the tag at once; only an undone or kept row is not. A kept row
-# is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
-_SHOWN_STATES = "('applied', 'pending')"
+# A kept row is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
 # A CUE sheet row whose sheet the app wrote (0459, by the album's key): written, listed with its Undo, never written
 # again and no correction needed.
 _WRITTEN_SQL = f"""(correction.kind = '{CUE_KIND}' and exists (
@@ -122,6 +125,24 @@ _STATE_SQL = f"""
                    where {_DECISION_MATCH} and decision.decision in ('undone', 'skipped')) then 'undone'
       when correction.mode = 'auto' then 'applied'
       else 'pending'
+    end
+"""
+
+# The song values that wait with their album's match: shown before approval on a certain match alone.
+_SONG_VALUE_FIELDS_SQL = "'title', 'artist', 'track_number', 'disc_number'"
+# Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
+# of the album's own fields never, nor the artist's new name on its songs; a song's value only on a certain match (a release the matcher does not hold back
+# on; an album with a release group, a Discogs release or no match has none), any other at once. The decision is
+# read by its key, for a waiting song value alone.
+_SHOWN_SQL = f"""
+    case ({_STATE_SQL})
+      when 'applied' then true
+      when 'pending' then correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
+        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or exists (
+          select 1 from library.local_album_musicbrainz_releases certain
+          where certain.library_id = correction.library_id and certain.album_key = correction.album_key
+            and certain.state = 'release' and certain.certainty_tier is null))
+      else false
     end
 """
 
@@ -457,6 +478,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
+             -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
+             case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold.
@@ -472,9 +495,11 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                    and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))
                        = lower({_RELEASE_GROUP_TITLE_SQL})
                   then 'group-title:' || {_RELEASE_GROUP_TITLE_SQL} end)) as signature,
-           stored.signature as stored_signature
+           stored.signature as stored_signature, filing.chosen as artist_chosen
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
+    -- Read once: for the signature here and for the comparison after it.
+    cross join lateral (select {filed_sql("albums.id")} as chosen offset 0) filing
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
     {_RICHER_DISCOGS}
@@ -1327,7 +1352,6 @@ _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
 # The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
 # order brings the whole order with it, and an undone automatic row of an album's own fields (ALBUM_OWN_FIELDS)
 # brings the album's other automatic ones: they were applied together.
-_ALBUM_OWN_FIELDS_SQL = ", ".join(f"'{field}'" for field in sorted(ALBUM_OWN_FIELDS))
 # Remove on a bonus-disc item keeps its bonus album apart: an exception on the bonus album itself, one per pair, so a
 # second bonus album of the same main album keeps its own (0440 marks both albums). Only this call's decisions.
 _KEEP_BONUS_DISCS_APART_SQL = """
@@ -1417,7 +1441,7 @@ _EDITION_READS_SQL = "".join(f"""
         ("local_album_discogs_lookups",
          "not editions.on_musicbrainz and matched.state = 'found' and not matched.edition_checked"),
         ("local_album_discogs_releases", "not editions.on_musicbrainz and not matched.edition_checked")))
-# Write the shown values (applied or waiting for approval) beside the tag-derived ones
+# Write the shown values (_SHOWN_SQL) beside the tag-derived ones
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
 # (local_track_id) shows on that track alone, one naming none on every track at its place. An artist rename shows
@@ -1439,7 +1463,7 @@ _SYNC_SQL = _active_library_cte() + f"""
         select * from library.local_album_musicbrainz_correction_rows
         where library_id = scope.library_id and album_key = scope.album_key offset 0
       ) correction
-      where ({_STATE_SQL}) in {_SHOWN_STATES}
+      where {_SHOWN_SQL}
     ), album_values as (
       select scope.id,
              max(applied.proposed_value) filter (where applied.field = 'album') as title,
@@ -1651,7 +1675,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
-        local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
+        local = {"artist_chosen": bool(row.get("artist_chosen")),
+                 "disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
@@ -1678,34 +1703,46 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     return {**compared, "remote_update_reasons": reasons}
 
 
-# The shown rows of one album by its row id, for album details.
+# The shown rows of one album by its row id, for album details, and its album artist's row shown or not: one that is
+# not keeps the release's credit, the same name, from being shown in its place.
+_DISPLAYED_SQL = f"(correction.field = 'album_artist' or {_SHOWN_SQL})"
 _DISPLAY_ROWS_SQL = f"""
     select correction.field, correction.disc_number, correction.track_number, correction.proposed_value,
+           {_SHOWN_SQL} as shown,
            (select named.track_key from library.local_tracks named where named.id = correction.local_track_id)
              as track_key
     from library.local_albums album
     join library.local_album_musicbrainz_correction_rows correction
       on correction.library_id = album.library_id and correction.album_key = album.album_key
-    where album.id = %(album_id)s and ({_STATE_SQL}) in {_SHOWN_STATES};
+    where album.id = %(album_id)s and {_DISPLAYED_SQL};
 """
 
 
 def shown_rows_column_sql(album: str = "album") -> str:
-    """The shown rows of the album row ``album`` as one JSON array (null when none): a column of
+    """The display rows (_DISPLAY_ROWS_SQL's) of the album row ``album`` as one JSON array (null when none): a column of
     album details' own MusicBrainz statement, which adds no statement for them."""
     return f"""(
       select jsonb_agg(jsonb_build_object('field', correction.field, 'disc_number', correction.disc_number,
                                           'track_number', correction.track_number,
-                                          'proposed_value', correction.proposed_value,
+                                          'proposed_value', correction.proposed_value, 'shown', {_SHOWN_SQL},
                                           'track_key', (select named.track_key from library.local_tracks named
                                                         where named.id = correction.local_track_id)))
       from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id = {album}.library_id and correction.album_key = {album}.album_key
-        and ({_STATE_SQL}) in {_SHOWN_STATES})"""
+        and {_DISPLAYED_SQL})"""
+
+
+def artist_not_shown_sql(album: str) -> str:
+    """Whether the album row ``album`` has a changed album artist it does not show (waiting, undone or kept): its
+    release's credit, the same name, is not shown then either."""
+    return f"""({album}.corrected_album_artist is null and exists (
+      select 1 from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id = {album}.library_id and correction.album_key = {album}.album_key
+        and correction.field = 'album_artist'))"""
 
 
 def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, object]]:
-    """The album's shown rows (applied, or waiting for approval), for display."""
+    """The album's rows for display: each shown one, and its album artist's, ``shown`` or not."""
     return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
 
 
@@ -2146,6 +2183,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
+            compared["artist_chosen"] = signed.get("artist_chosen")
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), approved.get(signed["album_key"], set()))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],

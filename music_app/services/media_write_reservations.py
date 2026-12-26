@@ -42,7 +42,7 @@ from threading import Event
 from time import monotonic
 from typing import Any, NamedTuple
 
-from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.edit_tag_timings import file_write_step, persistence_stage
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.postgres_connections import session_connection
@@ -357,7 +357,7 @@ class MediaWriteReservation:
         queue_reconcile = queue_reconcile or self.queue_reconcile
         expected = self.stored_identity(raw_path)
         try:
-            with persistence_stage("open"):
+            with file_write_step("open"):
                 handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
         except FileNotFoundError as error:
             if queue_reconcile is not None:

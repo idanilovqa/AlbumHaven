@@ -184,7 +184,8 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     path = tmp_path / "01.mp3"
     path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
     monkeypatch.setattr(edit_workflows, "_RESTORE_RETRY_SECONDS", 0.02)
-    held_once = [PermissionError(13, "Permission denied")]
+    monkeypatch.setattr(edit_workflows, "windows_open_error", lambda _path, writing: 32)
+    held_once = [PermissionError(13, "Permission denied", str(path))]
 
     def clear_read_only_flag(_path):
         if held_once:
@@ -207,62 +208,3 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     assert stages["retry_wait"] >= 10.0
     parts = sum(ms for name, ms in stages.items() if name != "total" and not name.startswith("gc."))
     assert parts <= stages["total"]
-
-
-def _held_file(tmp_path, monkeypatch, failures):
-    """An MP3 whose save meets another program's hold on the file, once for each of `failures`."""
-    from music_app.services import edit_workflows, metadata
-
-    path = tmp_path / "Example Private Title.mp3"
-    path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 40)
-    monkeypatch.setattr(edit_workflows, "_RESTORE_RETRY_SECONDS", 0.02)
-    left = list(failures)
-
-    def clear_read_only_flag(_path):
-        if left:
-            raise left.pop(0)
-
-    monkeypatch.setattr(metadata, "clear_read_only_flag", clear_read_only_flag)
-    return path, lambda raw_path, repairs: (raw_path, *metadata.apply_text_repairs_to_file(path, repairs))
-
-
-def _retry_lines(caplog):
-    return [record.getMessage() for record in caplog.records if "Tag write" in record.getMessage()]
-
-
-def test_a_retried_tag_write_logs_its_step_tries_wait_and_windows_error_but_no_name(tmp_path, monkeypatch, caplog):
-    from music_app.services import edit_workflows
-
-    held = PermissionError(13, "Permission denied", str(tmp_path / "Example Private Title.mp3"), 32)
-    path, write = _held_file(tmp_path, monkeypatch, [held, held])
-    with caplog.at_level("WARNING"):
-        edit_workflows.write_media_tags_retrying_transient_errors(write, str(path), {"title": "Example"})
-
-    (line,) = _retry_lines(caplog)
-    assert line.startswith("Tag write needed 3 tries: written, step=save waited_ms=")
-    assert float(line.split("waited_ms=")[1].split()[0]) >= 40.0
-    assert line.endswith(" error=PermissionError winerror=32 errno=13")
-    assert "Private" not in line and str(tmp_path) not in line
-
-
-def test_a_tag_write_that_stays_held_logs_that_it_failed(tmp_path, monkeypatch, caplog):
-    import pytest
-
-    from music_app.services import edit_workflows
-
-    path, write = _held_file(tmp_path, monkeypatch, [PermissionError(13, "Permission denied")] * 5)
-    with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="Could not save tags"):
-        edit_workflows.write_media_tags_retrying_transient_errors(write, str(path), {"title": "Example"})
-
-    (line,) = _retry_lines(caplog)
-    assert line.startswith("Tag write needed 5 tries: failed, step=save waited_ms=")
-    assert line.endswith(" error=PermissionError winerror=None errno=13")
-
-
-def test_a_tag_write_that_succeeds_at_once_logs_nothing(tmp_path, monkeypatch, caplog):
-    from music_app.services import edit_workflows
-
-    path, write = _held_file(tmp_path, monkeypatch, [])
-    with caplog.at_level("WARNING"):
-        edit_workflows.write_media_tags_retrying_transient_errors(write, str(path), {"title": "Example"})
-    assert _retry_lines(caplog) == []

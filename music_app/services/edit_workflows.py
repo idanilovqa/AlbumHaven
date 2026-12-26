@@ -8,11 +8,13 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
 import logging
+from threading import local
 from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
 from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
+from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
@@ -42,21 +44,42 @@ SetSaver = Callable[[ConfigDict, set[str]], None]
 
 _RESTORE_ATTEMPTS = 5
 _RESTORE_RETRY_SECONDS = 0.2
+_HELD_FILES_WAIT_SECONDS = 3.0
+
+
+class HeldFilePatience(local):
+    """How long one save still waits for files other programs hold: about 3 s per writer thread, all its files
+    together. A held file met after that gets one try, so an album of them never waits file after file."""
+
+    def __init__(self) -> None:
+        self.left = _HELD_FILES_WAIT_SECONDS
+
+    def pause(self, seconds: float) -> bool:
+        """Wait, no longer than what is left; False once nothing is."""
+        if self.left <= 0:
+            return False
+        seconds = min(seconds, self.left)
+        self.left = round(self.left - seconds, 6)
+        with persistence_stage("retry_wait"):
+            sleep(seconds)
+        return True
 
 
 def restore_media_tag_values(
     apply_repairs_worker: RepairWorker,
     path: str,
     previous_values: dict[str, str],
+    *,
+    patience: HeldFilePatience | None = None,
 ) -> None:
     """Write previous tag values back; the writer reads them back and raises on a mismatch.
 
     A restore that reports no change, or not every field, is not a rollback. A file
     that a watcher or player holds for a moment fails with an OS error, so that
-    restore is retried before it counts as failed.
+    restore is retried before it counts as failed; ``patience`` is shared by one save's restores.
     """
     _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
-        apply_repairs_worker, path, previous_values,
+        apply_repairs_worker, path, previous_values, patience=patience,
     )
     if not changed or set(changed_fields) != set(previous_values):
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
@@ -94,47 +117,66 @@ def _unsaved_reason(exc: BaseException) -> str:
     return "the file could not be written"
 
 
+def _refused_open(exc: BaseException) -> tuple[str, OSError] | None:
+    """The step and error of an open that was refused while the file still held its old tags; None for anything else,
+    an error in the middle of a write included."""
+    if _is_missing_file(exc):
+        return None
+    chain = list(_error_chain(exc))
+    step = next((error for error in chain if hasattr(error, "tag_write_step")), None)
+    # Only an open (or a change of the file's flags) names the file in its error; a read or write does not. The
+    # nearest one counts: behind it may stand the failure this write is putting right.
+    refused = next((error for error in chain if isinstance(error, OSError)), None)
+    if step is None or refused is None or refused.filename is None or not step.file_unchanged:
+        return None
+    return step.tag_write_step, refused
+
+
 def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
     values: dict[str, str],
+    *,
+    patience: HeldFilePatience | None = None,
 ) -> tuple[str, bool, list[str]]:
-    """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
-    scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
-    back-off (about 3 s in all) before it counts as failed. One line then says how often, how long and why."""
-    waited_ms = 0.0
-    held: Exception | None = None
-    for attempt in range(_RESTORE_ATTEMPTS):
+    """One tag write, tried again while another program holds the file (as Windows' indexer or a virus scanner does
+    right after a save, sandbox1 2026-12-06), with back-off while ``patience`` (shared by the files of one save) lasts.
+
+    Only a refused open is repeated: nothing of the file was written then. A refused permission fails at once."""
+    patience = patience or HeldFilePatience()
+    pauses = [_RESTORE_RETRY_SECONDS * (2 ** attempt) for attempt in range(_RESTORE_ATTEMPTS - 1)]
+    tries, waited_ms, retried_when_free, held = 0, 0.0, False, None
+    while True:
+        tries += 1
         try:
             written = apply_repairs_worker(path, values)
-            if held is not None:
-                _log_tag_write_retries(held, "written", attempt + 1, waited_ms)
-            return written
         except Exception as exc:
-            # A missing file does not come back by waiting, so only a passing lock is retried.
-            transient = (
-                isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
-            ) and not _is_missing_file(exc)
-            if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
-                if held is not None:
-                    _log_tag_write_retries(exc if transient else held, "failed", attempt + 1, waited_ms)
-                raise
-            held = exc
-        wait_started = perf_counter()
-        with persistence_stage("retry_wait"):
-            sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
-        waited_ms += (perf_counter() - wait_started) * 1000.0
-    raise AssertionError("unreachable")
+            refusal = _refused_open(exc)
+            number = refusal and windows_open_error(path, writing=refusal[0] == "save")
+            if number == 0 and not retried_when_free:
+                # The holder let go between the refusal and the question.
+                retried_when_free, held = True, (*refusal, number)
+                continue
+            if number in HELD_BY_ANOTHER_PROGRAM:
+                held = (*refusal, number)
+                wait_started = perf_counter()
+                if pauses and patience.pause(pauses.pop(0)):
+                    waited_ms += (perf_counter() - wait_started) * 1000.0
+                    continue
+            if held is not None:
+                _log_held_file((*refusal, number) if refusal else held, "failed", tries, waited_ms)
+            raise
+        if held is not None:
+            _log_held_file(held, "written", tries, waited_ms)
+        return written
 
 
-def _log_tag_write_retries(held: Exception, outcome: str, tries: int, waited_ms: float) -> None:
-    """Never the error's own text: it holds the file's path."""
-    chain = list(_error_chain(held))
-    os_error = next(error for error in chain if isinstance(error, OSError))
-    step = next((error.tag_write_step for error in chain if hasattr(error, "tag_write_step")), "unknown")
+def _log_held_file(held: tuple[str, OSError, int], outcome: str, tries: int, waited_ms: float) -> None:
+    """Never the error's own text: it holds the file's path. winerror 0: the file was free again when asked."""
+    step, error, number = held
     _LOGGER.warning(
         "Tag write needed %d tries: %s, step=%s waited_ms=%.0f error=%s winerror=%s errno=%s",
-        tries, outcome, step, waited_ms, type(os_error).__name__, getattr(os_error, "winerror", None), os_error.errno,
+        tries, outcome, step, waited_ms, type(error).__name__, number, error.errno,
     )
 
 
@@ -297,15 +339,22 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
-def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None):
+def _write_media_tags(
+    apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None, patience=None,
+):
     """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
     loaded (design 2026-12-08, section 4). ``file_stages`` takes the time of each step, a failed write's too."""
-    verified = nullcontext() if verified_media_write is None else verified_media_write(raw_path, entry)
+    def write(path, values):
+        # Each try opens the file and compares its identity afresh.
+        with nullcontext() if verified_media_write is None else verified_media_write(raw_path, entry):
+            return apply_repairs_worker(path, values)
+
     started_at = perf_counter()
     with collect_persistence_stages() as stages:
         try:
-            with verified:
-                return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+            return write_media_tags_retrying_transient_errors(
+                write, raw_path, repairs, patience=patience,
+            )
         finally:
             if file_stages is not None:
                 file_stages.append({**stages, "total": (perf_counter() - started_at) * 1000.0})
@@ -340,10 +389,12 @@ def _run_edit_jobs(
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
+    patience = HeldFilePatience()
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
                 _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages,
+                patience,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -394,6 +445,7 @@ def _run_edit_jobs(
         failed_paths = {path for _index, path, _exc in failures}
         reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
         compensation_failures: list[str] = []
+        restore_patience = HeldFilePatience()
 
         def put_back(changes) -> None:
             for _job_index, raw_path, entry, repairs, changed_fields in sorted(changes):
@@ -403,6 +455,7 @@ def _run_edit_jobs(
                 try:
                     restore_media_tag_values(
                         apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                        patience=restore_patience,
                     )
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
@@ -1078,6 +1131,7 @@ def _handle_edit_tags_request_after_reservation(
         )
     except Exception as exc:
         compensation_failures: list[str] = []
+        restore_patience = HeldFilePatience()
         changed_fields_by_path = {
             path: set(item.get("fields") or [])
             for path, item in changed_file_map.items()
@@ -1089,6 +1143,7 @@ def _handle_edit_tags_request_after_reservation(
             try:
                 restore_media_tag_values(
                     apply_repairs_worker, path, previous_tag_values(entry, fields),
+                    patience=restore_patience,
                 )
             except Exception as compensation_exc:
                 compensation_failures.append(f"{path}: {compensation_exc}")

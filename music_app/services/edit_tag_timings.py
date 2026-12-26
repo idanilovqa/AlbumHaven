@@ -308,6 +308,18 @@ def persistence_stage(name: str) -> Iterator[None]:
             stages[_GC_PHASE_PREFIX + name] = pause["gen2"] + pause["gen0_1"]
 
 
+@contextmanager
+def file_write_step(name: str, *, file_unchanged: bool = True) -> Iterator[None]:
+    """`persistence_stage` for a step of one file's tag write. An error carries the step and whether the file still
+    held its old tags when the step began: the writer tries again only then."""
+    try:
+        with persistence_stage(name):
+            yield
+    except Exception as exc:
+        exc.tag_write_step, exc.file_unchanged = name, file_unchanged
+        raise
+
+
 def persistence_lap():
     """A lap timer over `persistence_stage`'s collector: each call records the time since the previous one
     under its name. Free when unobserved (it returns a no-op)."""

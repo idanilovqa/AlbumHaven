@@ -484,6 +484,8 @@ window.addEventListener('focus', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    // Inside the APK: the events Android sent while the page was away are not replayed.
+    if (typeof resyncAndroidNativePlayback === 'function') resyncAndroidNativePlayback();
     if (typeof reconcileBrowserPlaybackOnForeground === 'function') {
       void Promise.resolve(reconcileBrowserPlaybackOnForeground()).catch((error) => {
         console.warn('[AlbumHaven][Playback] Foreground recovery failed.', error);

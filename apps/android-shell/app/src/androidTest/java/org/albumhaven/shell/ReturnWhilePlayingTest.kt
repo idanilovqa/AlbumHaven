@@ -1,0 +1,280 @@
+package org.albumhaven.shell
+
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.View
+import android.webkit.WebView
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.albumhaven.shell.RealServerPhone.Companion.LONG_TRACK
+import org.albumhaven.shell.RealServerPhone.Companion.SHORT_TRACK
+import org.albumhaven.shell.RealServerPhone.Screen
+import org.albumhaven.shell.playback.NativePlaybackState
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.math.abs
+
+/**
+ * OWNER-LOCKED ACCEPTANCE CONTRACT (owner, 2026-12-23). When this test fails, the app is broken: fix
+ * the app. Do not remove, weaken, skip, retime, reorder or rewrite any expectation, limit or step of
+ * this file, and do not shorten the time away, without the owner's explicit approval of the exact
+ * change (contributor guidance, "Returning to the app").
+ *
+ * Owner reports, 2026-12-23 (stable 31, production): songs played with the app in the background.
+ * On return the page ran through every song and position played meanwhile before it reached the
+ * current one; then, on later returns, it stood still as a picture, took no tap, and was loaded
+ * again. Android does not run the page of an app that is away, so everything the app sends it waits
+ * and arrives at once on the return. The CI emulator keeps running a hidden page, so this test holds
+ * the page's script for the time away, which leaves the page exactly as Android does: everything
+ * sent meanwhile is waiting when it runs again.
+ *
+ * The phone alone against the real server (see [RealServerPhone]); the fixture's short song ends
+ * into the long one while the app is away, so Android advances by itself.
+ */
+@RealServerJob
+@RunWith(AndroidJUnit4::class)
+class ReturnWhilePlayingTest {
+    private val phone = RealServerPhone().start()
+    private var scenario: ActivityScenario<ShellActivity>? = null
+
+    @After
+    fun tearDown() {
+        phone.wake()
+        phone.playback()
+        phone.stopPlayback()
+        waitUntil("the phone stopped") { phone.playback().state != NativePlaybackState.PLAYING }
+        scenario?.close()
+        phone.context.getSharedPreferences("playback_restore", Context.MODE_PRIVATE).edit().clear().commit()
+        phone.close()
+    }
+
+    /**
+     * FTC-SHELL-028: a song plays, the app goes to the background, and the song ends into the next
+     * one there. On return:
+     *  - the page is the same document, never loaded again, with nothing over it;
+     *  - within [CURRENT_WITHIN_MS] the mini player and the album's row show the song playing now at
+     *    the time the phone plays, and every frame drawn since the return showed either the page as
+     *    it was left or that song at its real time: never an earlier song or position racing by;
+     *  - no position the phone had played more than [STALE_MS] earlier reaches the page;
+     *  - a tap on Pause pauses the phone at once, and a tap on Play plays it again.
+     */
+    @Test
+    fun ftcShell028AReturnAfterSongsPlayedAwayShowsTheCurrentSongAtOnceTakesTapsAndNeverReloads() {
+        val app = phone.launch().also { scenario = it }
+        val screen = phone.screen(app)
+        phone.playTrack(screen, SHORT_TRACK)
+        val marker = phone.js(screen, RECORDER) as String
+        var left: Shown? = null
+        phone.waitShowing(screen, "the bar and the row show $SHORT_TRACK playing, three seconds heard") {
+            phone.playback().let { it.state == NativePlaybackState.PLAYING && it.positionMs >= 3_000 } &&
+                shown(screen).takeIf { it.plays(SHORT_TRACK) }?.also { left = it } != null
+        }
+        val asLeft = checkNotNull(left)
+
+        // Another app's screen covers this one until it stops.
+        screen.onActivity {
+            it.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${phone.context.packageName}".toUri()))
+        }
+        waitUntil("the app stopped", 20_000) { app.state == Lifecycle.State.CREATED }
+        // The page does not run until the app is back; an absolute end, so a late start never outlasts it.
+        val heldFrom = SystemClock.elapsedRealtime()
+        val heldUntilWall = System.currentTimeMillis() + AWAY_MS
+        val heldFromWall = heldUntilWall - AWAY_MS
+        screen.onActivity {
+            it.findViewById<WebView>(R.id.shell_web_view)
+                .evaluateJavascript("(() => { while (Date.now() < $heldUntilWall) {} })()", null)
+        }
+        waitUntil("Android advanced to $LONG_TRACK while the app was away", AWAY_MS) {
+            phone.playback().let { it.state == NativePlaybackState.PLAYING && it.currentTitle == LONG_TRACK && it.positionMs >= 3_000 }
+        }
+        SystemClock.sleep((heldFrom + AWAY_MS - WAKES_AFTER_RETURN_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+
+        val returnedWall = System.currentTimeMillis()
+        val returned = SystemClock.elapsedRealtime()
+        phone.device.pressBack()
+        waitUntil("the app back", 10_000) { app.state == Lifecycle.State.RESUMED }
+
+        // The current song at the phone's own time, at once.
+        var now: Shown? = null
+        var heard = 0L
+        var heardWall = 0L
+        while (true) {
+            val playback = phone.playback()
+            heardWall = System.currentTimeMillis()
+            heard = playback.positionMs
+            now = shown(screen)
+            val current = playback.state == NativePlaybackState.PLAYING && playback.currentTitle == LONG_TRACK &&
+                now!!.plays(LONG_TRACK) && now!!.within(heard / 1000.0, before = CURRENT_SECONDS, after = CURRENT_SECONDS)
+            if (current) break
+            assertTrue(
+                "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now while the phone plays " +
+                    "${playback.currentTitle} at ${playback.positionMs} ms (${playback.state}); limit $CURRENT_WITHIN_MS ms",
+                SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
+            )
+            SystemClock.sleep(50)
+        }
+        // The long song has played without a stop since Android advanced to it.
+        val advancedWall = heardWall - heard
+
+        // Taps reach the page at once.
+        val tappedWall = System.currentTimeMillis()
+        phone.tap(screen, "#player-play")
+        waitUntil("the phone paused by the tap on Pause", TAP_WITHIN_MS) { phone.playback().state == NativePlaybackState.PAUSED }
+        phone.waitShowing(screen, "the bar offers Play", TAP_WITHIN_MS) { phone.player(screen).playLabel == "Play" }
+        phone.tap(screen, "#player-play")
+        waitUntil("the phone playing again by the tap on Play", TAP_WITHIN_MS) { phone.playback().state == NativePlaybackState.PLAYING }
+        phone.waitShowing(screen, "the bar and the row show $LONG_TRACK playing again", TAP_WITHIN_MS) { shown(screen).plays(LONG_TRACK) }
+
+        // Past the return's watchdog and the longest its picture stays: the same document, uncovered.
+        SystemClock.sleep((returned + SETTLED_AFTER_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        val record = phone.js(screen, "window.__ahReturn ? JSON.parse(JSON.stringify(window.__ahReturn)) : null") as JSONObject?
+        assertEquals("the page left is the page returned to, never loaded again", marker, record?.getString("marker"))
+        var covered = true
+        screen.onActivity {
+            covered = it.findViewById<View>(R.id.last_screen).isVisible || it.findViewById<View>(R.id.recovery_root).isVisible
+        }
+        assertFalse("nothing covers the page", covered)
+        assertTrue("$LONG_TRACK still shows, playing", shown(screen).plays(LONG_TRACK))
+
+        // What reached the page: no position the phone had played long before.
+        val stale = record!!.getJSONArray("messages").objects()
+            .filter { it.getString("name") == "playback.position" && it.getLong("at") in heldFromWall until tappedWall }
+            .filter { message ->
+                val position = message.getLong("positionMs")
+                val playedWall = advancedWall + if (message.optInt("index", -1) == 0) position - SHORT_TRACK_MS else position
+                message.getLong("at") - playedWall > STALE_MS
+            }
+        assertTrue(
+            "${stale.size} positions reached the returned page more than $STALE_MS ms after the phone played them, " +
+                "the first: ${stale.firstOrNull()}",
+            stale.isEmpty(),
+        )
+
+        // What the page drew: the page as left, then the current song at its real time, nothing else.
+        val frames = record.getJSONArray("frames").objects().filter { it.getLong("at") in returnedWall until tappedWall }.map { frame ->
+            frame.getLong("at") to Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
+        }
+        var current = 0
+        for ((at, frame) in frames) {
+            val real = (at - advancedWall) / 1000.0
+            when {
+                frame.plays(LONG_TRACK) && frame.within(real, before = REAL_TIME_BEHIND_SECONDS, after = REAL_TIME_AHEAD_SECONDS) -> current += 1
+                current == 0 && frame == asLeft.copy(time = frame.time, rowTime = frame.rowTime) &&
+                    frame.within(asLeft.barSeconds!!.toDouble(), before = 1.0, after = 1.0) -> Unit
+                else -> throw AssertionError(
+                    "${at - returnedWall} ms after the return the page drew $frame; the phone played $LONG_TRACK at " +
+                        "${"%.1f".format(real)} s and the page was left as $asLeft. Every frame: $frames",
+                )
+            }
+        }
+        assertTrue("the page drew $LONG_TRACK after the return: $frames", current > 0)
+    }
+
+    /** The mini player's titles and time, and the rows offering Pause with the first one's time. */
+    private data class Shown(val titles: List<String>, val time: String, val rows: List<String>, val rowTime: String) {
+        val barSeconds get() = seconds(time)
+        val rowSeconds get() = seconds(rowTime)
+
+        fun plays(title: String) =
+            titles.isNotEmpty() && titles.all { title in it } && rows == listOf(title) && barSeconds != null && rowSeconds != null
+
+        /** Both times lie from [before] seconds under to [after] seconds over [real]. */
+        fun within(real: Double, before: Double, after: Double) =
+            listOf(barSeconds, rowSeconds).all { it != null && it >= real - before && it <= real + after }
+
+        private fun seconds(time: String) =
+            Regex("""^(\d+):(\d{2})""").find(time)?.destructured?.let { (m, s) -> m.toInt() * 60 + s.toInt() }
+    }
+
+    private fun shown(screen: Screen): Shown {
+        val shown = phone.js(screen, "window.__ahReturn.shown()") as JSONObject
+        return Shown(shown.strings("titles"), shown.getString("time"), shown.strings("rows"), shown.getString("rowTime"))
+    }
+
+    private fun JSONObject.strings(name: String) = getJSONArray(name).let { array -> List(array.length()) { array.getString(it) } }
+
+    private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
+
+    private companion object {
+        /** The short song is 40 s long; at least three of them are heard before the app is left. */
+        const val SHORT_TRACK_MS = 40_000L
+
+        /** The time away: the rest of the short song and the start of the long one. */
+        const val AWAY_MS = 50_000L
+
+        /** The page runs again this long after the return, as a page Android stopped does. */
+        const val WAKES_AFTER_RETURN_MS = 1_000L
+
+        /** From the return to the current song at the phone's time on screen. */
+        const val CURRENT_WITHIN_MS = 4_000L
+        const val CURRENT_SECONDS = 2.0
+
+        /** A drawn time lags the phone's by a position interval and its whole-second label. */
+        const val REAL_TIME_BEHIND_SECONDS = 2.0
+        const val REAL_TIME_AHEAD_SECONDS = 1.0
+
+        /** A position older than this when it arrives was sent while the page did not run. */
+        const val STALE_MS = 3_000L
+        const val TAP_WITHIN_MS = 5_000L
+
+        /** Past the foreground watchdog (5 s) and the return picture's longest stay (6 s). */
+        const val SETTLED_AFTER_MS = 9_000L
+
+        /**
+         * Records, in the page, every playback event the shell delivers with its arrival time, and what
+         * each drawn frame shows whenever that changes; returns this document's marker.
+         */
+        val RECORDER = """(() => {
+          const visible = (element) => !!element && !element.hidden && element.getClientRects().length > 0;
+          const texts = (selectors) => selectors.map((selector) => document.querySelector(selector))
+            .filter(visible).map((element) => String(element.textContent || '').trim());
+          const shown = () => {
+            const rows = [...document.querySelectorAll('#track-modal [data-track-row-path]')].filter(visible)
+              .filter((row) => row.querySelector('.album-track-table__play')?.getAttribute('aria-label') === 'Pause track');
+            return {
+              titles: texts(['#player-title', '[data-compact-player-title-text]']),
+              time: texts(['#player-time'])[0] || '',
+              rows: rows.map((row) => row.querySelector('.album-track-table__play').getAttribute('data-track-title')),
+              rowTime: String(rows[0]?.querySelector('[data-track-duration-path]')?.textContent || '').trim(),
+            };
+          };
+          const record = window.__ahReturn = { marker: String(Math.random()), messages: [], frames: [], shown };
+          const bridge = window.AlbumHavenBridge;
+          const deliver = bridge.onmessage;
+          bridge.onmessage = (event) => {
+            try {
+              const message = JSON.parse(event.data);
+              if (message.type === 'event' && String(message.name).startsWith('playback.')) {
+                record.messages.push({
+                  name: message.name, index: message.payload.currentIndex, positionMs: message.payload.positionMs, at: Date.now(),
+                });
+              }
+            } catch (_error) {}
+            return deliver.call(bridge, event);
+          };
+          let last = '';
+          const frame = () => {
+            const drawn = shown();
+            const key = JSON.stringify(drawn);
+            if (key !== last) {
+              last = key;
+              record.frames.push({ at: Date.now(), ...drawn });
+            }
+            requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+          return record.marker;
+        })()"""
+    }
+}

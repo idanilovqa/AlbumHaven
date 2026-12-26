@@ -130,6 +130,8 @@ function sendAndroidBridgeCommand(name, payload = {}) {
 // requests give themselves up when the server stops answering (fetchGivingUpWhenUnreachable).
 function acknowledgeAndroidForeground(token) {
   if (!isAndroidShell() || !Number.isSafeInteger(token) || token <= 0) return false;
+  // The shell asks on every return, also one that never hid the page.
+  resyncAndroidNativePlayback();
   const deadline = Date.now() + 4000;
   const afterPaint = () => requestAnimationFrame(() => requestAnimationFrame(() => {
     if (document.visibilityState !== 'hidden') {
@@ -321,6 +323,9 @@ const androidNativePlayback = {
   ownerIntent: false,
   // The seek whose target the seekbar holds until Android reports it (androidNativeReportedSeconds).
   seekHold: null,
+  // The unanswered question of what Android plays now (resyncAndroidNativePlayback); 0 when none.
+  resyncPending: 0,
+  resyncSequence: 0,
   refs: new Map(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
@@ -692,7 +697,10 @@ async function adoptAndroidNativePlayback(persistedState) {
 
 function sendAndroidNativeTransport(name, payload = {}) {
   if (!androidNativePlayback.appliedRevision) return Promise.resolve(false);
-  return sendAndroidBridgeCommand(name, payload).then(() => true);
+  const sent = sendAndroidBridgeCommand(name, payload).then(() => true);
+  // The page's own command changes what plays: a state asked for before it is asked for again.
+  if (androidNativePlayback.resyncPending) resyncAndroidNativePlayback();
+  return sent;
 }
 
 // The sandbox app writes these lines to the phone's log, so a stop nobody asked for can be traced.
@@ -986,6 +994,38 @@ function catchUpAndroidNativeItem(payload, cause) {
   return true;
 }
 
+// Owner report, 2026-12-23: after songs played with the app in the background, the returned page ran
+// through every song and position since it left before it reached the one playing. Android's events
+// wait while a hidden page does not run and all arrive, in order, once it does. So a return asks
+// Android what plays now. The answer comes after every event Android sent before it: the songs,
+// states and positions that arrive until then are old and are dropped, and the answer is applied as
+// one state, as a change from Android's own controls would be. Ownership, errors and expired
+// references are still heard. False when Android plays no queue of this page.
+const ANDROID_NATIVE_RESYNC_DROPPED_EVENTS = new Set([
+  'playback.state', 'playback.position', 'playback.currentItem', 'playback.loopWrapped',
+]);
+
+function resyncAndroidNativePlayback() {
+  const native = androidNativePlayback;
+  if (!isAndroidNativePlayback() || !native.appliedRevision) return false;
+  native.resyncSequence += 1;
+  const token = native.resyncSequence;
+  native.resyncPending = token;
+  sendAndroidBridgeCommand('playback.snapshot').then((payload) => {
+    if (native.resyncPending !== token) return;
+    native.resyncPending = 0;
+    // A queue the page loaded or stopped meanwhile tells its own state.
+    if (payload.queueRevision !== native.appliedRevision || native.revision !== native.appliedRevision) return;
+    noteAndroidNativeSampleRate(payload);
+    catchUpAndroidNativeItem(payload, 'return');
+    handleAndroidNativeState({ ...payload, initiator: 'system' });
+  }, () => {
+    // Unanswered: the next events are heard again, and each names the item Android plays.
+    if (native.resyncPending === token) native.resyncPending = 0;
+  });
+  return true;
+}
+
 function handleAndroidNativeState(payload) {
   const native = androidNativePlayback;
   const snapshot = native.snapshot;
@@ -1038,6 +1078,10 @@ function handleAndroidNativePosition(payload) {
   catchUpAndroidNativeItem(payload, 'position');
   const trackPath = String(native.items[native.index]?.path || '');
   native.snapshot.currentTime = androidNativeReportedSeconds(payload);
+  // A hidden page draws nothing. An app that still sends positions while it is away leaves thousands
+  // waiting for the return; redrawing the player for each held the returned page past the app's
+  // watchdog, which loaded it again. The time is kept, and the return draws the state Android gives.
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   if (typeof handleStreamingPlaybackPosition === 'function' && trackPath) {
     observeAndroidNativeFacade(handleStreamingPlaybackPosition({
       generation: native.generation, streamId: native.streamId, trackPath,
@@ -1177,6 +1221,14 @@ function registerAndroidNativePlaybackEvents() {
         }
         return;
       }
+      // Sent before the state a return asked for, which replaces it (resyncAndroidNativePlayback).
+      if (androidNativePlayback.resyncPending && ANDROID_NATIVE_RESYNC_DROPPED_EVENTS.has(name)) return;
+      // A hidden page cannot tell a song or state change of now from one that waited while it did
+      // not run, so it asks what plays now instead of applying the change: the first frame of a
+      // return already shows the current song at its current time.
+      if ((name === 'playback.state' || name === 'playback.currentItem')
+          && typeof document !== 'undefined' && document.visibilityState === 'hidden'
+          && resyncAndroidNativePlayback()) return;
       noteAndroidNativeSampleRate(payload);
       handler(payload);
     });

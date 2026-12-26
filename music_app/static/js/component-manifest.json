@@ -1879,6 +1879,7 @@
         "js/editor-page.js",
         "js/runtime/account-menu.js",
         "js/runtime/album-additional-artbox.js",
+        "js/runtime/android-bridge-client.js",
         "js/runtime/android-settings.js",
         "js/runtime/bootstrap-gallery-event-handlers.js",
         "js/runtime/bootstrap-state.js",

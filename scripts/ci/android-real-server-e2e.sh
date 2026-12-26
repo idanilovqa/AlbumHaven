@@ -76,6 +76,8 @@ controls=0
 run_phone MediaControlsTest || controls=$?
 follow=0
 run_phone PlayerFollowsPhoneTest || follow=$?
+returned=0
+run_phone ReturnWhilePlayingTest || returned=$?
 
 playing="$reports/web-playing"
 rm -f "$playing"
@@ -97,4 +99,4 @@ run_phone PhoneWebHandoverTest || phone=$?
 web_status=0
 wait "$web" || web_status=$?
 cp -r "$root/test-results/playwright-artifacts/android-handover" "$reports/web" 2>/dev/null || true
-test "$outage" -eq 0 && test "$controls" -eq 0 && test "$follow" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0
+test "$outage" -eq 0 && test "$controls" -eq 0 && test "$follow" -eq 0 && test "$returned" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0

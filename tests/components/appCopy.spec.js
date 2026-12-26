@@ -27,6 +27,23 @@ const controlsBody = `<button type="button" data-open-tag-editor onclick="window
     data-server-short="Server unavailable" data-offline-full="This device is offline" data-offline-short="Offline">
     <div class="app-bar-offline__full"><p class="offline-notice__text">The server cannot be reached</p></div>
     <div class="app-bar-offline__short"><p class="offline-notice__text">Server unavailable</p></div></div>`;
+// The shipped "Offline" view of an address never kept, drawn in place of the library by a boot that learns it
+// only from app-copy.js, as a page without that script never could.
+const runtimeFile = name => fs.readFileSync(path.join(root, 'music_app/static/js/runtime', name), 'utf8');
+const unreachableView = /^function buildGalleryUnreachableHtml[\s\S]*?^}/m.exec(runtimeFile('gallery-main-components.js'))[0];
+const missingViewBoot = `<script type="module">const escapeHtml = text => text;
+  ${runtimeFile('pending-projection-fetch.js')}\n${runtimeFile('offline-notice.js')}\n${unreachableView}
+  if (window.AlbumHavenAppCopy?.viewMissing) {
+    document.querySelector('[data-render]').outerHTML = buildGalleryUnreachableHtml(
+      serverUnreachableDetail(new URL(location.href).searchParams.get('artist')));
+  }</script>`;
+// The shipped worker, with every request a page makes for app-copy.js failing, also when the copy holds it.
+const CLIENT_REQUESTS_FAIL = Buffer.concat([Buffer.from(`self.addEventListener('fetch', (event) => {
+  if (new URL(event.request.url).pathname !== '/static/js/app-copy.js') return;
+  event.stopImmediatePropagation();
+  event.respondWith(Response.error());
+});
+`), worker]);
 // A worker from an earlier build that answers every navigation itself.
 const STALE_WORKER = Buffer.from(`self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
@@ -45,11 +62,11 @@ function startServer() {
   // [build]: the server's asset version, on its page and its data. [loadsData]: the page asks for
   // library data once loaded, as the gallery does.
   // [controls]: the page has controlsHead and controlsBody. [clientServed]: how often app-copy.js was served.
-  // [accountGate]: a promise the account check waits for.
+  // [accountGate]: a promise the account check waits for. [bootsView]: the page has missingViewBoot.
   const server = {
     renders: 0, signedIn: true, account: 'acct-a', delayMs: 0, androidShell: true, workerBody: worker, workerServed: [],
     holdLoad: false, hang: false, clientKept: true, build: 't1', loadsData: false,
-    controls: false, clientServed: 0, accountGate: null,
+    controls: false, clientServed: 0, accountGate: null, bootsView: false,
   };
   server.http = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://localhost');
@@ -80,7 +97,7 @@ function startServer() {
         ${server.holdLoad ? '<img src="/held.png" alt="">' : ''}
         ${server.loadsData ? '<script>addEventListener("load", () => fetch("/view-data?surface=artists"));</script>' : ''}
         ${server.controls ? controlsBody : '<section id="app-copy-offline-notice" class="on-page-alert" role="status" hidden>Offline</section>'}
-        <script>${offlineLine}</script></body></html>`);
+        <script>${offlineLine}</script>${server.bootsView ? missingViewBoot : ''}</body></html>`);
       return;
     }
     if (url.pathname === '/static/js/app-copy.js') {
@@ -156,7 +173,7 @@ async function copyCount(page) {
 
 // Whether the page kept for `/` has its app-copy.js inside it.
 const clientKeptOnDevice = page => page.evaluate(async () => (
-  /<script type="module">/.test(await (await caches.match(new URL('/', location.origin).href))?.text() || '')
+  /<head>(?![\s\S]*src="\/static\/js\/app-copy\.js)/.test(await (await caches.match(new URL('/', location.origin).href))?.text() || '')
 ));
 // Offline for the page and, checked, for the service worker too.
 const goOffline = async (context) => { await (await import('../e2e/helpers/instantReturnHelpers.js')).goOffline(context); };
@@ -475,6 +492,25 @@ test.describe('app copy service worker', () => {
     await expect(tab.locator('#app-copy-offline-notice')).toBeHidden();
     await editTags(tab).click();
     expect(await tab.evaluate(() => window.edits)).toBe(1);
+  });
+
+  // In a browser that cancelled its request for app-copy.js, the page standing in for an artist never opened
+  // showed the whole kept library as that artist's.
+  test('IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails', async ({ page, context }) => {
+    Object.assign(server, { androidShell: false, bootsView: true, workerBody: CLIENT_REQUESTS_FAIL });
+    await page.goto(`${server.origin}/`);
+    await expect.poll(() => copyCount(page)).toBe(1);
+    await expect.poll(() => page.evaluate(async () => Boolean(await caches.match('/static/js/app-copy.js?v=t1')))).toBe(true);
+    await goOffline(context);
+
+    const tab = await context.newPage();
+    await tab.goto(`${server.origin}/?artist=Mono`);
+    await expect(tab.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('data-view-missing', '1');
+    await expect(tab.locator('[data-gallery-unreachable] .offline-notice__title')).toHaveText('Offline');
+    await expect(tab.locator('[data-gallery-unreachable] .offline-notice__text'))
+      .toHaveText("Can't load Mono, check your network or try again later");
+    await expect(renderHeading(tab), 'the kept library never stands in for the artist').toHaveCount(0);
+    expect(await tab.evaluate(() => fetch('/static/js/app-copy.js?v=t1').then(() => 'answered', () => 'failed'))).toBe('failed');
   });
 
   for (const [kept, clientKept] of [['with app-copy.js kept', true], ['with app-copy.js missing from the copy', false]]) {

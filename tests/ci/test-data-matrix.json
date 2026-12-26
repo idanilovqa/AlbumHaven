@@ -117608,6 +117608,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
     "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed",
     "profile": null,
     "setupScope": "suite",

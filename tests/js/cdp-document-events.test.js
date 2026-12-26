@@ -191,6 +191,45 @@ test('fixture disposal awaits a detach already started by page close', async () 
   assert.equal(disposed, true);
 });
 
+function giveBrowser(h, connected = true) {
+  const browser = Object.assign(new EventEmitter(), { isConnected: () => connected });
+  h.page.context = () => ({ browser: () => browser });
+  return browser;
+}
+
+// FTC-ANCHOR-JOIN-001: the browser went away during the detach that its page's close had started. Playwright never
+// answers that call, and the fixture waited 239.8 s for it, until the test's own timeout.
+test('disposal ends when the browser goes away during an unanswered detach', async () => {
+  const h = await setup();
+  const browser = giveBrowser(h);
+  h.session.detach = () => new Promise(() => {});
+  h.page.emit('close');
+  let disposed = false;
+  const disposing = h.observer.dispose().then(() => { disposed = true; });
+  await new Promise(setImmediate);
+  assert.equal(disposed, false, 'a browser that is still there answers, so its answer is awaited');
+  browser.emit('disconnected');
+  await new Promise(setImmediate);
+  assert.equal(disposed, true);
+  await disposing;
+  assert.equal(browser.listenerCount('disconnected'), 0);
+});
+
+test('disposal asks nothing of a browser that is already gone', async () => {
+  const h = await setup();
+  giveBrowser(h, false);
+  await h.observer.dispose();
+  assert.equal(h.calls.filter(call => call[0] === 'detach').length, 0);
+});
+
+test('a detach that fails while the browser is still there propagates', async () => {
+  const h = await setup();
+  const browser = giveBrowser(h);
+  h.session.detach = async () => { throw new Error('detach failed'); };
+  await assert.rejects(h.observer.dispose(), /detach failed/);
+  assert.equal(browser.listenerCount('disconnected'), 0);
+});
+
 // FTC-TAGS-025 / FTC-GALLERY-030: a source-totals retry that fires just after the test starts a navigation
 // gets its headers, then Chrome aborts its body as the old document unloads, before the new document commits.
 async function abortSourceTotalsDuringNavigation(h) {

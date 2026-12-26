@@ -138,9 +138,18 @@ export class CDPDocumentEvents extends EventEmitter {
     }
     this.records.clear();
     this.removeAllListeners();
-    if (this.session) {
-      try { await this.session.detach(); }
-      catch (error) { if (!this.page.isClosed()) throw error; }
-    }
+    if (this.session) await this.detachSession();
+  }
+  // Playwright leaves a detach unanswered when the browser goes away between its two messages: closing the
+  // connection rejects only the root session's calls. A browser that is gone holds no session to detach.
+  async detachSession() {
+    const browser = this.page.context().browser?.();
+    if (browser && !browser.isConnected()) return;
+    let browserGone;
+    const disconnected = new Promise(resolve => { browserGone = resolve; });
+    browser?.once('disconnected', browserGone);
+    try { await Promise.race([this.session.detach(), disconnected]); }
+    catch (error) { if (!this.page.isClosed()) throw error; }
+    finally { browser?.off('disconnected', browserGone); }
   }
 }

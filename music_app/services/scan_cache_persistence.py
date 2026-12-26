@@ -6309,9 +6309,13 @@ def record_album_cover_changes(
     *,
     track_paths: Iterable[str] = (),
     accepted_order: int | Literal["now"] | None = None,
+    names_every_change: bool = True,
 ) -> None:
     """In the transaction of a cover change, after its revision increment: the albums it changed (0322),
     by id or as the album of its track paths.
+
+    The transaction's `covers` event names these albums, so an open page reads them alone. A caller whose change
+    shows on other albums too says so (`names_every_change=False`): pages then load their whole view.
 
     `accepted_order` is the user's save ("now" takes it here); an automatic change or a write-back records only
     its revision.
@@ -6321,6 +6325,7 @@ def record_album_cover_changes(
         connection.execute(_record_album_cover_changes_sql(), {
             "album_ids": album_ids, "track_paths": track_paths, "accept_now": accepted_order == "now",
             "accepted_order": None if accepted_order == "now" else accepted_order,
+            "names_every_change": names_every_change,
         })
 
 
@@ -6343,6 +6348,11 @@ def _record_album_cover_changes_sql() -> str:
         on conflict (album_id) do update
           set accepted_order = greatest(orders.accepted_order, excluded.accepted_order),
               changed_revision = excluded.changed_revision
+        returning (
+          select library.note_change(albums.library_id, null, 'covers', 'cover_album_keys', array[albums.album_key])
+          from library.local_albums albums
+          where albums.id = orders.album_id and %(names_every_change)s::boolean
+        )
     """
 
 

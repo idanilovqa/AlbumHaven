@@ -37,9 +37,9 @@ function withPlanLanes(contract) {
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 166],
-  ['cover-providers', 74],
+  ['cover-providers', 75],
   ['metadata-mutations', 64],
-  ['playback-utilities', 122],
+  ['playback-utilities', 123],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 426 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 428 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 426 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 426);
+  assert.equal(cases.length, 428);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1135,6 +1135,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     [
       'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
       'FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place',
+      'FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',

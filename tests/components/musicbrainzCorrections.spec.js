@@ -286,6 +286,308 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
 });
 
+// Drags with real mouse events from the first character of `text` to its last, inside `locator`.
+async function dragAcrossText(page, locator, text) {
+  const box = await locator.evaluate((element, wanted) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.data.indexOf(wanted);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start); range.setEnd(node, start + 1);
+      const first = range.getBoundingClientRect();
+      range.setStart(node, start + wanted.length - 1); range.setEnd(node, start + wanted.length);
+      const last = range.getBoundingClientRect();
+      return { x0: first.left + 1, x1: last.right - 0.5, y: (first.top + first.bottom) / 2 };
+    }
+    return null;
+  }, text);
+  expect(box, `"${text}" is drawn`).not.toBeNull();
+  await page.mouse.move(box.x0, box.y);
+  await page.mouse.down();
+  for (let step = 1; step <= 6; step += 1) await page.mouse.move(box.x0 + ((box.x1 - box.x0) * step) / 6, box.y);
+  await page.mouse.up();
+}
+
+test('D2-08: a row\'s text highlights with the mouse and copies without selecting the row, and a hold or a drag off the text still selects rows', async ({ page }) => {
+  await mount(page);
+  // The library document confines a highlight to the table it started in (gallery-main-interactions.js installs it).
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/trigger-anchor.js') });
+  await page.evaluate(() => installPanelSelectionBoundary());
+  await showQueue(page, { sections: ['review'], lookups: false });
+  const detail = page.locator('#utility-problematic-detail');
+  const top = detail.locator('[data-edits-queue-top]');
+  const selected = detail.locator('[data-edits-queue-row][aria-selected="true"]');
+  const highlighted = () => page.evaluate(() => String(document.getSelection()).trim());
+  const lantern = queueRow(detail, 'Lantern Sng');
+
+  // Every text of a row: its artist, album and track, the value in the files and the suggested one.
+  for (const [column, text] of [['artist', 'Harbor Lights'], ['album', 'Night Ferry'], ['track', 'Lantern Sng'],
+    ['field', 'Title'], ['change', 'Lantern Sng'], ['change', 'Lantern Song']]) {
+    await dragAcrossText(page, lantern.locator(`[data-cdt-column="${column}"]`), text);
+    expect(await highlighted(), `${column}: "${text}"`).toBe(text);
+    await expect(selected, 'a highlight selects no row').toHaveCount(0);
+  }
+  // Ctrl+C copies it: the browser's copy carries the highlighted text.
+  await page.evaluate(() => document.addEventListener('copy', () => { window.copied = String(document.getSelection()); }));
+  await page.keyboard.press('Control+C');
+  expect(await page.evaluate(() => window.copied?.trim())).toBe('Lantern Song');
+  // Nothing was decided, and the top pair still stands for the whole page.
+  expect(await page.evaluate(() => window.sentDecisions)).toEqual([]);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
+
+  // Holding a row still selects it.
+  await holdRow(page, lantern);
+  await expect(lantern).toHaveAttribute('aria-selected', 'true');
+  await expect(top).toHaveText(/1 selected/);
+  await top.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(selected).toHaveCount(0);
+
+  // A drag that starts off the text selects the rows it crosses and highlights nothing more. The three album artist
+  // rows are changes to a whole album: their Track cell is empty.
+  const artistRows = detail.locator('[data-edits-queue-kind-group="album_artist_renamed"] [data-edits-queue-row]');
+  await expect(artistRows).toHaveCount(3);
+  const blank = async (row) => {
+    const cell = row.locator('[data-cdt-column="track"]');
+    await expect(cell).toHaveText('');
+    const box = await cell.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const [from, to] = [await blank(artistRows.first()), await blank(artistRows.last())];
+  const before = await highlighted();
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  await expect(selected).toHaveCount(3);
+  await expect(top).toHaveText(/3 selected/);
+  expect(await highlighted()).toBe(before);
+});
+
+// P1-08: the queue page and the Log History console as Settings holds them, in one pane, over one stand-in server
+// that remembers what was cleared and undone.
+const WRITTEN_ENTRY = { id: 'e41', action: 'MusicBrainz tags written', source: 'musicbrainz', artist: 'Glass Orchard',
+  album: 'amber field', undo_ref: 'tags:41', timestamp: '2026-11-21T10:21:00Z' };
+
+async function mountQueueWithHistory(page, viewport) {
+  await mount(page, viewport);
+  await page.evaluate((entry) => {
+    const server = { cleared: false, undone: false, requests: [] };
+    window.server = server;
+    const album = (state) => ({ album_key: 'amber field', album_title: 'amber field', artist_name: 'Glass Orchard',
+      release_mbid: '00000000-0000-4000-8000-0000000000c2', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: 'quiet water', current_value: 'quiet water', proposed_value: 'Quiet Water', kind: 'case', state }] });
+    const queue = () => {
+      // A cleared change is listed again once it is undone.
+      const listed = server.undone ? [album('undone')] : server.cleared ? [] : [album('applied')];
+      const applied = listed.length ? { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: listed, next_after: null } } }
+        : { kinds: [], pages: {} };
+      return { write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null },
+        sections: { review: { kinds: [], pages: {} }, applied } };
+    };
+    const reply = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
+    window.fetch = (url, options = {}) => {
+      const method = options.method || 'GET';
+      const path = String(url).split('?')[0];
+      // The queue's reads and every change sent.
+      if (path === '/api/musicbrainz/corrections/edits' || method === 'POST') server.requests.push(`${method} ${path}`);
+      if (path === '/api/musicbrainz/corrections/edits') return reply(queue());
+      if (path === '/api/musicbrainz/lookups') return reply({ queued: [], queued_next: null });
+      if (path === '/api/musicbrainz/corrections/clear-applied') { server.cleared = true; return reply({}); }
+      if (path === '/api/musicbrainz/corrections/history/undo' && method === 'POST') { server.undone = true; return reply({ undone: true }); }
+      if (path.startsWith('/utilities/log-history')) {
+        return reply({ ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } });
+      }
+      return reply({ state: server.undone ? 'undone' : 'ready', questions: [] });
+    };
+    Object.assign(state.utility, { logHistory: [], allowedActions: { 'library.logs.read': true } });
+    window.formatLogHistoryTimestamp = (value) => String(value || '');
+  }, WRITTEN_ENTRY);
+  for (const file of ['browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
+  }
+  await page.evaluate(() => {
+    window.renderUtilityLogHistory = () => {
+      if (state.utility.activeTab !== 'log-history') return;
+      document.getElementById('utility-problematic-detail').innerHTML = buildUtilityLogHistoryConsole(getUtilityLogHistoryController().getState());
+    };
+    document.addEventListener('click', (event) => {
+      const action = event.target.closest('#utility-problematic-detail [data-log-history-action]')?.getAttribute('data-log-history-action');
+      if (action === 'undo-write') handleUtilityLogHistoryAction(action);
+    });
+    // Settings shows one tab at a time in this pane.
+    window.showTab = (tab) => {
+      state.utility.activeTab = tab;
+      document.getElementById('utility-modal').setAttribute('data-active-tab', tab);
+    };
+  });
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`P1-08: on ${name} Clear applied takes the applied changes off the list, and one undone from Log History is listed again as Undone`, async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await mountQueueWithHistory(page, viewport);
+    await page.evaluate(() => loadUtilityEditsQueue(true));
+    const detail = page.locator('#utility-problematic-detail');
+    const change = queueRow(detail, 'quiet water');
+    await expect(change).toHaveCount(1);
+    await expect(change.getByText('Applied', { exact: true })).toBeVisible();
+
+    const clear = detail.getByRole('button', { name: 'Clear applied', exact: true });
+    await expect(clear).toBeEnabled();
+    await clear.click();
+    await expect(change).toHaveCount(0);
+    await expect(detail).toContainText('Nothing is waiting for approval, and nothing was applied automatically.');
+    // With nothing listed there is nothing to clear: the top buttons are gone.
+    await expect(clear).toHaveCount(0);
+
+    // Its write is still in Log History, with Undo.
+    await page.evaluate(async (id) => { showTab('log-history'); await selectUtilityLogHistoryEvent(id); }, WRITTEN_ENTRY.id);
+    await expect(detail.getByRole('heading', { name: 'MusicBrainz tags written' })).toBeVisible();
+    await expect(detail).toContainText('Glass Orchard · amber field');
+    const undo = detail.getByRole('button', { name: 'Undo this write', exact: true });
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    await expect(detail.locator('.ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Undo this write' })).toHaveCount(0);
+
+    // Opened again, the queue reads once more by itself and lists the change as Undone.
+    await page.evaluate(async () => { showTab('edits-queue'); await loadUtilityEditsQueue(); });
+    await expect(change).toHaveCount(1);
+    await expect(change.getByText('Undone', { exact: true })).toBeVisible();
+    await expect(change.getByText('Applied', { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => window.server.requests)).toEqual([
+      'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/clear-applied',
+      'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/history/undo',
+      'GET /api/musicbrainz/corrections/edits']);
+    expect(errors).toEqual([]);
+  });
+}
+
+// The queue as its own read fills it: a stand-in server answers with `sections` ({ review, applied }, each a list of
+// [kind, albums]; an album is { album_key, album_title, artist_name, track_count, rows }) and records every change sent.
+async function readQueueFrom(page, sections) {
+  await page.evaluate(async (listed) => {
+    window.sentChanges = [];
+    const section = (kinds = []) => ({
+      kinds: kinds.map(([kind, albums]) => ({ kind, albums: albums.length, rows: albums.reduce((sum, album) => sum + album.rows.length, 0) })),
+      pages: Object.fromEntries(kinds.map(([kind, albums]) => [kind, { albums: albums.map((album) => ({ source: 'musicbrainz',
+        release_mbid: '00000000-0000-4000-8000-0000000000c2', ...album, rows: album.rows.map((row) => ({ kind, ...row })) })), next_after: null }])) });
+    window.fetch = async (url, options = {}) => {
+      const path = String(url).split('?')[0];
+      if (options.method === 'POST') window.sentChanges.push([path, JSON.parse(options.body || '{}')]);
+      const body = options.method === 'POST' ? { decided: 1 } : path === '/api/musicbrainz/lookups' ? { queued: [], queued_next: null }
+        : { write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null },
+          sections: { review: section(listed.review), applied: section(listed.applied) } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    await loadUtilityEditsQueue(true);
+  }, sections);
+}
+
+const songArtist = (track, state) => ({ field: 'artist', disc_number: 1, track_number: track, track_title: `Harbor Song ${track}`,
+  current_value: 'The Fixture Machine', proposed_value: 'Fixture Machine', state });
+const VIEWPORTS = [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]];
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`D2-05: on ${name} a change that is the same for every song of an album is one row, and its Undo takes back every song`, async ({ page }) => {
+    await mount(page, viewport);
+    await readQueueFrom(page, { applied: [['track_artist_renamed', [
+      { album_key: 'volume two', album_title: 'Fixture Volume Two', artist_name: 'The Fixture Machine', track_count: 3,
+        rows: [1, 2, 3].map((track) => songArtist(track, 'applied')) },
+      // Three of nine songs: one row for the run, never one per song.
+      { album_key: 'night ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9,
+        rows: [1, 2, 3].map((track) => songArtist(track, 'applied')) }]]] });
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-row]')).toHaveCount(2);
+    const whole = queueRow(detail, 'Fixture Volume Two');
+    await expect(whole).toHaveCount(1);
+    await expect(whole).toContainText('all 3 tracks');
+    await expect(whole).not.toContainText('Harbor Song');
+    await expect(whole.locator('.alert-label').filter({ visible: true })).toHaveText('Fixture Machine');
+    await expect(queueRow(detail, 'Night Ferry')).toContainText('tracks 1–3');
+    if (viewport.phone) await insideScreen(page, detail);
+
+    await whole.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.sentChanges.map(([url, body]) =>
+      [url, body.section, body.rows.map((row) => [row.album_key, row.track_number])])))
+      .toEqual([['/api/musicbrainz/corrections/rows/undo', 'applied', [['volume two', 1], ['volume two', 2], ['volume two', 3]]]]);
+  });
+}
+
+// Longer than two lines of the widest change column.
+const LONG_TITLE = 'Lantern Song for the Lighthouse Keepers of the Northern Breakwater, Sung at Low Water in the Early Morning Fog, '
+  + 'with the Harbor Choir Answering from the Far Pier and the Ferry Bell Counting Every Verse until the Tide Turns Again, '
+  + 'as Heard on the Last Night of the Season before the Lamps Were Put Out (Second Evening Version, Complete)';
+
+// An old value has no line limit: on a phone it wraps inside its row, one unbroken word included (insideScreen).
+const LONG_OLD_TITLE = `Quay Dusk ${'Harborlightsandferrybells'.repeat(4)} and every verse the choir sang from the far pier that night`;
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`D2-04: on ${name} Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines`, async ({ page }) => {
+    await mount(page, viewport);
+    const album = (artist, title, rows) => ({ album_key: title.toLowerCase(), album_title: title, artist_name: artist, track_count: 9, rows });
+    const change = (field, track, from, to, state) => ({ field, disc_number: track ? 1 : 0, track_number: track,
+      track_title: track ? from : null, current_value: from, proposed_value: to, state });
+    await readQueueFrom(page, {
+      review: [
+        ['album_artist_renamed', [album('Glass Orchard', 'Copper Hills', [change('album_artist', 0, 'Glass Orchard', 'Glass Orchard & Mira Vale', 'pending')]),
+          album('Harbor Lights', 'Night Ferry', [change('album_artist', 0, 'Harbor Lights', 'Harbor Lights & Quay Choir', 'approved')])]],
+        ['track_title', [album('Harbor Lights', 'Night Ferry', [change('title', 3, 'Lantern Sng', LONG_TITLE, 'pending'),
+          change('title', 5, LONG_OLD_TITLE, 'Quay at Dusk', 'pending')])]]],
+      applied: [
+        ['case', [album('Glass Orchard', 'amber field', [change('album', 0, 'amber field', 'Amber Field', 'applied'),
+          change('title', 1, 'quiet water', 'Quiet Water', 'applied')])]],
+        ['accents', [album('Paper Lamps', 'Cafe Lune', [change('title', 4, 'Cafe Lune', 'Café Lune', 'undone')])]]] });
+    const detail = page.locator('#utility-problematic-detail');
+    const controls = detail.locator('.edits-queue-controls');
+    const rows = detail.locator('[data-edits-queue-row]');
+    // What each view lists: every row's id, and how the rows and the long value's pill are drawn.
+    const shown = async () => {
+      const ids = (await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edits-queue-row')))).sort();
+      const boxes = (await rows.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON())))
+        .sort((a, b) => a.top - b.top);
+      boxes.slice(1).forEach((box, index) => expect(box.top, 'a row starts under the row before it')
+        .toBeGreaterThanOrEqual(boxes[index].bottom - 1));
+      const pill = queueRow(detail, 'Lantern Sng').locator('.alert-label').filter({ visible: true });
+      await expect(pill).toHaveAttribute('title', LONG_TITLE);
+      const drawn = await pill.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const edges = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, key) => sum + parseFloat(style[key]), 0);
+        const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+        return { lines: (node.getBoundingClientRect().height - edges) / line, left: node.getBoundingClientRect().left,
+          right: node.getBoundingClientRect().right, width: window.innerWidth };
+      });
+      expect(drawn.lines, 'the long value wraps').toBeGreaterThan(1.5);
+      expect(drawn.lines, 'to at most two lines').toBeLessThanOrEqual(2.1);
+      expect(drawn.left).toBeGreaterThanOrEqual(0);
+      expect(drawn.right).toBeLessThanOrEqual(drawn.width);
+      if (viewport.phone) await insideScreen(page, detail);
+      return ids;
+    };
+
+    await expect(rows).toHaveCount(7);
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(4);
+    const grouped = await shown();
+    expect(new Set(grouped).size).toBe(7);
+
+    await controls.getByRole('button', { name: 'Flat', exact: true }).click();
+    await expect(controls.getByRole('button', { name: 'Flat', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(0);
+    await expect(detail.locator('[data-edits-queue-flat-count]')).toHaveText('7 changes');
+    await expect(rows).toHaveCount(7);
+    expect(await shown(), 'Flat lists the changes Grouped lists').toEqual(grouped);
+    // Each row keeps its own state and buttons in Flat.
+    await expect(queueRow(detail, 'Café Lune').getByText('Undone', { exact: true })).toBeVisible();
+    await expect(queueRow(detail, 'Quay Choir').getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    await controls.getByRole('button', { name: 'Grouped', exact: true }).click();
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(4);
+    expect(await shown()).toEqual(grouped);
+  });
+}
+
 test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
   await mount(page);
   await showQueue(page, { sections: ['review'], lookups: false });
@@ -565,6 +867,155 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
   expect(apart, 'a gap between the pill and the badge').toBeGreaterThanOrEqual(4);
   for (const name of ['Split', 'Undo']) await expect(failed.getByRole('button', { name, exact: true })).toBeInViewport();
 });
+
+// A finished split and conversion stay listed with what became of the old file: the sentence comes from the server.
+const OLD_FILES = {
+  split: '“Fixture Tidewater Hours.mp3” could not be moved to the Recycle Bin: there is not enough room in it. The old file stays in its folder.',
+  convert: '“Fixture Low Tide.ape” was moved to the Recycle Bin.' };
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['desktop', { width: 1440, height: 900 }]]) {
+  test(`on ${name} a finished split and conversion say what became of the old file, with no Undo`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((said) => {
+      window.AlbumHavenCapabilities = { allows: () => true };
+      window.finishedPosts = [];
+      window.fetch = (url, options = {}) => {
+        window.finishedPosts.push([url, options.method]);
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+      };
+      const make = (album, field, kind, count, extra) => {
+        const row = { section: 'applied', album_key: album.toLowerCase(), album_title: album, artist_name: 'Fixture Kite', field,
+          disc_number: 0, track_number: 0, current_value: 'APE', proposed_value: count, kind, state: 'finished',
+          release_mbid: '00000000-0000-4000-8000-0000000000c6', ...extra };
+        return { ...row, id: editsQueueRowId(row) };
+      };
+      const split = [make('Fixture Tidewater Hours', 'split', 'one_file_split', '12', { old_file: said.split })];
+      // Suggested again after its old file was restored: a row of its own beside the finished one.
+      const convert = [make('Fixture Low Tide', 'convert', 'files_convert', '1', { old_file: said.convert, made: 'mp3' })];
+      const again = { ...convert[0], section: 'review', state: 'pending', old_file: null, made: null };
+      const kinds = [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'files_convert', albums: 1, rows: 1 }];
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
+        writeCount: 0, selected: new Set(), lookups: [], sections: { review: [kinds[1]], applied: kinds },
+        kinds: [{ ...kinds[0], sections: ['applied'] }, { ...kinds[1], sections: ['review', 'applied'] }],
+        pages: { 'applied:one_file_split': { rows: split, nextAfter: null }, 'applied:files_convert': { rows: convert, nextAfter: null },
+          'review:files_convert': { rows: [{ ...again, id: editsQueueRowId(again) }], nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, OLD_FILES);
+    const detail = page.locator('#utility-problematic-detail');
+    if (viewport.phone) await insideScreen(page, detail);
+    for (const [album, change, said] of [[/Fixture Tidewater Hours/, /One file\s*→\s*12 files/, OLD_FILES.split],
+      [/Fixture Low Tide.*MP3/s, /1 file\s*→\s*MP3/, OLD_FILES.convert]]) {
+      const row = queueRow(detail, album).first();
+      await expect(row).toContainText(change);
+      await expect(row.getByText('Applied', { exact: true })).toBeVisible();
+      await expect(row.getByRole('button', { name: /^(Undo|Split|Convert|Approve)$/ })).toHaveCount(0);
+      const line = detail.getByText(said, { exact: true });
+      await expect(line).toBeInViewport({ ratio: 1 });
+      await expect(line.locator('xpath=..').getByText('Old file', { exact: true })).toBeVisible();
+      const [above, below] = await Promise.all([row, line].map((item) => item.boundingBox()));
+      expect(below.y, 'the line stands under its row').toBeGreaterThanOrEqual(above.y + above.height - 1);
+    }
+    // The change suggested again keeps its own button and the library's format.
+    const waiting = queueRow(detail, /Fixture Low Tide.*FLAC/s).first();
+    await expect(waiting.getByRole('button', { name: 'Convert', exact: true })).toBeVisible();
+
+    // Selected alone, a finished change is decided by nothing, and never stands for the whole page.
+    await page.evaluate(() => {
+      const [row] = editsQueue.pages['applied:one_file_split'].rows;
+      editsQueue.selected = new Set([row.id]);
+      return decideEditsQueueTop('undo');
+    });
+    expect(await page.evaluate(() => window.finishedPosts)).toEqual([]);
+  });
+}
+
+// An album whose songs are separate files in a rare lossless format: its row and its Convert dialog, the shared
+// form dialog (partials/app-form-modal.html) holding the shared compact table.
+const CONVERT_FILES = [['01 - Low Water at the Northern Breakwater (Early Version)', 185],
+  ['02 - Slack', 62], ['03 - Spring Tide Over the Salt Flats, Parts One and Two', 240]];
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['desktop', { width: 1440, height: 900 }]]) {
+  test(`2b: on ${name} a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((markup) => document.body.insertAdjacentHTML('beforeend', markup),
+      read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, ''));
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
+    await page.evaluate((files) => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move']
+        .includes(action) };
+      const kinds = [{ kind: 'files_convert', albums: 1, rows: 1 }];
+      window.convertPosts = [];
+      const reply = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
+      window.fetch = (url, options = {}) => {
+        if (String(url).includes('/convert-plan')) {
+          return reply({ formats: 'WavPack', format: 'flac', dsd: false, files: files.map(([title, seconds]) => (
+            { name: `${title}.wv`, new_name: `${title}.flac`, length_seconds: seconds })) });
+        }
+        if (options.method === 'POST') { window.convertPosts.push(JSON.parse(options.body)); return reply({ decided: 1 }); }
+        return reply({ section: 'all', sections: { review: { kinds, pages: {} }, applied: { kinds: [], pages: {} } },
+          write_count: 1, settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' } });
+      };
+      const row = { section: 'review', album_key: 'fixture tide tables', album_title: 'Fixture Tide Tables',
+        artist_name: 'The Fixture Breakwater Ensemble', field: 'convert', disc_number: 0, track_number: 0,
+        current_value: 'WavPack', proposed_value: '3', kind: 'files_convert', state: 'pending',
+        release_mbid: '00000000-0000-4000-8000-0000000000c5' };
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
+        writeCount: 0, selected: new Set(), lookups: [], sections: { review: kinds },
+        kinds: [{ ...kinds[0], sections: ['review'] }],
+        pages: { 'review:files_convert': { rows: [{ ...row, id: editsQueueRowId(row) }], nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, CONVERT_FILES);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByText('Album in a rare lossless format: conversion suggested')).toBeVisible();
+    const row = queueRow(detail, /Fixture Tide Tables/).first();
+    await expect(row.locator('[data-cdt-column="summary"] .alert-label-change')).toHaveText(/3 files\s*→\s*FLAC/);
+    if (viewport.phone) await insideScreen(page, detail);
+    const convert = row.getByRole('button', { name: 'Convert', exact: true });
+    await expect(convert).toBeInViewport();
+    // No Approve all: a conversion is approved only from its dialog.
+    await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: /^Approve all$/ })).toHaveCount(0);
+    await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: /^Undo all$/ })).toBeVisible();
+
+    await convert.click();
+    const dialog = page.locator('#app-form-modal');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Convert 3 files to FLAC?')).toBeVisible();
+    await expect(dialog.getByText('3 WavPack files are converted to FLAC files, without quality loss. '
+      + 'Each new file keeps its track\'s tags and cover. '
+      + 'Each original file is removed only after every new file is written and checked.')).toBeVisible();
+    const table = dialog.locator('#edits-queue-convert-files');
+    await expect(table.getByRole('row').filter({ hasText: '.wv' })).toHaveCount(3);
+    for (const [title] of CONVERT_FILES) {
+      await expect(table.getByText(`${title}.wv`, { exact: true })).toBeVisible();
+      await expect(table.getByText(`${title}.flac`, { exact: true })).toBeVisible();
+    }
+    // Nothing scrolls sideways or leaves the screen: long names wrap inside the dialog.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    expect(await table.evaluate((node) => node.scrollWidth - node.clientWidth), 'no sideways table scroll').toBeLessThanOrEqual(0);
+    const cells = await table.locator('[data-cdt-column]').evaluateAll((nodes) => nodes
+      .map((node) => node.getBoundingClientRect().toJSON()).filter((box) => box.width > 0));
+    expect(cells.length).toBeGreaterThan(0);
+    for (const cell of cells) {
+      expect(cell.left).toBeGreaterThanOrEqual(0);
+      expect(cell.right).toBeLessThanOrEqual(viewport.width);
+    }
+    const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+    const approve = dialog.getByRole('button', { name: 'Approve', exact: true });
+    for (const button of [cancel, approve]) await expect(button).toBeInViewport();
+
+    await cancel.click();
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(() => window.convertPosts.length), 'Cancel decides nothing').toBe(0);
+
+    await convert.click();
+    await expect(dialog).toBeVisible();
+    await approve.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.convertPosts)).toEqual([{ section: 'review', split_format: 'flac',
+      rows: [{ album_key: 'fixture tide tables', field: 'convert', disc_number: 0, track_number: 0,
+        current_value: 'WavPack', proposed_value: '3' }] }]);
+  });
+}
 
 test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });

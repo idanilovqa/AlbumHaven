@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
+import { waitForState } from '../helpers/clockScope.js';
 
 // Settings → Edits Queue (MusicBrainz Delivery 2): the Data Correction kinds and their tables.
 export class UtilityEditsQueueActions {
@@ -7,7 +8,7 @@ export class UtilityEditsQueueActions {
   }
 
   async waitForKind(kind, options = {}) {
-    await this.utilityEditsQueueTab.kindGroup(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(this.utilityEditsQueueTab.kindGroup(kind), { timeout: options.timeout || 60000 });
   }
 
   // After the page loads at the queue: its start cover is gone and the kind shows its first change, filled in.
@@ -68,6 +69,37 @@ export class UtilityEditsQueueActions {
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
   }
 
+  // The one row of `kind` naming `album` whose change holds `value`.
+  changeRow(kind, album, value) {
+    return this.utilityEditsQueueTab.kindRows(kind).filter({ hasText: album }).filter({ hasText: value });
+  }
+
+  // That row shows `label` (Applied, Undone) beside its buttons.
+  async expectChangeState(kind, album, value, label, { timeout = 30000 } = {}) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1, { timeout });
+    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
+  }
+
+  // Undo on that row: it stays listed, as Undone.
+  async undoChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Undone');
+  }
+
+  async clearApplied() {
+    await expect(this.utilityEditsQueueTab.clearAppliedButton).toBeEnabled();
+    await this.utilityEditsQueueTab.clearAppliedButton.click();
+  }
+
+  // No kind lists a change of `album`.
+  async expectNoChangesOf(album, { timeout = 30000 } = {}) {
+    await this.expectLoaded();
+    await expect(this.utilityEditsQueueTab.rows.filter({ hasText: album })).toHaveCount(0, { timeout });
+  }
+
   // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
   // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
   async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {
@@ -90,6 +122,32 @@ export class UtilityEditsQueueActions {
 
   async writeToFiles() {
     await this.utilityEditsQueueTab.writeButton.click();
+  }
+
+  // An album in one file approved from its Split dialog, as the user approves it: its row's Split opens the dialog,
+  // which lists the new files; Approve closes it and the row's Split reads pressed. Returns the listed file names.
+  async approveSplit(album) {
+    const tab = this.utilityEditsQueueTab;
+    const row = tab.kindRows('one_file_split').filter({ hasText: album });
+    await expect(row).toHaveCount(1, { timeout: 60000 });
+    await row.getByRole('button', { name: 'Split' }).click();
+    await expect(tab.splitDialog).toBeVisible();
+    await expect(tab.splitDialog).toContainText(/Split into \d+ files\?/u);
+    const files = (await tab.splitDialogFiles.allInnerTexts()).map((text) => text.trim()).filter((text) => text && text !== 'New file');
+    await tab.splitDialog.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(tab.splitDialog).toBeHidden();
+    await expect(row.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');
+    return files;
+  }
+
+  // Write to files, until its run ends: the closing toast's text.
+  async writeToFilesAndWait({ timeout = 120000 } = {}) {
+    const tab = this.utilityEditsQueueTab;
+    await expect(tab.writeButton).toBeEnabled();
+    await tab.writeButton.click();
+    const toast = tab.toasts.filter({ hasText: /^Wrote /u }).last();
+    await expect(toast).toBeVisible({ timeout });
+    return (await toast.innerText()).trim();
   }
 
   async expectNoUnsavedSaves(options = {}) {

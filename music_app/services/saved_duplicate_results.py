@@ -44,8 +44,7 @@ def _linked(connection: Any, library_id: int, album_ids: list[int]) -> list[int]
 def _scope(connection: Any, library_id: int, album_ids: list[int], old_identities: list[str]) -> list[object]:
     return connection.execute(
         problematic_index._SCOPE_SQL,
-        {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities,
-         **problematic_index.musicbrainz_problem_labels.LABEL_PARAMETERS},
+        {"library_id": library_id, "album_ids": album_ids, "old_identities": old_identities},
     ).fetchall()
 
 

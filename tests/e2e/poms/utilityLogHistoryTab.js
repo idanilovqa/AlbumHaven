@@ -27,6 +27,9 @@ export class UtilityLogHistoryTab extends BasePage {
     this.consoleLines = page.locator('#utility-problematic-detail .console-log__line');
     this.console = page.locator('#utility-problematic-detail .console-log');
     this.consoleDetail = page.locator('#utility-problematic-detail .utility-log-console-detail');
+    // Undo of the selected entry's write, and the badge that takes its place.
+    this.undoWriteButton = page.locator('#utility-problematic-detail [data-log-history-action="undo-write"]');
+    this.undoneBadge = page.locator('#utility-problematic-detail .utility-log-toolbar .ui-status-badge', { hasText: /^Undone$/ });
     this.emptySnapshot = this.console.getByText('No events in this snapshot.', { exact: true });
     this.detailTitle = page.locator('#utility-problematic-detail .utility-log-toolbar > h3');
     this.refresh = page.locator('#utility-modal-footer [data-log-history-action="refresh"]');

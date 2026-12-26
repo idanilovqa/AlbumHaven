@@ -61,6 +61,14 @@ _UNLINK_SQL = f"""
       delete from library.local_album_musicbrainz_correction_rows where {_THIS_ALBUM} and exists (select 1 from marked)
     ), removed_summary as (
       delete from library.local_album_musicbrainz_corrections where {_THIS_ALBUM} and exists (select 1 from marked)
+    ), removed_groups as (
+      -- Its Edits Queue counts, but not those of a finished split or conversion: it stays until it leaves by itself.
+      delete from library.local_album_musicbrainz_correction_groups where {_THIS_ALBUM} and exists (select 1 from marked)
+        and not (section = 'applied' and exists (
+          select 1 from library.replaced_file_changes finished
+          where finished.library_id = local_album_musicbrainz_correction_groups.library_id
+            and finished.album_key = local_album_musicbrainz_correction_groups.album_key
+            and finished.kind = local_album_musicbrainz_correction_groups.grouping))
     ), album as (
       update library.local_albums set corrected_title = null, corrected_album_artist = null,
         corrected_release_year = null, corrected_edition = null

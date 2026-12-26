@@ -22,6 +22,9 @@ EVENTS = {
     "file_move": "MusicBrainz files moved",
     "file_remove": "MusicBrainz broken files removed",
     "file_split": "MusicBrainz file split",
+    # A conversion of rare lossless files is the library's own change, not one MusicBrainz proposed.
+    "files_convert": "Files converted",
+    "old_file_not_moved": "Old file not moved",
     "cue_sheet_write": "MusicBrainz CUE sheet written",
     "cue_sheet_replace": "MusicBrainz CUE sheet replaced",
     "cue_sheet_write_undo": "MusicBrainz CUE sheet removed",
@@ -82,6 +85,11 @@ def move_text(moves: Iterable[tuple[object, object]]) -> str:
     return "; ".join(f"{_name(source)} → {_name(ntpath.dirname(str(target)))}" for source, target in moves)
 
 
+def conversion_text(folder: object, count: int, made: str) -> str:
+    """A file-by-file conversion as "album folder: 3 files → FLAC" (the folder by its name only)."""
+    return f"{_name(folder)}: {int(count)} {'file' if int(count) == 1 else 'files'} → {str(made).upper()}"
+
+
 def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
           reason: str | None = None, count: int | None = None, undo_ref: str | None = None) -> dict[str, object]:
     """The entry of ``event_type`` for ``album`` ({album_title, artist_name})."""
@@ -107,13 +115,21 @@ def scope(*, library_id: int, account_id: int | None):
 
 def record(config: Mapping[str, object], event_type: str, *, library_id: int, account_id: int | None,
            album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
-           reason: str | None = None, count: int | None = None, undo_ref: str | None = None) -> None:
-    """Append one entry of ``event_type`` for ``album``; never raises."""
+           reason: str | None = None, count: int | None = None, undo_ref: str | None = None,
+           album_key: str | None = None, queue_row: Mapping[str, object] | None = None) -> None:
+    """Append one entry of ``event_type`` for ``album``; never raises. A finished split's or conversion's
+    (``queue_row``) ends in what became of its old files, and is written again as they are settled."""
     from music_app.services.log_history import append_log_history
 
+    item = entry(event_type, album=album, files=files, message=message, reason=reason, count=count, undo_ref=undo_ref)
     try:
-        append_log_history(config, entry(event_type, album=album, files=files, message=message, reason=reason,
-                                         count=count, undo_ref=undo_ref),
-                           scope=scope(library_id=library_id, account_id=account_id))
+        if queue_row is not None:
+            from music_app.services.postgres_connections import leased_connection
+            from music_app.services.replaced_files_postgres import log_change
+
+            with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+                log_change(connection, library_id=library_id, album_key=str(album_key), queue_row=queue_row, entry=item)
+            return
+        append_log_history(config, item, scope=scope(library_id=library_id, account_id=account_id))
     except Exception:
         _LOGGER.exception("A MusicBrainz write was not recorded in Log History.")

@@ -16,6 +16,8 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.replaced_file_texts import old_files_text
+
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
@@ -31,7 +33,8 @@ ROW_ACTIONS = {
 _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
-                 "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "bonus_disc": "bonus disc"}
+                 "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "convert": "files",
+                 "bonus_disc": "bonus disc"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -48,6 +51,14 @@ def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
         else:
             place = f"Disc {row['disc_number']}, track" if several_discs else "Track"
             row["label"] = f"{place} {row['track_number']} {_FIELD_LABELS[row['field']]}"
+    return rows
+
+
+def _with_old_file(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """A finished split's or conversion's row with what became of its old files, in words."""
+    for row in rows:
+        if old_files := row.pop("old_files", None):
+            row["old_file"] = old_files_text(old_files.values())
     return rows
 
 
@@ -141,7 +152,7 @@ class MusicBrainzCorrectionService:
         through_album = {"through": through} if through is not None else {}
         pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
                                             rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
-        return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
+        return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
                        "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
                 for kind, page in pages.items()}
 
@@ -166,8 +177,15 @@ class MusicBrainzCorrectionService:
         an older client sends none), the starts (none yet: worked out from the track lengths when written), and the
         file's size and modification time, read once, so a file changed before it is written is not written."""
         from music_app.services.library_roots import RARE_LOSSLESS_FORMATS
+        from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
         from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD, split_format
 
+        if len(rows) == 1 and rows[0].get("field") == CONVERT_FIELD:
+            # A file-by-file conversion keeps only its format; each file is checked when it is converted.
+            plan = self._repository.conversion_plan(library_id=None, album_key=str(rows[0]["album_key"]))
+            made = chosen if chosen in RARE_LOSSLESS_FORMATS else (plan or {}).get("format")
+            return {"split_format": made if made in RARE_LOSSLESS_FORMATS else RARE_LOSSLESS_FORMATS[0],
+                    "approved_starts": None, "file_size_bytes": None, "file_mtime_ns": None}
         if len(rows) != 1 or rows[0].get("field") not in (SPLIT_FIELD, CUE_FIELD, CUE_REPLACE_FIELD):
             return None
         plan = self._repository.one_file_plan(library_id=None, album_key=str(rows[0]["album_key"]),
@@ -227,6 +245,29 @@ class MusicBrainzCorrectionService:
                            "start": start, "note": note}
                           for name, track, start, note in zip(names, tracks, starts, notes)]}
 
+    def conversion_plan(self, *, album_key: str) -> dict[str, object] | None:
+        """What a file-by-file conversion of the album makes (its Convert dialog), read by the album's key: each
+        file in a rare lossless format with its new name and length, ``formats`` (the files' formats as one phrase),
+        ``format`` ("flac" or "mp3": its approval's, else the library's choice) and ``dsd``, whether any file is
+        DSD, whose FLAC files are 24-bit PCM rather than its exact audio. None when no file of the album is
+        converted."""
+        from music_app.services.library_roots import RARE_LOSSLESS_FORMATS
+        from music_app.services.musicbrainz_file_conversion import format_name, new_file_name, shown_formats
+        from music_app.services.musicbrainz_one_file import file_name
+
+        plan = self._repository.conversion_plan(library_id=None, album_key=album_key)
+        files = [(file, name) for file in (plan or {}).get("files") or ()
+                 if (name := format_name(file_name(str(file.get("path") or ""))))]
+        if not files:
+            return None
+        made = plan["format"] if plan.get("format") in RARE_LOSSLESS_FORMATS else RARE_LOSSLESS_FORMATS[0]
+        return {"formats": shown_formats([name for _file, name in files]), "format": made,
+                "dsd": any(holds_dsd(str(file["path"])) for file, _name in files),
+                "files": [{"name": file_name(str(file["path"])),
+                           "new_name": new_file_name(file_name(str(file["path"])), made),
+                           "length_seconds": round(float(file.get("duration_seconds") or 0))}
+                          for file, _name in files]}
+
     def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_queue_settings(
             auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))
@@ -251,7 +292,10 @@ class MusicBrainzCorrectionService:
 
     def _settings_payload(self, settings: Mapping[str, object]) -> dict[str, object]:
         return {"auto_submit_bulks": bool(settings.get("auto_submit_bulks")),
-                "next_run_at": next_auto_submit_at(settings, self._now())}
+                "next_run_at": next_auto_submit_at(settings, self._now()),
+                # The library's "Convert rare lossless formats to", where the settings were read with it.
+                **({"rare_lossless_format": "mp3" if settings["rare_lossless_format"] == "mp3" else "flac"}
+                   if "rare_lossless_format" in settings else {})}
 
 
 def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:

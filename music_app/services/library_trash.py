@@ -1,4 +1,4 @@
-"""The app's trash folder in each library root: where a removed file goes when the system has no Recycle Bin.
+"""The trash folder an earlier version kept in each library root for removed files; the app adds nothing to it.
 
 It is never library content: every walker skips it and the watcher ignores changes inside it.
 """

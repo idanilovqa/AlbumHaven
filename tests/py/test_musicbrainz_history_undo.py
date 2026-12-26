@@ -338,7 +338,7 @@ def test_recovery_finishes_a_rename_back_a_crash_interrupted(monkeypatch):
 
     steps = FileStepsPostgres({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
     planned = [{"id": 8, "kind": UNDO_RENAME, "moves": [{"source": "a", "target": "b"}], "request_id": None}]
-    monkeypatch.setattr("music_app.services.musicbrainz_file_steps.planned_steps", lambda _connection: planned)
+    monkeypatch.setattr("music_app.services.musicbrainz_file_steps.planned_steps", lambda _connection, **_options: planned)
     monkeypatch.setattr(steps, "_connect", lambda _url: _Database("steps", []))
     monkeypatch.setattr(tag_edit_intents_postgres.PostgresTagEditIntentRepository, "request_statuses",
                         lambda _self, _ids: {})

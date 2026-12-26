@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-IAR-W31"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-MBID-032, FTC-MBID-033, FTC-MBID-034, FTC-MBID-035"
   },
   "units": {
     "performance:album-title-search": [
@@ -1241,6 +1241,15 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueOneFileSplit.spec.js|FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueWriteClearUndo.spec.js|FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file": [
+      16.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy": [
       16.6
     ],
@@ -2048,6 +2057,21 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzAlbumInfo.spec.js|FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band": [
       30
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-022 a song tagged with a placeholder shows its release's title": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzShownAlbums.spec.js|FTC-MBID-025 cards name the edition where the library holds two editions of an album": [
+      16.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js|FTC-MBID-005 Album Details links the Discogs release an album lookup found": [
       16.6
     ],
@@ -2071,6 +2095,18 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened": [
       16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good": [
+      127.7
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer": [
       16.6

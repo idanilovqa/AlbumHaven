@@ -194,7 +194,7 @@ export class TrackModalActions {
   // one opens.
   async chooseRegroupedAlbum({ count, album, timeout = 120000 }) {
     const chooser = this.trackModal.splitChooser;
-    await chooser.waitFor({ state: 'visible', timeout });
+    await waitForState(chooser, { timeout });
     await expect(this.trackModal.dialog).toBeHidden();
     await expect(chooser).toContainText(
       `This album was regrouped and is now split into ${count} albums. Choose the one you want to open.`,

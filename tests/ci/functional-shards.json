@@ -3623,6 +3623,45 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+      "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+      "case": "FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
+      "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
       "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
       "area": "tag-edit",
@@ -3667,6 +3706,46 @@
       "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
       "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
       "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-022 a song tagged with a placeholder shows its release's title",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-025 cards name the edition where the library holds two editions of an album",
+      "area": "gallery-search",
       "suite": "playback-utilities"
     },
     {

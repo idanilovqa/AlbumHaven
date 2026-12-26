@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 
 const text = (value) => String(value || '').replace(/\s+/g, ' ').trim();
 

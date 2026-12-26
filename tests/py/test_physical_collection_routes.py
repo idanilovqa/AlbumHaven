@@ -1,0 +1,156 @@
+import pytest
+
+from music_app.services.physical_collection_discogs import DiscogsUnavailable
+from music_app.services.physical_collection_postgres import AlreadyOwned
+from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
+
+EDITION = {"release_id": 21, "artist": "Sample Band", "title": "First Record"}
+
+
+class Repository:
+    def __init__(self):
+        self.calls, self.owned, self.stored = [], False, False
+
+    def members(self, **kwargs):
+        return [{"account_id": kwargs["account_id"], "display_name": "Me", "is_self": True}, {"account_id": 77, "display_name": "Other", "is_self": False}]
+
+    def load_page(self, **kwargs):
+        self.calls.append(("load_page", kwargs))
+        return {"total": 1, "items": [], "next_cursor": None}
+
+    def marks(self, **kwargs):
+        return {"owned": [21], "wanted": []}
+
+    def album_identity(self, **kwargs):
+        return {"artist": "Sample Band", "title": "First Record"} if kwargs["album_key"] == "known" else None
+
+    def stored_edition(self, _release_id):
+        return self.stored
+
+    def add_copy(self, **kwargs):
+        self.calls.append(("add_copy", kwargs))
+        if self.owned and not kwargs["second_copy"]:
+            raise AlreadyOwned()
+        return {"copy_id": 9, "release_id": kwargs["release_id"]}
+
+    def update_copy(self, **kwargs):
+        self.calls.append(("update_copy", kwargs))
+        return kwargs["copy_id"] == 9
+
+    def remove_copy(self, **kwargs):
+        self.calls.append(("remove_copy", kwargs))
+        return kwargs["copy_id"] == 9
+
+    def add_want(self, **kwargs):
+        self.calls.append(("add_want", kwargs))
+
+    def remove_want(self, **kwargs):
+        self.calls.append(("remove_want", kwargs))
+
+    def owned_album_keys(self, **kwargs):
+        self.calls.append(("owned_album_keys", kwargs))
+        return ["a"]
+
+
+class Discogs:
+    def __init__(self):
+        self.down = False
+
+    def _check(self):
+        if self.down:
+            raise DiscogsUnavailable("unreachable")
+
+    def search(self, text, **filters):
+        self._check()
+        return [dict(EDITION)] if text else []
+
+    def album_editions(self, artist, title, **filters):
+        self._check()
+        return [dict(EDITION, release_id=22)]
+
+    def release(self, release_id):
+        self._check()
+        return dict(EDITION, release_id=release_id)
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    app = create_test_asgi_app(tmp_path, monkeypatch)
+    app.state.physical_collection_repository, app.state.physical_collection_discogs = Repository(), Discogs()
+
+    def call(method, path, **kwargs):
+        status, _headers, body = run_asgi_request(app, method, path, **kwargs)
+        return status, decode_json(body)
+
+    return app.state.physical_collection_repository, app.state.physical_collection_discogs, call
+
+
+def test_own_list_reads_the_session_account_and_another_member_is_read_only_or_refused(client):
+    repository, _discogs, call = client
+    status, payload = call("GET", "/api/physical-collection", query={"list": "wants", "q": "sample", "cursor": "2026-01-01T00:00:00+00:00|5"})
+    assert status == 200 and payload["own"] is True
+    own = repository.calls[-1][1]
+    assert own["wants"] is True and own["own"] is True and own["search"] == "sample" and own["cursor"] == ("2026-01-01T00:00:00+00:00", 5)
+    account_id = own["owner_account_id"]
+
+    status, payload = call("GET", "/api/physical-collection", query={"member": 77})
+    assert status == 200 and payload["own"] is False
+    assert repository.calls[-1][1]["owner_account_id"] == 77 and repository.calls[-1][1]["own"] is False
+
+    assert call("GET", "/api/physical-collection", query={"member": 78}) == (404, {"error": "member_not_found"})
+    assert call("GET", "/api/physical-collection", query={"member": "x"}) == (404, {"error": "member_not_found"})
+    assert call("GET", "/api/physical-collection/members")[1]["members"][0] == {"account_id": account_id, "display_name": "Me", "is_self": True}
+
+
+def test_search_and_album_editions_carry_owned_and_wanted_marks(client):
+    _repository, discogs, call = client
+    assert call("GET", "/api/physical-collection/editions/search", query={"q": "SL 804"}) == (
+        200, {"editions": [dict(EDITION, owned=True, wanted=False)]})
+    assert call("GET", "/api/physical-collection/editions/for-album", query={"album_key": "known"}) == (
+        200, {"editions": [dict(EDITION, release_id=22, owned=False, wanted=False)]})
+    assert call("GET", "/api/physical-collection/editions/for-album", query={"album_key": "unknown"}) == (404, {"error": "album_not_found"})
+    discogs.down = True
+    assert call("GET", "/api/physical-collection/editions/search", query={"q": "SL 804"}) == (503, {"error": "discogs_unreachable"})
+
+
+def test_adding_a_copy_stores_the_edition_for_the_session_account_and_asks_before_a_second_copy(client):
+    repository, discogs, call = client
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21}) == (201, {"copy_id": 9, "release_id": 21})
+    added = repository.calls[-1][1]
+    assert added["edition"]["release_id"] == 21 and added["second_copy"] is False and type(added["account_id"]) is int
+
+    repository.owned = True
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21}) == (409, {"error": "already_owned"})
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "second_copy": True})[0] == 201
+
+    for body in ({}, {"release_id": "x"}, {"release_id": 21, "account_id": 5}, {"release_id": 21, "second_copy": "yes"}):
+        assert call("POST", "/api/physical-collection/copies", json_body=body) == (400, {"error": "invalid_request"})
+
+    discogs.down = True
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 30}) == (503, {"error": "discogs_unreachable"})
+    repository.stored = True
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 30, "second_copy": True})[0] == 201
+    assert repository.calls[-1][1]["edition"] is None
+
+
+def test_a_copy_is_changed_and_removed_only_with_valid_values_and_an_owned_id(client):
+    repository, _discogs, call = client
+    good = {"media": "VG+", "sleeve": "generic", "notes": "  both posters "}
+    assert call("PATCH", "/api/physical-collection/copies/9", json_body=good) == (200, {"copy_id": 9})
+    assert repository.calls[-1][1]["notes"] == "both posters"
+    assert call("PATCH", "/api/physical-collection/copies/10", json_body=good) == (404, {"error": "copy_not_found"})
+    for bad in ({**good, "media": "generic"}, {**good, "sleeve": "mint"}, {**good, "notes": "x" * 2001}, {"media": "VG"}, {**good, "account_id": 2}):
+        assert call("PATCH", "/api/physical-collection/copies/9", json_body=bad) == (400, {"error": "invalid_request"})
+    assert call("DELETE", "/api/physical-collection/copies/9") == (200, {"copy_id": 9})
+    assert call("DELETE", "/api/physical-collection/copies/10") == (404, {"error": "copy_not_found"})
+
+
+def test_wants_and_owned_albums(client):
+    repository, _discogs, call = client
+    assert call("PUT", "/api/physical-collection/wants/21") == (200, {"release_id": 21})
+    assert repository.calls[-1][0] == "add_want" and repository.calls[-1][1]["edition"]["release_id"] == 21
+    assert call("DELETE", "/api/physical-collection/wants/21") == (200, {"release_id": 21})
+    assert call("PUT", "/api/physical-collection/wants/zero") == (400, {"error": "invalid_request"})
+    assert call("POST", "/api/physical-collection/owned-albums", json_body={"album_keys": ["a", "b"]}) == (200, {"owned_album_keys": ["a"]})
+    for bad in ({}, {"album_keys": "a"}, {"album_keys": [1]}, {"album_keys": ["a"] * 301}):
+        assert call("POST", "/api/physical-collection/owned-albums", json_body=bad) == (400, {"error": "invalid_request"})

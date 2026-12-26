@@ -1,0 +1,193 @@
+"""Discogs edition lookups for the physical collection.
+
+Only a user's own action reaches Discogs here (a search, or adding an edition); no page load does. The shared
+Discogs client of the MusicBrainz deliveries replaces this module's transport when it reaches main.
+"""
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+import re
+import threading
+import time
+import unicodedata
+
+_REQUESTS_PER_MINUTE = 50  # Discogs allows 60 for the whole application key; the cover search shares it.
+_PAGE_SIZE = 50
+_ARTIST_NUMBER = re.compile(r"\s+\(\d+\)$")
+_BRACKETED = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+_BARCODE = re.compile(r"\d{8,14}")
+
+
+class DiscogsUnavailable(Exception):
+    """Discogs did not answer, refused, or no application key is configured."""
+
+
+def album_match_key(artist: object, title: object) -> str:
+    """One key for "the same album": case, accents, punctuation, a leading The and bracketed suffixes ignored."""
+    def part(value: object) -> str:
+        raw = str(value or "")
+        text = unicodedata.normalize("NFKD", _BRACKETED.sub("", raw).strip() or raw).casefold()
+        text = "".join(char for char in text if char.isalnum())
+        return text[3:] if text.startswith("the") and len(text) > 3 else text
+    return f"{part(artist)}\x1f{part(title)}"
+
+
+def _text(value: object, limit: int = 300) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _first(value: object) -> str:
+    return _text(value[0]) if isinstance(value, list) and value else _text(value) if isinstance(value, str) else ""
+
+
+def _year(value: object) -> int | None:
+    match = re.match(r"\d{4}", str(value or ""))
+    year = int(match.group()) if match else 0
+    return year if 1860 <= year <= 2200 else None
+
+
+def _positive(value: object) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _artist_name(value: object) -> str:
+    return _ARTIST_NUMBER.sub("", _text(value))
+
+
+class DiscogsEditions:
+    def __init__(self, get_json: Callable[..., dict | None], *, configured: bool, clock=time.monotonic, sleep=time.sleep):
+        self._get_json = get_json
+        self._configured = configured
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._recent: deque[float] = deque()
+
+    def _get(self, path: str, params: dict[str, object]) -> dict:
+        if not self._configured:
+            raise DiscogsUnavailable("not_configured")
+        with self._lock:
+            now = self._clock()
+            while self._recent and now - self._recent[0] >= 60:
+                self._recent.popleft()
+            if len(self._recent) >= _REQUESTS_PER_MINUTE:
+                raise DiscogsUnavailable("busy")
+            self._recent.append(now)
+        payload = self._get_json(path, params)
+        if not isinstance(payload, dict):
+            raise DiscogsUnavailable("unreachable")
+        return payload
+
+    def search(self, text: str, *, format: str = "", country: str = "", year: str = "") -> list[dict[str, object]]:
+        """Barcode, then catalogue number, then free text; stops at the first step with results."""
+        query = _text(text, 200)
+        if not query:
+            return []
+        filters = {"type": "release", "per_page": _PAGE_SIZE, "format": _text(format, 40), "country": _text(country, 60), "year": _text(year, 4)}
+        digits = re.sub(r"[\s-]", "", query)
+        steps: list[dict[str, object]] = []
+        if _BARCODE.fullmatch(digits):
+            steps.append({"barcode": digits})
+            steps.append({"barcode": digits[1:] if digits.startswith("0") else f"0{digits}"})
+        steps += [{"catno": query}, {"q": query}]
+        for step in steps:
+            results = self._get("/database/search", {**filters, **step}).get("results")
+            rows = [row for row in (self._search_row(item) for item in results or []) if row]
+            if rows:
+                return rows
+        return []
+
+    def album_editions(self, artist: str, title: str, *, format: str = "", country: str = "", year: str = "") -> list[dict[str, object]]:
+        """The editions of one album: its Discogs master's versions, or a plain search when it has no master."""
+        found = self._get("/database/search", {"type": "master", "artist": _text(artist, 200), "release_title": _text(title, 200), "per_page": 5}).get("results")
+        master_id = next((_positive(item.get("id")) for item in found or [] if isinstance(item, dict)), None)
+        if master_id is None:
+            results = self._get("/database/search", {
+                "type": "release", "artist": _text(artist, 200), "release_title": _text(title, 200), "per_page": _PAGE_SIZE,
+                "format": _text(format, 40), "country": _text(country, 60), "year": _text(year, 4),
+            }).get("results")
+            return [row for row in (self._search_row(item) for item in results or []) if row]
+        versions = self._get(f"/masters/{master_id}/versions", {
+            "per_page": 100, "sort": "released", "format": _text(format, 40), "country": _text(country, 60), "released": _text(year, 4),
+        }).get("versions")
+        rows = []
+        for item in versions or []:
+            release_id = _positive(item.get("id")) if isinstance(item, dict) else None
+            if release_id is None:
+                continue
+            rows.append({
+                "release_id": release_id, "master_id": master_id, "artist": _text(artist), "title": _text(item.get("title")) or _text(title),
+                "year": _year(item.get("released")), "country": _text(item.get("country"), 60),
+                "format": _text(", ".join(part for part in (_first(item.get("major_formats")), _text(item.get("format"))) if part), 120),
+                "label": _text(item.get("label")), "catalog_number": _text(item.get("catno"), 120), "thumbnail_url": _thumbnail(item.get("thumb")),
+            })
+        return rows
+
+    def release(self, release_id: int) -> dict[str, object]:
+        """The stored facts of one edition, read when a user adds it."""
+        payload = self._get(f"/releases/{int(release_id)}", {})
+        if _positive(payload.get("id")) != int(release_id):
+            raise DiscogsUnavailable("unreachable")
+        artists = [_artist_name(item.get("name")) for item in payload.get("artists") or [] if isinstance(item, dict)]
+        formats = payload.get("formats") if isinstance(payload.get("formats"), list) else []
+        first_format = formats[0] if formats and isinstance(formats[0], dict) else {}
+        labels = payload.get("labels") if isinstance(payload.get("labels"), list) else []
+        first_label = labels[0] if labels and isinstance(labels[0], dict) else {}
+        barcode = next((
+            re.sub(r"[\s-]", "", str(item.get("value") or "")) for item in payload.get("identifiers") or []
+            if isinstance(item, dict) and str(item.get("type") or "").casefold() == "barcode"
+        ), "")
+        artist = _text(", ".join(name for name in artists if name)) or "Unknown artist"
+        title = _text(payload.get("title")) or "Untitled"
+        descriptions = [part for part in first_format.get("descriptions") or [] if isinstance(part, str)]
+        return {
+            "release_id": int(release_id), "master_id": _positive(payload.get("master_id")), "artist": artist, "title": title,
+            "album_match_key": album_match_key(artist, title), "year": _year(payload.get("year")),
+            "country": _text(payload.get("country"), 60),
+            "format": _text(", ".join([part for part in [_text(first_format.get("name"))] if part] + descriptions), 120),
+            "label": _text(first_label.get("name")), "catalog_number": _text(first_label.get("catno"), 120),
+            "barcode": barcode[:40], "thumbnail_url": _thumbnail(payload.get("thumb")),
+        }
+
+    @staticmethod
+    def _search_row(item: object) -> dict[str, object] | None:
+        release_id = _positive(item.get("id")) if isinstance(item, dict) else None
+        if release_id is None:
+            return None
+        artist, separator, title = _text(item.get("title")).partition(" - ")
+        return {
+            "release_id": release_id, "master_id": _positive(item.get("master_id")),
+            "artist": _artist_name(artist) if separator else "", "title": title if separator else artist,
+            "year": _year(item.get("year")), "country": _text(item.get("country"), 60),
+            "format": _text(", ".join(part for part in item.get("format") or [] if isinstance(part, str)), 120),
+            "label": _first(item.get("label")), "catalog_number": _text(item.get("catno"), 120), "thumbnail_url": _thumbnail(item.get("thumb")),
+        }
+
+
+def _thumbnail(value: object) -> str:
+    url = str(value or "").strip()
+    return url if url.startswith("https://") and len(url) <= 600 else ""
+
+
+_shared: DiscogsEditions | None = None
+_shared_lock = threading.Lock()
+
+
+def shared_discogs_editions() -> DiscogsEditions:
+    """One instance per process, so every request shares the per-minute allowance."""
+    global _shared
+    with _shared_lock:
+        if _shared is None:
+            from config import Config
+            from music_app.services.cover_provider_runtime import discogs_api_get_json
+
+            _shared = DiscogsEditions(
+                lambda path, params: discogs_api_get_json(path, Config.MUSICBRAINZ_USER_AGENT, params=params, context="physical-collection"),
+                configured=bool(Config.DISCOGS_AUTH_ENABLED),
+            )
+        return _shared

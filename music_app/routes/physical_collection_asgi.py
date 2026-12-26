@@ -1,0 +1,230 @@
+"""The signed-in user's physical collection and want list. The account always comes from the session."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from music_app.routes.auth_asgi import _policy_config
+from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
+from music_app.services.physical_collection_discogs import DiscogsUnavailable, shared_discogs_editions
+from music_app.services.physical_collection_postgres import (
+    MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, PostgresPhysicalCollection,
+)
+
+router = APIRouter()
+_NO_STORE = {"Cache-Control": "no-store, max-age=0"}
+
+
+def _answer(payload: dict[str, object], status: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=_NO_STORE)
+
+
+def _error(code: str, status: int) -> JSONResponse:
+    return _answer({"error": code}, status)
+
+
+def _repository(request: Request):
+    return getattr(request.app.state, "physical_collection_repository", None) or PostgresPhysicalCollection(_policy_config(request))
+
+
+def _discogs(request: Request):
+    return getattr(request.app.state, "physical_collection_discogs", None) or shared_discogs_editions()
+
+
+def _number(value: object) -> int | None:
+    text = str(value if value is not None else "").strip()
+    return int(text) if text.isdigit() and 0 < int(text) < 2**62 else None
+
+
+def _cursor(value: object) -> tuple[str, int] | None:
+    time_text, _, id_text = str(value or "").partition("|")
+    number = _number(id_text)
+    try:
+        datetime.fromisoformat(time_text)
+    except ValueError:
+        return None
+    return (time_text, number) if number else None
+
+
+async def _body(request: Request) -> dict | JSONResponse:
+    try:
+        payload = await read_bounded_json_object(request)
+    except JSONBodyTooLarge:
+        return _error("payload_too_large", 413)
+    return payload if isinstance(payload, dict) else _error("invalid_request", 400)
+
+
+@router.get("/api/physical-collection")
+async def physical_collection_page(request: Request) -> JSONResponse:
+    actor, repository, query = request.state.current_actor, _repository(request), request.query_params
+    owner = actor.account_id
+    try:
+        if query.get("member"):
+            owner = _number(query.get("member"))
+            members = await run_in_threadpool(repository.members, account_id=actor.account_id, library_id=actor.current_library_id)
+            if owner not in {member["account_id"] for member in members}:
+                return _error("member_not_found", 404)
+        page = await run_in_threadpool(
+            repository.load_page, owner_account_id=owner, wants=query.get("list") == "wants", own=owner == actor.account_id,
+            library_id=actor.current_library_id, search=query.get("q") or "", cursor=_cursor(query.get("cursor")))
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({**page, "own": owner == actor.account_id})
+
+
+@router.get("/api/physical-collection/members")
+async def physical_collection_members(request: Request) -> JSONResponse:
+    actor = request.state.current_actor
+    try:
+        members = await run_in_threadpool(_repository(request).members, account_id=actor.account_id, library_id=actor.current_library_id)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"members": members})
+
+
+async def _with_marks(request: Request, editions: list[dict[str, object]]) -> JSONResponse:
+    marks = await run_in_threadpool(
+        _repository(request).marks, account_id=request.state.current_actor.account_id, release_ids=[row["release_id"] for row in editions])
+    owned, wanted = set(marks["owned"]), set(marks["wanted"])
+    return _answer({"editions": [{**row, "owned": row["release_id"] in owned, "wanted": row["release_id"] in wanted} for row in editions]})
+
+
+def _filters(request: Request) -> dict[str, str]:
+    query = request.query_params
+    return {"format": query.get("format") or "", "country": query.get("country") or "", "year": query.get("year") or ""}
+
+
+@router.get("/api/physical-collection/editions/search")
+async def physical_collection_search(request: Request) -> JSONResponse:
+    try:
+        editions = await run_in_threadpool(lambda: _discogs(request).search(request.query_params.get("q") or "", **_filters(request)))
+        return await _with_marks(request, editions)
+    except DiscogsUnavailable as error:
+        return _error(f"discogs_{error}", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+
+
+@router.get("/api/physical-collection/editions/for-album")
+async def physical_collection_album_editions(request: Request) -> JSONResponse:
+    actor = request.state.current_actor
+    try:
+        album = await run_in_threadpool(
+            _repository(request).album_identity, library_id=actor.current_library_id, album_key=request.query_params.get("album_key") or "")
+        if album is None:
+            return _error("album_not_found", 404)
+        editions = await run_in_threadpool(lambda: _discogs(request).album_editions(album["artist"], album["title"], **_filters(request)))
+        return await _with_marks(request, editions)
+    except DiscogsUnavailable as error:
+        return _error(f"discogs_{error}", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+
+
+async def _edition_to_store(request: Request, release_id: int) -> dict[str, object] | None:
+    """An edition's facts from Discogs. When Discogs cannot answer, facts stored by an earlier add are enough."""
+    try:
+        return await run_in_threadpool(_discogs(request).release, release_id)
+    except DiscogsUnavailable:
+        if await run_in_threadpool(_repository(request).stored_edition, release_id):
+            return None
+        raise
+
+
+@router.post("/api/physical-collection/copies")
+async def add_physical_copy(request: Request) -> JSONResponse:
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    release_id = _number(payload.get("release_id"))
+    if release_id is None or not set(payload) <= {"release_id", "second_copy"} or type(payload.get("second_copy", False)) is not bool:
+        return _error("invalid_request", 400)
+    try:
+        edition = await _edition_to_store(request, release_id)
+        copy = await run_in_threadpool(
+            _repository(request).add_copy, account_id=request.state.current_actor.account_id, release_id=release_id,
+            edition=edition, second_copy=payload.get("second_copy", False))
+    except AlreadyOwned:
+        return _error("already_owned", 409)
+    except DiscogsUnavailable as error:
+        return _error(f"discogs_{error}", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer(copy, 201)
+
+
+@router.patch("/api/physical-collection/copies/{copy_id}")
+async def update_physical_copy(request: Request, copy_id: str) -> JSONResponse:
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    number, media, sleeve, notes = _number(copy_id), payload.get("media"), payload.get("sleeve"), payload.get("notes")
+    if (number is None or set(payload) != {"media", "sleeve", "notes"} or media not in MEDIA_CONDITIONS
+            or sleeve not in SLEEVE_CONDITIONS or not isinstance(notes, str) or len(notes) > 2000):
+        return _error("invalid_request", 400)
+    try:
+        found = await run_in_threadpool(
+            _repository(request).update_copy, account_id=request.state.current_actor.account_id, copy_id=number,
+            media=media, sleeve=sleeve, notes=notes.strip())
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"copy_id": number}) if found else _error("copy_not_found", 404)
+
+
+@router.delete("/api/physical-collection/copies/{copy_id}")
+async def remove_physical_copy(request: Request, copy_id: str) -> JSONResponse:
+    number = _number(copy_id)
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        found = await run_in_threadpool(_repository(request).remove_copy, account_id=request.state.current_actor.account_id, copy_id=number)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"copy_id": number}) if found else _error("copy_not_found", 404)
+
+
+@router.put("/api/physical-collection/wants/{release_id}")
+async def add_physical_want(request: Request, release_id: str) -> JSONResponse:
+    number = _number(release_id)
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        edition = await _edition_to_store(request, number)
+        await run_in_threadpool(_repository(request).add_want, account_id=request.state.current_actor.account_id, release_id=number, edition=edition)
+    except DiscogsUnavailable as error:
+        return _error(f"discogs_{error}", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"release_id": number})
+
+
+@router.delete("/api/physical-collection/wants/{release_id}")
+async def remove_physical_want(request: Request, release_id: str) -> JSONResponse:
+    number = _number(release_id)
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        await run_in_threadpool(_repository(request).remove_want, account_id=request.state.current_actor.account_id, release_id=number)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"release_id": number})
+
+
+@router.post("/api/physical-collection/owned-albums")
+async def physical_collection_owned_albums(request: Request) -> JSONResponse:
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    keys = payload.get("album_keys")
+    if set(payload) != {"album_keys"} or not isinstance(keys, list) or len(keys) > MOST_ALBUM_KEYS or not all(isinstance(key, str) for key in keys):
+        return _error("invalid_request", 400)
+    actor = request.state.current_actor
+    try:
+        owned = await run_in_threadpool(
+            _repository(request).owned_album_keys, account_id=actor.account_id, library_id=actor.current_library_id, album_keys=keys)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"owned_album_keys": owned})

@@ -981,6 +981,8 @@ def create_asgi_app():
                         runtime.library_state, runtime.config,
                         revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
                         affected_album_keys=tuple(album_keys)),
+                    # After the first pages, like the relation warm-up.
+                    after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.

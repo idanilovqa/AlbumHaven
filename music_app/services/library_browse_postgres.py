@@ -11572,14 +11572,16 @@ def _root_album_browse_artist_groups(rows: list[object]) -> list[dict[str, objec
     return artist_groups
 
 
-def _album_discogs_release_id_sql(album: str) -> str:
+def _album_discogs_release_id_sql(album: str, *,
+                                  decisions: str = "library.local_album_musicbrainz_releases") -> str:
     """The Discogs release that stands in for MusicBrainz for ``album`` (a local_albums alias): the
     artist fallback's, else a per-album lookup's found one, and only while MusicBrainz has no release
-    or release group for the album (the Edits Queue's own choice). Three primary-key reads."""
+    or release group for the album (the Edits Queue's own choice). Three primary-key reads; ``decisions`` names
+    the album's decision where the statement has read it already."""
     return f"""(
         select {discogs_release_id_sql(album)}
         where not exists (
-          select 1 from library.local_album_musicbrainz_releases musicbrainz
+          select 1 from {decisions} musicbrainz
           where musicbrainz.library_id = {album}.library_id and musicbrainz.album_key = {album}.album_key
             and musicbrainz.state in ('release', 'release_group')))"""
 
@@ -11587,7 +11589,16 @@ def _album_discogs_release_id_sql(album: str) -> str:
 # Album details' MusicBrainz and Discogs blocks, each a JSON column of one statement keyed by the album
 # (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
 # and its shown corrections. A column is null when the album has none, and an album with none of them
-# returns no row, so an album without MusicBrainz data costs one statement and no row.
+# returns no row, so an album without MusicBrainz data costs one statement and no row. The columns share one read of
+# the album's release decision, with whether it is out of scope.
+_ALBUM_DECISION_CTE = f"""
+        album_decision as materialized (
+          select decision.*, {out_of_scope_decision_sql("decision", "album")} as out_of_scope
+          from library.local_albums album
+          join library.local_album_musicbrainz_releases decision
+            on decision.library_id = album.library_id and decision.album_key = album.album_key
+          where album.id = %(album_id)s
+        )"""
 _ALBUM_ARTIST_COLUMN = """(
       select jsonb_build_object('mbid', identity.artist_mbid::text, 'canonical_name', artist.canonical_name,
                                 'discogs_artist_id', artist.discogs_artist_id, 'tag_differs', identity.tag_differs,
@@ -11633,12 +11644,11 @@ _ALBUM_RELEASE_COLUMN = """(
                'disc_position', decision.disc_position,
                'bonus_disc_of', """ + BONUS_DISC_OF_SQL + """,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
-      from library.local_album_musicbrainz_releases decision
+      from album_decision decision
       join integration.musicbrainz_release_groups release_group
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-      where decision.library_id = album.library_id and decision.album_key = album.album_key
-        and decision.state <> 'unresolved' and not """ + out_of_scope_decision_sql("decision", "album") + """)"""
+      where decision.state <> 'unresolved' and not decision.out_of_scope)"""
 # The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
 # the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
@@ -11647,11 +11657,10 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               select unnest(%(credit_keys)s::text[])
               union
               select lower(regexp_replace(btrim(item ->> 'artist'), '\s+', ' ', 'g'))
-              from library.local_album_musicbrainz_releases decision
+              from album_decision decision
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
-              where decision.library_id = album.library_id and decision.album_key = album.album_key
-                and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+              where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -11677,9 +11686,7 @@ _ALBUM_PAGES_COLUMN = f"""(
                                                          order by ordinality), '[]'::jsonb)
                                 from jsonb_array_elements(released.media) with ordinality as media(item, ordinality))) end
       from (select) as one
-      left join library.local_album_musicbrainz_releases decision
-        on decision.library_id = album.library_id and decision.album_key = album.album_key
-       and not {out_of_scope_decision_sql("decision", "album")}
+      left join album_decision decision on not decision.out_of_scope
       -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
       -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
       cross join lateral (select {discogs_release_id_sql("album")} as discogs_release_id) discogs
@@ -11715,7 +11722,7 @@ _ALBUM_PAGES_COLUMN = f"""(
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
-      where discogs_release.id = {_album_discogs_release_id_sql("album")})"""
+      where discogs_release.id = {_album_discogs_release_id_sql("album", decisions="album_decision")})"""
 _ALBUM_SERIES_COLUMN = """(
       select jsonb_agg(jsonb_build_object(
                'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
@@ -11740,7 +11747,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
         "with " + _split_album_groups_cte_sql(
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="
-                              " (select artist_id from library.local_albums where id = %(album_id)s)") + f"""
+                              " (select artist_id from library.local_albums where id = %(album_id)s)")
+        + "," + _ALBUM_DECISION_CTE + f"""
         select detail.* from (
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,

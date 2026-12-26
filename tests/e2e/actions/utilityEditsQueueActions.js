@@ -10,9 +10,10 @@ export class UtilityEditsQueueActions {
     await this.utilityEditsQueueTab.kindGroup(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
   }
 
-  // Waits until a kind's first page of changes is visible.
+  // After the page loads at the queue: its start cover is gone and the kind shows its first change, filled in.
   async openKindFirstPage(kind, options = {}) {
-    await this.utilityEditsQueueTab.kindRows(kind).first().waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await expect(this.utilityEditsQueueTab.startupCover).toBeHidden({ timeout: options.timeout || 60000 });
+    await this.waitForUsable(kind, options);
   }
 
   // The queue is usable: its kinds are listed and the given kind shows its first change, filled in.

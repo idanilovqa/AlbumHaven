@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 
 import { removeOwnedRoot } from '../helpers/librarySourceAlbums.js';
 

@@ -1,4 +1,3 @@
-import { waitForState } from '../helpers/clockScope.js';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 
 export class ArtistFamilyActions {
@@ -141,7 +140,7 @@ export class ArtistFamilyActions {
   }
 
   async waitForHidden(options = {}) {
-    await waitForState(this.artistFamily.box, {
+    await this.artistFamily.box.waitFor({
       state: 'hidden',
       timeout: options.timeout || 30000,
     });
@@ -222,7 +221,7 @@ export class ArtistFamilyActions {
 
   async selectOnlyChipByName(name, options = {}) {
     await this.expand(options);
-    await waitForState(this.artistFamily.chipByName(name), {
+    await this.artistFamily.chipByName(name).waitFor({
       state: 'visible', timeout: options.timeout || 30000,
     });
     const labels = (await this.readChipTexts())

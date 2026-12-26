@@ -70,6 +70,9 @@ class _Repository:
     def outdated_targets(self, *, after, limit):
         return [], None
 
+    def unplaced_editions(self, *, limit):
+        return {"matches": [], "masters": {}}
+
 
 def _run(repository, discogs):
     return AlbumDiscogsLookupProcessor(

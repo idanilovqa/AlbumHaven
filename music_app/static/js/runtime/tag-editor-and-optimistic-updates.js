@@ -2705,7 +2705,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [versionTabs ? '' : album.edition || '', missing ? 'Missing' : ''].filter(Boolean),
+    tags: [versionTabs ? '' : albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });
@@ -3547,6 +3547,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         // A set on the album's Discogs release (EXTRA - Discogs): that release's id.
         editionDiscogsReleaseId: String(trackRow?.edition_discogs_release_id || ''),
+        // A covered track's original band, "(Ironvale cover)" after the title; never a tag.
+        coverOfArtist: String(trackRow?.cover_of_artist || '').trim(),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

@@ -481,3 +481,71 @@ def test_more_songs_are_sampled_when_the_first_share_a_release_only_by_two():
 
     result, _found_release = identity._recording_sample_release(album, _Mirror(Weak([weak, wanted]), 60), {})
     assert result["release_mbid"] == wanted["id"]
+
+
+def test_the_year_of_an_albums_edition_refuses_no_release_of_another_year():
+    # Mastered in 2005, released in 2006; the plain title's own year still tells versions apart.
+    original = _release(95, "Harbour", SONGS[:7], SECONDS[:7], date="1981", group=700)
+    remaster = _release(96, "Harbour", date="2006-03-27", group=700)
+    result, _found_release = _found(_album("Harbour (2005 remaster)", year=2006), [original, remaster], "Fen Arbour")
+    assert (result["state"], result["release_mbid"]) == ("release", remaster["id"])
+    result, _found_release = _found(_album("Harbour (2005 Version)", year=2006), [original, remaster], "Fen Arbour")
+    assert result["state"] == "unresolved"
+    # Of editions listing the same songs, the one of that year.
+    of_that_year = _release(97, "Harbour", date="2005", group=700)
+    result, _found_release = _found(_album("Harbour (2005 remaster)"), [_release(94, "Harbour", group=700), remaster, of_that_year],
+                                    "Fen Arbour")
+    assert result["release_mbid"] == of_that_year["id"]
+
+
+def test_a_request_the_budget_refuses_is_no_answer_that_no_release_is_titled_so():
+    # The credit is an alias of the album's artist, and the alias is the request left out.
+    credit = {"name": "Orin Vale", "artist_name": "Orin Vale", "artist_mbid": _id(9), "join_phrase": ""}
+    album, wanted = _album("Harbour"), _release(98, "Harbour", SONGS, [length + 40 for length in SECONDS], credit=credit)
+
+    class Aliases(Client):
+        def search_releases(self, title, *, credit_name=None, **options):
+            return super().search_releases(title, **options)
+
+    class Budget(_Mirror):
+        def call(self, method, *args, **kwargs):
+            if method == "lookup_artist":
+                self.remaining = 0
+            return super().call(method, *args, **kwargs)
+
+    outcome = identity._resolve_by_credit([album], "Lantern Quay", Budget(Aliases([wanted]), 60))
+    assert outcome["albums"][0]["diagnostic"] == "budget_exhausted"
+
+
+def test_a_release_decided_without_asking_for_the_editions_of_its_group_is_unfinished():
+    plain, album = _release(99, "Harbour", SONGS[:9], SECONDS[:9]), _album("Harbour (Deluxe Edition) - Disc 1")
+    deluxe = {**_release(100, "Harbour", date="2004", group=599), "disambiguation": "deluxe edition"}
+    deluxe["media"] = [*deluxe["media"], {"position": 2, "format": "CD", "tracks": [
+        {"position": 1, "title": "Copper Tide (live)", "length": 300000}]}]
+
+    class Groups(Client):
+        def lookup_release_group(self, group_id):
+            return {"classification": "complete", "release_group": {"mbid": group_id, "title": "Harbour"}}
+
+        def release_group_editions(self, _group_id):
+            return {"classification": "complete", "releases": [plain, deluxe]}
+
+        def original_release_id(self, _group_id):
+            return {"classification": "not_found"}
+
+    class Budget(_Mirror):
+        def call(self, method, *args, **kwargs):
+            if method in refused:
+                self.remaining = 0
+            return super().call(method, *args, **kwargs)
+
+    def decided():
+        result = {"local_album_id": album["id"], "local_title": album["title"], "state": "release",
+                  "release_group_mbid": _id(599), "release_mbid": plain["id"], "disc_position": None,
+                  "signals": ["durations", "superset", "track_list"], "diagnostic": None, "title_agreement": "exact"}
+        return identity._complete([album], [result], Budget(Groups([plain, deluxe]), 60), {plain["id"]: plain},
+                                  names=("Fen Arbour",))["albums"][0]
+
+    for refused, release, unfinished in (((), deluxe, None), (("release_group_editions",), plain, True)):
+        result = decided()
+        assert (result["release_mbid"], result.get("unfinished")) == (release["id"], unfinished)

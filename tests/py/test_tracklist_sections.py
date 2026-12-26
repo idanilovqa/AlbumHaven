@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from music_app.services import musicbrainz_release_identity as release_identity
 from music_app.services.discogs_metadata import DiscogsMetadataClient, duration_ms
-from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections, _leftover_placement
+from music_app.services.library_browse_postgres import _apply_disc_names, _apply_edition_section, _apply_track_sections, _leftover_placement
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_discogs_fallback import resolve_with_discogs
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
@@ -294,6 +294,57 @@ def test_album_details_name_the_heading_on_each_track_row_only():
     rows = _apply_track_sections(album, VELMORA_SECTIONS)["track_rows"]
     assert [row.get("section") for row in rows] == [None, SECTION, SECTION]
     assert _apply_track_sections({"track_rows": [{"track_number": 9}]}, [])["track_rows"] == [{"track_number": 9}]
+
+
+def _edition_album(sections=(), discs=(None,) * 4, **album):
+    rows = [{"disc_number": disc, "track_number": number} for number, disc in enumerate(discs, start=1)]
+    for row, section in zip(rows, sections):
+        row.update({"section": section} if section else {})
+    return {"name": "Quiet Harbour", "edition": "Deluxe Edition", "track_rows": rows, **album}
+
+
+def _edition_headings(album, own, release="edition-mbid"):
+    shown = _apply_edition_section(album, {"edition_own_tracks": own, "state": "release", "release_mbid": release})
+    return ([(row.get("section"), row.get("edition_release_mbid")) for row in shown["track_rows"]],
+            shown["edition_on_tracks"])
+
+
+def test_an_editions_own_songs_after_the_main_ones_stand_under_its_name_and_link():
+    bonus = ("Deluxe Edition bonus tracks", "edition-mbid")
+    assert _edition_headings(_edition_album(), [[1, 3], [1, 4]]) == ([(None, None)] * 2 + [bonus] * 2, True)
+    # The edition a corrected title lost is the shown one, and a bare heading gets the edition's name.
+    named = ("2011 Remaster bonus tracks", "edition-mbid")
+    assert _edition_headings(_edition_album((None, None, "Bonus Tracks", "Bonus Tracks:"), display_edition="2011 Remaster"),
+                             "[[1, 3], [1, 4]]") == ([(None, None)] * 2 + [named] * 2, True)
+    # Untagged songs beside a tagged disc 1 are disc 0, never disc 1.
+    assert _edition_headings(_edition_album(discs=(1, 1, None, None)), [[0, 3], [0, 4]])[0] == [(None, None)] * 2 + [bonus] * 2
+
+
+def test_an_edition_only_discogs_knows_links_its_release_there():
+    shown = _apply_edition_section(_edition_album((None, None, None, "Bonus EP")), {
+        "edition_own_tracks": [[1, 3], [1, 4]], "state": "release_group", "release_mbid": None, "discogs_release_id": 600})
+    assert [(row.get("section"), row.get("edition_discogs_release_id")) for row in shown["track_rows"]] == [
+        (None, None)] * 2 + [("Deluxe Edition bonus tracks", 600), ("Bonus EP", 600)]
+    assert not any("edition_release_mbid" in row for row in shown["track_rows"]) and shown["edition_on_tracks"]
+
+
+def test_a_heading_that_names_the_songs_stays_and_the_header_keeps_the_edition():
+    assert _edition_headings(_edition_album((None, None, "Bonus EP", "Bonus EP")), [[1, 3], [1, 4]]) == (
+        [(None, None)] * 2 + [("Bonus EP", "edition-mbid")] * 2, False)
+    # One heading over main songs too stays one heading.
+    assert _edition_headings(_edition_album((None, "Side B", "Side B", "Side B")), [[1, 3], [1, 4]]) == (
+        [(None, None)] + [("Side B", None)] * 3, False)
+
+
+def test_the_header_keeps_the_edition_where_its_own_songs_are_not_known_for_certain():
+    plain = ([(None, None)] * 4, False)
+    assert _edition_headings(_edition_album(), None) == plain
+    assert _edition_headings(_edition_album(edition=""), [[1, 3]]) == plain
+    assert _edition_headings(_edition_album(), [[1, 3], [1, 9]]) == plain  # A song renumbered since.
+    twice = _edition_album()
+    twice["track_rows"][3]["track_number"] = 3
+    assert _edition_headings(twice, [[1, 3]]) == plain
+    assert _edition_headings(twice, [[1, 3], [1, 4]]) == plain
 
 
 def test_album_details_ignore_stored_sections_on_a_disc_that_repeats_a_track_number():

@@ -495,7 +495,7 @@ def measure_scale_pair(
     _record_measured_id(interaction_id, {
         str(size): {operation: getattr(counts, operation) for operation in operations}
         for size, counts in ((small, small_counts), (large, large_counts))
-    }, focused=registry is not None, unjudged_small=["scanned_rows"] if small_reads_by_key else [])
+    }, focused=registry is not None)
     return small_counts, large_counts
 
 
@@ -512,14 +512,12 @@ def measure_in_process_proof(**kwargs) -> tuple[OperationCounts, OperationCounts
     return measure_scale_pair(registry=registry, **kwargs)
 
 
-def _record_measured_id(interaction_id: str, counts: Mapping[str, Mapping[str, float]], *, focused: bool,
-                        unjudged_small: list[str]) -> None:
+def _record_measured_id(interaction_id: str, counts: Mapping[str, Mapping[str, float]], *, focused: bool) -> None:
     """Under the gate runner, records which test measured which id so the runner
     can prove each contract entry's own test measured it, and what it measured:
     {"<cardinality>": {"<operation>": count}} for the budgeted operations.
     A measurement against a registry of its own is marked "focused": its counts can be read from a passing run,
-    and the runner never takes the line as an entry's proof. "unjudgedSmall" names the operations whose budget
-    did not judge the small cardinality, so a report of the limits leaves those counts out."""
+    and the runner never takes the line as an entry's proof."""
     evidence = os.environ.get(EVIDENCE_ENV)
     if not evidence:
         return
@@ -527,8 +525,7 @@ def _record_measured_id(interaction_id: str, counts: Mapping[str, Mapping[str, f
     current = os.environ.get("PYTEST_CURRENT_TEST", "")
     test = current.rsplit(" ", 1)[0].split("::")[-1].split("[", 1)[0] or None
     with open(evidence, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"id": interaction_id, "test": test, "counts": counts, **({"focused": True} if focused else {}),
-                                 **({"unjudgedSmall": unjudged_small} if unjudged_small else {})}) + "\n")
+        handle.write(json.dumps({"id": interaction_id, "test": test, "counts": counts, **({"focused": True} if focused else {})}) + "\n")
 
 
 def assert_plateau(samples: Iterable[float], *, warmup_samples: int = 0, max_increase_after_warmup: float = 0, label: str = "retained resources") -> float:

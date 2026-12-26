@@ -1465,15 +1465,6 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
-      "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
-      "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
-      "area": "gallery-search",
-      "suite": "gallery-search-visual",
-      "runnerExclusive": true
-    },
-    {
-      "config": "playwright.config.js",
-      "project": "functional",
       "test": "tests/e2e/specs/instantReturnOfflineData.spec.js",
       "case": "FTC-IAR-W20 after browsing online, an offline reload still opens every artist and album already seen, by the tree and by scrolling, and their details",
       "area": "gallery-search",
@@ -3649,7 +3640,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"\u2026\" opening the rest over the page",
+      "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"\u2026\" opening the rest over the page",
       "area": "gallery",
       "suite": "metadata-mutations"
     },

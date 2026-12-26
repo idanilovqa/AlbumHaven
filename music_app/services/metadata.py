@@ -681,12 +681,22 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
+def name_m4a_edition() -> None:
+    """Give an M4A's "Album Edition" the easy name an MP3's has. Called before a file is opened with easy names, not
+    on import: the format modules load with the first file or the start-up warm-up (preload_tag_formats)."""
+    from mutagen.easymp4 import EasyMP4Tags
+
+    EasyMP4Tags.RegisterFreeformKey("albumedition", "Album Edition")
+
+
 def _open_tag_file(path: Path, *, easy: bool):
     """The file's tags as Edit Tags writes them: mutagen's, its APEv2 tag under the same easy names, or a DSF
     file's ID3 chunk under them."""
     from music_app.services.apev2_tag_file import ApeTagFile, is_apev2_tagged
     from music_app.services.dsf_tag_file import DSF, EasyDsf
 
+    if easy:
+        name_m4a_edition()
     audio = MutagenFile(path, easy=easy)
     if is_apev2_tagged(audio):
         return ApeTagFile(path)
@@ -1181,7 +1191,10 @@ def _read_metadata_for_file(path: Path) -> dict[str, object]:
     duration_seconds = safe_int(tags.get("duration_seconds"))
     year = extract_year(tags)
     release_date = extract_release_date(tags)
-    edition = first_tag(tags, ["edition", "album edition", "albumedition", "version"]) or first_custom_tag(tags, ["edition", "album edition", "albumedition"])
+    # The field Edit Tags writes first: another program's EDITION or VERSION never hides it.
+    written_edition = ["album edition", "albumedition", "com.apple.itunes:album edition"]
+    edition = (first_tag(tags, written_edition) or first_custom_tag(tags, written_edition)
+               or first_tag(tags, ["edition", "version"]) or first_custom_tag(tags, ["edition"]))
     album_type = first_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"]) or first_custom_tag(tags, ["musicbrainz_albumtype", "musicbrainz album type", "albumtype", "album type"])
     embedded_cue = first_custom_tag(tags, ["cuesheet", "cue sheet"])
     album_rating = extract_album_rating(tags)

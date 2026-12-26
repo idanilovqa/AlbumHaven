@@ -16,8 +16,10 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
-  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.name || 'Album'),
+  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
+  // An album's length stands once on its page, under the tracks.
+  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
+    titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',
     libraryWide: kind === 'non-album' && options.libraryWide === true,
     collectionName: kind === 'non-album' ? String(options.collectionName || '').trim() : '',
     navigationSource: kind === 'non-album' && options.navigationSource === 'library-tree' ? 'library-tree' : 'artist',
@@ -73,7 +75,10 @@ function syncMobilePageShell() {
     setNonAlbumPagePresentation(nonAlbumSurface, mobilePageState.pages.some((page) => page.kind === 'non-album'));
   }
   if (active) {
-    document.getElementById('mobile-page-title').textContent = active.title;
+    const pageTitle = document.getElementById('mobile-page-title');
+    pageTitle.textContent = active.title;
+    pageTitle.classList.toggle('has-edition', Boolean(active.titleEdition));
+    if (active.titleEdition) pageTitle.innerHTML = albumTitleWithEditionHtml(active.title, active.titleEdition);
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.romanized) { const romanized = document.createElement('span'); romanized.className = 'mobile-page-romanized'; romanized.textContent = `(${active.romanized})`; summary.appendChild(romanized); }
@@ -1059,7 +1064,7 @@ function handleMobileSettingsClick(event) {
       closeGalleryMainSurface(false);
       // The original tab's action owns data loading, draft guards, and selection.
       const selected = setUtilityActiveTab(key);
-      if (selected === key) { void loadActiveUtilityTab(); renderUtilityModalContent(); }
+      if (selected === key) { void loadActiveUtilityTab(false, { render: false }); renderUtilityModalContent(); }
     }
     return true;
   }

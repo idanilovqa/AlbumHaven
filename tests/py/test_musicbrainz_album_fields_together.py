@@ -16,14 +16,14 @@ def _modes(album):
 
 
 def _lantern(**extra):
-    """An album whose title, year and album artist all differ from its release, and one song by case alone."""
+    """An album whose title, edition, year and album artist all differ from its release, and one song by case alone."""
     return _album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Evenings",
-                  release_title="Harbour Lantern", artist_name="Robin Example",
+                  release_title="Harbour Lantern (Deluxe Edition)", artist_name="Robin Example",
                   release_credit="Robin Example & Sam Fixture", proposals=[_YEAR], **extra)
 
 
-def test_the_albums_own_fields_are_its_title_year_and_album_artist():
-    assert ALBUM_OWN_FIELDS == {"album", "year", "album_artist"}
+def test_the_albums_own_fields_are_its_title_edition_year_and_album_artist():
+    assert ALBUM_OWN_FIELDS == {"album", "edition", "year", "album_artist"}
 
 
 def test_a_certain_match_applies_every_album_field_together():
@@ -55,6 +55,15 @@ def test_an_uncertain_match_applies_no_album_field(uncertain):
     own = {field: mode for (field, _track), mode in modes.items() if field in ALBUM_OWN_FIELDS}
     assert own and set(own.values()) == {"review"}, own
     assert "year" in own, "the original year waits with the album's other fields"
+
+
+def test_the_artist_a_person_chose_with_the_release_never_waits():
+    doubtful = _perfect({**_lantern(), "pairing": {"match_quality": "ambiguous"}, "certain_match": False})
+    modes = _modes({**doubtful, "artist_chosen": True})
+    assert modes[("album_artist", 0)] == "auto"
+    assert modes[("album", 0)] == modes[("year", 0)] == "review", "the other fields keep their own rule"
+    kept = {("album_artist", 0, 0, "Robin Example", "Robin Example & Sam Fixture"): "removed_correction"}
+    assert _modes({**doubtful, "artist_chosen": True, "exceptions": kept})[("album_artist", 0)] == "review"
 
 
 def test_an_album_title_spelled_differently_waits_on_an_uncertain_match():

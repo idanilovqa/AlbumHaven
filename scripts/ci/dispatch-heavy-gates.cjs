@@ -184,9 +184,7 @@ function decide(selection, runs, { limit = MAX_ACTIVE_HEAVY_JOBS, gateJobs = pla
 // The commit's newest PR Gates run, for the gates that can take over what it proved. A cancelled one proves nothing.
 function findProof({ ref, gates, repeat }, gh) {
   if (gates.includes('focused') || repeat > 1 || !gates.some((gate) => PROOF_GATES.includes(gate))) return null;
-  // By id: a pull request opened with its label starts two runs in one second, and the listing puts either first.
-  const [newest] = JSON.parse(gh(['api', proofEndpoint(ref), '--jq', '[.workflow_runs[] | {id, status, conclusion}]']))
-    .sort((left, right) => right.id - left.id);
+  const [newest] = JSON.parse(gh(['api', proofEndpoint(ref), '--jq', '[.workflow_runs[] | {id, status, conclusion}]']));
   const usable = newest && newest.conclusion !== 'cancelled';
   return {
     proofRun: usable ? String(newest.id) : '',

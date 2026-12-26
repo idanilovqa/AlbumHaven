@@ -1,7 +1,6 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectPostgresLibraryBrowseTelemetry,
   expectTimingBudget,
@@ -57,7 +56,6 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
         && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
     }, { timeout: 120000 });
     const albumVisibleMs = await stepLogger.step('Search the exact track title and wait for its album card', async () => {
-      startClock();
       await searchToolbarActions.search(TRACK, {
         recordSubmissionBoundary() {
           submittedAt = performance.now();
@@ -70,9 +68,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
         galleryActions.galleryPage.albumCard.cardByAlbumName(ALBUM).first(),
       ).toBeVisible({ timeout: 120000 });
       expect(submittedAt, 'Search submission boundary must be recorded.').toBeGreaterThan(0);
-      const visibleMs = performance.now() - submittedAt;
-      await stopClock();
-      return visibleMs;
+      return performance.now() - submittedAt;
     });
     const response = await responsePromise;
     await response.finished();
@@ -98,7 +94,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
     const matchingTrackVisibleMs = await stepLogger.step('Open Album Details and wait for the visible matching-track accent', async () => {
-      const openedAt = startClock();
+      const openedAt = performance.now();
       await galleryActions.clickAlbumDetailsByAlbumName(ALBUM);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 120000 });
       albumDetailsShellMs = performance.now() - openedAt;
@@ -113,7 +109,6 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
       const contentMs = performance.now() - openedAt;
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 120000 });
       albumDetailsCoverMs = performance.now() - openedAt;
-      await stopClock();
       return contentMs;
     });
 

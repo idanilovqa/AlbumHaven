@@ -345,15 +345,6 @@ def test_checked_in_measurement_records_the_measuring_test_under_the_gate(tmp_pa
     }]
 
 
-def test_a_small_library_read_by_key_is_recorded_as_not_judged_by_its_budget(tmp_path, monkeypatch):
-    from tests.py import bounded_interactions
-
-    evidence = tmp_path / "evidence.jsonl"
-    monkeypatch.setenv(bounded_interactions.EVIDENCE_ENV, str(evidence))
-    bounded_interactions._record_measured_id("example", {"20": {"scanned_rows": 93}}, focused=False, unjudged_small=["scanned_rows"])
-    assert json.loads(evidence.read_text(encoding="utf-8"))["unjudgedSmall"] == ["scanned_rows"]
-
-
 def test_scale_pair_uses_the_checked_in_registry_by_default():
     registry = json.loads((Path(__file__).resolve().parents[1] / "ci" / "bounded-interactions.json").read_text(encoding="utf-8"))
     contract = next(entry for entry in registry["interactions"] if entry["proof"] == "contract")

@@ -14,13 +14,6 @@ const helperPath = path.join(
   'utility-loaders-and-cover-lookup.js',
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
-// The app's own owner of cover addresses, not a stand-in.
-const coverSource = fs.readFileSync(path.join(path.dirname(helperPath), 'modal-and-overlay-helpers.js'), 'utf8');
-const coverAddressSource = [
-  /const DISPLAY_COVER_MAX_SIZE = \d+;/,
-  /function buildCoverUrl\([\s\S]*?\r?\n\}/,
-  /function albumCoverUrlRevision\([\s\S]*?\r?\n\}/,
-].map((pattern) => coverSource.match(pattern)[0]).join('\n');
 
 function escapeHtml(value) {
   return String(value)
@@ -44,7 +37,6 @@ function loadHelpers(overrides = {}) {
     ...overrides,
   };
   vm.createContext(context);
-  vm.runInContext(`const coverSessionVersionTokens = new Map();\n${coverAddressSource}`, context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -96,39 +88,6 @@ test('tag editor shows folder path beside artwork with its open-folder action', 
   assert.doesNotMatch(artwork.innerHTML, /tag-editor-open-folder|data-open-tag-editor-folder/);
 });
 
-test('the small artwork beside the folder asks for the cover at display size, at the address the album already shows', () => {
-  const artwork = { innerHTML: '' };
-  const album = { cover_ref: 'AlbumCover', cover_revision: 'rev-1' };
-  const tracks = [
-    { path: 'one', file_name: 'one.mp3' },
-    { path: 'two', file_name: 'two.mp3', cover_ref: 'TrackCover', cover_revision: 'rev-2' },
-    { path: 'three', file_name: 'three.mp3', cover_ref: 'AlbumCover', cover_revision: 'older' },
-  ];
-  const context = loadHelpers({
-    state: { coverRefreshTokens: {}, tagEditor: { anchorPath: 'one', album, tracks } },
-    getTagEditorElements: () => ({ artwork }),
-  });
-  const draw = (selected) => {
-    context.state.tagEditor.anchorPath = selected;
-    context.renderTagEditorArtwork([selected]);
-  };
-  const shown = (selected) => {
-    draw(selected);
-    return artwork.innerHTML.match(/<img src="([^"]*)"/)[1].replaceAll('&amp;', '&');
-  };
-  assert.equal(shown('one'), '/cover/AlbumCover?size=480&v=rev-1');
-  assert.equal(shown('two'), '/cover/TrackCover?size=480&v=rev-2');
-  assert.equal(shown('three'), '/cover/AlbumCover?size=480&v=rev-1', 'a track with the album cover uses the album address');
-
-  context.state.coverRefreshTokens.AlbumCover = 'just-saved';
-  assert.equal(shown('one'), '/cover/AlbumCover?size=480&v=just-saved', 'a cover saved a moment ago is shown at once');
-
-  album.cover_ref = '';
-  draw('one');
-  assert.match(artwork.innerHTML, /tag-editor-artwork-placeholder/);
-  assert.doesNotMatch(artwork.innerHTML, /<img/);
-});
-
 test('the Edit Tags open-folder action opens the focused track folder through the shared location route', () => {
   const source = fs.readFileSync(path.join(root, 'music_app', 'static', 'js', 'runtime', 'bootstrap-utility-event-handlers.js'), 'utf8');
   assert.match(source, /closest\('\[data-open-tag-editor-folder\]'\)[\s\S]*?openAlbumInExplorer\(\{ name: '', tracks: \[\{ path: trackPath \}\] \}\)/);
@@ -147,10 +106,10 @@ test('a CUE track shows the image it plays beside the artwork', () => {
       { cue_segment_ref: 'cue:two', cue_structure: { media_file_name: 'image.flac' } },
     ],
   };
-  const context = loadHelpers({ state: { coverRefreshTokens: {}, tagEditor }, getTagEditorElements: () => ({ artwork }) });
+  const context = loadHelpers({ state: { tagEditor }, getTagEditorElements: () => ({ artwork }) });
 
   context.renderTagEditorArtwork(['cue:one', 'cue:two']);
-  assert.match(artwork.innerHTML, /<img src="\/cover\/album-cover\?size=480&amp;v=[^"]+"/);
+  assert.match(artwork.innerHTML, /<img src="\/cover\/album-cover"/);
   assert.match(artwork.innerHTML, /<div class="tag-editor-folder-path" title="image\.flac">image\.flac<\/div>/);
   assert.doesNotMatch(artwork.innerHTML, /data-open-tag-editor-folder/, 'a CUE identity is no folder to open');
 

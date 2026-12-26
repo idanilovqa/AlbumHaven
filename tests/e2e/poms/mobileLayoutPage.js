@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
 import { readThemeColorChannels } from './settingsModalAppBar.js';

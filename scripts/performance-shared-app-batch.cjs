@@ -119,16 +119,13 @@ function filterJsonReportForTarget(report, matchesTitle) {
 }
 
 // Moves each member's retained history (history/<reportId>) from the batch root into its own target root.
-// reportIds: the member's report, or a list: its own and the ones its cases publish (a target's extraReportIds).
-// A folder that was not written is skipped: a part of a target runs only some of its cases.
-function relocateTargetHistory(batchHistoryRoot, targetRoot, reportIds) {
-  for (const reportId of [].concat(reportIds).filter(Boolean)) {
-    const source = path.join(batchHistoryRoot, reportId);
-    if (!fs.existsSync(source)) continue;
-    const destination = path.join(targetRoot, 'history', reportId);
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.renameSync(source, destination);
-  }
+function relocateTargetHistory(batchHistoryRoot, targetRoot, reportId) {
+  if (!reportId) return;
+  const source = path.join(batchHistoryRoot, reportId);
+  if (!fs.existsSync(source)) return;
+  const destination = path.join(targetRoot, 'history', reportId);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.renameSync(source, destination);
 }
 
 // A shard's run units, in its order: consecutive members of one batch, in the batch's order, share a unit;

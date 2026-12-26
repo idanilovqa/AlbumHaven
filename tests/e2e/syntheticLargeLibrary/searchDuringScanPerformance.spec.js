@@ -1,6 +1,6 @@
 import { expect, test } from '../support/performanceFixtures.js';
 
-import { expectLongTaskBudget, expectTimingBudget, longTaskKey, performanceTimingBudget } from '../helpers/index.js';
+import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
@@ -10,10 +10,6 @@ import { QUERY, searchDuringScanSteps } from './searchDuringScanSteps.js';
 
 const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs', 'scanArtistSearchMs'].map(
   (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
-)));
-// The main-thread freeze guard of each search: its longest browser task, by its own budget.
-const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).map(
-  (key) => [key, performanceTimingBudget(`search-during-scan.${longTaskKey(key)}`)],
 )));
 
 test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan', () => {
@@ -62,12 +58,8 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
     });
+    steps.expectNoLongMainThreadTask();
     for (const [key, measurement] of Object.entries(measurements)) {
-      searchDuringScanLocalReport.recordTerminalTimingOutcome(
-        LONG_TASK_BUDGETS[key].metricId,
-        longTaskKey(key),
-        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
-      );
       searchDuringScanLocalReport.recordTerminalTimingOutcome(
         BUDGETS[key].metricId,
         key,

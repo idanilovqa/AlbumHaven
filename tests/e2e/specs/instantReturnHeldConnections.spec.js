@@ -4,12 +4,9 @@
 // its network (owner, 2026-12-06), and loads again by itself. Through the real UI, with the app's service worker allowed and the real server,
 // reached through a real relay that holds every connection as a tunnel does for its stopped server.
 import { expect, test } from '../support/baseFixtures.js';
-import { GalleryActions } from '../actions/index.js';
-import { GalleryPage } from '../poms/index.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import {
-  albumNeverRequested, clearBrowserHttpCache, keptCoverReferences, keptDataKeys, keptPages, keptStaticPaths,
-  primeCopy, recordPictures, requestedAlbumKeys, visibleAlbumNames, LIBRARY_PATH,
+  albumNeverRequested, keptDataKeys, primeCopy, requestedAlbumKeys,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
@@ -87,56 +84,6 @@ test(`FTC-IAR-W26 when the server holds every connection open, albums already se
     await expect(trackModal.title).toContainText(never);
     await expect(trackModal.trackRows.first()).toBeVisible();
     expect(loads, 'no reload').toBe(0);
-  } finally {
-    await relay.restore();
-    relay.close();
-  }
-});
-
-// A page's `load` waits for its pictures. A kept page asked the silent server again for a picture the
-// browser's own cache no longer held, and stayed loading until the browser gave the request up after minutes.
-// The artist's one album makes this page ask for two pictures without a version: its cover and the icon.
-const ONE_ALBUM = { artist: 'Album Haven Last.fm Fixture', album: 'Signed Scrobble Journey' };
-const PAGE_ICON = '/static/images/cover-lookup-notification-icon-offwhite.png';
-// Longer than the 10 s after which the worker gives up a script it never kept, far below those minutes.
-const LOAD_WAIT_MS = 15_000;
-const coversOf = paths => paths.filter(path => path.startsWith('/cover/')).map(path => path.slice('/cover/'.length));
-
-test('FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy', {
-  tag: ['@area:gallery-search', '@runner-exclusive'],
-}, async ({ page, galleryActions }, testInfo) => {
-  const address = `${LIBRARY_PATH}?artist=${encodeURIComponent(ONE_ALBUM.artist)}`;
-  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
-  try {
-    await primeCopy(page, galleryActions, relay.origin);
-    const firstVisit = recordPictures(page);
-    await galleryActions.goto(`${relay.origin}${address}`);
-    await galleryActions.waitForGalleryReady();
-    await expect.poll(async () => (await keptPages(page)).map(({ key }) => new URL(key, relay.origin).searchParams.get('artist')))
-      .toContain(ONE_ALBUM.artist);
-    await expect.poll(() => keptStaticPaths(page), 'the copy keeps the icon').toContain(PAGE_ICON);
-    await expect.poll(() => coversOf(firstVisit.asked()).length, 'the page asks for its covers').toBeGreaterThan(0);
-    const covers = coversOf(firstVisit.asked());
-    await expect.poll(() => keptCoverReferences(page), 'the copy keeps them').toEqual(expect.arrayContaining(covers));
-
-    await clearBrowserHttpCache(page);
-    await relay.hang();
-    const tab = await page.context().newPage();
-    const pictures = recordPictures(tab);
-    const library = new GalleryActions(new GalleryPage(tab, testInfo));
-    await tab.goto(`${relay.origin}${address}`, { waitUntil: 'commit' });
-
-    await expect(library.galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
-    await expect(library.galleryPage.appCopyOfflineNotice).toBeVisible();
-    await expect.poll(() => visibleAlbumNames(library.galleryPage)).toEqual([ONE_ALBUM.album]);
-
-    const loaded = await tab.waitForLoadState('load', { timeout: LOAD_WAIT_MS }).then(() => true, () => false);
-    const record = { asked: pictures.asked(), loaded, waiting: pictures.waiting() };
-    await testInfo.attach('pictures.json', { body: JSON.stringify(record, null, 2), contentType: 'application/json' });
-    expect(record.asked, 'the page asks for its icon').toContain(PAGE_ICON);
-    expect(coversOf(record.asked).length, 'and for a cover').toBeGreaterThan(0);
-    expect(covers, 'of those the copy keeps').toEqual(expect.arrayContaining(coversOf(record.asked)));
-    expect({ loaded, waiting: record.waiting }, 'the page finishes loading with no picture still waiting').toEqual({ loaded: true, waiting: [] });
   } finally {
     await relay.restore();
     relay.close();

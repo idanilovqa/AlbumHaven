@@ -208,6 +208,9 @@
     "integration.musicbrainz_genres": {
       "kind": "global"
     },
+    "integration.musicbrainz_recording_covers": {
+      "kind": "global"
+    },
     "integration.musicbrainz_release_group_editions": {
       "kind": "global"
     },
@@ -236,6 +239,9 @@
       "kind": "global"
     },
     "integration.musicbrainz_tag_words": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_work_originals": {
       "kind": "global"
     },
     "integration.pending_scrobbles": {
@@ -1065,6 +1071,9 @@
       "kind": "ephemeral"
     },
     "library.musicbrainz_correction_refresh_runs": {
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_cover_credit_backfills": {
       "kind": "aggregate"
     },
     "library.musicbrainz_cue_sheet_writes": {

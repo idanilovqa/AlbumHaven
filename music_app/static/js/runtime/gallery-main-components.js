@@ -77,21 +77,28 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
-// Metadata pill list (cards, Album Details): compact pills on one line, at most four whole ones, then a "…" pill
-// that opens the rest in a popover anchored to the list, over the surface, so nothing around it moves or grows.
-// The "…" pill is rendered whenever there is more than one value; fitMetadataPillLists hides what does not fit.
+// Metadata pill list (cards, Album Details): compact pills on one line. Album Details shows at most four whole ones, then a
+// "…" pill that opens the rest in a popover anchored to the list, so nothing around it moves or grows. A card
+// (wholeOnly) shows only as many as its line holds whole, with no "…" and no popover. fitMetadataPillLists takes
+// away what does not fit.
 const METADATA_PILL_LIST_MAX = 4;
+// A card line never holds more compact pills than this, so a card renders no more.
+const METADATA_PILL_LINE_MAX = 8;
 function metadataPillHtml(value, tone) {
   return `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
 }
 
-function buildMetadataPillListHtml(values, { side = 'above', className = '' } = {}) {
+function buildMetadataPillListHtml(values, { className = '', wholeOnly = false } = {}) {
   const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
   if (!names.length) return '';
   const tone = 'gold';
+  const listClass = `ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}`;
+  if (wholeOnly) {
+    return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="whole">${names.slice(0, METADATA_PILL_LINE_MAX).map((name) => metadataPillHtml(name, tone)).join('')}</div>`;
+  }
   // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
   const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
-  return `<div class="ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}" data-metadata-pill-list data-metadata-pill-side="${side === 'below' ? 'below' : 'above'}" data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
+  return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
 }
 
 // Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
@@ -114,6 +121,20 @@ function fitMetadataPillLists(root) {
     return { list, pills, more, total, gap, moreWidth: moreWidth || (more ? 18 : 0), widths, width };
   }).filter(Boolean);
   plans.forEach(({ list, pills, more, total, gap, moreWidth, widths, width }) => {
+    // A whole-only line (a card's) keeps the leading pills that fit whole; when even the first does not, none. The
+    // rest leave the card: nothing shows them again, and a hidden pill is still restyled with its card.
+    if (list.dataset.metadataPillFit === 'whole') {
+      let shown = 0;
+      let used = -gap;
+      for (const pillWidth of widths) {
+        used += gap + pillWidth;
+        if (used > width + 0.5) break;
+        shown += 1;
+      }
+      pills.slice(shown).forEach((pill) => pill.remove());
+      list.dataset.metadataPillShown = String(shown);
+      return;
+    }
     let shown = 1;
     let used = widths[0] || 0;
     for (let index = 1; index < widths.length; index += 1) {
@@ -143,14 +164,14 @@ function closeMetadataPillPopover(list) {
 }
 
 // "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
-// The rest opens inside whatever clips the list (a card hides its overflow): it is never taller than the room between
-// the list and that edge, and scrolls when it holds more.
+// The rest opens below, inside whatever clips the list: it is never taller than the room between the list and that
+// edge, and scrolls when it holds more.
 function fitMetadataPillPopover(list, popover) {
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
-  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { bottom: window.innerHeight };
   const own = (popover.offsetParent || list).getBoundingClientRect();
-  const room = Math.floor(popover.dataset.side === 'below' ? edge.bottom - own.bottom - 8 : own.top - edge.top - 8);
+  const room = Math.floor(edge.bottom - own.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
 }
 
@@ -163,7 +184,6 @@ function toggleMetadataPillPopover(button) {
     - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
   const popover = document.createElement('div');
   popover.className = 'ui-metadata-pill-popover';
-  popover.dataset.side = list.dataset.metadataPillSide || 'above';
   popover.setAttribute('role', 'group');
   popover.setAttribute('aria-label', 'More genres');
   popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
@@ -658,19 +678,25 @@ function buildGalleryCardInfoHtml(config = {}) {
   const romanizedHtml = romanized && artist ? `<span class="gallery-artist-romanized gallery-card__romanized"> (${escapeHtml(romanized)})</span>` : '';
   const metadata = `${artist ? `<span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>${buildArtistCreditHtml(artist, config.artistCredit, { links: !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()), tabStop: false })}${romanizedHtml}</span></span>` : ''}${year ? `<span class="gallery-card__year">${artist ? '· ' : ''}${escapeHtml(year)}</span>` : ''}`;
   // The album's MusicBrainz genres (approved A2) on the card's bottom line, under tracks and length, where they cut
-  // neither the title nor artist and year short: at most four, then "…" opens the rest over the card.
-  const genresHtml = buildMetadataPillListHtml(config.genres);
+  // neither the title nor artist and year short: only as many whole pills as the line holds, never "…".
+  const genresHtml = buildMetadataPillListHtml(config.genres, { wholeOnly: true });
   // An album title's Latin form (0256): on phones a small dimmed line in parentheses under
   // the title, inside the same row height; on desktop dimmed in parentheses after the title, which
   // shows the HoverLabel when it is cut off. Its language lets Settings "Exclude languages" hide either.
   const titleLatin = String(config.titleLatin || '').trim();
   const latinLanguage = escapeHtml(config.titleLatinLanguage || '');
   const titleLatinInline = titleLatin ? `<span class="gallery-artist-romanized gallery-card__title-latin-inline" data-latin-language="${latinLanguage}"> (${escapeHtml(titleLatin)})</span>` : '';
+  // Beside another edition of the same album, dimmed after the title; a phone's list shortens the title first.
+  const edition = String(config.edition || '').trim();
+  const named = [config.title || '', edition ? `(${edition})` : ''].filter(Boolean).join(' ');
+  const nameHtml = edition
+    ? `<span class="gallery-card__title-name">${escapeHtml(config.title || '')}</span> <span class="gallery-artist-romanized gallery-card__edition">(${escapeHtml(edition)})</span>`
+    : escapeHtml(config.title || '');
   const statusHtml = String(config.ratingHtml || '');
   // What the card holds, as classes: a ":has()" rule restyles this part of every card whenever the page changes.
-  const infoClass = `album-body gallery-card-info${genresHtml ? ' gallery-card-info--genres' : ''}${titleLatin ? ' gallery-card-info--latin' : ''}`;
+  const infoClass = `album-body gallery-card-info${genresHtml ? ' gallery-card-info--genres' : ''}${titleLatin ? ' gallery-card-info--latin' : ''}${edition ? ' gallery-card-info--edition' : ''}`;
   const title = config.openAttributes
-    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(config.title || '')}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${escapeHtml(config.title || '')}${titleLatinInline}</span></button>`
-    : `${escapeHtml(config.title || '')}${titleLatinInline}`;
+    ? `<button class="album-open-trigger album-title-button" type="button" tabindex="-1" aria-label="${escapeHtml(named)}" data-hover-label ${config.openAttributes}><span data-gallery-metadata-text>${nameHtml}${titleLatinInline}</span></button>`
+    : `${nameHtml}${titleLatinInline}`;
   return `<div class="${infoClass}"><h3 class="album-title">${title}</h3><div class="album-meta-row">${titleLatin ? `<div class="album-subtitle gallery-card__title-latin" data-latin-language="${latinLanguage}"><span class="gallery-artist-romanized">(${escapeHtml(titleLatin)})</span></div>` : ''}<div class="album-subtitle gallery-card__metadata">${metadata}</div></div>${statusHtml ? `<div class="gallery-card__status-group">${statusHtml}</div>` : ''}<div class="chip-row${genresHtml ? ' chip-row--genres' : ''}"><span class="track-count">${count} track${count === 1 ? '' : 's'}</span>${genresHtml ? `<div class="gallery-card__genre">${genresHtml}</div>` : ''}<span class="album-length">${escapeHtml(config.lengthDisplay || '')}</span></div></div>`;
 }

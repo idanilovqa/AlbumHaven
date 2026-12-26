@@ -14,6 +14,8 @@ from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.artist_credits import alternative_names
+from music_app.services.disc_album_title import is_disc_label, keeps_own_title, takes_disc_title
+from music_app.services.edition_title_normalization import split_added_edition, split_edition, with_edition
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
@@ -65,7 +67,7 @@ PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renam
 # An album's own fields are corrected together: every one applies, with Undo, on a certain match (the matcher's
 # stored certainty, ``certain_match``), and every one waits on any other match, whatever its kind. A song's fields
 # keep their own rule.
-ALBUM_OWN_FIELDS = frozenset({"album", "year", "album_artist"})
+ALBUM_OWN_FIELDS = frozenset({"album", "edition", "year", "album_artist"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
@@ -367,7 +369,7 @@ def _withheld(field: str, current: object, proposed: object, album: Mapping[str,
     title, a credit's other form) is a known a.k.a., never changed. A title only wrapped or unwrapped
     is proposed only where every release of the group has it so; unknown releases propose nothing."""
     if field == "album":
-        return _known_form(current, _group_titles(album))
+        return _known_form(current, [split_edition(title)[0] for title in _group_titles(album)])
     if field == "album_artist":
         return _known_form(current, _group_credits(album))
     if field == "title" and is_wrapper_only(current, proposed):
@@ -848,6 +850,39 @@ def album_title_target(tag: object, release_title: object, group_title: object) 
     return str(group_title)
 
 
+def edition_rows(rows: list[dict[str, object]], *, title: object, proposed: object, edition: object, source: str,
+                 released_edition: str = "", known: object = "", exceptions: Mapping[tuple[object, ...], str] | None = None,
+                 shown_only: bool = False) -> list[dict[str, object]]:
+    """``rows`` with the album's edition row, for every source: the edition ``title`` (the album's) names moves to the
+    edition tag, which holds ``edition``. The title's row and it are one change, decided together, so where one cannot
+    be proposed the other is not. A title naming none lets an empty tag take the one ``proposed`` (the source's title,
+    ``known`` without its edition) names, or the ``released_edition`` taken out of it before. ``shown_only``: neither is written to files, as a CUE sheet keeps its title."""
+    exceptions = exceptions or {}
+    plain, released = split_edition(proposed, known=known)
+    released = ", ".join(filter(None, (released, released_edition)))
+    named = split_edition(title, known=plain)[1]
+    row = next((row for row in rows if row["field"] == "album"), None)
+    if named and row is None:
+        return rows
+    held = str(edition or "").strip()
+    wanted = with_edition(held, named) if named else held or released
+    change = ("edition", 0, 0, held, wanted)
+    if named and shown_only:
+        row["shown_only"] = True
+    if wanted == held:
+        return rows
+    if exceptions.get(change) == "confirmed_edit":
+        return [other for other in rows if other is not row] if named else rows
+    kept = change in exceptions or bool(named and row["kept"])
+    if named:
+        row["kept"] = kept
+    added = {"field": "edition", "disc_number": 0, "track_number": 0, "current_value": held, "proposed_value": wanted,
+             "kind": "edition_suffix", "kept": kept, "source": source, "extra": False, "marker": False,
+             **({"shown_only": True} if shown_only else {})}
+    at = rows.index(row) + 1 if row else 0
+    return [*rows[:at], added, *rows[at:]]
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -861,6 +896,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     not proposable is left out, unless the library owner kept or ``approved`` that exact change. ``proposals``
     holds the matcher's own changes (0281), which replace the compared change at their place. ``artist_rename``
     ({from, to}) is the artist's confirmed rename (0443), for an album still under its old name.
+    ``edition`` is the album's edition tag, which takes the edition its title names.
     Returns {"rows": [...], "review_whole": bool}."""
     rows: list[dict[str, object]] = []
     exceptions = album.get("exceptions") or {}
@@ -908,24 +944,30 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     rewritten = set()
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
-            trusted=source != "discogs"):
+            trusted=source != "discogs", read=None):
+        # ``read``: the tag as it is compared, where that is not the whole of it (an album title without its edition).
+        read = current if read is None else read
         if kind is None and (field, disc, track) in proposed_places:
             return
         if field in _SONG_FIELDS and (int(track_id) in several if track_id else (disc, track) in several_places):
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
         if change not in approved and change not in exceptions:
-            if _withheld(field, current, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
-                return
+            if _withheld(field, read, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
+                if read == current:
+                    return
+                proposed = read
             if kind is None:
-                proposed = _proposed_value(field, current, proposed, album, remote, local, suite=suite)
+                proposed = _proposed_value(field, read, proposed, album, remote, local, suite=suite)
                 if field == "title" and proposed is not None and _rewrites(current, proposed) \
                         and exceptions.get((field, disc, track, str(current or ""), proposed)) != "confirmed_edit":
                     rewritten.add((disc, track, str(current or "")))
                 if proposed is not None and field in _TAG_FIELDS:
-                    proposed = _settled_text(field, current, proposed, language, trusted=trusted, suite=suite)
+                    proposed = _settled_text(field, read, proposed, language, trusted=trusted, suite=suite)
                 if proposed is None:
-                    return
+                    if read == current:
+                        return
+                    proposed = read
                 change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
@@ -943,13 +985,37 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          **({"local_track_id": track_id} if track_id else {})})
 
     # An album that is one disc of a larger release (a collection's fourth disc) is that disc's own title where it
-    # has one (matcher 12; a bare "CD 4" names nothing), unless other local albums hold the release's other discs:
-    # one album split in two, proposed to be combined instead.
-    disc_title = None if album.get("other_discs_local") else next(
-        (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
-         if disc["position"] == int(album.get("disc_position") or 0)), None)
-    add("album", 0, 0, album.get("title"), disc_title or album_title_target(
-        album.get("title"), album.get("release_title"), album.get("release_group_title")))
+    # has one (matcher 12; a bare "CD 4" names nothing) and the tag is not the release's title already
+    # (disc_album_title), unless other local albums hold the release's other discs: one album split in two, proposed
+    # to be combined instead. A disc MusicBrainz gives no name of its own keeps one its tag gives it.
+    position, titles = int(album.get("disc_position") or 0), (album.get("release_title"), album.get("release_group_title"))
+    disc_name = next((disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
+                      if disc["position"] == position), "")
+    disc_title = disc_name if disc_name and not album.get("other_discs_local") \
+        and takes_disc_title(album.get("title"), disc_name, titles) else ""
+    own_title = bool(position and not disc_title and album.get("release_title")
+                     and (not disc_name or is_disc_label(disc_name)) and keeps_own_title(album.get("title"), titles))
+    # An edition is no part of a title: the tag's and the release's are compared without it (edition_rows moves it).
+    group_title = split_edition(album.get("release_group_title"))[0]
+    # Nor are edition words the release alone adds ("[Bonus Tracks]").
+    named_title, added_edition = split_added_edition(
+        disc_title or album.get("release_title"), album.get("title"), album.get("release_group_title"))
+    release_title = split_edition(named_title, known=group_title)[0]
+    if release_title:
+        title = split_edition(album.get("title"), known=release_title)[0]
+        if own_title:
+            target = title
+        elif disc_title:
+            target = release_title
+        elif position and plain_letters(comparable(title)) == plain_letters(comparable(group_title)):
+            target = group_title  # A box named otherwise than its group: the tag is the group's title already.
+        else:
+            target = album_title_target(title, release_title, group_title)
+        add("album", 0, 0, album.get("title"), target, read=title)
+        rows = edition_rows(rows, title=album.get("title"), proposed=named_title, edition=album.get("edition"),
+                            released_edition=added_edition, source=source, known=group_title, exceptions=exceptions,
+                            # A CUE sheet has no field for an edition and is not rewritten for one.
+                            shown_only=any(track.get("cue") for track in album.get("tracks") or ()))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
             or _other_name_of(album.get("artist_name"), album.get("release_credit_parts") or [],
@@ -1088,8 +1154,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
             # The original year is the release group's: known, it needs no certain release.
-            row["mode"] = "auto" if (certain or row["field"] == "year" and album.get("group_known")) \
-                and not review_whole and not kept else "review"
+            # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
+            chosen = row["field"] == "album_artist" and album.get("artist_chosen")
+            row["mode"] = "auto" if not kept and (chosen or not review_whole and (
+                certain or row["field"] == "year" and album.get("group_known"))) else "review"
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:

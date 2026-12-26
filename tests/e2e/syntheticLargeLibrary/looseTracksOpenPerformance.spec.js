@@ -1,9 +1,7 @@
 import { expect, test } from '../support/performanceFixtures.js';
 
 import {
-  expectLongTaskBudget,
   expectTimingBudget,
-  longTaskKey,
   measureInteractionToPaint,
   performanceTimingBudget,
 } from '../helpers/index.js';
@@ -20,13 +18,11 @@ const ARTIST_LOOSE_TRACKS = 154;
 const LIBRARY_PAGE_ROWS = 100;
 const LIBRARY_SUMMARY = `${LIBRARY_LOOSE_TRACKS} tracks`;
 const ARTIST_SUMMARY = `${ARTIST_LOOSE_TRACKS} tracks · ${ARTIST} and family`;
+// The main-thread freeze guard the synthetic-large interaction targets share.
+const MAX_INTERACTION_LONG_TASK_MS = 200;
 const BUDGETS = Object.freeze(Object.fromEntries([
   'libraryWideOpenMs', 'libraryWideReopenMs', 'artistOpenMs', 'artistPhoneOpenMs',
 ].map((key) => [key, performanceTimingBudget(`loose-tracks-open.${key}`)])));
-// The main-thread freeze guard of each open: its longest browser task, by its own budget.
-const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).map(
-  (key) => [key, performanceTimingBudget(`loose-tracks-open.${longTaskKey(key)}`)],
-)));
 
 test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
   test('library-wide and one artist Loose Tracks open on desktop and phone within budget and without freezing', async ({
@@ -128,11 +124,11 @@ test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
       ([key, measurement]) => [[key, measurement.durationMs], [`${key}MaxLongTaskMs`, measurement.maxLongTaskMs]],
     )));
     for (const [key, measurement] of Object.entries(measurements)) {
-      looseTracksOpenLocalReport.recordTerminalTimingOutcome(
-        LONG_TASK_BUDGETS[key].metricId,
-        longTaskKey(key),
-        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
-      );
+      expect.soft(
+        measurement.maxLongTaskMs,
+        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
+      ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
       looseTracksOpenLocalReport.recordTerminalTimingOutcome(
         BUDGETS[key].metricId,
         key,

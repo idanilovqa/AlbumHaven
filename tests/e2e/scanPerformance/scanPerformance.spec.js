@@ -17,7 +17,6 @@ import {
   waitForStatusIdle,
   waitForStatusScanStart,
 } from '../helpers/index.js';
-import { startClock, stopClock, waitForState } from '../helpers/clockScope.js';
 
 const COLD_CASE_ID = 'FTC-OPS-014';
 const CACHED_CASE_ID = 'FTC-OPS-015';
@@ -140,7 +139,6 @@ test.describe('isolated scan performance benchmarks', () => {
     scanPageActions,
     stepLogger,
   }, testInfo) => {
-    startClock();
     const coldStartAt = Date.now();
     const statusSampler = scanStatusSampler;
     await statusSampler.start();
@@ -202,7 +200,6 @@ test.describe('isolated scan performance benchmarks', () => {
       await scanPageActions.waitForBrowseButton({ timeout: 120000 });
       return Date.now() - coldStartAt;
     });
-    await stopClock();
     await scanColdLocalReport.recordTimingCheckpoint({
       key: 'browse-button-visible',
       label: 'Browse scanned library button visible during active scan',
@@ -546,7 +543,6 @@ test.describe('isolated scan performance benchmarks', () => {
 
     let cachedTerminalStatus;
     let cachedArtistCount = 0;
-    startClock();
     const startupReadyMs = await stepLogger.step('Reload from the isolated cache and wait for browse-ready startup', async () => {
       const startedAt = Date.now();
       await galleryActions.goto();
@@ -563,7 +559,6 @@ test.describe('isolated scan performance benchmarks', () => {
       cachedArtistCount = await navigationPanelActions.readAllArtistsVisibleCount();
       return Date.now() - startedAt;
     });
-    await stopClock();
     await scanCachedLocalReport.recordTimingCheckpoint({
       key: 'cached-startup-ready',
       label: 'Cached isolated startup ready',
@@ -627,7 +622,6 @@ test.describe('isolated scan performance benchmarks', () => {
     const addedArtistName = SCAN_FIXTURE.addedArtistName;
     expect(addedAlbumName).not.toBe('');
 
-    startClock();
     const rescanStartAt = Date.now();
     const statusSampler = scanStatusSampler;
     await statusSampler.start();
@@ -662,7 +656,6 @@ test.describe('isolated scan performance benchmarks', () => {
       await galleryActions.waitForAlbumVisible(addedAlbumName, { timeout: 60000 });
       return Date.now() - rescanStartAt;
     });
-    await stopClock();
     await scanAddAlbumLocalReport.recordTimingCheckpoint({
       key: 'new-album-visible',
       label: `New album "${addedAlbumName}" visible after incremental scan`,
@@ -727,7 +720,6 @@ test.describe('isolated scan performance benchmarks', () => {
     const changedAlbumName = SCAN_FIXTURE.changedAlbumName;
     expect(changedAlbumName).toBe('Album 001 Metadata Updated');
 
-    startClock();
     const rescanStartAt = Date.now();
     const statusSampler = scanStatusSampler;
     await statusSampler.start();
@@ -763,7 +755,7 @@ test.describe('isolated scan performance benchmarks', () => {
           await scanPageActions.clickBrowseScannedLibrary();
         },
         async () => {
-          await waitForState(galleryActions.galleryPage.albumCards.first(), { state: 'visible', timeout: 60000 });
+          await galleryActions.galleryPage.albumCards.first().waitFor({ state: 'visible', timeout: 60000 });
           await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 6, timeout: 60000 });
           await scanPageActions.waitForDedicatedPageHidden({ timeout: 60000 });
           await galleryActions.waitForGalleryScrollAtStart({ timeout: 10000 });
@@ -936,7 +928,6 @@ test.describe('isolated scan performance benchmarks', () => {
       await galleryActions.expectCentralLoaderHidden();
       return Date.now() - rescanStartAt;
     });
-    await stopClock();
     await scanMetadataLocalReport.recordTimingCheckpoint({
       key: 'metadata-visible',
       label: `Changed album title "${changedAlbumName}" visible after incremental scan`,

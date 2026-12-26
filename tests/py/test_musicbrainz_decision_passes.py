@@ -89,6 +89,7 @@ def test_the_release_group_editions_pass_runs_after_the_track_order_backfill_and
     monkeypatch.setattr(passes, "backfill_release_group_editions",
                         lambda repository, client, *, observed_at, limit: seen.append(limit) or runs.pop(0))
     monkeypatch.setattr(passes, "backfill_release_group_tags", lambda repository, client, *, observed_at, limit: None)
+    monkeypatch.setattr(passes, "read_due_editions", lambda repository, client: None)
     step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
 
     results = [step.process_next(worker_id="w") for _ in range(3)]
@@ -110,6 +111,7 @@ def test_the_release_group_tags_pass_runs_after_the_editions_pass_and_only_with_
                         lambda repository, client, *, observed_at, limit: order.append("editions") or editions.pop(0))
     monkeypatch.setattr(passes, "backfill_release_group_tags",
                         lambda repository, client, *, observed_at, limit: order.append(("tags", limit)) or tags.pop(0))
+    monkeypatch.setattr(passes, "read_due_editions", lambda repository, client: None)
     step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
 
     results = [step.process_next(worker_id="w") for _ in range(4)]
@@ -117,3 +119,22 @@ def test_the_release_group_tags_pass_runs_after_the_editions_pass_and_only_with_
     assert [result["processed"] for result in results] == [True, True, True, False]
     assert order == ["editions", ("tags", 20), ("tags", 20)], "never both at once; one lookup per group, 20 a pass"
     assert results[2]["release_group_tags_backfill"] == {"checked": 25, "total": 25, "completed": True}
+
+
+def test_waiting_editions_are_read_after_the_one_time_passes_as_they_come_and_only_with_a_client(monkeypatch):
+    from music_app.services import musicbrainz_decision_passes as passes
+
+    order, reads = [], [{"groups": 20, "left": 3}, None, {"groups": 1, "left": 0}]
+    for name in ("editions", "tags"):
+        monkeypatch.setattr(passes, f"backfill_release_group_{name}",
+                            lambda repository, client, *, observed_at, limit, name=name: order.append(name))
+    monkeypatch.setattr(passes, "read_due_editions", lambda repository, client: order.append("read") or reads.pop(0))
+    step = OneTimeDecisionPasses(Repository([None]), now=lambda: NOW, client=object())
+
+    results = [step.process_next(worker_id="w") for _ in range(3)]
+
+    assert [result["processed"] for result in results] == [True, False, True]
+    assert order == ["editions", "tags", "read", "read", "read"]
+    assert results[0]["edition_placement"] == {"groups": 20, "left": 3}
+    assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
+        "processed": False}, "without a client nothing is read"

@@ -742,12 +742,6 @@ jobs:
       - name: Verify bounded interaction JavaScript contract evidence
         run: node scripts/run-bounded-interactions.cjs --node-evidence "$RUNNER_TEMP/node-tests"
 
-      # Report only: each count limit above what its test measured, widest first.
-      - name: Report the count limits of the JavaScript contracts
-        continue-on-error: true
-        shell: bash
-        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/node-tests/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
-
       # Fails the job when the Android classification above failed. The tests still ran, so one run
       # reports both.
       - name: Enforce Android release order
@@ -4402,12 +4396,6 @@ jobs:
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 
-      # Report only: each count limit above what its test measured, widest first. Without the evidence it prints none.
-      - name: Report the count limits of the Python contracts
-        continue-on-error: true
-        shell: bash
-        run: node scripts/ci/count-limits.cjs --evidence "$RUNNER_TEMP/bounded-interactions-evidence.jsonl" --summary "$GITHUB_STEP_SUMMARY"
-
       # The gate's own check of scope's reuse claim: the named run must still prove every job and leg main skipped.
       - name: Verify main-run reuse
         if: ${{ github.event_name == 'push' && needs.review_scope.outputs.reuse_json != 'null' }}
@@ -4631,9 +4619,7 @@ jobs:
 
       # Report only: this run's measured times that left TARGET MET, each beside its value in the last recorded run and
       # its recorded maximum (tests/ci/performance-recorded-maxima.json), read from the performance results the flake
-      # report downloaded. Then every limit beside its slowest recorded value, the ones above the rule marked, so each
-      # release shows a limit a speed-up left too wide. It never changes this job's conclusion: a time over its hard
-      # ceiling fails in its own job.
+      # report downloaded. It never changes this job's conclusion: a time over its hard ceiling fails in its own job.
       - name: Report the measures that left TARGET MET
         if: ${{ !cancelled() && steps.flake_report.conclusion != 'skipped' }}
         continue-on-error: true
@@ -4642,8 +4628,6 @@ jobs:
         run: >-
           node scripts/ci/performance-recorded-maxima.cjs report
           --artifacts "$RUNNER_TEMP/flake-report-inputs"
-          --summary "$GITHUB_STEP_SUMMARY"
-          && node scripts/ci/performance-recorded-maxima.cjs limits
           --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report

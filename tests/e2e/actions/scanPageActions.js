@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 
 export class ScanPageActions {
   constructor(scanPage) {

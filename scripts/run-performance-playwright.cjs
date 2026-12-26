@@ -21,7 +21,6 @@ const {
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
-const { appStartWitness } = require('./ci/app-start-witness.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -449,9 +448,6 @@ const PERFORMANCE_TARGETS = {
     specPath: 'tests/e2e/syntheticLargeLibrary',
     grep: '(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
-    // No reportId: the runner expects no measurement of the target and judges no attempt evidence for it. Its cases
-    // publish the timings they judge as small runs of their own; these folders are carried with the target's results.
-    extraReportIds: ['artistTreeJumpsLocal', 'artistTreeContinuationLocal', 'artistTreeWindowsLocal'],
     casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     // Where the CI planner may cut this target into parts, each part in its own job with its own app
     // start (scripts/ci/pack-performance-shards.cjs planPerformance). Groups run in this order and a group is never cut.
@@ -2592,10 +2588,6 @@ function runPerformanceAttempt(
     throw error;
   }
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
-  if (artifactDir) {
-    fs.mkdirSync(artifactDir, { recursive: true });
-    fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
-  }
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir
@@ -3016,7 +3008,6 @@ function runSharedAppBatch(targets, options) {
     const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
     const casePatterns = listTargetCasePatterns(target);
     fs.mkdirSync(targetArtifactDir, { recursive: true });
-    fs.copyFileSync(path.join(batchArtifactDir, 'app-start-witness.json'), path.join(targetArtifactDir, 'app-start-witness.json'));
     if (result.structuredJsonReport) {
       fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
         sharedAppBatch.filterJsonReportForTarget(
@@ -3027,7 +3018,7 @@ function runSharedAppBatch(targets, options) {
         2,
       )}\n`, 'utf8');
     }
-    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, [target.reportId, ...(target.extraReportIds || [])]);
+    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, target.reportId);
     // A member fails on any of its own failed cases; with none listed, the batch process decides.
     const memberTests = filterParsedTestsForTarget(target, parsedTests);
     const status = memberTests.some((entry) => entry.status === 'failed') ? 1

@@ -35,31 +35,6 @@ function sample() {
   };
 }
 
-// The same work several times over, reported by its fastest round: a round that another process slowed moves the
-// spread (slowest minus fastest), not the figure. Taken right before and right after a performance target's cases
-// (scripts/ci/run-performance-shard.ps1), so a machine that changes speed in the job shows. About 2 s for 5 rounds.
-// hashMs is the processor's SHA-256 speed, which differs by model far more than general speed does; loopMs is the
-// JavaScript engine on one core.
-function steadySample({ rounds = 5, measure = sample } = {}) {
-  const taken = Array.from({ length: rounds }, () => measure());
-  const fastest = (field) => Math.min(...taken.map((round) => round[field]));
-  const spread = (field) => Math.max(...taken.map((round) => round[field])) - fastest(field);
-  return {
-    version: 2,
-    rounds,
-    hashMs: fastest('hashMs'),
-    loopMs: fastest('loopMs'),
-    hashSpreadMs: spread('hashMs'),
-    loopSpreadMs: spread('loopMs'),
-    cpus: os.cpus().length,
-    model: cpuModel(),
-  };
-}
+if (require.main === module) process.stdout.write(`[cpu-sample] ${JSON.stringify(sample())}\n`);
 
-if (require.main === module) {
-  process.stdout.write(process.argv.includes('--steady')
-    ? `${JSON.stringify(steadySample())}\n`
-    : `[cpu-sample] ${JSON.stringify(sample())}\n`);
-}
-
-module.exports = { cpuModel, sample, steadySample };
+module.exports = { cpuModel, sample };

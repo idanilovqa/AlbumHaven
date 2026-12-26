@@ -31,7 +31,7 @@ from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
-    folder_moves, row_identity)
+    folder_moves, row_identity, with_edition_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_history import change_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
@@ -389,7 +389,12 @@ class MusicBrainzCorrectionsWriter:
         if not album["rows"]:
             return 0  # Written or undone since the run listed it.
         cue: dict[int, dict[str, object]] = {}
+        picked = with_edition_rows(album, picked)
         try:
+            identity = written_identity(album, picked)
+            if identity and await run_in_threadpool(repository.other_edition_holds, album_key=album_key, **identity):
+                raise AlbumNotWritable("Another edition already has this title, edition and year; the two would become "
+                                       "one album.")
             updates, count = album_updates(album, picked, cue=cue)
             renames = await run_in_threadpool(file_renames, album, picked, exists=os.path.lexists)
         except AlbumNotWritable as error:

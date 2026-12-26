@@ -33,7 +33,7 @@ from music_app.services.album_ratings_postgres import PostgresAlbumRatingsServic
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
-from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
@@ -55,6 +55,7 @@ from music_app.services.gallery_scope import (
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
+from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -71,6 +72,7 @@ from music_app.services.library_roots import (
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
+from music_app.services.musicbrainz_album_filing import FILED, album_artist_sql
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
 from music_app.services import foreground_requests
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
@@ -3003,13 +3005,14 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(
+        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
             _attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )), musicbrainz.get("credit_galleries")), track_sections), **release_discs)
+            ))), musicbrainz.get("credit_galleries")), track_sections),
+            musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_series_payload(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
@@ -3990,8 +3993,14 @@ class PostgresLibraryBrowseRepository:
         missing_rows: list[object] | None = None,
         include_initial_detail: bool = True,
         cache_albums: bool = False,
+        album_ids: Iterable[int] | None = None,
     ) -> dict[str, object]:
+        """``album_ids``: only these albums (and loose groups) become items. ``rows`` also holds the other albums
+        of their folders, evidence for the asked albums' copies and folders; those albums' own copies and labels
+        were not read, so an item built for one would be incomplete."""
         albums = _problematic_album_projection_payloads(rows)
+        if album_ids is not None:
+            albums = _albums_asked_for(albums, rows, album_ids)
         duplicate_candidates = [album for album in albums if album.get("_duplicate_candidate")]
         if duplicate_candidates:
             self._attach_duplicate_sources(
@@ -7422,6 +7431,20 @@ def _duplicate_sources_from_rows(
             } if defer_source_payloads and context["has_duplicate_files"] else {}),
         }
     return results
+
+
+def _albums_asked_for(
+    albums: list[dict[str, object]], rows: list[object], album_ids: Iterable[int],
+) -> list[dict[str, object]]:
+    """The projected ``albums`` that hold a row of ``album_ids`` or of no album (a loose group). A separate release
+    can hold several albums' rows, so its files decide too, not its first row's album alone."""
+    asked_ids = set(album_ids)
+    asked = [payload for row in rows
+             if (album_id := (payload := _row_mapping(row)).get("album_id")) is None or int(album_id) in asked_ids]
+    keys = {str(payload.get("album_key") or "").strip() for payload in asked} - {""}
+    paths = {str(payload.get("file_private_path") or "").strip() for payload in asked} - {""}
+    return [album for album in albums if album.get("_persisted_album_key") in keys
+            or any(track.get("path") in paths for track in album.get("tracks") or ())]
 
 
 def _problematic_album_projection_payloads(
@@ -11620,6 +11643,8 @@ _ALBUM_RELEASE_COLUMN = """(
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
                'disc_position', decision.disc_position,
                'bonus_disc_of', """ + BONUS_DISC_OF_SQL + """,
+               -- Each covered track's original band, by key (0762).
+               'track_covers', """ + TRACK_COVERS_SQL + """,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
@@ -11654,6 +11679,11 @@ _ALBUM_PAGES_COLUMN = f"""(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
                                           discogs_fallback.track_sections),
+               'edition_own_tracks', case
+                 when decision.state = 'release'
+                 then case when decision.edition_placement = 'after' then decision.edition_own_tracks end
+                 when discogs.discogs_release_id is not null and {discogs_edition_sql("album", "edition_placement")} = 'after'
+                 then {discogs_edition_sql("album", "edition_own_tracks")} end,
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
                'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
@@ -11822,6 +11852,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         # Absent keeps the local tag's type.
         "type_label": release_type_label(row.get("primary_type"), row.get("secondary_types")),
         "track_artists": [item for item in track_artists or [] if isinstance(item, Mapping) and item.get("artist")],
+        "track_covers": [item for item in _json_list(row.get("track_covers"))
+                         if isinstance(item, Mapping) and item.get("original_artist")],
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
         # Each credited artist with its library gallery, for a credit of several.
         "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
@@ -12078,6 +12110,32 @@ def _positive_number(value: object) -> int | None:
     return number if number > 0 else None
 
 
+def _json_list(value: object) -> list[object]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    return value if isinstance(value, list) else []
+
+
+def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str, object] | None:
+    """A track whose matched recording covers a work names the work's original band, "(Ironvale cover)" after
+    its title (0762): display only, never a tag."""
+    covers = {(_positive_number(item.get("disc_number")) or 0, _positive_number(item.get("track_number")) or 0):
+              str(item["original_artist"])
+              for item in ((album or {}).get("musicbrainz_release") or {}).get("track_covers") or []}
+    if not covers:
+        return album
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
+        band = covers.get((local_disc_number(row.get("disc_number"), untagged),
+                           _positive_number(row.get("track_number")) or 0))
+        # A band playing its own song is no cover, however MusicBrainz marks the recording.
+        if band and band.casefold() not in {str(name or "").strip().casefold()
+                                            for name in (row.get("artist"), album.get("artist"))}:
+            row["cover_of_artist"] = band
+    return album
+
+
 def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[str, object] | None:
     """Show the matched release's credit for tracks whose artist tag was lost ("??"):
     nothing when it is the album artist, the credit otherwise. Track rows only, so the
@@ -12176,6 +12234,42 @@ def _apply_track_sections(album: dict[str, object] | None,
                                    _positive_number(row.get("track_number")) or 0))
         if section:
             row["section"] = section
+    return album
+
+
+_BARE_BONUS_HEADING = re.compile(r"bonus(?: (?:tracks?|songs?|material))?\s*:?", re.IGNORECASE)
+
+
+def _apply_edition_section(album: dict[str, object] | None, pages: Mapping[str, object]) -> dict[str, object] | None:
+    """Songs only the album's edition has, after its main ones (``edition_own_tracks``, 0765, 0777), stand under
+    "<edition> bonus tracks", linking that edition on MusicBrainz, else on Discogs; a heading that already names them
+    ("Bonus EP") stays and takes the link. ``edition_on_tracks``: a heading names the edition, so the header does not. Track rows only."""
+    if not album:
+        return album
+    album["edition_on_tracks"] = False
+    edition = str(album.get("display_edition") or album.get("edition") or "").strip()
+    own = pages.get("edition_own_tracks") or []
+    own = {tuple(place) for place in (json.loads(own) if isinstance(own, str) else own)}
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    placed = [(place, row) for row in rows
+              if not (row.get("local_extra") or row.get("release_set") or row.get("edition_disc"))
+              and (place := (local_disc_number(row.get("disc_number"), untagged),
+                             _positive_number(row.get("track_number")) or 0)) in own]
+    # One file at each place: of two, which one is the edition's own is not known.
+    if not edition or not own or sorted(place for place, _row in placed) != sorted(own):
+        return album
+    shared = {row.get("section") for row in rows if not any(row is one for _place, one in placed)}
+    for _place, row in placed:
+        if not row.get("section") or _BARE_BONUS_HEADING.fullmatch(str(row["section"]).strip()):
+            row["section"] = f"{edition} bonus tracks"
+            album["edition_on_tracks"] = True
+        elif row["section"] in shared:  # A heading over main songs too is not the edition's.
+            continue
+        if pages.get("state") == "release":
+            row["edition_release_mbid"] = pages.get("release_mbid")
+        else:
+            row["edition_discogs_release_id"] = pages.get("discogs_release_id")
     return album
 
 
@@ -13286,11 +13380,15 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
               where discogs_release.id = {_album_discogs_release_id_sql("genre_album")}
             ),
             (
-              select array[display_genres.tag_name]
+              select array[artist_genre.tag_name]
               from library.local_artist_musicbrainz_matches genre_match
-              join integration.musicbrainz_artist_display_genres display_genres
-                on display_genres.artist_mbid = genre_match.artist_mbid
-               and display_genres.display_rank = 1
+              -- The first name of the display genres view (0171), by the artist's key: the view, joined here, ranks
+              -- every artist's tags for each album asked.
+              cross join lateral (
+                select tags.tag_name from integration.musicbrainz_artist_tags tags
+                where tags.artist_mbid = genre_match.artist_mbid and tags.is_genre and tags.vote_count >= 0
+                order by tags.vote_count desc, tags.tag_normalized limit 1
+              ) artist_genre
               where genre_match.library_id = genre_album.library_id
                 and genre_match.local_artist_id = genre_album.artist_id
                 and genre_match.state = 'matched'
@@ -14774,15 +14872,18 @@ def _search_preview_sql(
         matched_album_rows as (
           select
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_id end,
               library.local_artists.id,
               featured_credits.owner_artist_id
             ) as artist_id,
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_name end,
               library.local_artists.name,
               featured_credits.owner_artist_name,
               nullif(btrim(library.local_albums.metadata ->> 'album_artist'), '')
             ) as display_artist,
             coalesce(
+              case when featured_credits.filed_by_choice then featured_credits.owner_artist_sort_name end,
               library.local_artists.sort_name,
               featured_credits.owner_artist_sort_name
             ) as artist_sort_name,
@@ -14852,7 +14953,9 @@ def _search_preview_sql(
                 order by credited_artists.sort_name, credited_artists.name, credited_artists.id
               ) filter (
                 where library.local_album_featured_artists.featured_kind = 'owner'
-              ))[1] as owner_artist_sort_name
+              ))[1] as owner_artist_sort_name,
+              -- A saved MusicBrainz release lists the album under its band, not under the tags' artist.
+              bool_or(library.local_album_featured_artists.metadata ? '{FILED}') as filed_by_choice
             from library.local_album_featured_artists
              join library.local_artists as credited_artists
                on credited_artists.library_id = library.local_album_featured_artists.library_id
@@ -15053,7 +15156,7 @@ def _search_preview_sql(
              and library.local_albums.id = missing_album_ids.album_id
             left join library.local_artists
               on library.local_artists.library_id = missing_album_ids.library_id
-             and library.local_artists.id = library.local_albums.artist_id
+             and library.local_artists.id = {album_artist_sql("library.local_albums")}
             left join missing_album_featured_artists
               on missing_album_featured_artists.library_id = missing_album_ids.library_id
              and missing_album_featured_artists.album_id = missing_album_ids.album_id

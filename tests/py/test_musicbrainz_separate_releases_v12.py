@@ -82,9 +82,9 @@ def _box_media(fourth_title):
                                               "Harbour Tales: Last Light", fourth_title], start=1)]
 
 
-def _album_title_row(disc_position, media, *, other_discs_local=False):
+def _album_title_row(disc_position, media, *, title="CD 4", other_discs_local=False):
     from music_app.services.musicbrainz_correction_kinds import compare_album
-    rows = compare_album({"title": "Harbour Tales Treasures Collection CD4", "artist_name": "Ada North",
+    rows = compare_album({"title": title, "artist_name": "Ada North",
                           "release_title": "Harbour Tales: Treasures Collection", "media": media,
                           "disc_position": disc_position, "other_discs_local": other_discs_local,
                           "tracks": [], "pairing": None})["rows"]
@@ -93,6 +93,12 @@ def _album_title_row(disc_position, media, *, other_discs_local=False):
 
 def test_an_album_that_is_one_disc_of_a_box_is_proposed_that_discs_own_title():
     assert _album_title_row(4, _box_media("Harbour Tales: Remixed & Unreleased")) == "Harbour Tales: Remixed & Unreleased"
+
+
+def test_an_album_titled_as_the_box_with_a_disc_number_keeps_the_boxs_title():
+    # The disc's title is then the disc's name alone (disc_album_title).
+    assert _album_title_row(4, _box_media("Harbour Tales: Remixed & Unreleased"),
+                            title="Harbour Tales Treasures Collection CD4") == "Harbour Tales: Treasures Collection"
 
 
 def test_a_disc_with_no_title_of_its_own_proposes_the_release_title():

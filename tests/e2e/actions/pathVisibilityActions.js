@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { GlobalPlayer, SettingsModalAppBar, UtilityTabBar } from '../poms/index.js';
 import { PathExposurePage } from '../poms/pathExposurePage.js';
 import { GlobalPlayerActions } from './globalPlayerActions.js';

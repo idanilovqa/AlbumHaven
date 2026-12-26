@@ -719,13 +719,13 @@ class _OneStatementReservations:
         self._database = database
         self._queue = InProcessMediaWriteReservations()
 
-    def acquire(self, resource_keys, *, caller="unnamed", cancel_event=None):
+    def acquire(self, resource_keys, *, cancel_event=None):
         self._database.statement()
-        return self._queue.acquire(resource_keys, caller=caller, cancel_event=cancel_event)
+        return self._queue.acquire(resource_keys, cancel_event=cancel_event)
 
-    async def acquire_async(self, resource_keys, *, caller="unnamed"):
+    async def acquire_async(self, resource_keys):
         self._database.statement()
-        return await self._queue.acquire_async(resource_keys, caller=caller)
+        return await self._queue.acquire_async(resource_keys)
 
 
 class _EditTagsDatabase:

@@ -236,19 +236,3 @@ test('cover and track reference owners require the search, Problematic Files and
     }
   }
 });
-
-// A case that judges a gate's measures is an owner of that gate's target: changing how it measures or reports
-// runs the target on the intermediate tier too.
-test('the Artist Tree and notification history cases select their own targets', () => {
-  const artistTree = 'tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js';
-  const history = 'tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js';
-  assert.deepEqual(resolveRequiredPerformanceTargets(contract, [artistTree]), ['artist-tree-scroll-navigation']);
-  assert.deepEqual(resolveRequiredPerformanceTargets(contract, [history]), ['notification-history']);
-  for (const owner of [artistTree, history]) assert.ok(contract.requiredPaths.includes(owner), owner);
-  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js']), ['selected-artist']);
-  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js']), ['all-artists', 'search-all-artists']);
-  assert.deepEqual(resolveRequiredPerformanceTargets(contract, ['tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js']), ['edit-tags-post-edit']);
-  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js'));
-  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js'));
-  assert.ok(contract.requiredPaths.includes('tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js'));
-});

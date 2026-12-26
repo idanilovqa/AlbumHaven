@@ -1,6 +1,5 @@
 import fs from 'node:fs';
-import { expect } from './clockExpect.js';
-import { startLooks } from './clockScope.js';
+import { expect } from '@playwright/test';
 
 export const SCAN_FIXTURE = Object.freeze({
   artistCount: 100,
@@ -95,15 +94,11 @@ export function createScanStatusSampler(options = {}) {
   }
   const tailRetryCount = Math.max(0, Number(options.tailRetryCount ?? 5));
   const tailRetryDelayMs = Math.max(1, Number(options.tailRetryDelayMs ?? 10));
-  let last = { size: -1, snapshot: null };
   return {
     reset() {},
     async start() {},
     async stop() {},
     async snapshot() {
-      // The file only grows: one of the same size holds the samples already read.
-      const { size } = await fs.promises.stat(samplesPath);
-      if (size === last.size) return last.snapshot;
       let source = '';
       for (let attempt = 0; attempt <= tailRetryCount; attempt += 1) {
         source = await fs.promises.readFile(samplesPath, 'utf8');
@@ -131,8 +126,10 @@ export function createScanStatusSampler(options = {}) {
       const samples = entries
         .filter((entry) => entry.status && typeof entry.status === 'object')
         .map((entry) => statusSample(entry.status, Number(entry.recordedAtEpochMs || 0)));
-      last = { size: Buffer.byteLength(source), snapshot: { samples, fixtureDefinition: { ...SCAN_FIXTURE } } };
-      return last.snapshot;
+      return {
+        samples,
+        fixtureDefinition: { ...SCAN_FIXTURE },
+      };
     },
   };
 }
@@ -174,32 +171,31 @@ async function readCurrentStatus(source) {
   return response.json();
 }
 
+function sleepWithRealTimer(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // One polling loop for every status waiter. `read` returns the newest
 // observation (or null); `match` returns the accepted value, or a falsy value
 // to keep waiting. The deadline is checked before each read, and the loop
 // sleeps only after an unmatched read. `now` and `sleep` default to the real
 // clock and timer; unit tests inject a virtual clock so the deadline counts
-// poll steps instead of scheduler time. While a measured clock runs, the real
-// timer looks again after one frame's time instead of `pollMs`.
+// poll steps instead of scheduler time.
 export async function pollStatusUntil(read, match, {
   timeoutMs,
   pollMs,
   now = () => Date.now(),
-  sleep = null,
+  sleep = sleepWithRealTimer,
   describeTimeout,
 }) {
   const startedAt = now();
-  const looks = startLooks(null, 'a scan status');
   let lastObservation = null;
   while ((now() - startedAt) <= timeoutMs) {
     const observation = await read();
     if (observation) lastObservation = observation;
     const accepted = observation ? match(observation) : null;
-    if (accepted) {
-      looks.held();
-      return accepted;
-    }
-    await (sleep ? sleep(pollMs) : looks.next(pollMs));
+    if (accepted) return accepted;
+    await sleep(pollMs);
   }
   throw new Error(describeTimeout(lastObservation));
 }

@@ -781,7 +781,7 @@ def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice:
     ratings as it always has."""
     def check(updates):
         from music_app.services import stray_fold_decision
-        from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
+        from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice, save_may_ask
         from music_app.services.library_roots import get_library_roots
         from music_app.services.rating_choice import RatingChoiceRequired
         from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
@@ -798,6 +798,8 @@ def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice:
         updates = {str(path): {field: value for field, value in values.items() if field != "album_rating"}
                    for path, values in updates.items() if isinstance(values, Mapping)}
         try:
+            if not save_may_ask(config, account_id=account_id, paths=set(updates)):
+                return None
             entries = stray_fold_decision.save_entries(config, updates)
             if entries is None or not entries[2] & moving_fields:
                 return None
@@ -1242,6 +1244,23 @@ async def _with_problematic_files_origin_album(
             _asgi_logger(request).warning, "Problematic Files entry of a saved album could not be read.", error=error)
         response.pop("updated_problematic_album", None)
     return response
+
+
+def _with_response_step_timings(
+    value: ResponseValue, steps_ms: Mapping[str, float], *, total_ms: float, logger,
+) -> ResponseValue:
+    """A completed save's steps after its save task, which has logged its own line by then: in the answer beside the
+    task's phases, and in one line with the whole request's time, so no server work hides between the two."""
+    if isinstance(value, tuple) or value.get("save_task_status") != "completed":
+        return value
+    recorder = save_task_timing_recorder(str(value.get("save_task_id") or ""))
+    if recorder is None:
+        return value
+    for phase, elapsed_ms in steps_ms.items():
+        recorder.record(phase, elapsed_ms)
+    logger.info("Edit Tags save response timings request_ms=%.2f phases=%s",
+                total_ms, {phase: round(elapsed_ms, 2) for phase, elapsed_ms in steps_ms.items()})
+    return {**value, "phase_timings_ms": recorder.snapshot()["phase_timings_ms"]}
 
 
 async def _with_committed_folds(
@@ -2614,7 +2633,7 @@ async def _run_edit_tags_payload(
     }
     structural_tag_edit_reservation = (
         await acquire_structural_tag_edit_reservation_async(
-            reservation_resource_keys, caller="tag_edit",
+            reservation_resource_keys
         )
         if reservation_resource_keys
         else None
@@ -2624,6 +2643,7 @@ async def _run_edit_tags_payload(
     moved_paths: list[str] = []
     try:
         if needs_postgres_edit_state and "proposal_ids" not in payload:
+            edit_state_started = perf_counter()
             try:
                 postgres_edit_state = await run_in_threadpool(
                     _postgres_exception_only_edit_state, request, payload, moved_paths
@@ -2633,6 +2653,7 @@ async def _run_edit_tags_payload(
             except ValueError as exc:
                 return ({"ok": False, "error": str(exc)}, 400)
             get_state = lambda: postgres_edit_state
+            request_phases_ms["edit_state_read"] = (perf_counter() - edit_state_started) * 1000.0
         # Files that left the album since it was opened are skipped and left
         # untouched; the rest of the save goes ahead.
         moved_file_names = _file_names(moved_paths)
@@ -2817,12 +2838,19 @@ async def _run_edit_tags_payload(
         result,
         total_ms=(perf_counter() - request_started) * 1000.0,
     )
+    response_steps_ms: dict[str, float] = {}
     if _is_selected_postgres_library_browse_request(request) and _has_edit_tags_media_write_fields(payload):
+        step_started = perf_counter()
         result = await _with_problematic_files_origin_album(
             request, payload, _selected_postgres_media_write_response(result),
         )
+        response_steps_ms["problematic_origin_album"] = (perf_counter() - step_started) * 1000.0
     if _is_selected_postgres_library_browse_request(request):
+        step_started = perf_counter()
         result = await _with_committed_folds(request, payload, result)
+        response_steps_ms["committed_folds"] = (perf_counter() - step_started) * 1000.0
+    result = _with_response_step_timings(
+        result, response_steps_ms, total_ms=(perf_counter() - request_started) * 1000.0, logger=logger)
     if isinstance(payload.get("proposal_ids"), list):
         result = _with_problem_suggestion_outcomes(result, payload["proposal_ids"])
     if moved_file_names and isinstance(result, dict):

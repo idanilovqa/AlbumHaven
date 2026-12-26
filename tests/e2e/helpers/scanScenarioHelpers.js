@@ -1,4 +1,3 @@
-import { waitForState } from './clockScope.js';
 export async function waitForScanDrivenGalleryReady({
   galleryActions,
   navigationPanelActions,
@@ -19,12 +18,12 @@ export async function waitForScanDrivenGalleryReady({
     if (typeof navigationPanelActions.setArtistTreeFolded === 'function') {
       await navigationPanelActions.setArtistTreeFolded(false);
     }
-    await waitForState(navigationPanelActions.navigationPanel.allArtistsLink, {
+    await navigationPanelActions.navigationPanel.allArtistsLink.waitFor({
       state: 'visible',
       timeout: 60000,
     });
   }
-  await waitForState(galleryActions.galleryPage.albumCards.first(), {
+  await galleryActions.galleryPage.albumCards.first().waitFor({
     state: 'visible',
     timeout: 60000,
   });

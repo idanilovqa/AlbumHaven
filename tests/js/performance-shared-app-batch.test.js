@@ -134,20 +134,3 @@ test('the matrix list check fails a batch whose selection differs from its membe
     '--config=playwright.synthetic-large-library.config.cjs',
   ]);
 });
-
-// A target without a report of its own (the Artist Tree target) names the report folders its cases publish.
-test('relocateTargetHistory carries every named report folder of a member, and only those', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-shared-app-batch-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const batchHistory = path.join(root, 'batch', 'history');
-  for (const report of ['jumps', 'continuation', 'windows', 'other']) {
-    fs.mkdirSync(path.join(batchHistory, report), { recursive: true });
-    fs.writeFileSync(path.join(batchHistory, report, 'index.json'), '{}');
-  }
-  // A part of the target that the planner cut off ran only some of its cases: a folder not written is skipped.
-  batch.relocateTargetHistory(batchHistory, path.join(root, 'target'), [undefined, 'jumps', 'continuation', 'windows', 'not-run']);
-  for (const report of ['jumps', 'continuation', 'windows']) {
-    assert.ok(fs.existsSync(path.join(root, 'target', 'history', report, 'index.json')), report);
-  }
-  assert.deepEqual(fs.readdirSync(batchHistory), ['other']);
-});

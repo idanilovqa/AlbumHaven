@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from config import Config
 from music_app.services.cover_provider_discogs import discogs_auth_headers
 from music_app.services.discogs_profile_country import profile_origin_country
-from music_app.services.release_versions import names_instrumental
+from music_app.services.release_versions import names_instrumental, whole_instrumental
 
 JsonDict = dict[str, object]
 # ``get_json(path, params) -> dict | None``; None is a provider failure (rate limit,
@@ -235,6 +235,14 @@ class DiscogsMetadataClient:
                 break
         return {"classification": "complete", "releases": items}
 
+    def master_main_release(self, master_id: int) -> JsonDict:
+        """The id of the release Discogs shows for the master; None when it names none."""
+        found = self._get(f"/masters/{int(master_id)}")
+        if found["classification"] != "complete":
+            return found
+        main = str(found["payload"].get("main_release") or "")
+        return {"classification": "complete", "release_id": int(main) if main.isdigit() and int(main) else None}
+
     def master_versions(self, master_id: int, *, per_page: int = 100) -> JsonDict:
         """The master's versions, one page: each release's id, format and year, for comparing their
         tracks."""
@@ -275,7 +283,7 @@ class DiscogsMetadataClient:
                 tracks.append({"position": str(track.get("position") or ""), "disc": _disc(track.get("position")),
                                "title": str(track.get("title") or ""), "length": duration_ms(track.get("duration")),
                                "artists": _credits(track.get("artists")), "section": section,
-                               **({"instrumental": True} if names_instrumental(section, payload.get("title")) else {}),
+                               **({"instrumental": True} if names_instrumental(section) or whole_instrumental(payload.get("title")) else {}),
                                "extraartists": _extra_credits(track.get("extraartists"), applies_to=False)})
         return {"classification": "complete", "release": {
             "id": int(release_id), "title": str(payload.get("title") or ""),

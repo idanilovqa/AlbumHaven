@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 
 // Opens and closes each anchored dropdown through its production control, the way a
 // person does: a click (or the context-menu gesture for the library check).

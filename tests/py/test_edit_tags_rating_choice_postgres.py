@@ -168,6 +168,30 @@ def _choose(joined, key):
     return raised.value.payload, _check(joined, {"copy_ref": key, "ratings_ref": raised.value.payload["ratings_ref"]})
 
 
+def _may_ask(joined, paths):
+    from music_app.services.edit_tags_rating_choice import save_may_ask
+
+    return save_may_ask(joined.fixture.config, account_id=joined.account_id, paths=paths)
+
+
+def test_live_only_a_save_that_can_empty_an_album_this_account_rates_may_ask(joined):
+    """The test that ends the common save in one statement: a question needs a rated album that is left empty."""
+    joining = [entry["path"] for entry in joined.edited]
+    kept = [path for path, key in _keys_by_path(joined.fixture).items() if key == joined.kept]
+    assert _may_ask(joined, joining) is False, "no album is rated"
+
+    _rate(joined, {joined.kept: 6})
+    assert _may_ask(joined, joining) is False, "only the album the tracks go to is rated"
+    assert _may_ask(joined, kept[:1]) is False, "the rated album keeps tracks"
+    assert _may_ask(joined, kept) is True
+
+    _rate(joined, {joined.joining: 8}, account_id=_account(joined.fixture))
+    assert _may_ask(joined, joining) is False, "another account's rating"
+    _rate(joined, {joined.joining: 8})
+    assert _may_ask(joined, joining) is True
+    assert _may_ask(joined, ["/music/not/stored.flac"]) is False
+
+
 @pytest.mark.parametrize("ratings", [(6, 6), (6, None), (None, 8), (None, None)],
                          ids=["same", "kept-only", "joining-only", "none"])
 def test_live_equal_ratings_or_one_rated_album_ask_nothing_and_write_nothing(joined, ratings):

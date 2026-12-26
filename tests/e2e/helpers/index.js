@@ -8,13 +8,10 @@ export {
   defineStrictContinuityBudget,
   defineTimingBudget,
   evaluateTimingBudget,
-  expectLongTaskBudget,
   expectTimingBudget,
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
-  longTaskKey,
   performanceTimingBudget,
-  publishJudgedTimings,
   selectedPerformanceContractName,
   slowestTimingOutcome,
 } from './timingBudget.js';

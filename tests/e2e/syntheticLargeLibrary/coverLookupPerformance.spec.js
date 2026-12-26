@@ -1,7 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
 import {
-  expectLongTaskBudget,
   expectTimingBudget,
   expectTimingBudgetOutcome,
   measureInteractionToPaint,
@@ -27,13 +25,7 @@ const TIMING_BUDGETS = Object.freeze(Object.fromEntries([
   'localCardsShownMs',
   'reopenAllCardsShownMs',
 ].map((key) => [key, Object.freeze(performanceTimingBudget(`cover-lookup.${key}`))])));
-// The main-thread freeze guard of four interactions: the longest browser task of each, by its own budget.
-const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries([
-  'modalVisibleLongTaskMs',
-  'candidateSelectionLongTaskMs',
-  'saveAcceptedLongTaskMs',
-  'reopenAfterSaveLongTaskMs',
-].map((key) => [key, Object.freeze(performanceTimingBudget(`cover-lookup.${key}`))])));
+const MAX_INTERACTION_LONG_TASK_MS = 200;
 const PROJECTION_PENDING_WINDOW_BUDGET = Object.freeze(performanceTimingBudget(PROJECTION_PENDING_WINDOW_METRIC_ID));
 
 // 6.5 (FTC-COVERS-019P): passive. Reads the page's own /status polls until the first relation_projection.ready
@@ -112,7 +104,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
 
     await trackModalActions.prepareCoverLookup();
     const firstOpening = await coverLookupActions.coverLookup.startOpeningObservation();
-    const lookupStartedAt = startClock();
+    const lookupStartedAt = performance.now();
     const modalVisible = await stepLogger.step('Measure the Cover Lookup modal becoming interactive', async () => (
       measureInteractionToPaint(
         page,
@@ -133,7 +125,6 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       const image = await coverLookupActions.readRemoteCandidateEvidence(readyCandidate.id);
       expect(image.sha256).not.toBe('');
     });
-    await stopClock();
 
     const localCardsShownMs = await stepLogger.step('Measure every LOCAL card of the first opening', async () => {
       await coverLookupActions.waitForModalResultsReady();
@@ -272,17 +263,17 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       });
       expectTimingBudgetOutcome(expect.soft, pendingWindow.outcome, `${key} (${pendingWindow.scope})`);
     }
-    for (const [key, label, measurement] of [
-      ['modalVisibleLongTaskMs', 'modal open', modalVisible],
-      ['candidateSelectionLongTaskMs', 'candidate selection', candidateSelection],
-      ['saveAcceptedLongTaskMs', 'save acceptance', saveAccepted],
-      ['reopenAfterSaveLongTaskMs', 'reopen after save', reopenAfterSave],
+    for (const [label, measurement] of [
+      ['modal open', modalVisible],
+      ['candidate selection', candidateSelection],
+      ['save acceptance', saveAccepted],
+      ['reopen after save', reopenAfterSave],
     ]) {
-      coverLookupLocalReport.recordTerminalTimingOutcome(
-        LONG_TASK_BUDGETS[key].metricId,
-        key,
-        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], label),
-      );
+      expect.soft(
+        measurement.maxLongTaskMs,
+        `${label} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
+      ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
     }
     expect(
       projectionPending.violations,

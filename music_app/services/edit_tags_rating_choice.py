@@ -31,6 +31,28 @@ _HELD_SQL = """
     select id, album_key, rating, provenance from app.album_ratings
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
 """
+# A question needs two ratings in one join, and a join is the album the tracks go to plus albums the save leaves
+# empty. So it needs an album this account rates whose every file is edited: one statement ends any other save.
+_MAY_ASK_SQL = """
+    with edited as materialized (
+      select tracks.library_id, tracks.album_id, count(*) as files
+      from library.local_track_files files
+      join library.local_tracks tracks on tracks.id = files.track_id
+      where files.private_path = any(%(paths)s::text[]) and files.scan_cache_stale is false
+      group by tracks.library_id, tracks.album_id
+    )
+    select 1 as found
+    from edited
+    join library.local_albums albums on albums.id = edited.album_id
+    join app.album_ratings ratings on ratings.account_id = %(account_id)s
+      and ratings.library_id = edited.library_id and ratings.album_key = albums.album_key
+      and ratings.rating is not null
+    where edited.files >= (
+      select count(*) from library.local_tracks tracks
+      join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+      where tracks.library_id = edited.library_id and tracks.album_id = edited.album_id)
+    limit 1
+"""
 # Each joined album as the dialog names it: title, artist, own cover, track count and one of its files' folders.
 _ALBUMS_SQL = """
     select albums.album_key, albums.title, artists.name as artist, albums.cover_path,
@@ -60,6 +82,16 @@ _WRITE_DISC_SQL = """
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
       and disc_key = %(disc_key)s and rating is distinct from %(rating)s
 """
+
+
+def save_may_ask(config: Mapping[str, object], *, account_id: int, paths) -> bool:
+    """Whether a save of these files can leave an album this account rates with no tracks. Without one no join
+    holds two ratings, so ``check`` would ask nothing; most saves end here, in one statement."""
+    from music_app.services.postgres_connections import pooled_connection
+
+    with pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) as connection:
+        return connection.execute(
+            _MAY_ASK_SQL, {"account_id": int(account_id), "paths": sorted(paths)}).fetchone() is not None
 
 
 class EditTagsRatingChoice:

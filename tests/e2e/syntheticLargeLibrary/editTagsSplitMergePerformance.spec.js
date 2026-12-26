@@ -1,7 +1,6 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
 import {
   DDT_ARTIST,
   REMIXES_ALBUM,
@@ -73,18 +72,16 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     const mediaSnapshot = await snapshotRemixesMedia();
 
     const openEditor = async (album, trackCount) => {
-      const openedAt = startClock();
+      const openedAt = performance.now();
       await galleryActions.selectAlbumDetailsByIdentity({ artist: DDT_ARTIST, album, year: REMIXES_YEAR });
       await expect(trackModalActions.trackModal.title).toHaveText(albumDetailsTitle(album), { timeout: 60000 });
       const summary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
       record('albumDetailsOpenMs', performance.now() - openedAt);
-      await stopClock();
       expect(summary.trackRows).toBe(trackCount);
-      const editorStartedAt = startClock();
+      const editorStartedAt = performance.now();
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: trackCount });
       record('tagEditorOpenMs', performance.now() - editorStartedAt);
-      await stopClock();
     };
 
     const save = async ({ cycle, kind, expectedCards, hiddenAlbum, splitFilenames }) => {
@@ -97,7 +94,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
           ...(hiddenAlbum ? [[hiddenAlbum, null]] : []),
         ]),
       });
-      const startedAt = startClock();
+      const startedAt = performance.now();
       const result = await tagEditorActions.applyAndWaitForTerminalSavedResponse({ timeout: 120000 });
       const saveMs = record(`${kind}SaveMs`, performance.now() - startedAt);
       const successMessages = result.notificationSamples
@@ -115,7 +112,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
       }
       if (hiddenAlbum) await galleryActions.waitForAlbumHidden(hiddenAlbum, { timeout: 60000 });
       const cardsReadyMs = record('cardsReadyMs', performance.now() - startedAt);
-      await stopClock();
       const cardCounts = await cardTimeline.finish();
       expect(cardCounts.expectedCardsMs, `${kind} ${cycle} cards show the new track counts`).not.toBeNull();
       expect.soft(cardCounts.changedAfterExpected, `${kind} ${cycle} track counts stay put once shown`).toBe(false);
@@ -182,7 +178,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
 
     const searchAndMeasure = async (query, key, waitForResult) => {
       let submittedAt = 0;
-      startClock();
       await searchToolbarActions.search(query, {
         recordSubmissionBoundary() {
           submittedAt = performance.now();
@@ -191,9 +186,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
       await searchToolbarActions.waitForQuery(query, { timeout: 60000 });
       await waitForResult();
       expect(submittedAt, 'Search submission boundary must be recorded.').toBeGreaterThan(0);
-      const readyMs = record(key, performance.now() - submittedAt);
-      await stopClock();
-      return readyMs;
+      return record(key, performance.now() - submittedAt);
     };
     const searchUnrelatedArtist = () => searchAndMeasure(
       UNRELATED_SEARCH_ARTIST,

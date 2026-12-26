@@ -46,11 +46,14 @@ def test_a_join_whose_ratings_changed_is_left_alone_at_commit_even_when_it_was_n
     confirm_in_transaction(Untouched(), {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}, [None])
 
 
-def _route_check(monkeypatch, read):
+def _route_check(monkeypatch, read, may_ask=True):
     from music_app.routes import api_wave_a_asgi_routes as routes
     from music_app.services import stray_fold_decision
 
+    from music_app.services import edit_tags_rating_choice
+
     reads, warnings = [], []
+    monkeypatch.setattr(edit_tags_rating_choice, "save_may_ask", lambda config, **_options: may_ask)
     monkeypatch.setattr(stray_fold_decision, "save_entries", lambda config, updates: reads.append(dict(updates)) or read())
     logger = type("Logger", (), {"warning": lambda self, *args, **kwargs: warnings.append((args, kwargs))})()
     return routes._edit_tags_rating_check({}, {}, 3, None, logger), reads, warnings
@@ -66,6 +69,13 @@ def test_a_save_that_cannot_move_a_track_to_another_album_asks_the_database_noth
 
     assert check({"/music/a.flac": values}) is None
     assert reads == []
+
+
+def test_a_save_that_empties_no_album_this_account_rates_reads_no_entries(monkeypatch):
+    check, reads, warnings = _route_check(monkeypatch, lambda: pytest.fail("read"), may_ask=False)
+
+    assert check({"/music/a.flac": {"album": "Other Album"}}) is None
+    assert (reads, warnings) == ([], [])
 
 
 def test_a_rating_question_that_cannot_be_read_never_fails_the_save(monkeypatch):

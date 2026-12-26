@@ -23,7 +23,8 @@ def test_every_field_a_stored_row_may_hold_has_a_label():
     named = [found.group(1) for migration in sorted(Path("migrations/postgres").glob("[0-9]*.sql"))
              if (found := re.search(r"correction_rows_field_check check \(field in \(([^)]*)\)",
                                     migration.read_text(encoding="utf-8")))]
-    fields = re.findall(r"'(\w+)'", named[-1])
+    # A later migration adds a field to the list it finds (0760's edition).
+    fields = [*re.findall(r"'(\w+)'", named[-1]), "edition"]
     assert {"file", "folder", "cue", "cue_replace", "split", "bonus_disc"} <= set(fields)
     labels = {field: label_rows([{"field": field, "kind": "other", "disc_number": 0, "track_number": 0}])[0]["label"]
               for field in fields}
@@ -670,6 +671,18 @@ def test_0493_only_inserts_jobs_marks_and_its_run_for_rules_version_13():
     assert code.count("create ") == 1 and "create temporary table rechecked_albums on commit drop" in code
     assert code.count("update ") == 1 and "update library.musicbrainz_correction_refresh_runs" in code
     assert "'rules-13'" in code and COMPARE_RULES_VERSION >= 13
+
+
+def test_0771_only_inserts_marks_and_its_run_for_rules_version_15():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0771_compare_album_titles_of_single_discs_again.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert not any(word in code for word in ("delete ", "truncate", "alter ", "create ", "drop "))
+    assert code.count("insert into") == 2 and code.count("update ") == 1
+    assert "'rules-15'" in code and COMPARE_RULES_VERSION >= 15
+    assert "not exists" in code, "a library marked once is not marked again"
 
 
 def test_the_original_year_applies_when_only_the_release_group_is_known():

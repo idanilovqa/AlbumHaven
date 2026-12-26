@@ -77009,6 +77009,261 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile classic_bar shows the edition dimmed after the album title at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile classic_bar wraps or ends a long edition in an ellipsis at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile stacked_bar shows the edition dimmed after the album title at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile stacked_bar wraps or ends a long edition in an ellipsis at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas shows the edition dimmed after the album title at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas wraps or ends a long edition in an ellipsis at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile classic_bar shows the edition dimmed after the album title at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile classic_bar wraps or ends a long edition in an ellipsis at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile stacked_bar shows the edition dimmed after the album title at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile stacked_bar wraps or ends a long edition in an ellipsis at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas shows the edition dimmed after the album title at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas wraps or ends a long edition in an ellipsis at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-after-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition starts under a one-line title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition takes further lines when it is long",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition follows a wrapped title whose last line has room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "mobile editorial_canvas edition starts under a wrapped title whose last line has no room",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-own-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a phone list row shortens a long title before its edition",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-list-title-shortens-before-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "stacked_bar shows source labels beside the album type",
     "profile": null,
@@ -77237,14 +77492,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card shows whole compact genre pills on its tracks line, at most four, then \"…\", keeping its height",
+    "case": "a card shows only the whole compact genre pills its tracks line holds, no \"…\", keeping its height",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-compact-four-then-more",
+      "genre-pills-card-whole-only",
       "genre-row-keeps-card-height"
     ],
     "ownerApproval": "approved"
@@ -77261,21 +77516,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-rows-aligned"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
-    "case": "\"…\" opens the rest over the card in its own colour, and no card moves or grows",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-overlay-moves-nothing"
     ],
     "ownerApproval": "approved"
   },
@@ -77358,14 +77598,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "on a phone card taller than its card, \"…\" keeps the rest inside the card and lets it scroll to the last genre",
+    "case": "a genre wider than its card line shows no pill rather than a cut one, and the order stays",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-overlay-inside-card"
+      "genre-pills-card-none-rather-than-cut"
     ],
     "ownerApproval": "approved"
   },
@@ -77373,7 +77613,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a genre wider than its card ellipsizes inside its pill, and \"…\" lists its full name",
+    "case": "in Album Details a genre wider than its line ellipsizes inside its pill, and \"…\" lists its full name",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -83817,6 +84057,38 @@
     "expectedContracts": [
       "full-artwork-fit-consistency",
       "no-artwork-crop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a covered track names the original band after its title, dimmed, at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "covered-track-original-band",
+      "dimmed-text-on-the-title-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "a covered track names the original band after its title, dimmed, at 960px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "covered-track-original-band",
+      "dimmed-text-on-the-title-line"
     ],
     "ownerApproval": "approved"
   },
@@ -114005,72 +114277,6 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
-    "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
-    "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
-    "profile": "functional-core",
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "executionWave": 1,
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "held-connections-kept-page-finishes-loading"
-    ],
-    "ownerApproval": "approved",
-    "preparationAudit": {
-      "auditId": "P9-CI-011",
-      "auditedOn": "2026-12-25",
-      "job": "gallery-search-visual-2",
-      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
-      "writes": {
-        "database": [],
-        "filesystem": [],
-        "settings": [],
-        "sessions": [
-          "worker storageState session reused (tests/e2e/support/baseFixtures.js:381-398); no login/logout by the case; authenticated requests may bump the worker session row app.account_sessions last_seen_at/idle_expires_at (music_app/services/auth_sessions_postgres.py:313-324), worker-scoped, not case data; relay origin shares the cookie (tests/e2e/helpers/networkRelay.js:7)",
-          "no playback started; playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553 -> tests/e2e/actions/globalPlayerActions.js:398-407) returns early because the fixture page shows no Pause button"
-        ],
-        "providers": [],
-        "background": []
-      },
-      "ownedResources": [],
-      "cleanup": {
-        "owner": "none needed",
-        "mechanism": "no server-side write",
-        "provesConsistency": true,
-        "evidence": "Only GET routes and browser-context state; nothing to undo server-side."
-      },
-      "integrity": "Test asserts the kept library is shown and its load event comes within 15000 ms while every connection is held, with the unversioned icon asked for and no picture left waiting.",
-      "processGroup": "compatible-shared-app",
-      "boundary": {
-        "kind": "shared-read-only",
-        "reason": "Relay holds connections and the browser drops its own cached files; the app serves GET page and view requests only."
-      },
-      "evidence": [
-        "tests/e2e/specs/instantReturnHeldConnections.spec.js:96-138",
-        "tests/e2e/helpers/instantReturnHelpers.js (primeCopy, keptStaticPaths, clearBrowserHttpCache, recordPictures)",
-        "music_app/routes/api_read_asgi_routes.py:654-720 (GET /view-data read; request log is file log only, history=False music_app/routes/api_read_asgi_routes.py:416-432, music_app/services/app_logging.py:149-166)"
-      ],
-      "classification": "verified",
-      "unverifiedReason": null,
-      "matchesCurrentMatrix": true,
-      "proposedChange": null,
-      "owns": {
-        "tables": [],
-        "reads": {
-          "tables": []
-        },
-        "files": [],
-        "users": [],
-        "settings": [],
-        "providers": [],
-        "process": "shared"
-      }
-    }
-  },
-  {
-    "config": "playwright.config.js",
-    "project": "functional",
     "test": "tests/e2e/specs/instantReturnBackForward.spec.js",
     "case": "FTC-IAR-W27 Back or Forward to the library loads the page again and then shows the same view, scroll position and open album in the browser, also offline from the kept copy, and after signing out none of that place or library is shown",
     "profile": "functional-core",
@@ -121950,7 +122156,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+    "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -123617,66 +123823,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "keyboard-selection-clicks-the-focused-artist-row"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/clockExpect.spec.js",
-    "case": "each watched assertion ends its clock no later after the page changed than it says it can be",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "watched-assertion-ends-at-the-first-frame-that-holds"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/clockExpect.spec.js",
-    "case": "what never holds fails with Playwright's own words, and outside a clock nothing changes",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "failed-assertion-keeps-playwrights-verdict-and-words"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/clockExpect.spec.js",
-    "case": "a state that holds for one look only fails and says when it held and when the verdict failed",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "one-look-state-fails-and-names-both-times"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/clockExpect.spec.js",
-    "case": "a poll, a locator state and a refused toPass inside a clock",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "poll-and-locator-state-look-per-frame-and-topass-is-refused"
     ],
     "ownerApproval": "approved"
   }

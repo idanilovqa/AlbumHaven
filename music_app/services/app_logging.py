@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
 import threading
 import time
-import traceback
 from pathlib import Path
 
 from music_app.services.log_history import append_log_history
@@ -33,56 +31,10 @@ async def log_caught_off_event_loop(log, message: str, *args, error: BaseExcepti
     """Log a caught exception with its traceback from a worker thread: `log` is the bound logger method the
     caller would have used (`logger.warning`, `logger.exception`), with the same message and arguments.
     Formatting a traceback reads each frame's source file, which on the event loop blocks every request
-    (run 51058187926: 256 ms on 16 ms of CPU); there the app's own logging leaves the source lines out.
-    A cancelled caller stops waiting; the log line still lands."""
+    (run 51058187926: 256 ms on 16 ms of CPU). A cancelled caller stops waiting; the log line still lands."""
     from starlette.concurrency import run_in_threadpool
 
     await run_in_threadpool(log, message, *args, exc_info=error)
-
-
-class _ClosedConnectionFilter(logging.Filter):
-    """Drops the error Windows' Proactor loop logs when a browser resets a connection the server is closing."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        error = record.exc_info[1] if record.exc_info else None
-        return not (
-            isinstance(error, ConnectionResetError)
-            and getattr(error, "winerror", None) == 10054
-            and record.getMessage().startswith(
-                "Exception in callback _ProactorBasePipeTransport._call_connection_lost"
-            )
-        )
-
-
-_CLOSED_CONNECTION_FILTER = _ClosedConnectionFilter()
-
-
-def _leave_out_source_lines(error: traceback.TracebackException) -> None:
-    pending = [error]
-    while pending:
-        part = pending.pop()
-        # An empty line is a known one: only an unknown line is looked up in its source file.
-        part.stack = traceback.StackSummary.from_list(
-            [(frame.filename, frame.lineno, frame.name, "") for frame in part.stack]
-        )
-        linked = (part.__cause__, part.__context__, *(getattr(part, "exceptions", None) or ()))
-        pending.extend(each for each in linked if each is not None)
-
-
-def _log_record(*args, **kwargs) -> logging.LogRecord:
-    """A log record. One with an error, made on an event loop, brings its traceback's text without source lines:
-    every formatter uses `exc_text` when it is set, and otherwise reads each frame's source file, which on a cold
-    disk held every request for 2.2 seconds."""
-    record = logging.LogRecord(*args, **kwargs)
-    if record.exc_info and record.exc_info[1] is not None:
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return record
-        error = traceback.TracebackException(*record.exc_info, lookup_lines=False, compact=True)
-        _leave_out_source_lines(error)
-        record.exc_text = "".join(error.format()).rstrip("\n")
-    return record
 
 
 def ensure_verbose_logging_level() -> None:
@@ -100,8 +52,6 @@ def ensure_verbose_logging_level() -> None:
 
 def configure_app_logging(app) -> None:
     ensure_verbose_logging_level()
-    logging.setLogRecordFactory(_log_record)
-    logging.getLogger("asyncio").addFilter(_CLOSED_CONNECTION_FILTER)
 
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     root_logger = logging.getLogger()

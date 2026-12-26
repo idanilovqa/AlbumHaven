@@ -1,4 +1,4 @@
-import { expect } from './clockExpect.js';
+import { expect } from '@playwright/test';
 
 import {
   expectPostgresLibraryBrowseTelemetry,
@@ -133,27 +133,6 @@ export function readLibraryStartupEntrySnapshot(selectors) {
     runtimePostgresBrowse,
     startupMode,
   };
-  // For a clock that ends on the whole tree or on its badge (selectors.startupTree): the two ends, as
-  // navigationPanelActions.waitForSidebarFullyHydrated and waitForSidebarAndAllArtistsCountSynchronized read
-  // them, in the same look that sees the entry, with the page's own time. A caller that waits for an end
-  // (startupTree.until) is answered in the first frame where the entry is seen and that end is there.
-  const tree = selectors.startupTree;
-  if (tree) {
-    const sidebarList = document.querySelector(tree.sidebarListSelector);
-    const treeArtistCount = sidebarList?.getAttribute('data-sidebar-virtualized') === 'true'
-      ? Number(sidebarList.albumHavenSidebarArtistList?.length ?? sidebarList.albumHavenSidebarArtistsSource?.length ?? 0)
-      : visibleSidebarArtistCount;
-    const badge = document.querySelector(tree.allArtistsCountSelector);
-    const badgeCount = Number.parseInt(String(badge?.textContent || '').replace(/[^\d-]/g, '').trim(), 10) || 0;
-    const fullTreeComplete = visibleSidebarArtistCount > 0 && treeArtistCount > Number(tree.minimumSidebarCount || 100);
-    const allArtistsCountSynchronized = fullTreeComplete && badge instanceof HTMLElement && badgeCount === treeArtistCount;
-    const seen = { ...snapshot, seenAtMs: performance.now(), fullTreeComplete, allArtistsCountSynchronized };
-    if (selectors.snapshot) return seen;
-    if (!seen.ready) return false;
-    if (tree.until === 'full-tree' && !fullTreeComplete) return false;
-    if (tree.until === 'all-artists-count' && !allArtistsCountSynchronized) return false;
-    return seen;
-  }
   return selectors.snapshot || snapshot.ready ? snapshot : false;
 }
 
@@ -171,16 +150,6 @@ export async function waitForLibraryStartupEntryVisible(
     albumCardSelector: galleryPage.albumCard.cardSelector,
     artistHeadingSelector: galleryPage.artistHeadingSelector,
     sidebarArtistSelector: navigationPanel.sidebarArtistSelector,
-    // options.startupTree: true reads the tree's two ends with the entry; 'full-tree' or 'all-artists-count'
-    // also waits for that end. The page looks once a frame and stamps the frame that answers.
-    ...(options.startupTree ? {
-      startupTree: {
-        sidebarListSelector: navigationPanel.sidebarListSelector,
-        allArtistsCountSelector: navigationPanel.allArtistsCountSelector,
-        minimumSidebarCount: 100,
-        until: options.startupTree === true ? '' : options.startupTree,
-      },
-    } : {}),
   }, {
     timeout: options.timeout || 60000,
   });

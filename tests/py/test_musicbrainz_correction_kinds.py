@@ -1542,10 +1542,12 @@ def _box_disc(title):
 
 def test_an_album_that_is_a_named_disc_of_a_box_is_proposed_that_discs_name():
     # The local album holds one disc of a collection: its name is the disc's own name, not the box's.
-    rows = [row for row in _rows(_box_disc("Sea Shanty Treasures Collection")) if row[0] == "album"]
+    rows = [row for row in _rows(_box_disc("Pirate Dances")) if row[0] == "album"]
     assert rows == [("album", 0, "Swashbuckler Suites", "album_title", "review")]
     # Already named as its disc: nothing, and never the box's name.
     assert [row for row in _rows(_box_disc("Swashbuckler Suites")) if row[0] == "album"] == []
+    # Named as the box: that title stays, and the disc's name is the disc's alone.
+    assert [row for row in _rows(_box_disc("Sea Shanty Treasures Collection")) if row[0] == "album"] == []
 
 
 def _in_another_albums_folder(pairing=ORDER_EXACT):
@@ -1685,3 +1687,93 @@ def test_copies_of_one_song_at_one_place_spelled_differently_each_take_the_corre
     assert [(row["current_value"], row["proposed_value"], row["local_track_id"])
             for row in compare_album(album)["rows"] if row["field"] == "title"] == [
         ("Harbor Lights", "Harbour Lights", 1), ("Harbor  Light", "Harbour Lights", 99)]
+
+
+def _edited(title, release="Quiet Harbour", *, certain=True, group=(), **extra):
+    """The album-title and edition rows of an album titled ``title``, matched to ``release``."""
+    album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=certain,
+                   title=title, release_title=release, release_group_title="Quiet Harbour",
+                   group_releases=[{"title": name} for name in group]) | extra
+    return [(row["field"], row["current_value"], row["proposed_value"], row["mode"])
+            for row in compare_album(album)["rows"] if row["field"] in ("album", "edition")]
+
+
+def _moved(title, edition, plain="Quiet Harbour", *, held="", mode="auto"):
+    return [("album", title, plain, mode), ("edition", held, edition, mode)]
+
+
+@pytest.mark.parametrize("title, edition", [
+    ("Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), ("Quiet Harbour [2011 Remaster]", "2011 Remaster"),
+    ("Quiet Harbour - Limited Edition", "Limited Edition"), ("Quiet Harbour 30th Anniversary Edition", "30th Anniversary Edition"),
+])
+def test_an_edition_in_an_albums_title_moves_to_its_edition_tag(title, edition):
+    assert _edited(title) == _moved(title, edition)
+    assert _edited(title, title) == _moved(title, edition), "whatever the release's own title says"
+    assert _edited(title, group=[title]) == _moved(title, edition), "a title of the release group is no reason to keep it"
+    assert _edited(title, certain=False) == _moved(title, edition, mode="review")
+
+
+def test_the_rest_of_the_title_is_corrected_with_it():
+    assert _edited("quiet harbor (Deluxe Edition)") == _moved("quiet harbor (Deluxe Edition)", "Deluxe Edition")
+    assert _edited("Quiet Harbour (Live, 2011 Remaster)") == _moved(
+        "Quiet Harbour (Live, 2011 Remaster)", "2011 Remaster", "Quiet Harbour (Live)")
+    assert _edited("Quiet Harbour, Part 2 (Deluxe)") == _moved(
+        "Quiet Harbour, Part 2 (Deluxe)", "Deluxe", "Quiet Harbour, Part 2")
+
+
+@pytest.mark.parametrize("title", ["Quiet Harbour (Live)", "Quiet Harbour (Remix)", "Quiet Harbour (Demo)",
+                                   "Quiet Harbour (Acoustic)", "Quiet Harbour, Part 2"])
+def test_a_version_or_a_part_is_no_edition(title):
+    assert _edited(title) == []
+
+
+def test_an_edition_tag_is_added_to_and_one_that_says_it_stays():
+    title = "Quiet Harbour (Deluxe Edition)"
+    assert _edited(title, edition="2011 Remaster") == _moved(title, "2011 Remaster, Deluxe Edition", held="2011 Remaster")
+    assert _edited(title, edition="deluxe edition") == [("album", title, "Quiet Harbour", "auto")]
+
+
+def test_a_releases_edition_never_enters_the_title_and_fills_an_empty_tag():
+    assert _edited("Quiet Harbour", "Quiet Harbour (Deluxe Edition)") == [("edition", "", "Deluxe Edition", "auto")]
+    assert _edited("Quiet Harbour", "Quiet Harbour (Deluxe Edition)", edition="2011 Remaster") == []
+
+
+def test_a_title_and_its_edition_are_one_change():
+    title = "Quiet Harbour (Deluxe Edition)"
+    dropped, moved = ("album", 0, 0, title, "Quiet Harbour"), ("edition", 0, 0, "", "Deluxe Edition")
+    for change in (dropped, moved):
+        assert _edited(title, exceptions={change: "removed"}) == _moved(title, "Deluxe Edition", mode="review")
+        assert _edited(title, exceptions={change: "confirmed_edit"}) == [], "the user's own title or tag stays, whole"
+
+
+def test_a_cue_sheets_album_loses_the_edition_from_its_shown_title_only():
+    title = "Quiet Harbour (Deluxe Edition)"
+    tracks = [{"disc_number": 1, "track_number": number, "title": name, "artist": "Band", "cue": True}
+              for number, name in enumerate(("Amber", "Cedar"), 1)]
+    assert _edited(title, tracks=tracks) == _moved(title, "Deluxe Edition")
+
+    def shown_only(**extra):
+        album = _album(["Amber", "Cedar"], ["Amber", "Cedar"], pairing=ORDER_EXACT, certain_match=True, title=title,
+                       release_title="Quiet Harbour", release_group_title="Quiet Harbour", artist_name="Someone") | extra
+        return {row["field"]: row.get("shown_only", False) for row in compare_album(album)["rows"]
+                if row["field"] in ("album", "edition", "album_artist")}
+    assert {field: only for field, only in shown_only(tracks=tracks).items() if field != "album_artist"} == {
+        "album": True, "edition": True}
+    assert shown_only(tracks=tracks).get("album_artist", False) is False
+    assert not any(shown_only().values())
+    assert shown_only(tracks=tracks, edition="Deluxe")["album"] is True, "the sheet keeps its title with the tag there too"
+    assert shown_only(tracks=tracks, title="Quiet Harbor").get("album") is False, "another correction is still written"
+
+
+def test_any_source_moves_an_edition_through_the_same_row():
+    from music_app.services.musicbrainz_correction_kinds import edition_rows
+
+    title = {"field": "album", "kept": False}
+    row = edition_rows([title], title="Quiet Harbour (Deluxe Edition)", proposed="Quiet Harbour", edition="2011 Remaster",
+                       source="discogs")[1]
+    assert (row["field"], row["current_value"], row["proposed_value"], row["source"]) == (
+        "edition", "2011 Remaster", "2011 Remaster, Deluxe Edition", "discogs")
+    assert [row["proposed_value"] for row in edition_rows(
+        [], title="Quiet Harbour", proposed="Quiet Harbour (Deluxe)", edition=None, source="discogs")] == ["Deluxe"]
+    assert _edited("Quiet Harbour (Deluxe Edition)", source="discogs") == _moved(
+        "Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), "a Discogs album is compared the same way"

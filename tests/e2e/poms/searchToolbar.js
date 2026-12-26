@@ -1,4 +1,3 @@
-import { startLooks } from '../helpers/clockScope.js';
 import { BasePage } from './basePage.js';
 import {
   getProductionViewObserver,
@@ -622,7 +621,6 @@ export class SearchToolbar extends BasePage {
     );
     const deadline = Date.now() + timeout;
     let lastObservedState = null;
-    const looks = startLooks(this.page, 'a local-only search clear');
     while (Date.now() <= deadline) {
       const initialProductionObservation = this.productionViewObserver.read();
       const initialTransitionObservation = await transitionObservation.read();
@@ -770,10 +768,9 @@ export class SearchToolbar extends BasePage {
         && !finalLoaderVisible
         && !finalSpinnerVisible
       ) {
-        looks.held();
         return;
       }
-      await looks.next(25, Math.max(1, deadline - Date.now()));
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for a local-only search clear. `
@@ -786,7 +783,6 @@ export class SearchToolbar extends BasePage {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
     let lastObservedState = null;
-    const looks = startLooks(this.page, `settled search query "${expected}"`);
     while (Date.now() <= deadline) {
       const initialObservation = this.productionViewObserver.read();
       if (initialObservation.latestFullPayloadError || initialObservation.latestGalleryPageError) {
@@ -799,7 +795,7 @@ export class SearchToolbar extends BasePage {
           activeRequestCount: initialObservation.activeRequestCount,
           pendingPayloadReadCount: initialObservation.pendingPayloadReadCount,
         };
-        await looks.next(25, Math.max(1, deadline - Date.now()));
+        await new Promise((resolve) => setTimeout(resolve, 25));
         continue;
       }
       let bootstrapPayload = initialObservation.bootstrapPresenceEligible !== false
@@ -957,10 +953,9 @@ export class SearchToolbar extends BasePage {
         && !lastObservedState.activeLoader
         && !lastObservedState.startupHydrating
       ) {
-        looks.held();
         return;
       }
-      await looks.next(25, Math.max(1, deadline - Date.now()));
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for settled search query "${expected}". `

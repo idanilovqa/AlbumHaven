@@ -240,6 +240,12 @@ class _Repository:
     def claim_transliteration(self, *, now):
         return self.due
 
+    def track_recordings_batch(self, **_kwargs):
+        return {"albums": [], "waiting": 0}
+
+    def claim_work_originals(self, **_kwargs):
+        return []
+
     def store_transliteration(self, **kwargs):
         self.stored.append(kwargs)
 

@@ -23,10 +23,12 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     EnrichmentJobQueue,
     _job_albums_sql,
 )
+from music_app.services.musicbrainz_waiting_albums import asked_again_sql
+from music_app.services.release_versions import PART_IN_TITLE
 
 JOB_KIND = "album_discogs_lookup"
-# A matched band has no release of this title. "Waiting" (budget_exhausted) and a copy of another
-# local album's tracks (duplicate) are never asked.
+# A matched band has no release of this title. An album MusicBrainz's next job asks again (budget_exhausted, until it
+# had its turn) and a copy of another local album's tracks (duplicate) are never asked.
 LOOKUP_DIAGNOSTICS = ("no_title_match", "musicbrainz_tracklist_malformed")
 # An artist MusicBrainz is unsure of: its automatic match is ambiguous, in conflict, waiting for
 # review or not made.
@@ -37,7 +39,17 @@ _ASK_AGAIN_AFTER = "30 days"
 # How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
 # search after the fielded ones (matcher 12). 3: a title search, then title and artist, by track count and lengths (G8).
 # 4: headings, karaoke copies, a master's editions, a song's title and the artist's discography (discogs_album_search).
-SEARCH_VERSION = 4
+# 5: a release naming no part is a numbered album's where songs and lengths agree: only the answers for a title naming a
+# part are asked again.
+SEARCH_VERSION = 5
+_ALL_ASKED_AGAIN_BEFORE = 4
+
+
+def _asked_again_sql(lookup: str, album: str) -> str:
+    """True for a not-found answer of an earlier search that the searches since can change."""
+    return (f"({lookup}.search_version < {_ALL_ASKED_AGAIN_BEFORE}"
+            f" or ({lookup}.search_version < %(search_version)s and {album}.title ~ '{PART_IN_TITLE}'))")
+
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
@@ -103,7 +115,7 @@ _DUE_ALBUMS = f"""
                when fallback.state = 'not_found' then 'no_artist_found' end
         when decision.album_key is null or decision.decision_source <> 'automatic' then null
         when decision.state in ('unresolved', 'release_group') then
-          case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
+          case when decision.diagnostic = 'duplicate' or {asked_again_sql("decision")} then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
                when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state in ('per_album', 'collaboration')
@@ -138,7 +150,7 @@ _DUE_ALBUMS = f"""
            -- An unfound artist's album keeps its answer until the album or the search changes (G8).
            or (stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
                and asked.reason <> 'no_artist_found')
-           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
+           or (stored.state = 'not_found' and {_asked_again_sql("stored", "albums")})
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))
@@ -272,6 +284,43 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                     # The files follow a Discogs version's order: no reorder is proposed.
                     connection.execute(_DROP_REORDER_PROPOSALS, {"album_id": params["album_id"]})
 
+    def unplaced_editions(self, *, limit: int) -> dict[str, object]:
+        """The next ``limit`` matches of an album whose edition waits to be placed (0777): ``matches``, each with its release, how the
+        files pair with it and its MusicBrainz release group's stored releases, and ``masters``, the main releases
+        already stored of their masters (None for one Discogs no longer has)."""
+        with self._connect(self._database_url) as connection:
+            matches = [_row_mapping(row) for row in connection.execute(
+                _UNPLACED_EDITIONS, {"limit": max(1, int(limit))}).fetchall()]
+        for match in matches:
+            for key in ("tracks", "track_pairing", "group_releases", "main_tracks"):
+                if isinstance(match.get(key), str):
+                    match[key] = json.loads(match[key])
+        return {"matches": matches, "masters": {
+            int(match["master_id"]): {"tracks": match["main_tracks"]} if match["main_tracks"] else None
+            for match in matches if match["master_asked"]}}
+
+    def store_edition_placements(self, placed: list[dict[str, object]], *, masters: dict[int, dict | None],
+                                 observed_at: datetime) -> int:
+        """Stores each placement, only on the match it was made for, and the main releases asked for, in one
+        transaction. Returns how many matches are left to place."""
+        observed = _aware_utc(observed_at)
+        rows = [{key: match[key] for key in ("source", "album_key", "discogs_release_id", "pairing_signature",
+                                             "placement", "own_tracks")} for match in placed]
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                for master_id, release in sorted(masters.items()):
+                    if release:
+                        upsert_discogs_release(connection, {
+                            **release, "discogs_release_id": release["id"], "discogs_master_id": release["master_id"],
+                            "discogs_title": release["title"], "discogs_year": release["year"]}, observed)
+                    connection.execute(_STORE_MASTER, {"id": master_id, "main_release_id": release and release["id"],
+                                                       "observed_at": observed})
+                params = {"rows": json.dumps(rows)}
+                for table, source in (("local_album_discogs_lookups", "lookup"),
+                                      ("local_album_discogs_releases", "fallback")):
+                    connection.execute(_STORE_EDITIONS.format(table=table), {**params, "source": source})
+                return int(_row_mapping(connection.execute(_EDITIONS_LEFT).fetchone())["matches"])
+
     def _job_params(self, job_id: int, worker_id: str) -> dict[str, object]:
         return {"job_id": _positive_id(job_id), "job_kind": JOB_KIND,
                 "worker_id": _bounded_text(worker_id, 128, required=True)}
@@ -289,7 +338,69 @@ _OUTDATED = _active_library_cte() + """
           limit %(limit)s) batch
     left join library.local_albums albums
       on albums.library_id = batch.library_id and albums.album_key = batch.album_key
+     and """ + _asked_again_sql("batch", "albums") + """
     order by batch.search_version, batch.album_key
+"""
+
+# Read by the partial indexes on the matches still to place (0777), which hold only those of an album that shows an
+# edition and has no MusicBrainz release (musicbrainz_corrections_postgres._SYNC_SQL).
+_UNPLACED_EDITIONS = _active_library_cte() + """
+    , batch as (
+      (select 'lookup' as source, lookups.library_id, lookups.album_key, lookups.discogs_release_id,
+              lookups.disc_position, lookups.match_quality, lookups.track_pairing
+       from library.local_album_discogs_lookups lookups
+       join active_library on active_library.library_id = lookups.library_id
+       where lookups.edition_read_due and lookups.state = 'found'
+       order by lookups.library_id, lookups.album_key limit %(limit)s)
+      union all
+      (select 'fallback', stored.library_id, stored.album_key, stored.discogs_release_id,
+              stored.disc_position, stored.match_quality, stored.track_pairing
+       from library.local_album_discogs_releases stored
+       join active_library on active_library.library_id = stored.library_id
+       where stored.edition_read_due
+       order by stored.library_id, stored.album_key limit %(limit)s)
+      limit %(limit)s
+    )
+    select batch.source, batch.album_key, batch.discogs_release_id, batch.disc_position, batch.match_quality,
+           batch.track_pairing, md5(batch.track_pairing::text) as pairing_signature,
+           releases.tracks, releases.master_id, masters.id is not null as master_asked, main.tracks as main_tracks,
+           editions.releases as group_releases
+    from batch
+    join integration.discogs_releases releases on releases.id = batch.discogs_release_id
+    left join integration.discogs_masters masters on masters.id = releases.master_id
+    left join integration.discogs_releases main on main.id = masters.main_release_id
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = batch.library_id and decision.album_key = batch.album_key
+    left join integration.musicbrainz_release_group_editions editions
+      on editions.release_group_mbid = decision.release_group_mbid
+    order by batch.source, batch.album_key;
+"""
+
+_STORE_MASTER = """
+    insert into integration.discogs_masters (id, main_release_id, refreshed_at)
+    values (%(id)s, %(main_release_id)s, %(observed_at)s)
+    on conflict (id) do update set main_release_id = excluded.main_release_id, refreshed_at = excluded.refreshed_at;
+"""
+
+# A match written again meanwhile, with another release or pairing, stays to be placed.
+_STORE_EDITIONS = _active_library_cte() + """
+    update library.{table} stored
+    set edition_read_due = false, edition_checked = true, edition_placement = rows.placement, edition_own_tracks = rows.own_tracks
+    from active_library
+    cross join jsonb_to_recordset(%(rows)s::jsonb) as rows(
+      source text, album_key text, discogs_release_id bigint, pairing_signature text, placement text, own_tracks jsonb)
+    where rows.source = %(source)s and stored.library_id = active_library.library_id
+      and stored.album_key = rows.album_key and stored.discogs_release_id = rows.discogs_release_id
+      and md5(stored.track_pairing::text) = rows.pairing_signature;
+"""
+
+_EDITIONS_LEFT = _active_library_cte() + """
+    select (select count(*) from library.local_album_discogs_lookups lookups
+            where lookups.library_id = active_library.library_id and lookups.edition_read_due
+              and lookups.state = 'found')
+         + (select count(*) from library.local_album_discogs_releases stored
+            where stored.library_id = active_library.library_id and stored.edition_read_due) as matches
+    from active_library;
 """
 
 _DROP_REORDER_PROPOSALS = """

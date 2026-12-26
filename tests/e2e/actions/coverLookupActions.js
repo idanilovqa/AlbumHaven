@@ -1,7 +1,5 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { performance } from 'node:perf_hooks';
-import { noteImageBodyRead, noteImageResponseSeen } from '../helpers/interactionDisturbance.js';
 import { authenticatedPageGet, authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
@@ -129,9 +127,6 @@ export class CoverLookupActions {
     this.providerFixtureMode = 'no-results';
     this.providerFixtureLatencySeconds = 0;
     this.imageResponseEvidence = new Map();
-    // When each cover body was read over the browser's protocol, on the test's clock: a spec that times an
-    // interaction can say whether one of these reads ran inside it (helpers/interactionDisturbance.js).
-    this.imageBodyReads = [];
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -141,18 +136,13 @@ export class CoverLookupActions {
         && responseLocation.origin === pageLocation.origin
         && responseLocation.pathname.startsWith('/cover/');
       if (resourceType !== 'image' && !isSameOriginCoverFetch) return;
-      noteImageResponseSeen();
       const evidence = (async () => {
         const failure = await response.finished();
         if (failure) throw failure;
         if (!response.ok()) {
           throw new Error(`Displayed cover image request failed with ${response.status()}: ${response.url()}`);
         }
-        const startedAtMs = performance.now();
         const body = await response.body();
-        const endedAtMs = performance.now();
-        this.imageBodyReads.push({ startedAtMs, endedAtMs });
-        noteImageBodyRead(endedAtMs - startedAtMs);
         return {
           src: responseUrl,
           sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),
@@ -260,84 +250,57 @@ export class CoverLookupActions {
         await observation.dispose();
       }
     }
-    const finalVisualState = await this.coverLookup
-      .waitForCoverLookupStartedToastFinalState({ timeout });
-    await expect(this.coverLookup.coverLookupStartedToast).toBeVisible({ timeout });
-    await expect(this.coverLookup.coverLookupStartedToastMessage).toHaveText('Cover search started.');
-    await expect(this.coverLookup.searchProgress).toBeVisible({ timeout });
-    const toastOcclusionTargets = this.coverLookup.toastOcclusionTargets();
-    const targetEntries = Object.entries(toastOcclusionTargets);
-    const [toastBox, ...targetBoxes] = await Promise.all([
-      this.coverLookup.coverLookupStartedToast.boundingBox(),
-      ...targetEntries.map(([, locator]) => locator.boundingBox()),
-    ]);
+    // Every frame the toast was shown settled, judged by its worst: the toast may be gone by now.
+    const { readings } = entrance;
     const viewport = this.coverLookup.page.viewportSize();
-    if (!toastBox || targetBoxes.some((box) => !box) || !viewport) {
+    const stackingError = readings.find(({ stacking }) => stacking.error)?.stacking.error;
+    if (stackingError) throw new Error(stackingError);
+    expect(readings.every(({ toastShown }) => toastShown), 'the settled toast is visible').toBe(true);
+    expect([...new Set(readings.map(({ message }) => message))]).toEqual(['Cover search started.']);
+    const whileRunning = readings.filter(({ searchRunning }) => searchRunning);
+    expect(whileRunning.every(({ progressShown }) => progressShown), 'the search progress is visible with the toast')
+      .toBe(true);
+    if (!viewport || readings.some(({ visualState }) => !visualState.rectangle)
+      || whileRunning.some(({ targetBoxes }) => Object.values(targetBoxes).some((box) => !box))) {
       throw new Error('Expected visible toast, modal, control, and viewport geometry.');
     }
-    // parity-check: allow-read-only-measurement-evaluate -- toast center hit-testing and stacking evidence only
-    const stackingEvidence = await this.coverLookup.coverLookupStartedToast.evaluate((toast) => {
-      const toastLayer = toast.closest('.toast-layer');
-      if (!(toastLayer instanceof HTMLElement)) {
-        throw new Error('Expected the cover lookup toast inside the global toast layer.');
-      }
-      const toastBox = toast.getBoundingClientRect();
-      const centerX = toastBox.left + (toastBox.width / 2);
-      const centerY = toastBox.top + (toastBox.height / 2);
-      const underlyingCenterElement = document.elementFromPoint(centerX, centerY);
-      const readHighestStackingZIndex = (element) => {
-        let current = element;
-        let highestZIndex = 0;
-        while (current instanceof HTMLElement) {
-          const computedZIndex = Number.parseInt(getComputedStyle(current).zIndex, 10);
-          if (Number.isFinite(computedZIndex)) {
-            highestZIndex = Math.max(highestZIndex, computedZIndex);
-          }
-          current = current.parentElement;
-        }
-        return highestZIndex;
-      };
-      const toastLayerStyle = getComputedStyle(toastLayer);
-      if (toastLayerStyle.position !== 'fixed') {
-        throw new Error('Expected the toast layer out of document flow with fixed positioning.');
-      }
-      const toastLayerZIndex = Number.parseInt(toastLayerStyle.zIndex, 10) || 0;
-      const underlyingStackingZIndex = readHighestStackingZIndex(
-        underlyingCenterElement,
-      );
-      const underlyingOverlay = underlyingCenterElement instanceof Element
-        ? underlyingCenterElement.closest('#cover-lookup-modal')
-        : null;
-      return {
-        pointerEvents: toastLayerStyle.pointerEvents,
-        toastLayerZIndex,
-        underlyingCenterElement: underlyingCenterElement instanceof Element
-          ? underlyingCenterElement.tagName
-          : '',
-        underlyingOverlayId: underlyingOverlay instanceof HTMLElement
-          ? underlyingOverlay.id
-          : '',
-        underlyingStackingZIndex,
-        topmostAtCenter: toastLayerZIndex > underlyingStackingZIndex,
-      };
-    });
     const rectanglesIntersect = (left, right) => (
       left.x < right.x + right.width
       && left.x + left.width > right.x
       && left.y < right.y + right.height
       && left.y + left.height > right.y
     );
-    const overlaps = Object.fromEntries(targetEntries.map(
-      ([name], index) => [name, rectanglesIntersect(toastBox, targetBoxes[index])],
+    const [{ visualState: first }] = readings;
+    const moved = ({ rectangle, transform }) => transform !== first.transform
+      || Object.entries(rectangle).some(([key, value]) => Math.abs(value - first.rectangle[key]) > 0.1);
+    const unsettled = ({ activeAnimationCount, isVisibleClass, opacity }) => (
+      activeAnimationCount !== 0 || !isVisibleClass || opacity !== '1'
+    );
+    const visualStates = readings.map(({ visualState }) => visualState);
+    const stackings = readings.map(({ stacking }) => stacking);
+    const lowestStacking = stackings.reduce((worst, stacking) => (
+      stacking.toastLayerZIndex - stacking.underlyingStackingZIndex
+        < worst.toastLayerZIndex - worst.underlyingStackingZIndex ? stacking : worst
     ));
     return {
-      finalVisualState,
-      horizontalCenterDelta: Math.abs(
-        (toastBox.x + (toastBox.width / 2)) - (viewport.width / 2),
-      ),
+      finalVisualState: {
+        ...(visualStates.find(unsettled) || visualStates.at(-1)),
+        transformStable: !visualStates.some(moved),
+      },
+      horizontalCenterDelta: Math.max(...visualStates.map(({ rectangle }) => (
+        Math.abs((rectangle.x + (rectangle.width / 2)) - (viewport.width / 2))
+      ))),
       modalGeometryDelta: entrance.delta,
-      overlaps,
-      ...stackingEvidence,
+      overlaps: Object.fromEntries(Object.keys(readings[0].targetBoxes).map((name) => [
+        name,
+        readings.some(({ targetBoxes, visualState }) => (
+          Boolean(targetBoxes[name]) && rectanglesIntersect(visualState.rectangle, targetBoxes[name])
+        )),
+      ])),
+      ...lowestStacking,
+      pointerEvents: stackings.find(({ pointerEvents }) => pointerEvents !== 'none')?.pointerEvents ?? 'none',
+      underlyingOverlayId: (stackings.find(({ underlyingOverlayId }) => underlyingOverlayId !== 'cover-lookup-modal')
+        || lowestStacking).underlyingOverlayId,
     };
   }
 

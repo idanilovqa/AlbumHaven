@@ -393,21 +393,6 @@
       "rollback": "Revert the once-read cover and versioned-asset index with its running byte total and the in-place fill batch; each save message then lists every kept cache entry again, sums every kept cover per kept cover, and copies the whole unseen-cover backlog. No data or API change."
     },
     {
-      "id": "js:app-copy-worker.js#answeredOrKept",
-      "action": "One 10 s no-answer wait per unversioned asset or cover request, cleared at the answer and skipped while the server is known unavailable; it sends no request",
-      "entrypoints": [
-        "js:music_app/static/js/app-copy-worker.js#answeredOrKept:timer:setTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/app-copy-worker.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:app-copy-worker.js#answeredOrUnreachable",
       "action": "One 10 s no-answer wait at a time per browser navigation, versioned asset the copy lacks, or library data request; each wait sends one reachability check 2 s before it ends, and only a check that fails to connect or gets no answer either gives the request up",
       "entrypoints": [

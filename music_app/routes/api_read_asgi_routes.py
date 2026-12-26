@@ -647,6 +647,13 @@ async def status(request: Request) -> JSONResponse:
     from music_app.services import one_time_grouping_passes
 
     payload["grouping_passes"] = await run_in_threadpool(one_time_grouping_passes.progress, _app_config(request))
+    # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.
+    from music_app.services import musicbrainz_cover_credits
+
+    payload["cover_credits_backfill"] = (
+        await run_in_threadpool(musicbrainz_cover_credits.backfill_progress, _app_config(request))
+        if repository else None
+    )
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (

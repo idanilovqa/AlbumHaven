@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { MobileTouchFeedbackPage } from './mobileTouchFeedbackPage.js';
 
 /** Native mobile touch input and read-only rendered evidence. No app state injection. */

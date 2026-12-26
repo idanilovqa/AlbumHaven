@@ -1,17 +1,19 @@
 """An instrumental take, a part of a series and a title's own words: what never matches and what never goes."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import compare_album
-from music_app.services.musicbrainz_discogs_fallback import release_by_lengths
+from music_app.services.musicbrainz_discogs_fallback import _certain_album, release_by_lengths
 from music_app.services.musicbrainz_release_identity import (
     _complete, _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
 from music_app.services.release_versions import (
-    album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words,
-    without_added_marker)
+    PART_IN_TITLE, _named_part, album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part,
+    with_version_words, without_added_marker)
 
 SONGS = ("Copper Lantern", "Quiet Harbour", "Seven Tides", "Paper Lighthouse")
 
@@ -104,6 +106,27 @@ def test_the_client_marks_an_instrumental_release_disc_or_recording():
     assert [[bool(item.get("instrumental")) for item in medium["tracks"]] for medium in media] == [[False, True], [True]]
 
 
+@pytest.mark.parametrize(("title", "note", "discs", "marked"), [
+    ("Lantern Gate", "limited edition with Instrumental Tides bonus disc", ["Studio", "Pier", "Instrumental Tides"],
+     [False, False, True]),
+    ("Lantern Gate", "limited edition with instrumental bonus disc", ["", ""], [False, False]),
+    ("Lantern Gate", "vocal and instrumental versions", ["", ""], [False, False]),
+    ("Lantern Gate", "instrumental", ["", "Instrumentals"], [False, True]),
+    ("Lantern Gate + Instrumentals", "", ["", "Instrumentals"], [False, True]),
+    # Of the whole release.
+    ("Lantern Gate", "instrumental", ["", ""], [True, True]),
+    ("Lantern Gate", "limited edition, instrumental", [""], [True]),
+    ("Lantern Gate (Instrumentals)", "", ["One", "Two"], [True, True]),
+    ("Lantern Gate: Bonus Instrumentals", "", [""], [True])])
+def test_a_note_of_an_instrumental_disc_marks_that_disc_alone(title, note, discs, marked):
+    payload = {"title": title, "disambiguation": note, "media": [
+        {"position": place, "format": "CD", "title": name, "track-count": 1, "tracks": [{"title": "Shore", "length": 1000}]}
+        for place, name in enumerate(discs, 1)]}
+    client = MusicBrainzClient(user_agent="Test", get_json=lambda *_args, **_kwargs: (payload, {}))
+    media = client.lookup_release_tracklist("11111111-1111-4111-8111-111111111111")["release"]["media"]
+    assert [bool(medium["tracks"][0].get("instrumental")) for medium in media] == marked
+
+
 @pytest.mark.parametrize(("title", "names", "disc", "refused"), [
     ("Harbour Vol. 2", ["Harbour"], None, True),
     ("Harbour Vol. 2", ["Harbour, Volume 3"], None, True),
@@ -122,18 +145,68 @@ def test_the_client_marks_an_instrumental_release_disc_or_recording():
     ('Harbour 10"', ["Harbour"], None, False),
     ("Concerto No. 3", ["Concerto"], None, False),
     ("ABCDE-1", ["Harbour"], None, False),
+    ("The Harbour of Odin", ["Harbour"], None, False),
+    ("Долгая Тень", ["Гавань"], None, False),
 ])
 def test_a_numbered_part_needs_its_number_on_the_release(title, names, disc, refused):
     assert names_another_part(title, names, disc=disc, release_title=names[0]) is refused
 
 
+_AGREES = {"signals": ["durations", "track_count", "track_list"]}
+
+
+# A release with any length asks for nothing more.
+_NOTHING_ASKED = object()
+
+
 def test_a_release_names_its_part_in_its_group_note_disc_or_series():
     album, plain = {"title": "Harbour Vol. 2"}, {"title": "Harbour"}
-    assert _is_another_part(album, {}, plain, {"title": "Harbour"})
+    assert _is_another_part(album, {"signals": []}, plain, {"title": "Harbour"}, _NOTHING_ASKED)
     for release, group in ((plain, {"title": "Harbour, Volume 2"}), ({**plain, "disambiguation": "volume II"}, {}),
                            ({**plain, "media": [{"position": 1, "title": "Harbour 2"}]}, {}),
                            ({**plain, "series": [{"name": "Tides", "number": "2"}]}, {})):
-        assert not _is_another_part(album, {}, release, group)
+        assert not _is_another_part(album, {"signals": []}, release, group, _NOTHING_ASKED)
+
+
+@pytest.mark.parametrize(("title", "release", "signals", "refused"), [
+    ("Harbour 2 (Glass)", {"title": "Harbour"}, ["durations", "track_list"], False),
+    ("Harbour Act I: Far Shore", {"title": "Far Shore"}, ["durations", "track_list"], False),
+    # Songs or lengths that do not agree: three albums named after the artist, or another album of a volume's name.
+    ("Harbour 2 (Glass)", {"title": "Harbour"}, ["track_list"], True),
+    ("Harbour 2 (Glass)", {"title": "Harbour"}, ["durations"], True),
+    ("Harbour Volume 7: Far Shore", {"title": "Far Shore"}, ["track_list", "lengths_unknown"], True),
+    # Another part, wherever the release names it.
+    ("Harbour III", {"title": "Harbour II"}, ["durations", "track_list"], True),
+    ("Harbour III", {"title": "Harbour", "disambiguation": "volume 2"}, ["durations", "track_list"], True),
+    ("Harbour III", {"title": "Harbour", "series": [{"name": "Harbour", "number": "2"}]}, ["durations", "track_list"], True),
+    # A place in a series of another name is no part of this one.
+    ("Harbour III", {"title": "Harbour", "series": [{"name": "Tide Archive", "number": "41"}]},
+     ["durations", "track_list"], False)])
+def test_a_release_naming_no_part_is_the_numbered_album_where_songs_and_lengths_agree(title, release, signals, refused):
+    assert _is_another_part({"title": title}, {"signals": signals}, release, {"title": release["title"]},
+                            _NOTHING_ASKED) is refused
+    # The release group is asked as the release is.
+    assert _is_another_part({"title": "Harbour III"}, _AGREES, {"title": "Harbour"}, {"title": "Harbour, Vol. 2"},
+                            _NOTHING_ASKED)
+
+
+def test_the_numbered_album_of_a_release_naming_no_part_keeps_its_title():
+    for tag, title in (("Harbour 2 (Glass)", "Harbour"), ("Harbour Act I: Far Shore", "Far Shore"),
+                       ("Harbour Volume 7: Far Shore +", "Far Shore Plus"), ("EPs III: Far Shore", "Far Shore")):
+        assert _changes(tag, title, SONGS, SONGS) == {}
+        assert _changes(tag, title, SONGS, SONGS, release_group_title=title) == {}
+
+
+@pytest.mark.parametrize("title", [
+    "Harbour Vol. 2", "Harbour II: Far Shore", "Harbour Ⅱ", "Harbour Part Two", "HARBOUR PART TWO", "Гавань. Часть 1",
+    "Гавань. Первая часть", "ГАВАНЬ. ЧАСТЬ ВТОРАЯ", "Гавань. Том два", "Act I - Harbour", "Гавань. Часть десятая",
+    "Harbour Vol.IV"])
+def test_the_sweep_s_pattern_finds_every_title_that_names_a_part(title):
+    assert _named_part(title) and re.search(PART_IN_TITLE, title)
+
+
+def test_the_sweep_s_pattern_leaves_a_title_that_names_none():
+    assert not any(re.search(PART_IN_TITLE, title) for title in ("Harbour", "Viva Lantern", "Stone Oneness", "Гавань"))
 
 
 def test_a_discogs_release_of_the_same_lengths_is_no_other_part_or_take():
@@ -144,6 +217,17 @@ def test_a_discogs_release_of_the_same_lengths_is_no_other_part_or_take():
     assert release_by_lengths(album, [("title", release)])["discogs_release_id"] == 5
     for title in ("Harbour Vol. 2", "Harbour (Instrumental)"):
         assert release_by_lengths({**album, "title": title}, [("title", release)]) is None
+
+
+@pytest.mark.parametrize(("title", "listed", "seconds", "found"), [
+    ("Harbour", SONGS, 0, True), ("Harbour", SONGS, 25, False), ("Harbour", tuple("abcd"), 0, False),
+    ("Harbour Vol. 3", SONGS, 0, False), ("Harbour Vol. 2", SONGS, 25, True)])
+def test_a_discogs_release_naming_no_part_is_the_numbered_album_where_songs_and_lengths_agree(title, listed, seconds, found):
+    tracks = [{**track, "disc": 1, "length": track["length"] + seconds * 1000 * (-1) ** track["position"]}
+              for track in _listed(listed)]
+    release = {"id": 5, "title": title, "year": "1999", "artists": [{"name": "Ada North"}], "barcodes": [], "tracks": tracks}
+    album = {"id": 1, "title": "Harbour Vol. 2", "local_name": "Ada North", "tracks": _files()}
+    assert bool(_certain_album(album, "exact", release, "1999")) is found
 
 
 @pytest.mark.parametrize(("tag", "source", "kept"), [
@@ -239,6 +323,8 @@ def test_a_whole_album_of_other_versions_is_not_the_plain_album(title, songs, re
     ("Lantern Gate", [], "release_group")])
 def test_a_live_album_does_not_keep_the_plain_album_s_group(title, kinds, state):
     class Mirror:
+        refused = ()
+
         def call(self, name, group_id):
             assert name == "lookup_release_group"
             return {"release_group": {"mbid": group_id, "title": "Lantern Gate", "secondary_types": kinds}}

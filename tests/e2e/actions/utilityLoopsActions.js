@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { decodeAudioSampleEvidence } from '../helpers/loopPlaybackEvidence.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 

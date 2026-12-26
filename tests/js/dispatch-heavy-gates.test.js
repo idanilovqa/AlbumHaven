@@ -197,13 +197,6 @@ test('a gate dispatch names the commit\'s newest PR Gates run, whose proven case
   assert.equal(runName({ ...buildSelection({ ref: SHA, gates: ['search'] }), proofRun: '900' }), `Heavy gates ["search"] on ${SHA} proof 900`);
 });
 
-test('of two PR Gates runs started in one second, the later one is the newest, however they are listed', () => {
-  const twins = [{ id: 899, status: 'completed', conclusion: 'cancelled' }, { id: 900, status: 'in_progress', conclusion: null }];
-  for (const listed of [twins, [...twins].reverse()]) {
-    assert.deepEqual(dispatchWithProof(['--gates', 'search'], listed).sent, ['inputs[proof_run]=900']);
-  }
-});
-
 test('without a usable PR Gates run, or with --no-proof, every case runs', () => {
   for (const prGates of [[], [{ id: 900, status: 'completed', conclusion: 'cancelled' }, { id: 800, status: 'completed', conclusion: 'success' }]]) {
     const { sent, output } = dispatchWithProof(['--gates', 'search'], prGates);

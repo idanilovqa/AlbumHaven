@@ -137,3 +137,39 @@ def test_album_details_show_a_change_naming_its_track_on_that_track_alone(monkey
                        "track_key": None}])
     shown = [(track.get("display_title"), track.get("display_track_number")) for track in album["tracks"]]
     assert shown == [("Dawn", None), (None, 3), ("Noon", None)]
+
+
+def _title_row(key, title, edition):
+    return {**_row(key), "corrected_title": title, "corrected_edition": edition}
+
+
+def test_a_title_that_loses_its_edition_reaches_cards_and_details_with_that_edition_beside_it():
+    # Two editions of one album keep apart: the shown title is the same, the edition beside it is not.
+    names = {"a": ("Quiet Harbour (Deluxe Edition)", "Deluxe Edition"), "b": ("Quiet Harbour [2011 Remaster]", "2011 Remaster")}
+    cards = _cards([_title_row(key, "Quiet Harbour", edition) for key, (_name, edition) in names.items()],
+                   [{**_card(key, 1994), "name": name} for key, (name, _edition) in names.items()])
+    assert [(card["display_title"], card["display_edition"]) for card in cards] == [
+        ("Quiet Harbour", "Deluxe Edition"), ("Quiet Harbour", "2011 Remaster")]
+    for name, edition in names.values():
+        details = {"name": name, "edition": ""}
+        apply_correction_display(None, details, album_id=1, shown=[
+            {"field": "album", "proposed_value": "Quiet Harbour"}, {"field": "edition", "proposed_value": edition}])
+        assert (details["display_title"], details["display_edition"]) == ("Quiet Harbour", edition)
+
+
+def test_a_card_names_its_edition_only_where_the_library_holds_another_one():
+    held, alone = _cards([{**_row("a"), "card_edition": "Deluxe Edition"},
+                          {**_row("b"), "corrected_edition": "2011 Remaster", "edition_placement": "after"}],
+                         [_card("a", 1994), _card("b", 1994)])
+    assert held["card_edition"] == "Deluxe Edition" and "edition_on_tracks" not in held
+    assert "card_edition" not in alone and alone["edition_on_tracks"] is True
+
+
+def test_an_edition_the_tags_already_hold_is_not_sent_twice():
+    [card] = _cards([_title_row("a", "Quiet Harbour", "Deluxe Edition")],
+                    [{**_card("a", 1994), "name": "Quiet Harbour", "edition": "Deluxe Edition"}])
+    assert "display_title" not in card and "display_edition" not in card
+    details = {"name": "Quiet Harbour", "edition": "Deluxe Edition"}
+    apply_correction_display(None, details, album_id=1, shown=[
+        {"field": "album", "proposed_value": "Quiet Harbour"}, {"field": "edition", "proposed_value": "Deluxe Edition"}])
+    assert "display_title" not in details and "display_edition" not in details

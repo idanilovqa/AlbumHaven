@@ -147,12 +147,13 @@ class _Mirror:
     """The resolver's budgeted mirror, replaying hand-built answers."""
 
     def __init__(self, editions, tracklists, remaining=100, group_date=None, translates=()):
-        self.remaining, self.calls = remaining, []
+        self.remaining, self.calls, self.asking, self.refused = remaining, [], None, set()
         self._editions, self._tracklists, self._group_date = editions, tracklists, group_date
         self._translates = list(translates)
 
     def call(self, method, *args, **_kwargs):
         if self.remaining <= 0:
+            self.refused.add(self.asking)
             return None
         self.remaining -= 1
         self.calls.append((method, *args))
@@ -252,7 +253,9 @@ def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen
         {EXACT: _release(EXACT)})
     assert (result["release_mbid"], result["edition"]) == (
         EXACT, {"match_quality": "order_exact", "track_pairing": _in_place(12), "track_order_differs": False,
-                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False, "file_runs": []})
+                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False, "file_runs": [],
+                # Every release listed has the same songs.
+                "placement": "none", "own_tracks": []})
     assert EXACT in releases
     # One browse, then only the chosen edition's whole release.
     assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions", "lookup_release_tracklist"]
@@ -320,12 +323,12 @@ def test_the_edition_browse_counts_audio_tracks_only():
 
     def get_json(url, _agent):
         assert "release-group=" in url and "inc=media" in url
-        return {"releases": [{"id": EXACT, "title": "The Book of Tin Lanterns", "date": "2004-05-03", "media": [
+        return {"releases": [{"id": EXACT, "title": "The Book of Tin Lanterns", "date": "2004-05-03", "status": "Official", "media": [
             {"format": "CD", "track-count": 12}, {"format": "DVD-Video", "track-count": 5}]}]}, {"status": "network"}
 
     client = MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="Test", get_json=get_json)
     assert client.release_group_editions(GROUP)["releases"] == [
-        {"id": EXACT, "date": "2004-05-03", "track_count": 12, "title": "The Book of Tin Lanterns", "disambiguation": None,
+        {"id": EXACT, "date": "2004-05-03", "status": "Official", "track_count": 12, "title": "The Book of Tin Lanterns", "disambiguation": None,
          "artist_credit": [],
          "media": [{"position": 0, "tracks": []}]}]
 

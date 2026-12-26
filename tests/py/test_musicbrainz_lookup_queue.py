@@ -77,6 +77,12 @@ class Repository:
     def claim_transliteration(self, **_kwargs):
         return None
 
+    def track_recordings_batch(self, **_kwargs):
+        return {"albums": [], "waiting": 0}
+
+    def claim_work_originals(self, **_kwargs):
+        return []
+
     def refresh_latin_titles(self, **_kwargs):
         return 0
 

@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
 
 // Records the marker's painted width and colours on every animation frame until finished.

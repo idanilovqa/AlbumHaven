@@ -113,3 +113,14 @@ test('the player names the artist as the card does on phone and desktop, and kee
   assert.equal(playerText({ mobile: true, album, track: { path: 'elsewhere', artist: 'Brackenfold Choir' } }), 'Brackenfold Choir');
   assert.equal(playerText({ mobile: true, album: null, track }), 'Brackenfold Choir');
 });
+
+test('the phone page header shows the corrected title with its edition beside it', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} }, albumTitleEdition: (album) => album.display_edition || '',
+  });
+  const album = { ...plain(), name: 'Winter Embers (Deluxe Edition)', display_title: 'Winter Embers', display_edition: 'Deluxe Edition' };
+  const { title, titleEdition } = context.mobilePageDescriptor('album', album);
+  assert.deepEqual([title, titleEdition], ['Winter Embers', 'Deluxe Edition']);
+  assert.equal(context.mobilePageDescriptor('album', plain()).titleEdition, '');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', album).titleEdition, '');
+});

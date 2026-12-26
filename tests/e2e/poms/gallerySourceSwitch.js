@@ -1,5 +1,4 @@
-import { waitForState } from '../helpers/clockScope.js';
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 
 function observeSourceSwitchFrames({ source }) {
   const visible = node => Boolean(node) && !node.hidden && node.getClientRects().length > 0;
@@ -54,7 +53,7 @@ export class GallerySourceSwitch {
 
   async openSources() {
     if (!await this.sourcesMenu.isVisible()) await this.sourcesTrigger.click();
-    await waitForState(this.sourcesMenu, { state: 'visible' });
+    await this.sourcesMenu.waitFor({ state: 'visible' });
   }
 
   async observeFramesWhileEnabling(source) {

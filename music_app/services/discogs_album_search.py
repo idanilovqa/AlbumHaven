@@ -122,10 +122,9 @@ class _Search:
                                      or _by_headings(reading, agreement, release))
             if certain and (credited or self.any_credit and "durations" in certain["signals"]):
                 return certain
-            if credited and not agreement and len(release["tracks"]) >= _FEWEST_SONGS \
-                    and not _another_part(self.album, release):
+            if credited and not agreement and len(release["tracks"]) >= _FEWEST_SONGS:
                 signals = self.compared(reading, release)
-                if _ALL_AGREES <= signals and not signals & _ONLY_NEAR:
+                if _ALL_AGREES <= signals and not signals & _ONLY_NEAR and not _another_part(self.album, release, signals):
                     return _found_album(reading, release, release["tracks"], None, signals)
         return None
 
@@ -265,10 +264,11 @@ def _by_headings(album: dict[str, object], agreement: str, release: dict[str, ob
     """The release whose headings are the files, by title, count and length: each file pairs with the tracks under its
     heading, as one holding several tracks does."""
     joined = _joined_under_headings(release["tracks"])
-    if not joined or _another_part(album, release):
+    if not joined:
         return None
     signals = _Search.compared(album, {**release, "tracks": joined})
-    if not (_ALL_AGREES <= signals and album_level(agreement, signals) == "strong"):
+    if not (_ALL_AGREES <= signals and album_level(agreement, signals) == "strong") \
+            or _another_part(album, release, signals):
         return None
     found = _found_album(album, release, joined, None, signals)
     by_place: dict[tuple[int, int], dict[str, object]] = {}

@@ -2,7 +2,10 @@
 beats a better fit, and an equal fit never moves an album to a set."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services import musicbrainz_enrichment as enrichment, musicbrainz_release_identity as identity
+from music_app.services.edition_title_normalization import title_with_edition
 from tests.py.test_musicbrainz_two_editions import LONG, Mirror, _album, _evidence, _files, _id
 
 BONUS = [("Quarry Bells", 150), ("Last Boat Home", 160), ("Night Ferry", 170)]
@@ -105,3 +108,18 @@ def test_files_set_aside_never_stay_on_a_result_without_its_release():
     outcome = {"classification": "complete", "albums": [result, unresolved], "releases": {}}
     identity._add_leftovers({}, [ALBUM], outcome, None)
     assert [(album["leftovers"], "editions_aside" in album) for album in outcome["albums"]] == [([], False)] * 2
+
+
+@pytest.mark.parametrize("title", [
+    "Quiet Harbour [Deluxe Edition] (Disc 2)", title_with_edition("Quiet Harbour (Disc 2)", "Deluxe Edition")])
+def test_an_edition_and_its_disc_are_found_from_the_title_or_the_edition_tag(title):
+    songs = ("Amber", "Cedar", "Lantern")
+    tracks = [{"id": number, "title": song, "track_number": number, "disc_number": 1, "duration_seconds": 200}
+              for number, song in enumerate(songs, 1)]
+    medium = {"position": 2, "tracks": [{"position": number, "title": song, "length": 200_000}
+                                        for number, song in enumerate(songs, 1)]}
+    plain = {"id": "plain", "date": "1994", "disambiguation": "", "media": [medium]}
+    deluxe = {"id": "deluxe", "date": "2011", "disambiguation": "deluxe edition", "media": [medium]}
+
+    assert identity.named_edition_disc({"title": title, "tracks": tracks}, [plain, deluxe]) == (deluxe, 2)
+    assert identity.named_edition_disc({"title": "Quiet Harbour (Disc 2)", "tracks": tracks}, [plain, deluxe]) is None

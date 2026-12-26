@@ -121,8 +121,8 @@ def _problem_first_page(_connection, repository):
 
 
 # Album 1's waiting edition suffix, as its Edits Queue row names it.
-_SCALE_ONE = {"album_key": "scale::1", "field": "album", "disc_number": 0, "track_number": 0,
-              "current_value": "album 1", "proposed_value": "album 1 (Deluxe)"}
+_SCALE_ONE = {"album_key": "scale::1", "field": "edition", "disc_number": 0, "track_number": 0,
+              "current_value": "", "proposed_value": "Deluxe"}
 
 
 def _approve_rows(_connection, repository):
@@ -181,9 +181,8 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
 
     repository.decide(decision="approved", from_states=("pending",), rows=[_SCALE_ONE],
                       actor_account_id=None, observed_at=NOW)
-    repository.decide(decision="undone", from_states=("pending",), rows=[
-        {**_SCALE_ONE, "album_key": "scale::2", "current_value": "album 2", "proposed_value": "album 2 (Deluxe)"}],
-        actor_account_id=None, observed_at=NOW)
+    repository.decide(decision="undone", from_states=("pending",), rows=[{**_SCALE_ONE, "album_key": "scale::2"}],
+                      actor_account_id=None, observed_at=NOW)
     assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (2, 2)}, \
         "an approved row waits until it is written; an undone one leaves the queue"
     assert write_counts() == [8, 1], "and Write to files counts it, in either setting"

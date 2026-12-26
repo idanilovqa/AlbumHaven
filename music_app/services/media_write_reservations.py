@@ -66,9 +66,6 @@ PRUNE_LIMIT = 100
 LOCKED_KEYS_MAX = 1024
 # Leads every statement that may grant a reservation, so a large reservation can wait out those in flight.
 GRANT_STATEMENT_MARK = "/* media-write-grant */"
-# Who asks. The word follows the mark in the statement's text, so a slow one in the server's log names its caller; one
-# that gives no name is logged as "unnamed", never as another.
-CALLERS = ("unnamed", "tag_edit", "watcher", "duplicate_removal")
 
 REPLACED_ERROR = "This file was replaced on disk; reopen Edit Tags to see its current tags."
 GONE_ERROR = "This file is no longer on disk; reopen Edit Tags to see the album as it is now."
@@ -93,16 +90,6 @@ _LOCKS = """
 
 def _locks_if_bounded(keys: str) -> str:
     return f"case when cardinality({keys}) <= {LOCKED_KEYS_MAX} then {_LOCKS.format(keys=keys)} end"
-
-
-def _grant_statement_mark(caller: str, keys: list[str]) -> str:
-    """The mark, first and unchanged (`_SETTLE_SQL` finds grants by it), then fixed words only: the caller and
-    whether it asked for more keys than one reservation locks. Asked: the file identity keys the statement adds
-    are not counted."""
-    if caller not in CALLERS:
-        raise ValueError("Unknown caller of a media-write reservation.")
-    size = "up to" if len(keys) <= LOCKED_KEYS_MAX else "over"
-    return f"{GRANT_STATEMENT_MARK} /* {caller}, {size} {LOCKED_KEYS_MAX} keys asked */"
 
 
 def _blocks(other: str, mine: str) -> str:
@@ -416,16 +403,13 @@ class _Queued:
     """A queued reservation and its session lease. A waiter keeps the lease for its polls, so waiting never leases
     a connection per poll (BI-05); once granted, it takes its locks once on a fresh session lease (`hold`)."""
 
-    def __init__(self, database_url: str, keys: list[str], caller: str):
+    def __init__(self, database_url: str, keys: list[str]):
         self.database_url = database_url
-        self._mark = _grant_statement_mark(caller, keys)
         # The advisory locks are session state: this lease's connection is never reused (BI-15).
         self.lease = session_connection(database_url)
         try:
             self.lease.autocommit = True
-            enqueue = _ENQUEUE_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock").replace(
-                GRANT_STATEMENT_MARK, self._mark, 1,
-            )
+            enqueue = _ENQUEUE_SQL.replace("__SESSION_LOCK__", "pg_advisory_lock")
             row = self.lease.execute(enqueue, {"keys": keys}).fetchone()
         except BaseException:
             self.close()
@@ -448,8 +432,7 @@ class _Queued:
     def grant(self) -> bool:
         """Take the grant on the waiting lease, without locks; False when a reservation granted since the last poll
         still shares a key."""
-        grant = _GRANT_SQL.replace(GRANT_STATEMENT_MARK, self._mark, 1)
-        row = self.lease.execute(grant, {"ticket": self.ticket}).fetchone()
+        row = self.lease.execute(_GRANT_SQL, {"ticket": self.ticket}).fetchone()
         if not bool(_value(row, "present")):
             raise RuntimeError("The media-write reservation expired before it was granted.")
         self.granted = bool(_value(row, "granted"))
@@ -519,10 +502,10 @@ class MediaWriteReservations:
         return reservation
 
     def acquire(
-        self, resource_keys: Iterable[str], *, caller: str = "unnamed", cancel_event: Event | None = None,
+        self, resource_keys: Iterable[str], *, cancel_event: Event | None = None,
     ) -> MediaWriteReservation | None:
         """Wait for the keys in FIFO order and hold them; None when `cancel_event` is set first."""
-        queued = _Queued(self._database_url, _normalize_keys(resource_keys), caller)
+        queued = _Queued(self._database_url, _normalize_keys(resource_keys))
         started = monotonic()
         cancelled = cancel_event.is_set if cancel_event is not None else (lambda: False)
         try:
@@ -550,11 +533,9 @@ class MediaWriteReservations:
             queued.withdraw()
             raise
 
-    async def acquire_async(self, resource_keys: Iterable[str], *, caller: str = "unnamed") -> MediaWriteReservation:
+    async def acquire_async(self, resource_keys: Iterable[str]) -> MediaWriteReservation:
         """`acquire` for a request: its database calls run off the event loop, and it waits without blocking it."""
-        enqueue = asyncio.ensure_future(
-            asyncio.to_thread(_Queued, self._database_url, _normalize_keys(resource_keys), caller)
-        )
+        enqueue = asyncio.ensure_future(asyncio.to_thread(_Queued, self._database_url, _normalize_keys(resource_keys)))
         try:
             queued = await asyncio.shield(enqueue)
         except asyncio.CancelledError:

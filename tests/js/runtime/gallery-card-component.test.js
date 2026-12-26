@@ -182,9 +182,10 @@ test('hover year omits unknown values and safely renders supplied release years'
 });
 
 // U17: the genres sit on the tracks line, between the track count and the length, so a card keeps its height.
-test('GalleryCardInfo shows the album\'s genres on its tracks line: compact pills, at most four, then "…" (A2)', () => {
+// A card shows only whole pills, as many as its line holds; it has no "…" and no popover (only Album Details does).
+test('GalleryCardInfo shows the album\'s genres on its tracks line: whole compact pills, no "…" (A2)', () => {
   const context = loadGalleryCard();
-  const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock', 'drone'];
+  const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock', 'drone', 'idm', 'leftfield', 'house', 'krautrock'];
   const html = context.buildGalleryCardInfoHtml({ title: 'Saltwater Lanterns', artist: 'Avlen', year: '2011', trackCount: 11, genres });
   assert.match(html,
     /<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Avlen<\/span><\/span><span class="gallery-card__year">· 2011<\/span><\/div><\/div>/,
@@ -194,16 +195,49 @@ test('GalleryCardInfo shows the album\'s genres on its tracks line: compact pill
   // The layout for genres goes by a class: a ":has()" rule restyles every card whenever the page changes.
   assert.match(html, /<div class="album-body gallery-card-info gallery-card-info--genres">/);
   assert.doesNotMatch(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: [] }), /--genres/);
-  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="above" data-metadata-pill-tone="gold" data-metadata-pill-values="\[&quot;folk&quot;,/);
+  assert.match(line, /^<div class="gallery-card__genre"><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold" data-metadata-pill-fit="whole">/);
   assert.deepEqual([...line.matchAll(/<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">([^<]*)<\/span>/g)].map((m) => m[1]),
-    genres.slice(0, 4), 'the first four, most-voted first');
-  assert.match(line, /<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 6 genres">…<\/button><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
-  const two = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['chamber pop', 'folk'] });
-  assert.match(two, /data-metadata-pill-more aria-expanded="false" aria-label="Show all 2 genres" hidden>…<\/button>/, 'kept for the fit, hidden while all fit');
-  const one = context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['chamber pop'] });
-  // A single genre keeps a hidden "…" for when the fit has to ellipsize it.
-  assert.match(one, /<button[^>]*data-metadata-pill-more[^>]*aria-label="Show all 1 genre" hidden>/);
+    genres.slice(0, 8), 'a leading run, most-voted first, more than a card line holds');
+  assert.match(line, /<\/span><\/div><\/div><span class="album-length"><\/span><\/div><\/div>$/);
+  for (const card of [html, context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['art pop'] })]) {
+    assert.doesNotMatch(card, /data-metadata-pill-more|…|data-metadata-pill-values/, 'no "…" and nothing for a popover');
+  }
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
+});
+
+// The fit keeps the leading pills that fit whole and hides the rest; a line too narrow for the first shows none.
+test('a card\'s genre line keeps only the pills that fit whole inside it, and none rather than a cut one', () => {
+  const context = loadGalleryCard();
+  context.getComputedStyle = () => ({ columnGap: '3px' });
+  const fit = (lineWidth, pillWidths) => {
+    const pills = pillWidths.map((width) => ({
+      hidden: false,
+      classList: { contains: (name) => name === 'ui-metadata-pill' },
+      hasAttribute: () => false,
+      getBoundingClientRect: () => ({ width }),
+      remove() { list.children = list.children.filter((pill) => pill !== this); },
+    }));
+    const list = {
+      dataset: { metadataPillFit: 'whole' },
+      children: pills,
+      getBoundingClientRect: () => ({ width: lineWidth }),
+      getClientRects: () => [{}],
+      querySelector: () => null,
+    };
+    context.fitMetadataPillLists({ querySelectorAll: () => [list] });
+    const shown = list.children;
+    assert.ok(shown.every((pill) => !pill.hidden), 'what does not fit leaves the card: a hidden pill is still restyled');
+    const right = shown.reduce((sum, pill, index) => sum + (index ? 3 : 0) + pill.getBoundingClientRect().width, 0);
+    assert.ok(right <= lineWidth + 0.5, 'every drawn pill ends inside the line');
+    assert.equal(list.dataset.metadataPillTruncated, undefined, 'no pill is ellipsized');
+    return shown.length;
+  };
+  assert.equal(fit(100, [40, 40, 40, 40]), 2);
+  assert.equal(fit(126, [40, 40, 40, 40]), 3);
+  assert.equal(fit(200, [40, 40, 40, 40]), 4);
+  assert.equal(fit(30, [40, 20]), 0, 'the first does not fit, so none shows');
+  assert.equal(fit(36, [40, 20]), 0, 'wide enough to ellipsize it, still none');
+  assert.equal(fit(40, [40]), 1);
 });
 
 test('album cards pass the payload genres and re-render when they change', () => {

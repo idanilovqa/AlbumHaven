@@ -15,6 +15,11 @@ _EDIT_TAG_PHASES = frozenset({
     "payload_read",
     "request_preparation",
     "reservation_wait",
+    # Under the reservation, before anything is written: the edited albums' stored entries, the edit's own checks,
+    # and whether the save joins albums this account rates differently.
+    "edit_state_read",
+    "edit_validation",
+    "rating_question",
     "intent_prepare",
     "media_writes",
     "files_verified_checkpoint",
@@ -25,6 +30,9 @@ _EDIT_TAG_PHASES = frozenset({
     "canonical_album_lookup",
     "problematic_album_lookup",
     "response_construction",
+    # After the save task logged its line (the route logs these in a line of their own).
+    "problematic_origin_album",
+    "committed_folds",
 })
 _POOL_EVENTS = frozenset({"acquired", "released", "timeout"})
 _POOL_WORKLOADS = frozenset({"browse", "default"})

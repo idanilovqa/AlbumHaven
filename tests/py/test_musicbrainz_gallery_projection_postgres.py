@@ -54,6 +54,13 @@ def _stored_artist_row(*, root_id: int = 1, genres=None):
     }
 
 
+# The first name of the view musicbrainz_artist_display_genres, read for one artist.
+_ARTISTS_FIRST_GENRE = (
+    "select tags.tag_name from integration.musicbrainz_artist_tags tags"
+    " where tags.artist_mbid = genre_match.artist_mbid and tags.is_genre and tags.vote_count >= 0"
+    " order by tags.vote_count desc, tags.tag_normalized limit 1")
+
+
 def _normalized(sql: str) -> str:
     return " ".join(sql.lower().split())
 
@@ -90,7 +97,8 @@ def test_browse_queries_project_only_current_library_accepted_stored_artist_enri
     assert f"{match_alias}.library_id =" in sql
     assert f"{match_alias}.local_artist_id =" in sql
     assert "library.local_artist_musicbrainz_candidates" not in sql
-    assert "integration.musicbrainz_artist_tags" not in sql
+    # Raw artist tags never show: the one read of them is a card's own artist by key, its genres nobody voted down.
+    assert sql.count("integration.musicbrainz_artist_tags") == sql.count(_ARTISTS_FIRST_GENRE) == 1
     assert "library.metadata_enrichment_problems" not in sql
     assert "ops.metadata_enrichment_jobs" not in sql
     assert "provider_payload" not in sql
@@ -268,8 +276,8 @@ def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory
     assert "order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position" in sql
     assert "order by shown.source, shown.votes desc, shown.position limit 20" in sql
     assert "genre_decision.album_key = genre_album.album_key" in sql
-    # Else the album artist's top genre, unchanged.
-    assert "display_genres.display_rank = 1" in sql
+    # Else the album artist's top genre, by the artist's key.
+    assert sql.count(_ARTISTS_FIRST_GENRE) == 1
     assert "genre_match.local_artist_id = genre_album.artist_id" in sql
 
 

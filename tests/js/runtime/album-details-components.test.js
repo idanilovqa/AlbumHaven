@@ -236,7 +236,7 @@ test('the web header shows the album genres beside its type on one line: at most
   const genres = ['experimental', 'electronic', 'art pop', 'beatboxing', 'ambient', 'indie <rock>'];
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
     const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Sandy Alex G', album: 'Rocket', year: '2017', releaseType: 'Album', genres });
-    assert.match(header, /album-details-header__release-type">Album<\/span><div class="ui-metadata-pill-list album-details-header__genres" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/, layout);
+    assert.match(header, /album-details-header__release-type">Album<\/span><div class="ui-metadata-pill-list album-details-header__genres" data-metadata-pill-list data-metadata-pill-tone="gold"/, layout);
     assert.equal((header.match(/ui-metadata-pill--genre"/g) || []).length, 4, layout);
     assert.match(header, /aria-label="Show all 6 genres">…<\/button>/, layout);
     assert.match(header, /indie &lt;rock&gt;/, 'the popover values are escaped');
@@ -244,14 +244,27 @@ test('the web header shows the album genres beside its type on one line: at most
   }
 });
 
-test('the phone shows the genres under the cover, never in the page header', () => {
+test('the web header names the album in full before its genres: its type, its edition, then the genres', () => {
+  const context = loadComponents();
+  for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
+    const header = context.buildAlbumDetailsHeaderHtml({ layout, artist: 'Example Band', album: 'Quiet Harbour', year: '1994', releaseType: 'ALBUM', tags: ['Deluxe Edition', 'Missing'], genres: ['dream pop'] });
+    const labels = header.slice(header.indexOf('</h3>'));
+    const places = ['>ALBUM<', '>Deluxe Edition<', '>Missing<', '>dream pop<'].map((text) => labels.indexOf(text));
+    assert.ok(places.every((place, index) => place > (places[index - 1] ?? 0)), `${layout}: ${places}`);
+  }
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app/static/css/runtime/album-details-components.css'), 'utf8');
+  assert.match(css, /:is\(\[data-album-details-layout="classic_bar"\], \[data-album-details-layout="stacked_bar"\]\):not\(\[data-album-details-variant="copy"\]\) \.album-details-header__identity \{ display: grid;/,
+    'Large cover and Compact put every label on the second line');
+});
+
+test('the phone shows the genres under the cover, in Centered cover under its text, never in the page header', () => {
   const context = loadComponents();
   const html = context.buildAlbumDetailsGenresHtml({ musicbrainz_genres: ['experimental', 'electronic', 'art pop', 'idm', 'pop'] });
-  assert.match(html, /^<div class="album-details-genres" data-album-details-genres><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-side="below" data-metadata-pill-tone="gold"/);
+  assert.match(html, /^<div class="album-details-genres" data-album-details-genres><div class="ui-metadata-pill-list" data-metadata-pill-list data-metadata-pill-tone="gold"/);
   assert.equal((html.match(/ui-metadata-pill--genre"/g) || []).length, 4);
   assert.equal(context.buildAlbumDetailsGenresHtml({}), '');
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-details-components.js'), 'utf8');
-  assert.match(source, /syncAlbumDetailsGenres\(album, \{ cover, mobile \}\);/);
+  assert.match(source, /syncAlbumDetailsGenres\(album, \{ host: inline && layout === 'editorial_canvas' \? overview : cover, mobile \}\);/);
   assert.match(source, /fitMetadataPillLists\(overlay\);/);
 });
 
@@ -815,7 +828,7 @@ test('Album Details callers use presentation-only title and year values', () => 
   assert.match(tagEditorSource, /album:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
   assert.match(tagEditorSource, /year:\s*albumShownYear\(album\)/);
   assert.match(mobileSource, /title:\s*album\.display_title\s*\|\|\s*album\.display_name\s*\|\|\s*album\.name/);
-  assert.equal((mobileSource.match(/\[(?:artist, )?albumShownYear\(album\)/g) || []).length, 2, 'both mobile header layouts');
+  assert.equal((mobileSource.match(/(?:\[artist, |: )albumShownYear\(album\)/g) || []).length, 2, 'both mobile header layouts');
   assert.doesNotMatch(mobileSource, /album\.display_year\s*\|\|\s*album\.year/, 'no caller bypasses the helper');
 });
 
@@ -1023,4 +1036,21 @@ test('The bonus disc link opens the main album through the gallery click owner',
   assert.deepEqual(JSON.parse(JSON.stringify(opened[0][0])), {
     album_key: 'lanternfish orchard::ten floors below', key: 'lanternfish orchard::ten floors below',
     title: 'Ten Floors Below', preview_only: true, tracks: [] });
+});
+
+test('the phone title names the edition once, dimmed in parentheses after it', () => {
+  const context = loadComponents();
+  const titled = (album) => context.albumTitleEdition(album);
+  assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition' }), 'Deluxe Edition', 'the edition tag');
+  assert.equal(titled({ name: 'Quiet Harbour (Deluxe Edition)', display_title: 'Quiet Harbour', display_edition: 'Deluxe Edition' }),
+    'Deluxe Edition', 'the edition a corrected title lost');
+  assert.equal(titled({ name: 'Quiet Harbour', edition: 'Remastered', display_edition: 'Remastered, Deluxe Edition' }),
+    'Remastered, Deluxe Edition', 'the corrected edition comes before the tag');
+  assert.equal(titled({ name: 'Quiet Harbour (Deluxe Edition)', edition: 'deluxe edition' }), '', 'the title still names it');
+  assert.equal(titled({ name: 'Alive', edition: 'Live' }), 'Live', 'a word that only ends alike is no edition');
+  assert.equal(titled({ name: 'Quiet Harbour' }), '');
+  const html = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour', titleEdition: 'Deluxe <Edition>' });
+  assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition', edition_on_tracks: true }), '', 'the heading over its songs names it');
+  assert.match(html, /<span class="album-details-header__name">Quiet Harbour<\/span> <span class="album-details-header__edition">\(Deluxe &lt;Edition&gt;\)<\/span><\/h3>/);
+  assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour' }), /__edition/);
 });

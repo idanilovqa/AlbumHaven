@@ -9,7 +9,7 @@ from functools import partial
 
 from music_app.services.musicbrainz_http import count_json_matches
 from music_app.services.musicbrainz_http import get_json as _shared_get_json
-from music_app.services.release_versions import marked_instrumental, names_instrumental
+from music_app.services.release_versions import marked_instrumental, names_instrumental, whole_instrumental
 
 # Identity enrichment never remembers failures: a direct-entity 404 after a
 # successful search is mirror catch-up and must be retried on the next run.
@@ -312,6 +312,7 @@ def _group_release(release: JsonDict) -> JsonDict:
     """One release of a group browse: positions count audio tracks only, as a local rip numbers them."""
     media = _album_media(release)
     return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
+            "status": _text(release.get("status")) or None,
             "track_count": sum(_integer(medium.get("track-count")) for medium in media),
             "title": _text(release.get("title")),
             # The edition MusicBrainz names ("deluxe edition"): a local title naming it is that edition.
@@ -333,8 +334,11 @@ def _recording_mark(track: JsonDict) -> JsonDict:
 
 
 def _marked_tracks(tracks: list[JsonDict], release: JsonDict, medium: JsonDict) -> list[JsonDict]:
-    """A medium's tracks, marked instrumental where its title, the release's or the release's note says so."""
-    return marked_instrumental(tracks, medium.get("title"), release.get("title"), release.get("disambiguation"))
+    """A medium's tracks, marked instrumental where its title says so, or the release's title or note of the whole
+    release: a note beside a disc titled so ("Instrumentals") speaks of that disc."""
+    titled = any(names_instrumental(other.get("title")) for other in release.get("media") or [] if isinstance(other, dict))
+    whole = whole_instrumental(release.get("title")) or not titled and whole_instrumental(release.get("disambiguation"))
+    return marked_instrumental(tracks, medium.get("title"), "instrumental" if whole else None)
 
 
 def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
@@ -347,6 +351,39 @@ def _tracklist_track(position: int, track: JsonDict) -> JsonDict:
             "artist_credit": credit, **_recording_mark(track),
             **({"recording_artist_credit": recording_credit}
                if recording_credit and recording_credit != credit else {})}
+
+
+def _recording_id(track: JsonDict) -> str | None:
+    recording = track.get("recording")
+    return _valid_mbid(recording.get("id")) if isinstance(recording, dict) else None
+
+
+def _covered_work(recording: object) -> str | None:
+    """The work a recording is a cover of: its one "performance" of a work, with the "cover" attribute.
+    A recording of several works (a medley) covers no single one."""
+    relations = recording.get("relations") if isinstance(recording, dict) else None
+    performed = [relation for relation in relations if isinstance(relation, dict)
+                 and relation.get("type") == "performance" and relation.get("target-type") == "work"
+                 and isinstance(relation.get("work"), dict)] if isinstance(relations, list) else []
+    if len(performed) != 1 or "cover" not in (performed[0].get("attributes") or []):
+        return None
+    return _valid_mbid(performed[0]["work"].get("id"))
+
+
+def _performs_as_cover(recording: JsonDict, work_mbid: str) -> bool:
+    return any(isinstance(relation, dict) and relation.get("type") == "performance"
+               and isinstance(relation.get("work"), dict) and _valid_mbid(relation["work"].get("id")) == work_mbid
+               and "cover" in (relation.get("attributes") or [])
+               for relation in recording.get("relations") or [])
+
+
+def _padded_date(date: str) -> str:
+    """A partial date sorted before the full dates it may stand for ("1983" before "1983-10")."""
+    return (date + "-00-00")[:10]
+
+
+# The most pages of a work's recordings read for its original band; a work with more names none.
+WORK_RECORDING_PAGES = 20
 
 
 def _artist_credit(value: object) -> list[JsonDict]:
@@ -994,6 +1031,65 @@ class MusicBrainzClient:
             "artist_credit": _artist_credit(payload.get("artist-credit")), "media": media,
             "series": _series_parts(payload.get("relations")),
         }}
+
+    def lookup_release_recording_works(self, release_mbid: object) -> JsonDict:
+        """One release's audio tracks, as lookup_release_tracklist positions them, each with its recording and
+        the work that recording is a cover of (None for none): the cover credit beside a track title."""
+        normalized = _valid_mbid(release_mbid)
+        if not normalized:
+            return {"classification": "invalid_request"}
+        query = urllib.parse.urlencode({"inc": "recordings recording-level-rels work-rels", "fmt": "json"})
+        payload, transport = self.get_json(f"{self.base_url}/release/{normalized}?{query}", self.user_agent)
+        if not isinstance(payload, dict):
+            return {"classification": _transport_classification(transport), "transport": transport}
+        media = [{"position": _integer(medium.get("position")), "tracks": [
+            {"position": index, "title": _text(track.get("title")), "recording_id": _recording_id(track),
+             "cover_of_work": _covered_work(track.get("recording"))}
+            for index, track in enumerate(_audio_tracks(medium), start=1)]}
+            for medium in payload.get("media") or [] if isinstance(medium, dict)]
+        return {"classification": "complete", "release": {"id": normalized, "media": media}}
+
+    def work_original_artist(self, work_mbid: object) -> JsonDict:
+        """The band of a work's original recording: the earliest released recording of it that is no cover.
+        Undetermined when none is dated, when another artist's recording may be as early (the same date at
+        the precision given), or when the work has more recordings than WORK_RECORDING_PAGES pages."""
+        normalized = _valid_mbid(work_mbid)
+        if not normalized:
+            return {"classification": "invalid_request"}
+        recordings, total = [], None
+        for page in range(WORK_RECORDING_PAGES):
+            query = urllib.parse.urlencode({"work": normalized, "inc": "artist-credits work-rels", "fmt": "json",
+                                            "limit": 100, "offset": page * 100})
+            payload, transport = self.get_json(f"{self.base_url}/recording?{query}", self.user_agent)
+            if not isinstance(payload, dict):
+                return {"classification": _transport_classification(transport), "transport": transport}
+            found = [item for item in payload.get("recordings") or [] if isinstance(item, dict)]
+            recordings += found
+            total = _integer(payload.get("recording-count"), len(recordings))
+            if not found or len(recordings) >= total:
+                break
+        undetermined = {"classification": "complete", "state": "undetermined",
+                        "original_recording_mbid": None, "original_artist_credit": None}
+        if total is not None and len(recordings) < total:
+            return undetermined
+        dated = sorted(((_padded_date(_text(item.get("first-release-date"))), item) for item in recordings
+                        if _text(item.get("first-release-date")) and not _performs_as_cover(item, normalized)),
+                       key=lambda pair: pair[0])
+        if not dated:
+            return undetermined
+        original = dated[0][1]
+        credit = _artist_credit(original.get("artist-credit"))
+        artists = [part["artist_mbid"] for part in credit]
+        raw = _text(original.get("first-release-date"))
+        for _date, item in dated[1:]:
+            other = _text(item.get("first-release-date"))
+            # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
+            if (other.startswith(raw) or raw.startswith(other)) and [part["artist_mbid"] for part in _artist_credit(item.get("artist-credit"))] != artists:
+                return undetermined
+        if not credit:
+            return undetermined
+        return {"classification": "complete", "state": "found", "original_recording_mbid": _valid_mbid(original.get("id")),
+                "original_artist_credit": credit}
 
     def lookup_disc_toc(self, track_seconds: list[float]) -> JsonDict:
         """Releases with a CD whose disc TOC is near one built from a disc's track lengths, in order

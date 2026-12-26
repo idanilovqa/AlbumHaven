@@ -1,4 +1,4 @@
-import { expect } from '../helpers/clockExpect.js';
+import { expect } from '@playwright/test';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 
 export class SearchToolbarActions {

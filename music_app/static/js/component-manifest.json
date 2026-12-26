@@ -1974,6 +1974,7 @@
         "js/runtime/client-preferences-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/markup-format-helpers.js",

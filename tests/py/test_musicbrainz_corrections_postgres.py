@@ -93,7 +93,7 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
         _decide(connection, "rel-cedar")
         # One disc of a box set: local disc 1 is the release's second medium.
-        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier=harbor_tier)
         # A release group alone proposes nothing.
@@ -154,8 +154,8 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
 
 
 def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
-    # Rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
-    # "artist renamed" change shows at once; once undone, the listen goes back to its tags.
+    # Rule: scrobbles and listen history carry the names the app shows. On a match that is not certain a waiting
+    # "artist renamed" change is not shown; approved it is, written or not, and undone it goes back to the tags.
     from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
 
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
@@ -192,6 +192,9 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     def named(**track):
         return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
 
+    assert named(path=path) == {**tagged, "path": path}, "a waiting change is not shown on an uncertain match"
+    # The album artist and each of its two tracks' artists.
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 3
     shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
     assert named(path=path) == {**shown, "path": path}
     assert named(canonical_match={"library_track_id": str(first["id"])}) == {
@@ -200,8 +203,7 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert with_corrected_listen_names(config, {**tagged, "path": path}, library_id=library_id + 1,
                                        connect=connect) == {**tagged, "path": path}, "another library's track"
 
-    # The album artist and each of its two tracks' artists.
-    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 3
+    assert decide_album(service, "undo", "rel-cedar", "review") == 3
 
     assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
 
@@ -455,7 +457,7 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
     # Disc 2 of the box set takes its disc number on each track.
     assert _rows(repository, "rel-harbor") == [
-        ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending"),
+        ("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending"),
         ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
@@ -476,7 +478,7 @@ def _waiting_and_automatic(monkeypatch):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-cedar")
         # The box set's album title waits for approval beside its automatic disc numbers: the matcher holds back.
-        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier="cautious")
         _decide(connection, "rel-else", state="release_group")
@@ -657,7 +659,7 @@ def test_clear_applied_hides_applied_and_undone_rows_keeps_waiting_ones_and_stil
     assert service.edits_queue(section="applied")["kinds"] == [], "the applied section is empty"
     assert all(_queue(service, "applied", kind) == {} for kind in applied)
     waiting = {group["kind"]: group["rows"] for group in service.edits_queue(section="review")["kinds"]}
-    assert waiting == {"album_title": 1, "track_artist_joined": 1}, "rows waiting for approval are untouched"
+    assert waiting == {"small_edit": 1, "track_artist_joined": 1}, "rows waiting for approval are untouched"
     assert service.edits_queue(section="review")["write_count"] == 3, "Write to files still writes them"
     with isolatedPostgres._connect(setup_url) as connection:
         kept = connection.execute(
@@ -693,7 +695,7 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     repository.refresh(observed_at=NOW)
     queue = service.edits_queue(section="review")
     waiting = {group["kind"]: group["rows"] for group in queue["kinds"]}
-    assert waiting == {"album_title": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
+    assert waiting == {"small_edit": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
         "the automatic case and disc number rows are written; nothing waiting is yet"
     artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
               "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
@@ -747,7 +749,7 @@ def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correctio
     # A stored "needed" group counts the album's rows, and a group never has none.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set title = 'Harbor Field Box' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'Harbour Field' where album_key = 'rel-harbor'")
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
                            " track_order_differs = true where album_key = 'rel-harbor'")
 
@@ -1746,9 +1748,9 @@ def test_a_confirmed_artist_rename_waits_on_each_album_its_decision_lists_decide
         assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 
 
-def test_a_waiting_artist_rename_shows_and_is_listened_to_on_each_track_still_under_the_old_name(monkeypatch):
-    # As the writer renames them: a track whose artist is the old name in any case follows the rename; a guest's
-    # track keeps its own artist. Once the rename is gone, every track goes back to its tags.
+def test_an_approved_artist_rename_shows_and_is_listened_to_on_each_track_still_under_the_old_name(monkeypatch):
+    # Waiting, the rename shows nowhere. Approved, as the writer renames them: a track whose artist is the old name in
+    # any case follows the rename; a guest's track keeps its own artist. Once the rename is gone, every track goes back to its tags.
     setup_url, repository, ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         for key, name in (("amberline-lower", "amberline"), ("guest-singer", "Guest Singer")):
@@ -1770,6 +1772,8 @@ def test_a_waiting_artist_rename_shows_and_is_listened_to_on_each_track_still_un
             " select library_id, 'rel-cedar', id from library.local_artists where id = %s", (ids["amber"],))
     repository.refresh(observed_at=NOW)
     keys = ("rel-cedar-1", "rel-cedar-amberline-lower", "rel-cedar-guest-singer")
+    assert {artist for _title, artist, _number in _shown_on_tracks(setup_url, *keys).values()} == {None}
+    decide_album(MusicBrainzCorrectionService(repository, now=lambda: NOW), "approve", "rel-cedar", "review")
 
     assert {key: artist for key, (_title, artist, _number) in _shown_on_tracks(setup_url, *keys).items()} == {
         "rel-cedar-1": "Amberline Collective", "rel-cedar-amberline-lower": "Amberline Collective",
@@ -1821,10 +1825,10 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     before = _rows(repository, "rel-harbor")
-    assert ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending") in before
+    assert ("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending") in before
     assert any(row[0] == "album_artist" and row[2] == "Amberline & Shade Project" for row in before)
     picked = [{"album_key": "rel-harbor", "field": "album", "disc_number": row["disc_number"],
-               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbor Field Box"}
+               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbour Field"}
               for row in repository.album_rows(album_key="rel-harbor") if row["field"] == "album"]
     assert service.decide_rows(action="approve", section="review", rows=picked, actor_account_id=None) == 1
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1840,7 +1844,7 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     repository.refresh(observed_at=NOW)
 
     after = _rows(repository, "rel-harbor")
-    assert not any(row[2] in {"Harbor Field Box", "Amberline & Shade Project"} for row in after), "withdrawn"
+    assert not any(row[2] in {"Harbour Field", "Amberline & Shade Project"} for row in after), "withdrawn"
     assert any(row[0] == "album_artist" and row[2] == "Shade Project" for row in after), "the own release's credit"
     with isolatedPostgres._connect(setup_url) as connection:
         kept = connection.execute(
@@ -1903,7 +1907,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
     assert service.write_count() == 1
     assert repository.album_write(album_key="rel-else") == {
-        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "rows": [], "tracks": []}
+        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "year": None, "edition": None, "rows": [], "tracks": []}
 
     with isolatedPostgres._connect(setup_url) as connection:
         owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[
@@ -2392,6 +2396,8 @@ def test_g10_deciding_the_other_half_of_a_split_album_drops_the_first_halfs_disc
         _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
                        [{**_medium(1, ("one", "Amberline")), "title": "Verse"},
                         {**_medium(2, ("two", "Amberline")), "title": "Chorus"}])
+        # Titled neither as the release nor as its disc.
+        connection.execute("update library.local_albums set title = 'Cedar Songs' where album_key = 'rel-cedar'")
         _decide(connection, "rel-cedar", disc_position=1)
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))

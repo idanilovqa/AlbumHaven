@@ -1,4 +1,4 @@
-import { expect } from './clockExpect.js';
+import { expect } from '@playwright/test';
 
 // Owner (2026-11-29): an "immediately" or "never shows" check must catch a wrong state that lasts one frame.
 // These read the per-frame recordings of the Album Details, notification and gallery recorders.

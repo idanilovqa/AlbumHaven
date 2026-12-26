@@ -13,8 +13,10 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 14
-PINNED_FINGERPRINT = "495e8f6fe05ad07e855666a7a56d3624c0e81de3d4ddf473d94bbee507a7ca91"
+PINNED_VERSION = 15
+# Same version: the cover credits (0762) moved the track pairing into paired_release_tracks and added a
+# display-only read beside it; no decision changes.
+PINNED_FINGERPRINT = "7928f2f6ce536ed9b0e6a0f14d720f6136bea71d9e20f224eaa66d8a02a71c6f"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
@@ -40,7 +42,8 @@ def matcher_fingerprint() -> str:
     digest = hashlib.sha256()
     for module in _MATCHER_MODULES:
         source = (_SERVICES / f"{module}.py").read_text(encoding="utf-8")
-        digest.update(repr(_shape(ast.parse(source))).encode("utf-8"))
+        # ascii(), not repr(): which characters repr() escapes differs between Python versions.
+        digest.update(ascii(_shape(ast.parse(source))).encode("ascii"))
     return digest.hexdigest()
 
 
@@ -59,11 +62,12 @@ def test_the_fingerprint_ignores_docstrings_and_comments():
 
 def test_every_matcher_version_declares_what_its_sweep_re_checks():
     """A bump without a scope would leave the sweep guessing: each version from the first declared
-    one names "all" or "uncertain" (everything but releases whose tracks pair in order)."""
+    one names "all", "uncertain" (everything but releases whose tracks pair in order) or "parts" (albums without a
+    release whose title names a part)."""
     first = min(RELEASE_MATCHER_SCOPES)
     assert RELEASE_MATCHER_VERSION == max(RELEASE_MATCHER_SCOPES)
     assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
-    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain"}
+    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain", "parts"}
     assert RELEASE_MATCHER_SCOPES[first] == "all"
     # The edition rules of 12 (closest lengths, then the earliest) reach releases paired in order too.
     assert RELEASE_MATCHER_SCOPES[12] == "all"

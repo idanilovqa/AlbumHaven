@@ -28,7 +28,7 @@ ROW_ACTIONS = {
     "unapprove": (None, {"review": ("approved",)}),
     "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
 }
-_FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
+_FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
                  "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "bonus_disc": "bonus disc"}

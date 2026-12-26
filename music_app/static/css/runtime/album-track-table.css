@@ -229,10 +229,14 @@
   100% { opacity: 0; transform: rotate(1turn) scale(1); filter: brightness(1); }
 }
 .album-track-table .album-track-table__section-row { min-height: 0; padding-block: 7px; background: color-mix(in srgb, var(--appearance-ink, var(--text)) 6%, transparent); }
-.album-track-table__section-title { font-weight: 750; color: var(--appearance-ink, var(--text)); }
-/* A heading and its edition's MusicBrainz icon share one centre line. */
-.album-track-table__section-heading { display: inline-flex; align-items: center; gap: 8px; }
+.album-track-table__section-row > * { min-width: 0; max-width: 100%; }
+.album-track-table__section-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; color: var(--appearance-ink, var(--text)); }
+/* A heading and its edition's icon share one centre line; a long heading ends in "…" before the icon. */
+.album-track-table__section-heading { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.album-track-table__section-heading > a { flex: none; }
 .album-track-table__title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A covered track's original band after its title, dimmed: "(Ironvale cover)". */
+.album-track-table__cover-of { margin-left: 0.4em; color: var(--appearance-muted, var(--muted)); }
 /* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
 .album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
 .album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }

@@ -118,6 +118,15 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     assert due[0]["tracks"][0]["title"] == "Opening"
 
 
+def test_an_album_musicbrainz_gave_up_on_is_asked(seeded):
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
+                           " where album_key = 'dl-waiting'")
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert (albums["waiting"], "musicbrainz_unresolved") in [(album["id"], album["reason"]) for album in due]
+
+
 def test_an_album_whose_files_are_all_gone_is_never_asked(seeded):
     from psycopg.types.json import Jsonb
 
@@ -640,7 +649,7 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
     with isolatedPostgres._connect(url) as connection:
         assert {row["search_version"] for row in connection.execute(
             "select search_version from library.local_album_discogs_lookups").fetchall()} == {SEARCH_VERSION}
-        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 2,))
         connection.commit()
     job, due = _queue_and_load(repository, artists["matched"], NOW + timedelta(days=1))
     assert [album["id"] for album in due] == [albums["lacking"], albums["credited"]]
@@ -649,6 +658,20 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
                       observed_at=NOW + timedelta(days=1))
     assert [album["id"] for album in _queue_and_load(repository, artists["matched"], NOW + timedelta(days=2))[1]] == [
         albums["credited"]]
+
+
+def test_an_answer_only_the_part_rule_can_change_is_asked_again_for_a_title_naming_a_part_alone(seeded):
+    url, repository, artists, albums = seeded
+    _answer(repository, artists["matched"])  # "lacking", not found
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_album_discogs_lookups set search_version = 4")
+        connection.commit()
+    assert repository.outdated_targets(after=(0, ""), limit=20) == ([], None)
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_albums set title = 'Harbour Vol. 2' where id = %s", (albums["lacking"],))
+        # The changed title alone is another reason to ask: this is about the search's version.
+        connection.commit()
+    assert repository.outdated_targets(after=(0, ""), limit=20) == ([{"local_artist_id": artists["matched"]}], None)
 
 
 def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_unfound_artist_again(seeded):
@@ -660,7 +683,7 @@ def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_u
     _answer(repository, artists["matched"])
     assert repository.outdated_targets(after=(0, ""), limit=20) == ([], None), "current answers"
     with isolatedPostgres._connect(url) as connection:
-        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 2,))
         connection.commit()
     found, after = [], (0, "")
     while after is not None:

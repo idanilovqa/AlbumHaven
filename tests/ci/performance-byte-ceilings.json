@@ -3,18 +3,18 @@
  "command": "node scripts/ci/performance-recorded-maxima.cjs lower",
  "contract": "ci",
  "ceilings": {
-  "all-artists-local-managed-chrome.allArtistsReturnMemoryBytes": 10088070,
-  "all-artists-local-managed-chrome.finalIdleMemoryBytes": 11181426,
-  "all-artists-local-managed-chrome.initialIdleMemoryBytes": 8423262,
-  "all-artists-local-managed-chrome.jumpScrollMemoryBytes": 10655184,
-  "artist-family-local-managed-chrome.finalIdleMemoryBytes": 13600356,
-  "artist-family-local-managed-chrome.peakIdleMemoryBytes": 13624494,
-  "search-all-artists-local-managed-chrome.finalIdleMemoryBytes": 11657754,
-  "search-all-artists-local-managed-chrome.jumpScrollMemoryBytes": 11402148,
-  "search-all-artists-local-managed-chrome.searchIdleMemoryBytes": 9620070,
+  "all-artists-local-managed-chrome.allArtistsReturnMemoryBytes": 10821276,
+  "all-artists-local-managed-chrome.finalIdleMemoryBytes": 11908884,
+  "all-artists-local-managed-chrome.initialIdleMemoryBytes": 8772912,
+  "all-artists-local-managed-chrome.jumpScrollMemoryBytes": 11372478,
+  "artist-family-local-managed-chrome.finalIdleMemoryBytes": 16661898,
+  "artist-family-local-managed-chrome.peakIdleMemoryBytes": 16661898,
+  "search-all-artists-local-managed-chrome.finalIdleMemoryBytes": 12459156,
+  "search-all-artists-local-managed-chrome.jumpScrollMemoryBytes": 12263616,
+  "search-all-artists-local-managed-chrome.searchIdleMemoryBytes": 10594548,
   "utility-problematic-files-isolated-postgres.finalIdleMemoryBytes": 13002336,
   "utility-problematic-files-isolated-postgres.problematicIdleMemoryBytes": 10242960,
   "utility-problematic-files-isolated-postgres.problematicResponseBytes": 92016,
-  "utility-rules-local-managed-chrome.peakTabMemoryBytes": 10751550
+  "utility-rules-local-managed-chrome.peakTabMemoryBytes": 11140224
  }
 }

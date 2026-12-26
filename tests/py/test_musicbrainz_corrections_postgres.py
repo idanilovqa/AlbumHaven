@@ -1903,7 +1903,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
     assert service.write_count() == 1
     assert repository.album_write(album_key="rel-else") == {
-        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "rows": [], "tracks": []}
+        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "year": None, "edition": None, "rows": [], "tracks": []}
 
     with isolatedPostgres._connect(setup_url) as connection:
         owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[

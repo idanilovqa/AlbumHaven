@@ -53,6 +53,11 @@ export class GenrePills {
         pills: pills.map((pill) => pill.textContent.trim()),
         tops: pills.map((pill) => Math.round(pill.getBoundingClientRect().top)),
         compact: pills.every((pill) => pill.classList.contains('ui-metadata-pill--compact')),
+        // Each drawn pill shows its whole name and ends inside the list's line.
+        whole: pills.every((pill) => pill.scrollWidth <= pill.clientWidth
+          && pill.getBoundingClientRect().left >= list.getBoundingClientRect().left - 0.5
+          && pill.getBoundingClientRect().right <= list.getBoundingClientRect().right + 0.5),
+        hasMore: Boolean(more),
         more: more && shown(more) ? more.textContent.trim() : null,
         popover: popover ? [...popover.querySelectorAll('.ui-metadata-pill')].map((pill) => pill.textContent.trim()) : null,
         popoverBox: popover ? box(popover) : null,

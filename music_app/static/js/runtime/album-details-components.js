@@ -742,7 +742,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
   // The album's genres (the gallery card's values) end the line, after all that names the album: at most four, then "…".
-  const genreHtml = buildMetadataPillListHtml(config.genres, { side: 'below', className: 'album-details-header__genres' });
+  const genreHtml = buildMetadataPillListHtml(config.genres, { className: 'album-details-header__genres' });
   const tagHtml = sourceMarkersHtml + tagParts.join('') + genreHtml;
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -978,7 +978,7 @@ function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
 // Phone: the album's genres under the cover, in Centered cover under the album's text there (at most four, then
 // "…"); the page header carries none.
 function buildAlbumDetailsGenresHtml(album) {
-  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { side: 'below' });
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres);
   return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
 }
 

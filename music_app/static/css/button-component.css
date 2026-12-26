@@ -374,13 +374,14 @@ color: var(--ui-metadata-pill-gold-ink);
 
 /* Compact: the denser pill of genre lists on cards and in Album Details. */
 .ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
-/* Pill list: compact pills on one line, at most four whole ones, then a "…" pill (fitMetadataPillLists hides what
-   does not fit; a lone first pill ellipsizes). "…" opens the rest in a popover anchored to the list in the
-   surface's own colour, over its neighbours, so the card or header never changes size. */
+/* Pill list: compact pills on one line (fitMetadataPillLists hides what does not fit). Album Details shows at most four whole
+   ones, then a "…" pill (a lone first pill ellipsizes) that opens the rest below in a popover anchored to the list in
+   the surface's own colour, over its neighbours, so the header never changes size. A card's list shows only the
+   pills its line holds whole, with no "…". */
 .ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
-/* A list whose rest opens above (a card's own genre line) takes the line's free width, so the rest opens as wide as
-   the line; one whose rest opens below sits among other header items at its own width. */
-.ui-metadata-pill-list[data-metadata-pill-side="above"] { flex: 1 1 0; }
+/* A card's list takes its line's free width and fits whole pills into it; a header list sits among other header
+   items at its own width. */
+.ui-metadata-pill-list[data-metadata-pill-fit="whole"] { flex: 1 1 0; }
 .ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
 /* Shrinks only once fitted, so the fit reads every pill's own width. */
 .ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -391,6 +392,7 @@ button.ui-metadata-pill--more { margin: 0; font-family: inherit; letter-spacing:
 button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .ui-metadata-pill-popover {
 position: absolute;
+top: calc(100% + 4px);
 left: 0;
 z-index: 30;
 box-sizing: border-box;
@@ -409,11 +411,6 @@ border-radius: 10px;
 background: var(--panel, #11161d);
 box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
-/* A list whose rest opens above (a card's) shares its line with other text, so it is not the popover's anchor: the
-   rest spans the block the line belongs to (the card's text block) and rises over what is above it. */
-.ui-metadata-pill-list[data-metadata-pill-side="above"] { position: static; }
-.ui-metadata-pill-popover[data-side="above"] { bottom: calc(100% + 4px); right: 0; width: auto; max-width: none; }
-.ui-metadata-pill-popover[data-side="below"] { top: calc(100% + 4px); }
 /* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
 .ui-metadata-pill--removable {
 gap: 4px;

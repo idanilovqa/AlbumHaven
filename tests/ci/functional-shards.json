@@ -3640,7 +3640,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/genrePills.functional.spec.js",
-      "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"\u2026\" opening the rest over the page",
+      "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"\u2026\" opening the rest over the page",
       "area": "gallery",
       "suite": "metadata-mutations"
     },

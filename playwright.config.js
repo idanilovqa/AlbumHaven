@@ -1,6 +1,7 @@
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const {
+  offscreenHeadlessArgs,
   resolveBrowserProjectUse,
   resolveRuntimeFlags,
 } = require('./scripts/playwright-runtime-flags.cjs');
@@ -50,6 +51,7 @@ const managedBrowserProjectUse = {
       // Chrome keeps only the last --enable-features switch, so this one must repeat Playwright's own
       // CDPScreenshotNewSurface; without it every screenshot took Chrome's old capture path.
       '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
+      ...offscreenHeadlessArgs(),
     ],
   },
 };

@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+const { offscreenHeadlessArgs } = require('./scripts/playwright-runtime-flags.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 const { withTimesReporter } = require('./scripts/ci/playwright-times-reporter.cjs');
 
@@ -57,7 +58,10 @@ module.exports = defineConfig({
   reporter: withTimesReporter([['list']], 'components'),
   use: {
     browserName: 'chromium',
-    launchOptions: { ...(chromeExecutable ? { executablePath: chromeExecutable } : {}), args: chromeDiagnosticArgs },
+    launchOptions: {
+      ...(chromeExecutable ? { executablePath: chromeExecutable } : {}),
+      args: [...chromeDiagnosticArgs, ...offscreenHeadlessArgs()],
+    },
     ...(chromeExecutable ? {} : { channel: 'chrome' }),
     headless: true,
     viewport: { width: 480, height: 640 },

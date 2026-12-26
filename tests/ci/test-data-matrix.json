@@ -87986,6 +87986,34 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueWriteClearUndo.spec.js",
+    "case": "FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-write-clear-undo",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-write-clear-undo"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-write-clear-undo"
+    ],
+    "expectedContracts": [
+      "write-to-files-writes-applied-title-only",
+      "clear-applied-takes-changes-off-the-list",
+      "log-history-undo-puts-old-tag-back-in-file",
+      "undone-write-listed-again-as-undone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-write-clear-undo",
+      "filesystemCopy": "media/cases/edits-queue-write-clear-undo"
+    },
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/artistHeaderLabelsFit.spec.js",

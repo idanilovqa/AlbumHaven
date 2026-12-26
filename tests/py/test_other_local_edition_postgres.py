@@ -57,8 +57,8 @@ def library(monkeypatch):
 
     run("insert into library.library_roots (library_id, root_path, root_kind, is_active)"
         " select library_id, 'fixture-root', 'main_library', true from library.local_albums limit 1")
-    run("insert into library.local_track_files (track_id, library_root_id, private_path, scan_cache_stale, metadata)"
-        " select tracks.id, (select max(id) from library.library_roots), 'fixture-root/' || tracks.track_key, false,"
+    run("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select tracks.id, (select max(id) from library.library_roots), 'fixture-root/' || tracks.track_key,"
         " '{}'::jsonb from library.local_tracks tracks")
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect, on_change=lambda *_args: None)
@@ -113,7 +113,9 @@ def _tag(library, album_key, *, title=None, edition=None):
 
 
 def _set_stale(library, album_key, stale):
-    library.run("update library.local_track_files set scan_cache_stale = %s where track_id in (select tracks.id from"
+    # The scan marks a file in its metadata; the column is generated from it.
+    library.run("update library.local_track_files set metadata = jsonb_build_object('scan_cache',"
+                " jsonb_build_object('stale', %s::boolean)) where track_id in (select tracks.id from"
                 " library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
                 " where albums.album_key = %s)", stale, album_key)
 
@@ -216,16 +218,16 @@ def test_a_new_album_is_an_edition_once_it_has_files(library):
         " duration_seconds, metadata) select library_id, id, artist_id, 'rel-new-1', 'Song 1', 1, 1, 200, '{}'::jsonb"
         " from album")
     assert library.flagged() == []
-    library.run("insert into library.local_track_files (track_id, library_root_id, private_path, scan_cache_stale,"
-                " metadata) select id, (select max(id) from library.library_roots), 'fixture-root/rel-new-1', false,"
+    library.run("insert into library.local_track_files (track_id, library_root_id, private_path,"
+                " metadata) select id, (select max(id) from library.library_roots), 'fixture-root/rel-new-1',"
                 " '{}'::jsonb from library.local_tracks where track_key = 'rel-new-1'")
     assert library.flagged() == ["rel-cedar", "rel-new"]
 
 
 @pytest.mark.parametrize("write", [
-    "update library.local_albums set updated_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
+    "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
-    "update library.local_track_files set last_seen_at = now(), scan_cache_stale = scan_cache_stale",
+    "update library.local_track_files set last_seen_at = now(), metadata = metadata",
     "update library.local_album_musicbrainz_releases set observed_at = now(), signals = '{year}', state = state",
 ])
 def test_a_write_that_changes_no_edition_and_no_presence_marks_nothing(library, write):

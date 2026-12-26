@@ -54,7 +54,7 @@ def _both(state):
 def test_a_title_and_its_edition_apply_together_and_undo_of_either_takes_both(monkeypatch, picked):
     setup_url, repository, service = _titled(monkeypatch)
     assert _own(repository) == _both("applied") and _shown(setup_url) == ("Harbor Field", "Deluxe Edition")
-    write = repository.album_write(album_key="rel-harbor")
+    write = repository.album_write(album_key="rel-harbor", picked=True)
     assert (write["edition"], write["year"]) == (None, 1993)
 
     assert service.decide_rows(action="undo", section="applied", rows=_change(picked), actor_account_id=None) == 2
@@ -75,7 +75,7 @@ def test_a_title_and_its_edition_wait_together_and_approving_either_approves_bot
 def test_an_edition_tag_is_read_and_added_to(monkeypatch):
     setup_url, repository, _service = _titled(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set metadata = %s, updated_at = now() where album_key = 'rel-harbor'",
+        connection.execute("update library.local_albums set metadata = %s where album_key = 'rel-harbor'",
                            (json.dumps({"edition": "2011 Remaster"}),))
     repository.refresh(observed_at=NOW)
     assert _own(repository)["edition"] == ("2011 Remaster", "2011 Remaster, Deluxe Edition", "applied")
@@ -120,7 +120,8 @@ def test_a_plain_title_that_once_took_an_edition_gives_it_to_the_tag_at_its_next
     assert _own(repository) == {}
     with isolatedPostgres._connect(setup_url) as connection:
         # As the rules before 14 left it: the release's edition in the title, applied and shown.
-        connection.execute("update integration.musicbrainz_releases set title = %s where mbid = %s", (TITLE, BOX))
+        connection.execute("update integration.musicbrainz_releases set title = %s, refreshed_at = refreshed_at"
+                           " + interval '1 day' where mbid = %s", (TITLE, BOX))
         connection.execute(
             "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
             " track_number, current_value, proposed_value, kind, mode)"

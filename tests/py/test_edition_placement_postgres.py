@@ -60,9 +60,11 @@ def _match(connection, album_key, group, release, *, quality="order_exact"):
                        " on conflict do nothing", (release, group, NOW))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality, track_pairing)"
-        " select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 14, %s, %s, %s::jsonb"
-        " from library.local_albums where album_key = %s", (group, release, NOW, quality, json.dumps(PAIRED), album_key))
+        " release_mbid, signals, decision_source, matcher_version, observed_at, match_quality, track_pairing,"
+        " track_order_differs) select library_id, album_key, 'release', %s, %s, '{track_list}', 'automatic', 14, %s, %s,"
+        " %s::jsonb, %s"
+        " from library.local_albums where album_key = %s", (group, release, NOW, quality, json.dumps(PAIRED),
+                                                            quality in ("reordered", "ambiguous"), album_key))
 
 
 def _editions(connection, group, *releases):

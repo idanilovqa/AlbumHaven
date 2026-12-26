@@ -1,0 +1,290 @@
+"""The server's catalogue of new and upcoming releases, and the albums a library's members added from it.
+
+Reads are bounded by release date (the rolling year before today, or today onward) or keyed by id; writes come
+from the daily refresh job (`release_refresh.py`) and from Add to Library.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterable, Mapping
+from datetime import date, timedelta
+from typing import Any
+
+from music_app.services.postgres_connections import pooled_connection as _connect
+
+GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
+NEW_RELEASE_DAYS = 365
+RELEASE_PAGE_LIMIT = 600
+SHOP_LINK_LIMIT = 2000
+# A shop row not seen by a refresh for this long has left the shop's feed.
+SHOP_LINK_KEEP_DAYS = 14
+
+_LIST_SQL = """
+select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
+       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover,
+       added.release_id is not null as added, added.added_by_account_id
+from integration.release_catalog c
+left join library.added_releases added on added.release_id = c.id and added.library_id = %(library_id)s
+where c.hidden_reason = '' and c.release_date >= %(from)s and c.release_date < %(until)s
+  and (%(genres)s::text[] is null or c.genre = any(%(genres)s::text[]))
+order by c.release_date {direction}, c.artist, c.title, c.id
+limit %(limit)s
+"""
+
+_DETAIL_SQL = """
+select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
+       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.tracks,
+       added.release_id is not null as added, added.added_by_account_id
+from integration.release_catalog c
+left join library.added_releases added on added.release_id = c.id and added.library_id = %(library_id)s
+where c.id = %(id)s
+"""
+
+_UPSERT_SQL = """
+insert into integration.release_catalog
+  (identity_key, release_group_mbid, release_mbid, artist, title, release_date, date_precision, release_type,
+   genre, cover_url, cover_thumbnail_url)
+values (%(identity_key)s, %(release_group_mbid)s, %(release_mbid)s, %(artist)s, %(title)s, %(release_date)s,
+        %(date_precision)s, %(release_type)s, %(genre)s, %(cover_url)s, %(cover_thumbnail_url)s)
+on conflict (identity_key) do update set
+  release_group_mbid = coalesce(integration.release_catalog.release_group_mbid, excluded.release_group_mbid),
+  release_mbid = coalesce(excluded.release_mbid, integration.release_catalog.release_mbid),
+  release_date = excluded.release_date,
+  date_precision = excluded.date_precision,
+  cover_url = case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
+  cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' then excluded.cover_thumbnail_url
+                             else integration.release_catalog.cover_thumbnail_url end,
+  -- A changed edition has other tracks: look its details up again.
+  details_checked_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
+                            then null else integration.release_catalog.details_checked_at end,
+  updated_at = now()
+where (integration.release_catalog.release_date, integration.release_catalog.date_precision,
+       integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
+      is distinct from
+      (excluded.release_date, excluded.date_precision,
+       case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
+       coalesce(excluded.release_mbid, integration.release_catalog.release_mbid))
+"""
+
+_SHOP_UPSERT_SQL = """
+insert into integration.release_shop_links
+  (edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
+   image_url, preorder)
+values (%(edition_key)s, %(shop)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(format)s,
+        %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s)
+on conflict (edition_key, shop) do update set
+  url = excluded.url, release_date = coalesce(excluded.release_date, integration.release_shop_links.release_date),
+  listed_date = coalesce(integration.release_shop_links.listed_date, excluded.listed_date),
+  image_url = case when excluded.image_url <> '' then excluded.image_url else integration.release_shop_links.image_url end,
+  preorder = excluded.preorder, seen_at = now()
+"""
+
+_SHOP_LIST_SQL = """
+select id, edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
+       image_url <> '' as has_image, preorder
+from integration.release_shop_links
+order by coalesce(release_date, listed_date) desc nulls last, identity_key, edition_key, shop
+limit %s
+"""
+
+
+def _release_payload(row: Mapping[str, Any], *, account_id: int, may_remove: bool) -> dict[str, object]:
+    release_id = int(row["id"])
+    cover = f"/home/releases/{release_id}/cover" if row["has_cover"] else ""
+    added = bool(row["added"])
+    return {
+        "id": release_id, "artist": row["artist"], "title": row["title"],
+        "date": row["release_date"].isoformat(), "date_precision": row["date_precision"],
+        "type": row["release_type"], "genre": row["genre"], "label": row["label"],
+        "track_count": row["track_count"], "length_seconds": row["length_seconds"],
+        "cover_thumbnail_url": f"{cover}?size=thumb" if cover else "", "cover_url": cover,
+        "added": added,
+        # Whoever added an album may take it back; anyone else needs the removal action.
+        "can_remove": added and (may_remove or row["added_by_account_id"] == account_id),
+    }
+
+
+class PostgresReleaseCatalog:
+    def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None):
+        self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        self._connect = connect or _connect
+
+    def _connection(self):
+        if not self._database_url:
+            raise RuntimeError("An application database is required.")
+        return self._connect(self._database_url)
+
+    # --- reads -----------------------------------------------------------------------------------------------
+
+    def list_releases(
+        self, *, tab: str, genres: Iterable[str], library_id: int, account_id: int, may_remove: bool, today: date,
+    ) -> list[dict[str, object]]:
+        if tab not in {"new", "upcoming"}:
+            raise ValueError("Invalid releases tab.")
+        chosen = [genre for genre in genres if genre in GENRES]
+        upcoming = tab == "upcoming"
+        parameters = {
+            "library_id": library_id, "genres": chosen or None, "limit": RELEASE_PAGE_LIMIT,
+            "from": today if upcoming else today - timedelta(days=NEW_RELEASE_DAYS),
+            "until": date.max if upcoming else today,
+        }
+        with self._connection() as connection:
+            rows = connection.execute(
+                _LIST_SQL.format(direction="asc" if upcoming else "desc"), parameters
+            ).fetchall()
+        return [_release_payload(row, account_id=account_id, may_remove=may_remove) for row in rows]
+
+    def release(self, release_id: int, *, library_id: int, account_id: int, may_remove: bool) -> dict[str, object] | None:
+        with self._connection() as connection:
+            row = connection.execute(_DETAIL_SQL, {"id": release_id, "library_id": library_id}).fetchone()
+        if row is None:
+            return None
+        payload = _release_payload(row, account_id=account_id, may_remove=may_remove)
+        payload["tracks"] = row["tracks"] if isinstance(row["tracks"], list) else []
+        return payload
+
+    def cover_source(self, release_id: int, *, thumbnail: bool) -> str:
+        column = "cover_thumbnail_url" if thumbnail else "cover_url"
+        with self._connection() as connection:
+            row = connection.execute(
+                f"select coalesce(nullif({column}, ''), cover_url) as url from integration.release_catalog where id = %s",
+                (release_id,),
+            ).fetchone()
+        return str(row["url"] or "") if row else ""
+
+    def shop_image_source(self, link_id: int) -> str:
+        with self._connection() as connection:
+            row = connection.execute(
+                "select image_url from integration.release_shop_links where id = %s", (link_id,)
+            ).fetchone()
+        return str(row["image_url"] or "") if row else ""
+
+    def shop_editions(self) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(_SHOP_LIST_SQL, (SHOP_LINK_LIMIT,)).fetchall()
+        albums: dict[str, dict[str, object]] = {}
+        editions: dict[tuple[str, str], dict[str, object]] = {}
+        for row in rows:
+            album = albums.get(row["identity_key"])
+            if album is None:
+                album = albums[row["identity_key"]] = {
+                    "artist": row["artist"], "title": row["title"], "date": "", "listed_date": "",
+                    "image_url": "", "preorder": False, "editions": [],
+                }
+            for field, value in (("date", row["release_date"]), ("listed_date", row["listed_date"])):
+                if value and not album[field]:
+                    album[field] = value.isoformat()
+            if row["has_image"] and not album["image_url"]:
+                album["image_url"] = f"/home/shop-editions/{int(row['id'])}/image"
+            album["preorder"] = bool(album["preorder"] or row["preorder"])
+            key = (row["identity_key"], row["edition_key"])
+            edition = editions.get(key)
+            if edition is None:
+                edition = editions[key] = {"format": row["format"], "name": row["edition_name"], "shops": []}
+                album["editions"].append(edition)
+            edition["shops"].append({"shop": row["shop"], "url": row["url"]})
+        return list(albums.values())
+
+    # --- Add to Library ----------------------------------------------------------------------------------------
+
+    def add_to_library(self, release_id: int, *, library_id: int, account_id: int) -> bool:
+        """False when the release does not exist. Adding one that is already there keeps who added it."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                insert into library.added_releases (library_id, release_id, added_by_account_id)
+                select %s, c.id, %s from integration.release_catalog c where c.id = %s
+                on conflict (library_id, release_id) do update set added_at = library.added_releases.added_at
+                returning release_id
+                """,
+                (library_id, account_id, release_id),
+            ).fetchone()
+        return row is not None
+
+    def remove_from_library(self, release_id: int, *, library_id: int, account_id: int, may_remove: bool) -> str:
+        """'removed', 'absent' (nothing to remove) or 'forbidden' (someone else's, without the removal action)."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                delete from library.added_releases
+                where library_id = %s and release_id = %s and (%s or added_by_account_id = %s)
+                returning release_id
+                """,
+                (library_id, release_id, may_remove, account_id),
+            ).fetchone()
+            if row is not None:
+                return "removed"
+            still_there = connection.execute(
+                "select 1 from library.added_releases where library_id = %s and release_id = %s",
+                (library_id, release_id),
+            ).fetchone()
+        return "forbidden" if still_there else "absent"
+
+    # --- refresh writes ----------------------------------------------------------------------------------------
+
+    def upsert_releases(self, releases: Iterable[Mapping[str, object]]) -> int:
+        changed = 0
+        with self._connection() as connection:
+            for release in releases:
+                changed += connection.execute(_UPSERT_SQL, dict(release)).rowcount
+        return changed
+
+    def releases_needing_details(self, limit: int) -> list[dict[str, object]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select id, release_mbid::text as release_mbid from integration.release_catalog
+                where details_checked_at is null and release_mbid is not null
+                order by release_date desc limit %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_details(
+        self, release_id: int, *, tracks: list[dict[str, object]] | None, label: str, hidden_reason: str = "",
+    ) -> None:
+        length = sum(int(track.get("length_seconds") or 0) for track in tracks or [])
+        with self._connection() as connection:
+            connection.execute(
+                """
+                update integration.release_catalog
+                set details_checked_at = now(), updated_at = now(), label = %s, hidden_reason = %s,
+                    tracks = %s::jsonb, track_count = %s, length_seconds = %s
+                where id = %s
+                """,
+                (label, hidden_reason, json.dumps(tracks) if tracks else None, len(tracks) if tracks else None,
+                 length or None, release_id),
+            )
+
+    def upsert_shop_links(self, links: Iterable[Mapping[str, object]]) -> int:
+        count = 0
+        with self._connection() as connection:
+            for link in links:
+                count += connection.execute(_SHOP_UPSERT_SQL, dict(link)).rowcount
+            connection.execute(
+                "delete from integration.release_shop_links where seen_at < now() - make_interval(days => %s)",
+                (SHOP_LINK_KEEP_DAYS,),
+            )
+        return count
+
+    def record_refresh(self, source: str, *, status: str, error_class: str = "", item_count: int = 0) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                insert into integration.release_refresh_state
+                  (source, last_started_at, last_finished_at, last_status, last_error_class, item_count)
+                values (%s, now(), now(), %s, %s, %s)
+                on conflict (source) do update set
+                  last_finished_at = now(), last_status = excluded.last_status,
+                  last_error_class = excluded.last_error_class, item_count = excluded.item_count
+                """,
+                (source, status, error_class, item_count),
+            )
+
+    def last_refresh(self) -> Any:
+        with self._connection() as connection:
+            row = connection.execute(
+                "select max(last_finished_at) as finished from integration.release_refresh_state where last_status = 'ok'"
+            ).fetchone()
+        return row["finished"] if row else None

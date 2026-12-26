@@ -256,6 +256,11 @@ class Config:
         os.environ.get("ALBUM_HAVEN_ENABLED_MUSIC_SERVICES")
     )
     MUSICBRAINZ_ENABLED = os.environ.get("MUSICBRAINZ_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
+    # The daily read of release feeds for Home (ListenBrainz, MusicBrainz, shops). Off unless a deployment
+    # turns it on, so tests and development servers make no outbound calls.
+    ALBUM_HAVEN_RELEASE_REFRESH_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_RELEASE_REFRESH_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
     MUSICBRAINZ_ENRICHMENT_ENABLED = (
         os.environ.get("MUSICBRAINZ_ENRICHMENT_ENABLED", "0").strip().lower()
         not in {"0", "false", "no"}

@@ -1822,7 +1822,7 @@ test('switching primary artist preserves the active search and requested-artist 
   assert.equal(context.state.gallery.mainState.view, 'covers');
 });
 
-test('library-home navigation clears active search state before opening All artists', () => {
+test('library-home navigation clears active search state before opening Home', () => {
   const { context, calls } = createContext();
   context.state.view.query = 'slow search';
   context.state.view.search_context = { kind: 'text' };
@@ -1834,9 +1834,11 @@ test('library-home navigation clears active search state before opening All arti
   assert.equal(wasPrevented(), true);
   assert.equal(context.document.getElementById('search-input').value, '');
   assert.equal(context.state.ui.searchDraftQuery, '');
-  assert.equal(calls.buildApiUrl.at(-1).query, '');
-  assert.equal(calls.buildApiUrl.at(-1).search_context, null);
-  assert.deepEqual(calls.buildApiUrlOptions.at(-1), {});
+  // Owner (2026-12-26): the logo opens Home on every layout, so the request is Home's own.
+  assert.equal(calls.pushBrowserViewState.at(-1).query, '');
+  assert.equal(calls.pushBrowserViewState.at(-1).search_context, null);
+  assert.equal(calls.pushBrowserViewState.at(-1).surface_request, 'home');
+  assert.match(calls.fetchAndRender.at(-1).url, /^\/home-data/);
 });
 
 for (const mobile of [false, true]) {
@@ -1850,10 +1852,11 @@ for (const mobile of [false, true]) {
 
     context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-    // Owner 2026-11-18: the click does not switch the tree itself; the All artists gallery it opens does, through
+    // Owner 2026-11-18: the click does not switch the tree itself; the view it opens does, through
     // syncLibraryNavigationToMainPanel (covered in shell-navigation-drawer.test.js).
     assert.deepEqual(modes, []);
-    assert.equal(context.state.ui.pendingSidebarAllArtistsActive, !mobile);
+    // Owner (2026-12-26): the logo opens Home on every layout, never the All artists gallery.
+    assert.equal(context.state.ui.pendingSidebarAllArtistsActive, false);
   });
 }
 
@@ -2095,7 +2098,7 @@ test('an empty Search on the unsearched gallery reloads nothing (owner 11-21: th
   assert.deepEqual(calls.fetchAndRender, []);
 });
 
-test('library-home cached root refresh requests an authoritative Artist Tree', () => {
+test('library-home navigation holding the cached root tree asks Home to omit the tree', () => {
   const cachedRootView = {
     query: '',
     selected_artist: '',
@@ -2113,64 +2116,11 @@ test('library-home cached root refresh requests an authoritative Artist Tree', (
 
   context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event);
 
-  assert.deepEqual(calls.buildApiUrlOptions.at(-1), {});
+  // Owner (2026-12-26): the logo opens Home on every layout; Home reuses the tree the root gallery holds.
   const refreshUrl = new URL(calls.fetchAndRender.at(-1).url, 'http://localhost');
+  assert.equal(refreshUrl.pathname, '/home-data');
   assert.equal(refreshUrl.searchParams.get('q'), null);
-  assert.equal(refreshUrl.searchParams.has('omit_sidebar'), false);
-});
-
-test('library-home navigation already at the root responds by scrolling to the top without fetching', () => {
-  const { context, calls } = createContext({
-    currentUrl: 'http://localhost/?surface=albums&all_artists=1',
-  });
-  context.state.view = {
-    ...context.state.view,
-    surface: { active: 'albums' },
-    query: '',
-    selected_artist: '',
-    all_artists_active: true,
-    related_filter_artists: [],
-    primary_filter_active: false,
-    gallery_page: { has_previous: false },
-  };
-  const albumsScroll = { scrollTop: 4800 };
-  const getElementById = context.document.getElementById.bind(context.document);
-  context.document.getElementById = (id) => (
-    id === 'albums-scroll' ? albumsScroll : getElementById(id)
-  );
-
-  const { event, wasPrevented } = createAllArtistsEvent({ libraryHome: true });
-  context.handleGalleryBootstrapClick(event);
-
-  assert.equal(wasPrevented(), true);
-  assert.equal(albumsScroll.scrollTop, 0);
-  assert.equal(calls.fetchAndRender.length, 0);
-  assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 0);
-  assert.equal(calls.pushBrowserViewState.length, 1);
-});
-
-test('Back to the gallery from a freshly loaded root gallery keeps the shown gallery instead of reloading it', () => {
-  // Owner, 11-18: Back from Admin rebuilt the whole root gallery (three view-data reads) after every page load,
-  // because the loaded root view reports all_artists_active: false although it is exactly Home's gallery.
-  const { context, calls } = createContext({ currentUrl: 'http://localhost/albums' });
-  context.state.view = {
-    ...context.state.view,
-    surface: { active: 'albums' },
-    query: '',
-    selected_artist: '',
-    all_artists_active: false,
-    related_filter_artists: [],
-    primary_filter_active: false,
-    gallery_page: { has_previous: false },
-  };
-
-  const { event, wasPrevented } = createAllArtistsEvent({ libraryHome: true });
-  context.handleGalleryBootstrapClick(event);
-
-  assert.equal(wasPrevented(), true);
-  assert.equal(calls.fetchAndRender.length, 0);
-  assert.equal(calls.pushBrowserViewState.length, 1);
-  assert.equal(calls.pushBrowserViewState[0].all_artists_active, true);
+  assert.equal(refreshUrl.searchParams.get('omit_sidebar'), '1');
 });
 
 test('library-home navigation still loads the gallery when the shown view is the Home surface', () => {
@@ -2251,9 +2201,10 @@ test('library-home navigation restarts in-app navigation: closes surfaces, famil
   assert.equal(context.state.ui.pendingSidebarRevealArtist, '');
   assert.deepEqual(Array.from(context.state.gallery.mainState.familyArtists), []);
   assert.equal(context.state.gallery.mainState.familySelectionExplicit, undefined);
-  assert.equal(calls.buildApiUrl.at(-1).selected_artist, '');
-  assert.equal(calls.buildApiUrl.at(-1).all_artists_active, true);
-  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
+  // Owner (2026-12-26): the logo opens Home on every layout.
+  assert.equal(calls.pushBrowserViewState.at(-1).selected_artist, '');
+  assert.equal(calls.pushBrowserViewState.at(-1).all_artists_active, false);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, false);
 });
 
 test('handleSidebarArtistSelectionClick closes the mobile drawer before loading a selected artist', () => {
@@ -7116,8 +7067,8 @@ function countedRootLibrary(artistCount, counter, { broadcastAlbums = 1 } = {}) 
   return { tree, countedTree, pageArtists, plainPage, rootView, artistNames: () => tree.map(({ artist }) => artist) };
 }
 
-// Owner, 11-18 (PR #107): Back to the gallery from a freshly loaded root gallery reloaded it, because the
-// loaded view reports all_artists_active: false although it is exactly the library Home gallery.
+// The artist already shown, chosen again in the tree. (Owner 2026-12-26: the logo opens Home on every layout, so
+// on a loaded root gallery it is a navigation, no longer a link to the view already shown.)
 async function galleryLinkToViewAlreadyShown() {
   const requests = [];
   const perform = async ({ context, capture }, navigate) => {
@@ -7125,8 +7076,6 @@ async function galleryLinkToViewAlreadyShown() {
     await settleGallery();
     requests.push(...capture.urls());
   };
-  await perform(freshlyLoadedGallery('http://localhost/albums', {}), context => (
-    context.handleGalleryBootstrapClick(createAllArtistsEvent({ libraryHome: true }).event)));
   const shownArtist = {
     selected_artist: 'Broadcast',
     artists_sidebar: [{ artist: 'Broadcast', count: 1 }],
@@ -7456,7 +7405,8 @@ test('request capture: a Sources toggle writes the address and reloads its sourc
 
 // Owner HISTORY-01 (2026-12-05): on a wider screen the root address is the library gallery, as when it is loaded.
 // Its Home answer carries no albums, so Back to it showed an empty gallery.
-test('Back to the root address on a wide screen loads the library gallery, not Home', async () => {
+test('Back to the root address on a wide screen loads Home, as on a phone', async () => {
+  // Owner (2026-12-26): Home is the root page on web too (it replaced HISTORY-01's wide-screen root gallery).
   const { context, capture } = freshlyLoadedGallery('http://localhost/?artist=Stereolab', { selected_artist: 'Stereolab' });
   context.usesMobilePageLayout = () => false;
   const before = capture.requests.length;
@@ -7467,7 +7417,7 @@ test('Back to the root address on a wide screen loads the library gallery, not H
 
   const urls = capture.urls().slice(before).map(url => new URL(url, 'http://localhost'));
   assert.deepEqual(urls.map(url => [url.pathname, url.searchParams.get('surface'), url.searchParams.get('artist')]),
-    [['/view-data', 'albums', null]]);
+    [['/home-data', null, null]]);
 });
 
 test('Back from a search shows the address it reaches without the search at once, before its view loads', async () => {

@@ -157,7 +157,8 @@ function albumDetailsCoverPreviewUrl(slot) {
 // The full-size address the viewer opens for an album's cover, and the one its art is preloaded at: the selected
 // cover shown, else the album's own cover.
 function albumFullSizeArtUrl(album, selectedCover = null) {
-  return String(selectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
+  // A release that is not in the library names its own full-size picture, an app address.
+  return String(selectedCover?.imageUrl || album?.remote_release_cover_url || (typeof buildAlbumLightboxCoverUrl === 'function'
     ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
 }
 
@@ -728,8 +729,10 @@ function buildAlbumServiceLinksHtml(links = []) {
 
 function buildAlbumDetailsHeaderActionsHtml(config = {}) {
   const missing = Boolean(config.missing);
+  // A release that is not in the library has no files: its header offers Close alone.
+  const hasFiles = config.remoteRelease !== true;
   const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-  const canOpenFolder = !capabilities || capabilities.allows('library.files.open_location');
+  const canOpenFolder = hasFiles && (!capabilities || capabilities.allows('library.files.open_location'));
   const editLabel = missing ? 'Edit album tags unavailable while album is missing' : 'Edit album tags';
   const folderLabel = missing ? 'Open album folder unavailable while album is missing' : 'Open album in File Explorer';
   const editAttributes = { id: 'track-modal-edit-tags' };
@@ -739,7 +742,7 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
     if (canOpenFolder) folderAttributes['data-open-track-modal-folder'] = '1';
   }
   return [
-    ButtonComponent.renderActionButton({
+    !hasFiles ? '' : ButtonComponent.renderActionButton({
       presentation: 'bare',
       ariaLabel: editLabel,
       title: editLabel,

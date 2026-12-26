@@ -3224,7 +3224,7 @@ test('family rows use available album art and retain independent pressed states'
 });
 
 
-test('Home keeps its context through density refreshes and returns to Gallery on a wide viewport', () => {
+test('Home keeps its context through density refreshes and on a wide viewport', () => {
   const name = { textContent: '' }, summary = { textContent: '' };
   const bar = { hidden: false, offsetHeight: 54, dataset: {},
     querySelector: selector => selector === '[data-gallery-context-name]' ? name
@@ -3248,10 +3248,11 @@ test('Home keeps its context through density refreshes and returns to Gallery on
   context.updateGalleryMainChrome();
   assert.equal(name.textContent, 'Rendref');
   assert.equal(bar.dataset.galleryContextKind, 'home');
+  // Owner (2026-12-26): Home is the root page on web too, so a wide viewport keeps it.
   context.window.innerWidth = 1180;
   context.updateGalleryMainChrome();
-  assert.equal(name.textContent, 'Gallery');
-  assert.equal(bar.dataset.galleryContextKind, 'gallery');
+  assert.equal(name.textContent, 'Rendref');
+  assert.equal(bar.dataset.galleryContextKind, 'home');
 });
 
 test('sticky artist changes only after the complete label is hidden, including reverse scrolling', () => {

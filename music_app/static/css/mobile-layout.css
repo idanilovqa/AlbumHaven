@@ -299,16 +299,20 @@
 :root .in-page-tabs > [role="tab"]:not(:disabled):not([aria-selected="true"]):is(:hover, :active) { color: var(--text, currentColor); border-color: transparent transparent color-mix(in srgb, var(--text, currentColor) 45%, transparent) !important; }
 :root .in-page-tabs > [aria-selected="true"]:is(:hover, :active) { border-color: transparent transparent var(--appearance-selected-accent, currentColor) !important; }
 .mobile-album-identity, .gallery-bar__home-tabs { display: none; }
+/* Owner (2026-12-26): Home is the root page on web too. Its section tabs take a row of their own under the name. */
+.gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; flex: 0 0 100%; min-width: 0; }
+.mobile-home > [data-gallery-bar-instance="gallery"] { flex-wrap: wrap; }
+.mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
+.mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; overflow-x: auto; scrollbar-width: none; }
+.mobile-home .in-page-tabs > [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
+.mobile-home [hidden] { display: none !important; }
 @media (max-width: 900px) {
-  .gallery-bar__home-tabs:not([hidden]) { display: block; grid-column: 1 / -1; }
-  .mobile-home > [data-gallery-bar-instance="gallery"] > .gallery-bar__actions, .gallery-bar__actions[hidden] { display: none !important; }
-  .mobile-home .in-page-tabs { justify-content: flex-start; gap: 24px; }
+  .mobile-home .in-page-tabs { gap: 18px; }
   .mobile-home #mobile-home-tabs { justify-content: space-between; gap: 12px; }
   /* Owner (2026-11-30): Top tracks and the sections beside it line up under the Recent tab, at the bar's edge, so
      this row leaves the 2 px inset Home gives its other content. */
   .mobile-home #mobile-home-tabs { margin-inline-start: -2px; }
   .mobile-home-empty { padding: 34px 12px; font-size: 14px; color: var(--muted, currentColor); }
-  .mobile-home [hidden] { display: none !important; }
   .mobile-album-identity:not([hidden]) { display: block; min-width: 0; }
   .mobile-album-identity[aria-hidden="true"] { visibility: hidden; }
   .mobile-album-identity .album-details-header { display: block; padding: 0; border: 0; }

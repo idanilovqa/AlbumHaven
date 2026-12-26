@@ -213,9 +213,14 @@ test('single mobile track-body activation uses the real play control and exclude
 });
 
 test('personal Home is distinct from the explicit All Artists route', () => {
-  const context = load('mobile-home.js', { URL, usesMobilePageLayout: () => true,
+  let mobile = true;
+  const context = load('mobile-home.js', { URL, usesMobilePageLayout: () => mobile,
     window: { location: { href: 'https://example.test/' } }, state: { view: { query: '', selected_artist: '' } } });
   assert.equal(context.shouldShowMobileHome(), true);
+  // Owner (2026-12-26): Home is the root page on web too.
+  mobile = false;
+  assert.equal(context.shouldShowMobileHome(), true);
+  mobile = true;
   context.window.location.href = 'https://example.test/?all_artists=1';
   assert.equal(context.shouldShowMobileHome(), false);
   context.window.location.href = 'https://example.test/';
@@ -232,7 +237,11 @@ test('phone Home renders Top albums and Top Artists disabled with Top tracks sel
     document: { getElementById: id => (id === 'mobile-home' ? host : null) },
   });
   vm.runInContext(fs.readFileSync(path.join(runtime, 'in-page-tabs.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'home-releases.js'), 'utf8'), context);
   context.renderMobileHome();
+  // Owner (2026-12-26): Recent is one flat list under its period dropdown, ahead of the Top lists.
+  assert.match(host.innerHTML, /^<div id="mobile-home-recent"[^>]*><div class="home-section-bar" data-home-recent-bar><div class="ui-dropdown-control ui-dropdown-control--small home-section-dropdown"><input id="home-recent-period" type="text" value="Last week" readonly role="combobox"/);
+  assert.ok(host.innerHTML.indexOf('data-home-recent-list') < host.innerHTML.indexOf('id="mobile-home-tabs"'));
   const tab = key => host.innerHTML.match(new RegExp(`<button[^>]*data-in-page-tab="${key}"[^>]*>`))[0];
   assert.match(tab('tracks'), /aria-selected="true"/);
   assert.doesNotMatch(tab('tracks'), /disabled/);

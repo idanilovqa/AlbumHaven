@@ -7463,7 +7463,8 @@ function albumDetailsCoverPreviewUrl(slot) {
 // The full-size address the viewer opens for an album's cover, and the one its art is preloaded at: the selected
 // cover shown, else the album's own cover.
 function albumFullSizeArtUrl(album, selectedCover = null) {
-  return String(selectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
+  // A release that is not in the library names its own full-size picture, an app address.
+  return String(selectedCover?.imageUrl || album?.remote_release_cover_url || (typeof buildAlbumLightboxCoverUrl === 'function'
     ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
 }
 
@@ -8034,8 +8035,10 @@ function buildAlbumServiceLinksHtml(links = []) {
 
 function buildAlbumDetailsHeaderActionsHtml(config = {}) {
   const missing = Boolean(config.missing);
+  // A release that is not in the library has no files: its header offers Close alone.
+  const hasFiles = config.remoteRelease !== true;
   const capabilities = typeof window === 'undefined' ? null : window.AlbumHavenCapabilities;
-  const canOpenFolder = !capabilities || capabilities.allows('library.files.open_location');
+  const canOpenFolder = hasFiles && (!capabilities || capabilities.allows('library.files.open_location'));
   const editLabel = missing ? 'Edit album tags unavailable while album is missing' : 'Edit album tags';
   const folderLabel = missing ? 'Open album folder unavailable while album is missing' : 'Open album in File Explorer';
   const editAttributes = { id: 'track-modal-edit-tags' };
@@ -8045,7 +8048,7 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
     if (canOpenFolder) folderAttributes['data-open-track-modal-folder'] = '1';
   }
   return [
-    ButtonComponent.renderActionButton({
+    !hasFiles ? '' : ButtonComponent.renderActionButton({
       presentation: 'bare',
       ariaLabel: editLabel,
       title: editLabel,
@@ -33681,6 +33684,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     track.mediaRef || track.media_ref || track.cueSegmentRef || track.cue_segment_ref || '',
   );
   const classes = ['album-track-table__row'];
+  // A track with nothing to play (a release that is not in the library yet) is a plain row: number, title, length.
+  const playable = track.playable !== false;
+  if (!playable) classes.push('album-track-table__row--static');
   if (track.isCurrent) classes.push('album-track-table__row--current');
   if (track.isPlaying) classes.push('album-track-table__row--playing');
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
@@ -33721,7 +33727,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       'track-playing': track.isPlaying ? 'true' : '',
     },
     cells: {
-      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
+      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${playable ? buildAlbumTrackPlayButtonHtml(track) : ''}</span>` },
       title: { content: titleHtml },
       ...optionalCells,
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },
@@ -59119,7 +59125,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -59217,7 +59223,8 @@ function renderTrackModalRelease(album) {
   const coverLookupLabel = hasUnseenAutomaticImprovement
     ? 'Open cover art look up gallery; new automatic cover candidate available'
     : 'Open cover art look up gallery';
-  const coverToolsHtml = `
+  // A release that is not in the library (Home's release tabs) has no cover to look up or files to act on.
+  const coverToolsHtml = album?.remote_release === true ? '' : `
     ${ButtonComponent.renderActionButton({
       icon: 'search',
       ariaLabel: coverLookupLabel,
@@ -59832,6 +59839,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
+        playable: album?.remote_release !== true,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -72285,11 +72293,8 @@ function handleGalleryBootstrapClick(event) {
   if (allArtistsLink) {
     event.preventDefault();
     const isLibraryHome = allArtistsLink.getAttribute?.('data-library-home') === '1';
-    const opensMobileHome = Boolean(
-      isLibraryHome
-      && typeof usesMobilePageLayout === 'function'
-      && usesMobilePageLayout()
-    );
+    // Owner (2026-12-26): the logo opens Home on every layout, phone and web.
+    const opensMobileHome = isLibraryHome;
     if (opensMobileHome && typeof prepareMobileGalleryNavigation === 'function') {
       prepareMobileGalleryNavigation();
     }
@@ -72313,40 +72318,6 @@ function handleGalleryBootstrapClick(event) {
       syncMobileSearchQueryIndicator();
     }
     closeRecentSearchPopover();
-    // A freshly loaded root gallery says all_artists_active: false yet shows exactly what Home shows;
-    // only the view's surface decides whether Home has anything to load.
-    const alreadyAtLibraryHome = Boolean(
-      isLibraryHome
-      && !opensMobileHome
-      && resolveViewSurface(state.view || {}) === 'albums'
-      && !String(state.view?.query || '').trim()
-      && !String(state.view?.selected_artist || '').trim()
-      && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
-      && !Boolean(state.view?.primary_filter_active)
-      && !Boolean(state.view?.gallery_page?.has_previous)
-      && !String(state.view?.gallery_page?.anchor_artist || '').trim()
-      && !Boolean(state.busy)
-      && !Boolean(state.ui?.activeViewRequestController)
-      && !Boolean(state.ui?.pendingViewRequest)
-      && !String(state.ui?.pendingSidebarSelectedArtist || '').trim()
-    );
-    if (alreadyAtLibraryHome) {
-      releasePendingGallerySearchSuspensions();
-      renderSidebar();
-      renderArtistGroups({ preserveScroll: true });
-      closeArtistsDrawer({ restoreFocus: false });
-      state.view.search_context = null;
-      pushBrowserViewState({
-        ...state.view,
-        query: '',
-        selected_artist: '',
-        all_artists_active: true,
-        related_filter_artists: [],
-        primary_filter_active: false,
-        search_context: null,
-      });
-      return;
-    }
     releasePendingGallerySearchSuspensions();
     let coverLoadSuspensionToken = 0;
     if (
@@ -75082,13 +75053,9 @@ function handleGalleryBootstrapPopState(options = {}) {
   updateGallerySearchDraftQuery(destination.query);
   showHistoryStepSearch(parentViewUrl);
   if (typeof syncGalleryMainStateFromLocation === 'function') syncGalleryMainStateFromLocation(options.parentViewUrl);
-  // Home is a phone page. On a wider screen the root address shows the library gallery, as it does when loaded:
-  // its Home answer carries no albums, so a Back to it showed an empty gallery (owner HISTORY-01, 2026-12-05).
-  const desktopRoot = typeof resolveViewSurface === 'function' && resolveViewSurface(destination) === 'home'
-    && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout());
   const requestUrl = options.galleryAnchorArtist
     ? buildApiUrl(destination, { galleryAnchorArtist: options.galleryAnchorArtist })
-    : desktopRoot ? buildApiUrl({ ...destination, surface_request: 'albums' }) : parentViewUrl;
+    : parentViewUrl;
   // Leaving a search for an artist page would keep the search's tree (owner 2026-11-21).
   const leavesSearchTree = Boolean(String(state.view?.query || '').trim()) && !String(destination.query || '').trim();
   const request = fetchAndRender(requestUrl, false, options);
@@ -76789,15 +76756,908 @@ function mountInPageTabs(tablist) {
 
 // END js/runtime/in-page-tabs.js
 
+// BEGIN js/runtime/release-countdown.js
+
+/* Release countdown: one engine draws the eight countdown styles, on a card of an upcoming album
+   added to the library and in the date headers of the Home release tabs. */
+const RELEASE_COUNTDOWN_STYLES = Object.freeze({
+  o1: 'Original futuristic', f2: 'Dot matrix', f3: 'Rings', c3: 'Parchment',
+  r1: 'Glow tubes', r3: 'Dashboard drums', o3: 'Original retro', n1: 'Neo',
+});
+const RELEASE_COUNTDOWN_POSITIONS = Object.freeze({ under: 'Under the cover', bottom: 'Bottom of the card', over: 'Over the cover' });
+const RELEASE_COUNTDOWN_DEFAULT_STYLE = 'r3';
+const RELEASE_COUNTDOWN_DEFAULT_POSITION = 'over';
+const RELEASE_COUNTDOWN_UNITS = Object.freeze(['days', 'hours', 'min']);
+const RELEASE_COUNTDOWN_UNIT_SPANS = Object.freeze({ days: 30, hours: 24, min: 60 });
+const RELEASE_COUNTDOWN_MINUTE_MS = 60000;
+
+// Digit strokes (glow tubes), dot-matrix digits (5 x 7) and seven-segment polygons with the segments each digit lights.
+const RELEASE_COUNTDOWN_STROKES = Object.freeze({ 0: 'M2 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z', 1: 'M3 4.2L5.6 2V14', 2: 'M2 5a3 3 0 0 1 6 0c0 2.2-1.4 3.6-6 9h6.2', 3: 'M2 2h6L4.8 6.6a3.6 3.6 0 1 1-2.9 5.6', 4: 'M6.6 14V2L2 10.5h6.8', 5: 'M7.6 2H3L2.6 7.2a3.5 3.5 0 1 1-.7 5.2', 6: 'M7 2C4 4 2 7 2 10.8a3 3 0 1 0 3-3.2c-1.6 0-2.7 1-3 2.4', 7: 'M2 2h6L4 14', 8: 'M5 7.6a2.8 2.8 0 1 1 0-5.6a2.8 2.8 0 1 1 0 5.6a3.2 3.2 0 1 1 0 6.4a3.2 3.2 0 1 1 0-6.4', 9: 'M3 14C6 12 8 9 8 5.2a3 3 0 1 0-3 3.2c1.6 0 2.7-1 3-2.4' });
+const RELEASE_COUNTDOWN_DOTS = Object.freeze({ 0: '01110100011001110101110011000101110', 1: '00100011000010000100001000010001110', 2: '01110100010000100010001000100011111', 3: '11111000100010000010000011000101110', 4: '00010001100101010010111110001000010', 5: '11111100001111000001000011000101110', 6: '00110010001000011110100011000101110', 7: '11111000010001000100010000100001000', 8: '01110100011000101110100011000101110', 9: '01110100011000101111000010001001100' });
+const RELEASE_COUNTDOWN_SEGMENTS = Object.freeze({ a: '3,0 21,0 18,4 6,4', b: '22,1 22,19 18,16 18,5', c: '22,21 22,39 18,35 18,24', d: '3,40 21,40 18,36 6,36', e: '2,21 2,39 6,35 6,24', f: '2,1 2,19 6,16 6,5', g: '3,20 6,18 18,18 21,20 18,22 6,22' });
+const RELEASE_COUNTDOWN_SEGMENTS_ON = Object.freeze(['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg']);
+const RELEASE_COUNTDOWN_GLYPHS = 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾅﾆﾇﾈﾊﾋﾎﾏﾐﾑﾒﾓﾔﾕﾗﾘﾜ012345789Z:=*+';
+
+function normalizeReleaseCountdownStyle(value) {
+  return Object.hasOwn(RELEASE_COUNTDOWN_STYLES, String(value)) ? String(value) : RELEASE_COUNTDOWN_DEFAULT_STYLE;
+}
+function normalizeReleaseCountdownPosition(value) {
+  return Object.hasOwn(RELEASE_COUNTDOWN_POSITIONS, String(value)) ? String(value) : RELEASE_COUNTDOWN_DEFAULT_POSITION;
+}
+// The saved Appearance choice, which the appearance owner writes on the document element.
+function readReleaseCountdownPreference() {
+  // A layout preference of this kind of device (client-device-preferences.js), chosen in Settings, Appearance, Album page.
+  const saved = typeof window === 'undefined' ? null : window.AlbumHavenDevicePreferences?.read?.('releaseCountdown', null);
+  return { style: normalizeReleaseCountdownStyle(saved?.style), position: normalizeReleaseCountdownPosition(saved?.position) };
+}
+
+// A release date ("YYYY-MM-DD", "YYYY-MM" or "YYYY") as the local midnight that starts it; NaN when it is no date.
+function releaseDateLocalMidnight(value) {
+  const match = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(String(value || '').trim());
+  if (!match) return NaN;
+  const [year, month, day] = [Number(match[1]), Number(match[2] || 1), Number(match[3] || 1)];
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date.getTime() : NaN;
+}
+
+// Whole days, hours and minutes left until the release moment. A started minute counts whole, so the
+// counter reaches zero exactly at the release moment; no seconds are shown.
+function releaseCountdownParts(targetMs, nowMs) {
+  const minutes = Math.max(0, Math.ceil((Number(targetMs) - Number(nowMs)) / RELEASE_COUNTDOWN_MINUTE_MS)) || 0;
+  return { days: Math.floor(minutes / 1440), hours: Math.floor((minutes % 1440) / 60), min: minutes % 60, out: minutes === 0 };
+}
+
+// The blocks of a date header: the month as text, then day, a comma and the year as separate blocks.
+// A date known only to its month or year leaves out what it does not know.
+function releaseDateHeaderParts(value, precision = 'day') {
+  const time = releaseDateLocalMidnight(value);
+  if (!Number.isFinite(time)) return null;
+  const date = new Date(time);
+  const known = ['day', 'month', 'year'].includes(precision) ? precision : 'day';
+  const year = String(date.getFullYear());
+  const month = known === 'year' ? '' : date.toLocaleDateString('en-US', { month: 'long' });
+  const day = known === 'day' ? String(date.getDate()).padStart(2, '0') : '';
+  const label = known === 'year' ? year
+    : date.toLocaleDateString('en-US', known === 'month' ? { month: 'long', year: 'numeric' } : { month: 'long', day: 'numeric', year: 'numeric' });
+  return { month, day, comma: Boolean(day), year, label };
+}
+
+// Parchment digits sit on torn sheets, one fixed outline per digit (seeded, so every page draws the same sheets).
+let releaseCountdownLeafPaths = null;
+function releaseCountdownLeafPath(digit) {
+  if (!releaseCountdownLeafPaths) {
+    let seed = 7;
+    const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const steps = (from, to, count) => Array.from({ length: count }, (_unused, index) => from + (to - from) * index / count);
+    releaseCountdownLeafPaths = Array.from({ length: 10 }, () => {
+      const points = [], wave = random() * 6, jitter = () => (random() - .5) * 1.5;
+      steps(2, 27, 10).forEach(x => points.push([x, 2.2 + Math.sin(x / 5 + wave) * .8 + jitter()]));
+      steps(2, 39, 14).forEach(y => points.push([27 + Math.sin(y / 7 + wave) * .7 + jitter(), y]));
+      steps(27, 2, 10).forEach(x => points.push([x, 38.6 + Math.sin(x / 6 - wave) * .9 + jitter()]));
+      steps(39, 2, 14).forEach(y => points.push([2 + Math.sin(y / 8 - wave) * .7 + jitter(), y]));
+      return `M${points.map(point => point.map(value => value.toFixed(1)).join(' ')).join('L')}Z`;
+    });
+  }
+  return releaseCountdownLeafPaths[Number(digit) % 10];
+}
+function releaseCountdownLeafHtml(digit) {
+  const path = releaseCountdownLeafPath(digit);
+  return `<svg class="rc-sheet" viewBox="0 0 29 41" preserveAspectRatio="none"><path fill="url(#rc-pg)" filter="url(#rc-pf)" d="${path}"/><path fill="url(#rc-pe)" stroke="#6b421a" stroke-opacity=".55" stroke-width=".7" d="${path}"/></svg><b>${digit}</b>`;
+}
+function releaseCountdownStrokeHtml(digit) {
+  const path = RELEASE_COUNTDOWN_STROKES[digit];
+  return `<svg class="rc-svg" viewBox="0 0 10 16" aria-hidden="true"><path class="rc-ghost" d="${RELEASE_COUNTDOWN_STROKES[8]}"/><path class="rc-glow" pathLength="1" d="${path}"/><path class="rc-core" pathLength="1" d="${path}"/></svg>`;
+}
+// What a face shows for one character in the styles that swap whole faces.
+function releaseCountdownFaceHtml(style, character) {
+  if (style === 'c3') return releaseCountdownLeafHtml(character);
+  if (style === 'r1') return releaseCountdownStrokeHtml(character);
+  return String(character);
+}
+function releaseCountdownGlyph() {
+  return RELEASE_COUNTDOWN_GLYPHS[Math.floor(Math.random() * RELEASE_COUNTDOWN_GLYPHS.length)];
+}
+
+// Gradients and the paper filter the Rings and Parchment styles paint with, and Neo's falling-code tiles:
+// added to the page once, when a countdown or styled date is first drawn.
+let releaseCountdownAssetsReady = false;
+function ensureReleaseCountdownAssets() {
+  if (releaseCountdownAssetsReady || typeof document === 'undefined' || !document.body) return;
+  releaseCountdownAssetsReady = true;
+  document.body.insertAdjacentHTML('beforeend', `<svg class="release-countdown-defs" width="0" height="0" aria-hidden="true" focusable="false"><defs><linearGradient id="rc-gr" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5cf2ff"/><stop offset="1" stop-color="#a06bff"/></linearGradient>
+<linearGradient id="rc-pg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#efdfb8"/><stop offset=".5" stop-color="#e3cb97"/><stop offset="1" stop-color="#d2b278"/></linearGradient>
+<radialGradient id="rc-pe" cx=".45" cy=".42" r=".72"><stop stop-color="#fff6dc" stop-opacity=".3"/><stop offset=".55" stop-color="#fff6dc" stop-opacity="0"/><stop offset="1" stop-color="#5a3010" stop-opacity=".62"/></radialGradient>
+<filter id="rc-pf" x="-3%" y="-10%" width="106%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".09" numOctaves="3" seed="5" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2" result="d"/><feTurbulence type="fractalNoise" baseFrequency=".035 .11" numOctaves="4" seed="11"/><feColorMatrix values="0 0 0 0 .45  0 0 0 0 .28  0 0 0 0 .1  0 0 0 1.7 -.72" result="t"/><feComposite in="t" in2="d" operator="in" result="tt"/><feMerge><feMergeNode in="d"/><feMergeNode in="tt"/></feMerge></filter></defs></svg>`);
+}
+let releaseCountdownRainReady = false;
+function ensureReleaseCountdownRain() {
+  if (releaseCountdownRainReady || typeof document === 'undefined') return;
+  releaseCountdownRainReady = true;
+  const tile = (width, height, step, dim) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width * 2; canvas.height = height * 2;
+    const context = canvas.getContext?.('2d');
+    if (!context) return 'none';
+    context.scale(2, 2);
+    context.font = '700 7px "MS Gothic",Consolas,monospace';
+    context.textAlign = 'center';
+    for (let x = step / 2; x < width; x += step) {
+      const start = Math.random() * height, length = 5 + Math.floor(Math.random() * 5), brightness = (.45 + Math.random() * .55) * dim;
+      for (let index = 0; index < length; index += 1) {
+        context.fillStyle = index === length - 1 ? `rgba(190,255,205,${brightness})` : `rgba(31,212,90,${brightness * (index + 1) / length})`;
+        const y = (start + index * 7.5) % height;
+        context.fillText(releaseCountdownGlyph(), x, y < 7 ? y + 7 : y);
+      }
+    }
+    return `url(${canvas.toDataURL()})`;
+  };
+  document.documentElement.style.setProperty('--rc-rain1', tile(180, 120, 9, .8));
+  document.documentElement.style.setProperty('--rc-rain2', tile(210, 120, 15, .5));
+}
+
+// A countdown to `targetMs`, drawn as a bar of a card. drawReleaseCountdowns fills in its digits.
+function buildReleaseCountdownHtml(style, targetMs) {
+  const key = normalizeReleaseCountdownStyle(style);
+  const units = RELEASE_COUNTDOWN_UNITS.map(unit => `<div class="rc-unit" data-rc-unit="${unit}"><div class="rc-digits"></div>${key === 'o1' ? `<div class="rc-gauge">${'<i></i>'.repeat(8)}</div>` : ''}<div class="rc-label">${unit}</div></div>`).join('');
+  return `<span class="release-countdown rc-bar rc-${key}" data-release-countdown="${key}" data-release-countdown-target="${Number(targetMs) || 0}"><span class="rc-sr"></span><div class="rc-window"><div class="rc-fx" aria-hidden="true"></div><div class="rc-units" aria-hidden="true">${units}</div><div class="rc-now">Out now</div></div></span>`;
+}
+
+// A date in the countdown's style: the month as styled text, then day, comma and year as blocks (pills in Rings).
+function buildReleaseDateHeaderHtml(style, value, precision = 'day') {
+  const key = normalizeReleaseCountdownStyle(style);
+  const parts = releaseDateHeaderParts(value, precision);
+  if (!parts) return '';
+  const block = (text, modifier = '') => `<span class="rc-unit${modifier ? ` ${modifier}` : ''}" data-rc-unit="days" data-rc-text="${escapeHtml(text)}" aria-hidden="true">${key === 'f3'
+    ? `<span class="rc-pill">${escapeHtml(/^\d+$/.test(text) ? String(Number(text)) : text)}</span>` : '<span class="rc-digits"></span>'}</span>`;
+  return `<span class="release-countdown release-date rc-${key}" data-release-date-style="${key}"><span class="rc-sr">${escapeHtml(parts.label)}</span>${parts.month ? `<span class="release-date__month" aria-hidden="true">${escapeHtml(parts.month)}</span>` : ''}${parts.day ? block(parts.day, 'rc-day') : ''}${parts.comma ? block(',', 'rc-comma') : ''}${block(parts.year)}</span>`;
+}
+
+// Shows `character` in one cell, in the style's own way of changing a digit.
+function putReleaseCountdownCharacter(cell, character, style, unit, amount) {
+  const previous = cell.dataset.rcValue;
+  if (previous === character) return;
+  cell.dataset.rcValue = character;
+  if (style === 'f2') {
+    if (!cell.firstChild) {
+      cell.innerHTML = `<svg class="rc-svg" viewBox="0 0 10 14">${Array.from({ length: 35 }, (_unused, index) => {
+        const delay = (index % 5 + Math.floor(index / 5)) * 28;
+        return `<circle cx="${index % 5 * 2 + 1}" cy="${Math.floor(index / 5) * 2 + 1}" r=".8" style="transition-delay:${delay}ms;animation-delay:${delay}ms"/>`;
+      }).join('')}</svg>`;
+    }
+    cell.querySelectorAll('circle').forEach((circle, index) => {
+      const on = RELEASE_COUNTDOWN_DOTS[character]?.[index] === '1', was = circle.classList.contains('is-on');
+      circle.classList.remove('is-hot');
+      if (previous != null && on !== was) { void circle.getBoundingClientRect(); circle.classList.add('is-hot'); }
+      circle.classList.toggle('is-on', on);
+    });
+    return;
+  }
+  if (style === 'o1') {
+    if (!cell.firstChild) {
+      cell.innerHTML = `<svg class="rc-svg" viewBox="0 0 24 40">${Object.keys(RELEASE_COUNTDOWN_SEGMENTS).map(segment => `<polygon data-rc-segment="${segment}" points="${RELEASE_COUNTDOWN_SEGMENTS[segment]}"/>`).join('')}</svg>`;
+    }
+    const svg = cell.firstChild;
+    svg.querySelectorAll('polygon').forEach(polygon => polygon.classList.toggle('is-on', (RELEASE_COUNTDOWN_SEGMENTS_ON[character] || '').includes(polygon.dataset.rcSegment)));
+    if (previous != null) { svg.classList.remove('is-hit'); void svg.getBoundingClientRect(); svg.classList.add('is-hit'); }
+    return;
+  }
+  if (style === 'n1') {
+    if (!cell.firstChild) cell.innerHTML = '<span class="rc-face"></span>';
+    const face = cell.firstChild;
+    if (previous == null || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { face.textContent = character; return; }
+    let turns = 0;
+    face.classList.add('is-scramble');
+    const step = () => {
+      if (cell.dataset.rcValue !== character || !cell.isConnected) return;
+      if (++turns > 10) { face.textContent = character; face.classList.remove('is-scramble'); return; }
+      face.textContent = releaseCountdownGlyph();
+      setTimeout(step, 55);
+    };
+    step();
+    return;
+  }
+  if (style === 'o3') {
+    const half = (className, value) => `<span class="rc-half ${className}"><b>${escapeHtml(value)}</b></span>`;
+    const settled = half('rc-top', character) + half('rc-bottom', character);
+    cell.innerHTML = previous == null ? settled
+      : half('rc-top', character) + half('rc-bottom', previous) + half('rc-top rc-flip-top', previous) + half('rc-bottom rc-flip-bottom', character);
+    if (previous != null) setTimeout(() => { if (cell.dataset.rcValue === character) cell.innerHTML = settled; }, 700);
+    return;
+  }
+  if (style === 'f3') {
+    if (!cell.querySelector('svg')) cell.insertAdjacentHTML('afterbegin', '<svg class="rc-ring" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16"/><circle class="rc-arc" cx="18" cy="18" r="16" pathLength="100" stroke-dasharray="100 100"/></svg>');
+    cell.querySelector('.rc-arc').style.strokeDashoffset = 100 - Math.min(100, amount / RELEASE_COUNTDOWN_UNIT_SPANS[unit] * 100);
+  }
+  const shown = cell.querySelector('.rc-face:not(.is-old)');
+  cell.insertAdjacentHTML('beforeend', `<span class="rc-face${shown ? ' is-new' : ''}">${releaseCountdownFaceHtml(style, character)}</span>`);
+  if (shown) {
+    shown.classList.remove('is-new');
+    shown.classList.add('is-old');
+    setTimeout(() => shown.remove(), style === 'c3' ? 740 : 980);
+  }
+}
+
+// The comma block of a date header, drawn from the style's own parts.
+function drawReleaseDateComma(cell, style) {
+  const svg = cell.querySelector('svg.rc-svg');
+  if (style === 'o1' && svg) {
+    svg.querySelectorAll('.is-on').forEach(polygon => polygon.classList.remove('is-on'));
+    const mark = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    mark.setAttribute('points', '9,30 15,30 15,36 11,42 8,42 10,36 9,36');
+    mark.setAttribute('class', 'is-on');
+    svg.appendChild(mark);
+  } else if (style === 'f2' && svg) {
+    svg.querySelectorAll('circle').forEach((circle) => {
+      const x = Number(circle.getAttribute('cx')), y = Number(circle.getAttribute('cy'));
+      circle.classList.toggle('is-on', (x === 5 && (y === 9 || y === 11)) || (x === 3 && y === 13));
+    });
+  } else if (style === 'r1' && svg) {
+    const stroke = 'M5.4 10.6v1.9l-1.6 2.6';
+    svg.querySelector('.rc-glow')?.setAttribute('d', stroke);
+    svg.querySelector('.rc-core')?.setAttribute('d', '');
+    svg.querySelector('.rc-ghost')?.setAttribute('d', stroke);
+  } else {
+    cell.querySelectorAll('b, .rc-face').forEach((element) => { if (!element.children.length) element.textContent = ','; });
+  }
+}
+
+// Draws the blocks of every styled date under `root` that is not drawn yet.
+function fillReleaseDateHeaders(root = document) {
+  const blocks = root?.querySelectorAll?.('.release-date .rc-digits') || [];
+  if (blocks.length) ensureReleaseCountdownAssets();
+  blocks.forEach((digits) => {
+    if (digits.children.length) return;
+    const style = normalizeReleaseCountdownStyle(digits.closest('.release-date')?.dataset.releaseDateStyle);
+    const unit = digits.parentElement;
+    const comma = unit.classList.contains('rc-comma');
+    const text = comma ? '0' : String(unit.dataset.rcText || '').replace(/\D/g, '');
+    digits.innerHTML = Array.from(text, () => '<div class="rc-cell"></div>').join('');
+    Array.from(text).forEach((character, index) => putReleaseCountdownCharacter(digits.children[index], character, style, 'days', Number(character) || 0));
+    if (comma && digits.firstChild) drawReleaseDateComma(digits.firstChild, style);
+  });
+}
+
+// Brings every countdown under `root` to `nowMs`.
+function drawReleaseCountdowns(root = document, nowMs = Date.now()) {
+  const countdowns = root?.querySelectorAll?.('.release-countdown[data-release-countdown]') || [];
+  if (countdowns.length) ensureReleaseCountdownAssets();
+  countdowns.forEach((countdown) => {
+    const style = normalizeReleaseCountdownStyle(countdown.dataset.releaseCountdown);
+    if (style === 'n1') ensureReleaseCountdownRain();
+    const left = releaseCountdownParts(Number(countdown.dataset.releaseCountdownTarget), nowMs);
+    countdown.classList.toggle('is-out', left.out);
+    countdown.classList.toggle('is-long', left.days > 99);
+    const label = left.out ? 'Out now' : `${left.days} days, ${left.hours} hours, ${left.min} minutes`;
+    const reader = countdown.querySelector('.rc-sr');
+    if (reader && reader.textContent !== label) reader.textContent = label;
+    countdown.querySelectorAll('.rc-unit').forEach((unitElement) => {
+      const unit = unitElement.dataset.rcUnit, amount = left[unit], text = String(amount).padStart(2, '0');
+      const digits = unitElement.querySelector('.rc-digits');
+      // Rings shows a unit as one number in its ring; every other style shows one cell per digit.
+      const characters = style === 'f3' ? [text] : Array.from(text);
+      while (digits.children.length < characters.length) digits.insertAdjacentHTML('afterbegin', '<div class="rc-cell"></div>');
+      while (digits.children.length > characters.length) digits.firstElementChild.remove();
+      characters.forEach((character, index) => putReleaseCountdownCharacter(digits.children[index], character, style, unit, amount));
+      if (style === 'o1') {
+        const filled = Math.min(8, Math.ceil(8 * amount / RELEASE_COUNTDOWN_UNIT_SPANS[unit]));
+        unitElement.querySelectorAll('.rc-gauge i').forEach((bar, index) => { bar.className = index < filled ? (index === filled - 1 ? 'is-on is-last' : 'is-on') : ''; });
+      }
+    });
+  });
+}
+
+// One timer for every countdown on the page: it draws now, then on each minute boundary, and stops with stopReleaseCountdownTimer.
+let releaseCountdownTimer = 0;
+let releaseCountdownTimerRoot = null;
+function startReleaseCountdownTimer(root) {
+  stopReleaseCountdownTimer();
+  releaseCountdownTimerRoot = root || null;
+  const tick = () => {
+    const scope = releaseCountdownTimerRoot;
+    if (!scope) return;
+    drawReleaseCountdowns(scope);
+    releaseCountdownTimer = setTimeout(tick, RELEASE_COUNTDOWN_MINUTE_MS - Date.now() % RELEASE_COUNTDOWN_MINUTE_MS + 20);
+  };
+  if (releaseCountdownTimerRoot) tick();
+}
+function stopReleaseCountdownTimer() {
+  if (releaseCountdownTimer) clearTimeout(releaseCountdownTimer);
+  releaseCountdownTimer = 0;
+  releaseCountdownTimerRoot = null;
+}
+function releaseCountdownTimerRunning() {
+  return Boolean(releaseCountdownTimerRoot);
+}
+
+// END js/runtime/release-countdown.js
+
+// BEGIN js/runtime/home-releases.js
+
+/* Home's sections (mobile-home.js owns the page): Recent, New releases, Upcoming releases and Shop editions.
+   Each section asks the server when it is first shown; a filter or period change asks for that section alone. */
+const HOME_RECENT_PERIODS = Object.freeze([['week', 'Last week'], ['month', 'Last month'], ['half_year', 'Last 6 months'], ['year', 'Last year']]);
+const HOME_SHOP_SORTS = Object.freeze([['date', 'Release date'], ['artist', 'Artist'], ['shop', 'Shop']]);
+const HOME_SHOP_FORMATS = Object.freeze([['all', 'All', null], ['vinyl', 'Vinyl', /LP|vinyl/i], ['cd', 'CD', /CD/i], ['video', 'Blu-ray & DVD', /Blu-?ray|DVD/i]]);
+const HOME_SHOP_VISIBLE_EDITIONS = 5;
+const HOME_RELEASE_LONG_PRESS_MS = 500;
+const HOME_RELEASE_LONG_PRESS_MOVE_PX = 12;
+
+const homeReleasesState = {
+  host: null,
+  bound: false,
+  shown: false,
+  section: 'recent',
+  recent: { period: 'week', albums: null, status: 'idle', request: 0 },
+  new: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
+  upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
+  shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
+  details: new Map(),
+  longPress: null,
+  swallowClickId: '',
+};
+
+function homeReleasesAllowed(action) {
+  return typeof window !== 'undefined' && window.AlbumHavenCapabilities?.allows?.(`library.releases.${action}`) === true;
+}
+
+// The Home sections this account may open, in the order of their tabs.
+function homeSectionTabs() {
+  const tabs = [{ key: 'recent', label: 'Recent', panelId: 'mobile-home-recent' }];
+  if (homeReleasesAllowed('read')) {
+    tabs.push({ key: 'new', label: 'New releases', panelId: 'mobile-home-new' },
+      { key: 'upcoming', label: 'Upcoming releases', panelId: 'mobile-home-upcoming' },
+      { key: 'shops', label: 'Shop editions', panelId: 'mobile-home-shops' });
+  }
+  return tabs;
+}
+
+// The shared small dropdown: a readonly combobox whose menu (index.html) opens through openGalleryMainSurface.
+function buildHomeDropdownHtml({ id, menuId, label, value }) {
+  return `<div class="ui-dropdown-control ui-dropdown-control--small home-section-dropdown"><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(value)}" readonly role="combobox" aria-label="${escapeHtml(label)}" aria-haspopup="menu" aria-controls="${escapeHtml(menuId)}" aria-expanded="false" autocomplete="off" data-home-dropdown="${escapeHtml(menuId)}"></div>`;
+}
+
+function homeChoiceLabel(choices, key) {
+  return (choices.find(([value]) => value === key) || choices[0])[1];
+}
+
+// What Recent shows above the Top lists, and the panels of the release sections.
+function buildHomeRecentListHtml() {
+  return `<div class="home-section-bar" data-home-recent-bar>${buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) })}</div><div class="home-section-body" data-home-recent-list></div>`;
+}
+function buildHomeReleasePanelsHtml() {
+  return homeSectionTabs().filter(tab => tab.key !== 'recent').map(tab => `<section class="home-section" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-recents-navigation-${tab.key}" data-home-section="${tab.key}" hidden></section>`).join('');
+}
+
+function buildHomeStatusHtml(status, emptyText) {
+  if (status === 'failed') {
+    return typeof buildOnPageAlertHtml === 'function'
+      ? buildOnPageAlertHtml({ severity: 'error', title: 'This could not be loaded', message: 'Album Haven did not get an answer. Open the tab again to retry.' })
+      : '<p class="utility-empty-state">This could not be loaded.</p>';
+  }
+  return `<p class="utility-empty-state"${status === 'loading' ? ' role="status"' : ''}>${escapeHtml(status === 'loading' ? 'Loading…' : emptyText)}</p>`;
+}
+
+async function fetchHomeJson(url, options) {
+  const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' }, ...options });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload || payload.ok === false) throw new Error(String(payload?.error || `Request failed (${response.status})`));
+  return payload;
+}
+
+/* Recent: one flat list, the album played last first. */
+function homeRecentCardAlbum(item) {
+  const rating = Number(item?.rating);
+  const { cover_path: _coverPath, ...album } = item || {};
+  return { ...album, preview_only: true, album_preference: Number.isInteger(rating) && rating >= 1 && rating <= 10 ? { rating } : null };
+}
+function buildHomeRecentCardHtml(item, index) {
+  const plays = Math.max(0, Number(item?.play_count) || 0);
+  const card = albumCardHtml(homeRecentCardAlbum(item), { displayMode: 'cards', coverPriority: index < 12 ? 'visible' : 'near' });
+  // The plays line closes the card's information, under its track count and length.
+  return card.replace(/<\/div>\s*<\/section>\s*$/, `<p class="home-recent-plays">${plays} play${plays === 1 ? '' : 's'}</p></div></section>`);
+}
+function renderHomeRecent() {
+  const list = homeReleasesState.host?.querySelector('[data-home-recent-list]');
+  if (!list) return;
+  const { albums, status } = homeReleasesState.recent;
+  if (!albums?.length) {
+    list.innerHTML = buildHomeStatusHtml(albums ? 'empty' : status, 'Nothing played in this period.');
+    return;
+  }
+  list.innerHTML = `<div class="album-row mobile-home-grid" data-home-recent-grid>${albums.map(buildHomeRecentCardHtml).join('')}</div>`;
+  list.querySelectorAll('img[data-gallery-cover-src]').forEach((image) => {
+    const source = image.getAttribute('data-gallery-cover-src');
+    if (!source) return;
+    if (typeof loadGalleryCoverPreviewImage === 'function') void loadGalleryCoverPreviewImage(image, source);
+    else image.src = source;
+  });
+}
+async function loadHomeRecent() {
+  const recent = homeReleasesState.recent;
+  const request = ++recent.request;
+  recent.status = 'loading';
+  if (!recent.albums) renderHomeRecent();
+  try {
+    const payload = await fetchHomeJson(`/home/recent-albums?period=${encodeURIComponent(recent.period)}`);
+    if (request !== recent.request) return;
+    recent.albums = Array.isArray(payload.albums) ? payload.albums : [];
+    recent.status = 'ready';
+  } catch (_error) {
+    if (request !== recent.request) return;
+    recent.albums = null;
+    recent.status = 'failed';
+  }
+  renderHomeRecent();
+}
+
+/* New and Upcoming releases: cards under date headers, filtered by genre. */
+function homeReleaseYear(release) {
+  return String(release?.date || '').slice(0, 4);
+}
+function homeReleaseCountsDown(section, release) {
+  return section === 'upcoming' && release?.added === true && release.date_precision === 'day'
+    && Number.isFinite(releaseDateLocalMidnight(release.date));
+}
+function buildHomeReleaseCardHtml(section, release, preference) {
+  const id = Number(release.id);
+  const title = String(release.title || '');
+  const trackCount = Number(release.track_count) || 0;
+  const thumbnail = String(release.cover_thumbnail_url || release.cover_url || '').trim();
+  const artboxHtml = buildAlbumArtboxHtml({
+    state: thumbnail ? 'ready' : 'empty',
+    label: `Album cover for ${title}`,
+    coverHtml: thumbnail ? `<img loading="lazy" decoding="async" src="${escapeHtml(thumbnail)}" alt="" data-cover-visual-state="ready">` : '',
+  });
+  let card = buildGalleryCardHtml({
+    identity: `home-release:${id}`, renderKey: `home-release:${id}`, albumKey: `home-release:${id}`, albumFallback: '',
+    openLabel: `Open ${title}`, title, artist: release.artist, year: homeReleaseYear(release), ratingHtml: '',
+    trackCount, lengthDisplay: trackCount ? formatAlbumDuration(Number(release.length_seconds) || 0) : '',
+    artboxHtml, sourceCategories: [], displayMode: 'cards',
+  });
+  // A release with no track list yet names its type where the track count would be.
+  if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
+  const counts = homeReleaseCountsDown(section, release);
+  const position = { under: 'rc-under', bottom: 'rc-bottom-bar', over: 'rc-over' }[preference.position];
+  card = card.replace('<section class="album-card"', `<section class="album-card home-release-card${counts ? ` has-release-countdown ${position}` : ''}" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
+  if (!counts) return card;
+  const bar = buildReleaseCountdownHtml(preference.style, releaseDateLocalMidnight(release.date));
+  return preference.position === 'bottom'
+    ? card.replace(/<\/section>\s*$/, `${bar}</section>`)
+    : card.replace('</button>', `</button>${bar}`);
+}
+function buildHomeGenrePillsHtml(sectionState) {
+  if (!sectionState.genres.length) return '';
+  const pill = (label, selected, genre) => buildFilterPillHtml({ label, selected, dataAttributes: { 'home-release-genre': genre } });
+  return `<div class="home-section-bar home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
+}
+function renderHomeReleases(section) {
+  const panel = homeReleasesState.host?.querySelector(`[data-home-section="${section}"]`);
+  const sectionState = homeReleasesState[section];
+  if (!panel) return;
+  const pills = buildHomeGenrePillsHtml(sectionState);
+  if (!sectionState.releases?.length) {
+    panel.innerHTML = pills + buildHomeStatusHtml(sectionState.releases ? 'empty' : sectionState.status,
+      section === 'upcoming' ? 'No upcoming releases.' : 'No new releases.');
+    return;
+  }
+  const preference = readReleaseCountdownPreference();
+  const groups = [];
+  for (const release of sectionState.releases) {
+    const key = `${release.date}|${release.date_precision || 'day'}`;
+    if (groups.at(-1)?.key !== key) groups.push({ key, date: release.date, precision: release.date_precision || 'day', releases: [] });
+    groups.at(-1).releases.push(release);
+  }
+  panel.style.removeProperty('--home-release-card-height');
+  panel.innerHTML = pills + groups.map(group => `<section class="home-release-group"><h3 class="home-release-date">${buildReleaseDateHeaderHtml(preference.style, group.date, group.precision) || escapeHtml(group.date)}<span class="gallery-divider__line" aria-hidden="true"></span></h3><div class="album-row mobile-home-grid">${group.releases.map(release => buildHomeReleaseCardHtml(section, release, preference)).join('')}</div></section>`).join('');
+  fillReleaseDateHeaders(panel);
+  drawReleaseCountdowns(panel);
+  // A card that carries a countdown under its cover or at its bottom is taller: every card of the section takes that height.
+  let tallest = 0;
+  panel.querySelectorAll('.home-release-card').forEach((card) => { tallest = Math.max(tallest, card.offsetHeight || 0); });
+  if (tallest && panel.querySelector('.has-release-countdown')) panel.style.setProperty('--home-release-card-height', `${tallest}px`);
+}
+async function loadHomeReleases(section) {
+  const sectionState = homeReleasesState[section];
+  const request = ++sectionState.request;
+  sectionState.status = 'loading';
+  // A filter change keeps the cards already shown until the answer arrives.
+  if (!sectionState.releases) renderHomeReleases(section);
+  try {
+    const genres = sectionState.selected.length ? `&genres=${encodeURIComponent(sectionState.selected.join(','))}` : '';
+    const payload = await fetchHomeJson(`/home/releases?tab=${section}${genres}`);
+    if (request !== sectionState.request) return;
+    sectionState.releases = Array.isArray(payload.releases) ? payload.releases : [];
+    // The genre list of an unfiltered answer is the whole list; a filtered answer never shortens it.
+    const genreList = Array.isArray(payload.genres) ? payload.genres.map(String) : [];
+    sectionState.genres = [...new Set([...(sectionState.selected.length ? sectionState.genres : []), ...genreList])];
+    sectionState.status = 'ready';
+  } catch (_error) {
+    if (request !== sectionState.request) return;
+    sectionState.releases = null;
+    sectionState.status = 'failed';
+  }
+  renderHomeReleases(section);
+}
+function findHomeRelease(id) {
+  for (const section of ['upcoming', 'new']) {
+    const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
+    if (release) return { section, release };
+  }
+  return null;
+}
+
+// A release as the album Album Details draws: its tracks and lengths, nothing to play and no file.
+function homeReleaseDetailsAlbum(release) {
+  const tracks = (Array.isArray(release.tracks) ? release.tracks : []).map((track, index) => {
+    const seconds = Number(track?.length_seconds) || 0;
+    return {
+      title: String(track?.title || ''), track_number: Number(track?.position) || index + 1, disc_number: Number(track?.disc) || 1,
+      duration_seconds: seconds, duration_display: seconds ? formatAlbumDuration(seconds) : '', path: '',
+      artist: String(release.artist || ''), album_artist: String(release.artist || ''), album: String(release.title || ''),
+    };
+  });
+  const total = Number(release.length_seconds) || tracks.reduce((sum, track) => sum + track.duration_seconds, 0);
+  return {
+    key: `home-release:${Number(release.id)}`, name: String(release.title || ''), album_artist: String(release.artist || ''),
+    year: homeReleaseYear(release), release_type: String(release.type || 'Album').toUpperCase(), tracks, track_count: tracks.length,
+    total_duration_seconds: total, total_duration_display: total ? formatAlbumDuration(total) : '',
+    cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
+    remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
+    remote_release: true, allowed_actions: {},
+  };
+}
+async function openHomeReleaseDetails(id) {
+  const known = findHomeRelease(id)?.release;
+  try {
+    let release = homeReleasesState.details.get(Number(id));
+    if (!release) {
+      release = (await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`)).release;
+      if (!release) throw new Error('No release');
+      homeReleasesState.details.set(Number(id), release);
+    }
+    if (!homeReleasesState.shown) return;
+    openTrackModal(homeReleaseDetailsAlbum({ ...known, ...release }), { originCardKey: `home-release:${Number(id)}` });
+  } catch (_error) {
+    showToast('Unable to load this release.', 'error', 3200);
+  }
+}
+
+/* Add to Library and Remove from Library: a release card's own menu, on right-click and on a long press. */
+function ensureHomeReleaseMenu() {
+  let menu = document.getElementById('home-release-context-menu');
+  if (menu) return menu;
+  menu = document.createElement('div');
+  menu.id = 'home-release-context-menu';
+  menu.className = 'album-card-context-menu';
+  menu.hidden = true;
+  document.body.appendChild(menu);
+  menu.addEventListener('click', (event) => {
+    const action = event.target.closest?.('[data-home-release-action]');
+    if (!action || action.disabled) return;
+    const id = Number(menu.dataset.homeReleaseId);
+    hideHomeReleaseMenu();
+    void setHomeReleaseInLibrary(id, action.dataset.homeReleaseAction === 'add');
+  });
+  return menu;
+}
+function hideHomeReleaseMenu() {
+  const menu = document.getElementById('home-release-context-menu');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  menu.scrollOrigin = null;
+  if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
+}
+function showHomeReleaseMenu(x, y, id) {
+  const release = findHomeRelease(id)?.release;
+  if (!release) return false;
+  const item = release.added === true
+    ? (release.can_remove === true && homeReleasesAllowed('remove') ? ['remove', 'Remove from Library'] : null)
+    : (homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null);
+  if (!item) { hideHomeReleaseMenu(); return false; }
+  if (typeof hideAlbumCardContextMenu === 'function') hideAlbumCardContextMenu();
+  const menu = ensureHomeReleaseMenu();
+  menu.dataset.homeReleaseId = String(Number(id));
+  menu.innerHTML = `<button type="button" class="album-card-context-menu-item" data-home-release-action="${item[0]}">${item[1]}</button>`;
+  menu.hidden = false;
+  if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideHomeReleaseMenu);
+  recordPointerMenuScrollOrigin(menu, x, y);
+  placePointerMenu(menu, x, y);
+  return true;
+}
+async function setHomeReleaseInLibrary(id, add) {
+  try {
+    const payload = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}/library`, { method: add ? 'POST' : 'DELETE' });
+    for (const section of ['new', 'upcoming']) {
+      const release = homeReleasesState[section].releases?.find(candidate => Number(candidate.id) === Number(id));
+      if (!release) continue;
+      release.added = payload.added === true;
+      release.can_remove = release.added && payload.can_remove === true;
+      renderHomeReleases(section);
+    }
+    showToast(add ? 'Added to your library.' : 'Removed from your library.', 'success', 2600);
+  } catch (_error) {
+    showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
+  }
+}
+function homeReleaseCardId(target) {
+  const card = target?.closest?.('.home-release-card[data-home-release-id]');
+  return card && homeReleasesState.host?.contains(card) ? card.dataset.homeReleaseId : '';
+}
+function clearHomeReleaseLongPress() {
+  if (homeReleasesState.longPress?.timer) clearTimeout(homeReleasesState.longPress.timer);
+  homeReleasesState.longPress = null;
+}
+
+/* Shop editions: one framed block per album, sorted and filtered here. */
+function homeShopAlbumKey(album) {
+  return `${album.artist}|${album.title}|${album.date}`;
+}
+function homeShopSortName(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|a)\s+/i, '').toLowerCase();
+}
+function homeShopDateLabel(value) {
+  const parts = releaseDateHeaderParts(value, /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? 'day' : /^\d{4}-\d{2}$/.test(String(value || '')) ? 'month' : 'year');
+  return parts ? parts.label : String(value || '');
+}
+function homeShopToday() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+// The albums the filters keep, each with the editions the format filter keeps, in the chosen order.
+function selectHomeShopAlbums(albums, { sort, format, availability }, today = homeShopToday()) {
+  const pattern = (HOME_SHOP_FORMATS.find(([key]) => key === format) || HOME_SHOP_FORMATS[0])[2];
+  const upcoming = album => String(album.date || '') > today;
+  const kept = (Array.isArray(albums) ? albums : []).map(album => ({
+    ...album,
+    editions: (Array.isArray(album.editions) ? album.editions : []).filter(edition => !pattern || pattern.test(String(edition.format || ''))),
+  })).filter(album => album.editions.length
+    && (availability === 'all' || (availability === 'preorder') === upcoming(album)));
+  const byDate = (left, right) => {
+    // Pre-orders first, the soonest first; then what is out, the newest first.
+    const leftUpcoming = upcoming(left), rightUpcoming = upcoming(right);
+    if (leftUpcoming !== rightUpcoming) return leftUpcoming ? -1 : 1;
+    const order = String(left.date || '').localeCompare(String(right.date || ''));
+    return (leftUpcoming ? order : -order) || homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist));
+  };
+  if (sort === 'artist') {
+    return kept.sort((left, right) => homeShopSortName(left.artist).localeCompare(homeShopSortName(right.artist)) || byDate(left, right));
+  }
+  return kept.sort(byDate);
+}
+// Under Shop, an album is listed once under every shop that sells one of its editions, with those editions only.
+function groupHomeShopAlbums(albums) {
+  const groups = new Map();
+  for (const album of albums) {
+    for (const edition of album.editions) {
+      for (const shop of Array.isArray(edition.shops) ? edition.shops : []) {
+        const name = String(shop.shop || '').trim() || 'Shop';
+        if (!groups.has(name)) groups.set(name, new Map());
+        const listed = groups.get(name);
+        const key = homeShopAlbumKey(album);
+        if (!listed.has(key)) listed.set(key, { ...album, editions: [] });
+        listed.get(key).editions.push({ ...edition, shops: [shop] });
+      }
+    }
+  }
+  return [...groups].sort(([left], [right]) => homeShopSortName(left).localeCompare(homeShopSortName(right)))
+    .map(([shop, listed]) => ({ shop, albums: [...listed.values()] }));
+}
+function buildHomeShopAlbumHtml(album, scope = '') {
+  const key = `${scope}|${homeShopAlbumKey(album)}`;
+  const expanded = homeReleasesState.shops.expanded.has(key);
+  const image = String(album.image_url || '').trim();
+  const cover = buildAlbumArtboxHtml({
+    state: image ? 'ready' : 'empty', label: `Album cover for ${album.title || ''}`,
+    coverHtml: image ? `<img loading="lazy" decoding="async" src="${escapeHtml(image)}" alt="">` : '',
+  });
+  const editions = album.editions.map((edition, index) => {
+    const links = (Array.isArray(edition.shops) ? edition.shops : []).filter(shop => /^https?:\/\//i.test(String(shop.url || '')))
+      .map(shop => `<a class="button ui-button ui-button--secondary ui-button--small" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer"><span class="ui-button__content">${escapeHtml(shop.shop || 'Shop')}</span></a>`).join('');
+    return `<li class="home-shop-edition"${!expanded && index >= HOME_SHOP_VISIBLE_EDITIONS ? ' hidden' : ''}><span class="home-shop-edition__format">${escapeHtml(edition.format || '')}</span><span class="home-shop-edition__name">${escapeHtml(edition.name || '')}</span><span class="home-shop-edition__shops">${links}</span></li>`;
+  }).join('');
+  const more = album.editions.length - HOME_SHOP_VISIBLE_EDITIONS;
+  const moreButton = more > 0 && !expanded
+    ? ButtonComponent.renderButton({ size: 'small', label: `${more} more`, attributes: { 'data-home-shop-more': key } }) : '';
+  return `<article class="home-shop-album"><div class="home-shop-album__identity"><div class="home-shop-album__cover">${cover}</div><div class="home-shop-album__text"><strong class="home-shop-album__title">${escapeHtml(album.title || '')}</strong><span class="home-shop-album__artist">${escapeHtml(album.artist || '')}</span><span class="home-shop-album__date">${escapeHtml(homeShopDateLabel(album.date))}</span></div></div><div class="home-shop-album__editions"><ul>${editions}</ul>${moreButton}</div></article>`;
+}
+function renderHomeShops() {
+  const panel = homeReleasesState.host?.querySelector('[data-home-section="shops"]');
+  const shops = homeReleasesState.shops;
+  if (!panel) return;
+  if (!shops.albums) {
+    panel.innerHTML = buildHomeStatusHtml(shops.status, '');
+    return;
+  }
+  const pill = (label, selected, name, value) => buildFilterPillHtml({ label, selected, dataAttributes: { [name]: value } });
+  const bar = `<div class="home-section-bar home-shop-bar">${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-bar__filters" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-bar__filters" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div></div>`;
+  const albums = selectHomeShopAlbums(shops.albums, shops);
+  let body;
+  if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match these filters.' : 'No shop editions yet.');
+  else if (shops.sort === 'shop') {
+    body = groupHomeShopAlbums(albums).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
+  } else body = albums.map(album => buildHomeShopAlbumHtml(album)).join('');
+  panel.innerHTML = `${bar}<div class="home-shop-list">${body}</div>`;
+}
+async function loadHomeShops() {
+  const shops = homeReleasesState.shops;
+  const request = ++shops.request;
+  shops.status = 'loading';
+  renderHomeShops();
+  try {
+    const payload = await fetchHomeJson('/home/shop-editions');
+    if (request !== shops.request) return;
+    shops.albums = Array.isArray(payload.albums) ? payload.albums : [];
+    shops.status = 'ready';
+  } catch (_error) {
+    if (request !== shops.request) return;
+    shops.albums = null;
+    shops.status = 'failed';
+  }
+  renderHomeShops();
+}
+
+/* The page: one section shown at a time, loaded when first shown. */
+function homeSectionLoaded(section) {
+  const sectionState = homeReleasesState[section];
+  return sectionState.status === 'loading' || sectionState.status === 'ready';
+}
+function showHomeSection(section) {
+  if (!homeSectionTabs().some(tab => tab.key === section)) return;
+  homeReleasesState.section = section;
+  if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
+  if (section === 'recent') void loadHomeRecent();
+  else if (section === 'shops') void loadHomeShops();
+  else void loadHomeReleases(section);
+}
+function openHomeDropdown(input) {
+  const menu = document.getElementById(input.dataset.homeDropdown);
+  if (!menu) return;
+  const recent = menu.id === 'home-recent-period-menu';
+  const choices = recent ? HOME_RECENT_PERIODS : HOME_SHOP_SORTS;
+  const selected = recent ? homeReleasesState.recent.period : homeReleasesState.shops.sort;
+  menu.innerHTML = choices.map(([key, label]) => `<button class="gallery-menu-action" type="button" data-home-dropdown-choice="${key}" aria-pressed="${key === selected}">${escapeHtml(label)}</button>`).join('');
+  openGalleryMainSurface(menu.id, input, menu, 'left');
+}
+function chooseHomeDropdown(choice) {
+  const menu = choice.closest('.gallery-anchored-menu');
+  const key = choice.dataset.homeDropdownChoice;
+  closeGalleryMainSurface(true);
+  if (menu?.id === 'home-recent-period-menu' && HOME_RECENT_PERIODS.some(([value]) => value === key)) {
+    if (homeReleasesState.recent.period === key) return;
+    homeReleasesState.recent.period = key;
+    const input = document.getElementById('home-recent-period');
+    if (input) input.value = homeChoiceLabel(HOME_RECENT_PERIODS, key);
+    void loadHomeRecent();
+  } else if (menu?.id === 'home-shop-sort-menu' && HOME_SHOP_SORTS.some(([value]) => value === key)) {
+    homeReleasesState.shops.sort = key;
+    renderHomeShops();
+  }
+}
+function handleHomeReleasesClick(event) {
+  const target = event.target;
+  const choice = target.closest?.('[data-home-dropdown-choice]');
+  if (choice) { event.preventDefault(); chooseHomeDropdown(choice); return; }
+  const host = homeReleasesState.host;
+  if (!host?.contains(target)) return;
+  const tab = target.closest('#mobile-recents-navigation [data-in-page-tab]');
+  if (tab && !tab.disabled) { showHomeSection(tab.dataset.inPageTab); return; }
+  const dropdown = target.closest('[data-home-dropdown]');
+  if (dropdown) { event.preventDefault(); openHomeDropdown(dropdown); return; }
+  const genre = target.closest('[data-home-release-genre]');
+  if (genre) {
+    const section = genre.closest('[data-home-section]')?.dataset.homeSection;
+    const sectionState = homeReleasesState[section];
+    if (!sectionState) return;
+    const name = genre.dataset.homeReleaseGenre;
+    sectionState.selected = !name ? [] : sectionState.selected.includes(name)
+      ? sectionState.selected.filter(value => value !== name) : [...sectionState.selected, name];
+    void loadHomeReleases(section);
+    return;
+  }
+  const format = target.closest('[data-home-shop-format]');
+  const availability = target.closest('[data-home-shop-availability]');
+  const more = target.closest('[data-home-shop-more]');
+  if (format || availability || more) {
+    const shops = homeReleasesState.shops;
+    if (format) shops.format = format.dataset.homeShopFormat;
+    if (availability) shops.availability = shops.availability === availability.dataset.homeShopAvailability ? 'all' : availability.dataset.homeShopAvailability;
+    if (more) shops.expanded.add(more.dataset.homeShopMore);
+    renderHomeShops();
+    return;
+  }
+  const releaseId = homeReleaseCardId(target);
+  if (releaseId) {
+    // A release card is not a library album: the gallery's own card handlers never see its clicks.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (homeReleasesState.swallowClickId === releaseId) { homeReleasesState.swallowClickId = ''; return; }
+    void openHomeReleaseDetails(releaseId);
+  }
+}
+function bindHomeReleases() {
+  if (homeReleasesState.bound) return;
+  homeReleasesState.bound = true;
+  window.addEventListener('click', handleHomeReleasesClick, true);
+  window.addEventListener('contextmenu', (event) => {
+    const id = homeReleaseCardId(event.target);
+    if (!id) { hideHomeReleaseMenu(); return; }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    // A long press that already opened the menu is the same request.
+    if (homeReleasesState.longPress?.opened) return;
+    showHomeReleaseMenu(event.clientX, event.clientY, id);
+  }, true);
+  window.addEventListener('pointerdown', (event) => {
+    const menu = document.getElementById('home-release-context-menu');
+    if (menu && !menu.hidden && !menu.contains(event.target)) hideHomeReleaseMenu();
+    clearHomeReleaseLongPress();
+    const id = String(event.pointerType || '').toLowerCase() === 'touch' && event.isPrimary !== false ? homeReleaseCardId(event.target) : '';
+    if (!id) return;
+    const gesture = { id, pointerId: event.pointerId, x: Number(event.clientX) || 0, y: Number(event.clientY) || 0, opened: false, timer: 0 };
+    gesture.timer = setTimeout(() => {
+      if (homeReleasesState.longPress !== gesture) return;
+      gesture.timer = 0;
+      gesture.opened = showHomeReleaseMenu(gesture.x, gesture.y, gesture.id);
+      // The finger lifting after the menu opened is not a tap on the card.
+      if (gesture.opened) homeReleasesState.swallowClickId = gesture.id;
+    }, HOME_RELEASE_LONG_PRESS_MS);
+    homeReleasesState.longPress = gesture;
+  }, true);
+  window.addEventListener('pointermove', (event) => {
+    const gesture = homeReleasesState.longPress;
+    if (!gesture || gesture.pointerId !== event.pointerId || gesture.opened) return;
+    if (Math.hypot((Number(event.clientX) || 0) - gesture.x, (Number(event.clientY) || 0) - gesture.y) > HOME_RELEASE_LONG_PRESS_MOVE_PX) clearHomeReleaseLongPress();
+  }, true);
+  for (const type of ['pointerup', 'pointercancel']) {
+    window.addEventListener(type, (event) => {
+      const gesture = homeReleasesState.longPress;
+      if (!gesture || gesture.pointerId !== event.pointerId) return;
+      const opened = gesture.opened;
+      clearHomeReleaseLongPress();
+      if (opened) setTimeout(() => { homeReleasesState.swallowClickId = ''; }, 400);
+    }, true);
+  }
+  window.addEventListener('keydown', (event) => { if (event.key === 'Escape') hideHomeReleaseMenu(); }, true);
+  window.addEventListener('scroll', (event) => {
+    const menu = document.getElementById('home-release-context-menu');
+    if (menu && !menu.hidden && pointerMenuScrolledSinceOpen(menu, event)) hideHomeReleaseMenu();
+  }, true);
+  // The countdown's style and position, changed in Settings, redraw the release cards and their date headers.
+  window.addEventListener('album-haven:release-countdown-change', () => {
+    for (const section of ['new', 'upcoming']) if (homeReleasesState[section].releases) renderHomeReleases(section);
+  });
+}
+
+// Home was shown or hidden (mobile-home.js). Shown, the selected section loads if it has not, and the countdowns
+// run on one minute timer; hidden, the timer stops.
+function syncHomeReleases(host, show) {
+  homeReleasesState.host = host || homeReleasesState.host;
+  if (homeReleasesState.shown === Boolean(show)) return;
+  homeReleasesState.shown = Boolean(show);
+  if (!show) {
+    stopReleaseCountdownTimer();
+    hideHomeReleaseMenu();
+    clearHomeReleaseLongPress();
+    return;
+  }
+  bindHomeReleases();
+  startReleaseCountdownTimer(homeReleasesState.host);
+  showHomeSection(homeReleasesState.section);
+}
+
+// END js/runtime/home-releases.js
+
 // BEGIN js/runtime/mobile-home.js
 
-/* Home owns its GalleryBar and both tab rows as one composite page. */
+/* Home owns its GalleryBar and both tab rows as one composite page; home-releases.js fills its sections.
+   Owner (2026-12-26): Home is the root page on every layout, phone and web. */
 let mobileHomeBarPosition = null;
 function shouldShowMobileHome() {
-  return usesMobilePageLayout() && new URL(window.location.href).searchParams.get('all_artists') !== '1'
+  return new URL(window.location.href).searchParams.get('all_artists') !== '1'
     && !state.ui?.pendingViewTransition
     && !state.view.all_artists_active && !String(state.view.query || '').trim() && !String(state.view.selected_artist || '').trim()
-    && state.view?.shell_layout?.slots?.main_content?.content_kind !== 'discovery_center_page';
+    && state.view?.shell_layout?.slots?.main_content?.content_kind !== 'discovery_center_page'
+    && (typeof resolveViewSurface !== 'function' || resolveViewSurface(state.view) !== 'playlists');
 }
 function renderMobileHome() {
   const host = document.getElementById('mobile-home');
@@ -76805,8 +77665,9 @@ function renderMobileHome() {
   // NEW-001 (owner, 11-04): Top albums and Top Artists stay disabled; only Top tracks is usable.
   const tabs = [['tracks', 'Top tracks'], ['albums', 'Top albums', true], ['artists', 'Top Artists', true]]
     .map(([key, label, disabled = false]) => ({ key, label, disabled, panelId: `mobile-home-${key}` }));
-  host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
-    + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>';
+  // Owner (2026-12-26): Recent is one flat list under its period dropdown; the Top lists follow it.
+  host.innerHTML = '<div id="mobile-home-recent" role="tabpanel" aria-labelledby="mobile-recents-navigation-recent">' + buildHomeRecentListHtml() + buildInPageTabsHtml({ id: 'mobile-home-tabs', label: 'Recent listening', tabs, selectedKey: 'tracks' })
+    + tabs.map(tab => `<section class="mobile-home-empty" id="${tab.panelId}" role="tabpanel" aria-labelledby="mobile-home-tabs-${tab.key}" tabindex="0"${tab.key === 'tracks' ? '' : ' hidden'}><p>Nothing to show yet. Work in progress.</p></section>`).join('') + '</div>' + buildHomeReleasePanelsHtml();
   mountInPageTabs(host.querySelector('[role="tablist"]'));
   host.dataset.homeMounted = 'true';
 }
@@ -76816,6 +77677,7 @@ function syncMobileHome() {
   const show = shouldShowMobileHome();
   if (show) renderMobileHome();
   host.hidden = !show;
+  if (typeof syncHomeReleases === 'function') syncHomeReleases(host, show);
   document.getElementById('shell-main-surface')?.classList.toggle('has-mobile-home', show);
   const bar = document.querySelector('[data-gallery-bar-instance="gallery"]');
   if (bar) {
@@ -76826,9 +77688,7 @@ function syncMobileHome() {
     if (show && !tabs) {
       tabs = document.createElement('div');
       tabs.className = 'gallery-bar__home-tabs';
-      tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: [
-        { key: 'recent', label: 'Recent', panelId: 'mobile-home-recent' }, { key: 'news', label: 'News', disabled: true },
-      ] });
+      tabs.innerHTML = buildInPageTabsHtml({ id: 'mobile-recents-navigation', label: 'Home sections', selectedKey: 'recent', tabs: homeSectionTabs() });
       bar.appendChild(tabs);
       mountInPageTabs(tabs.querySelector('[role="tablist"]'));
       host.setAttribute('aria-label', 'Home');

@@ -331,6 +331,9 @@
 }
 .album-track-table__title, .album-track-table__path { user-select: text; }
 .album-track-table__row, .album-track-table__title, .album-track-table__path { cursor: pointer; }
+/* A row with nothing to play keeps its number and takes no pointer. */
+.album-track-table__row--static, .album-track-table__row--static .album-track-table__title { cursor: default; }
+.album-track-table__row.album-track-table__row--static .album-track-table__number { visibility: visible; }
 
 @media (max-width: 720px) {
   .album-track-table__mobile-meta {

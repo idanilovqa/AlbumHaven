@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
-from music_app.services.recent_albums import PostgresRecentAlbums
+from music_app.services.recent_albums import RECENT_ALBUM_LIMIT, PostgresRecentAlbums
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
 from music_app.services.client_layout_preferences import (
@@ -78,7 +78,12 @@ async def recent_albums(request: Request) -> JSONResponse:
         return JSONResponse({"albums": []}, headers=_NO_STORE)
     repository = getattr(request.app.state, "recent_albums_repository", None) or PostgresRecentAlbums(_policy_config(request))
     try:
-        albums = await run_in_threadpool(repository.load, account_id=actor.account_id, library_id=library_id)
+        albums = await run_in_threadpool(
+            repository.load, account_id=actor.account_id, library_id=library_id,
+            period=request.query_params.get("period") or "week", limit=RECENT_ALBUM_LIMIT,
+        )
+    except ValueError:
+        return JSONResponse({"error": "invalid_recent_albums_period"}, status_code=400, headers=_NO_STORE)
     except Exception:
         return JSONResponse({"error": "recent_albums_unavailable"}, status_code=503, headers=_NO_STORE)
     actions = allowed_actions_for_request(request, (

@@ -98,6 +98,8 @@
       "js/runtime/mobile-navigation.js",
       "js/runtime/gallery-return-place.js",
       "js/runtime/in-page-tabs.js",
+      "js/runtime/release-countdown.js",
+      "js/runtime/home-releases.js",
       "js/runtime/mobile-home.js",
       "js/runtime/bootstrap-event-handlers.js",
       "js/runtime/bootstrap-init.js"
@@ -430,6 +432,7 @@
         "css/gallery-main.css",
         "css/mobile-layout.css",
         "css/runtime/non-album-and-player.css",
+        "css/runtime/release-countdown.css",
         "css/runtime/track-modal-and-lightbox.css"
       ],
       "reads": [
@@ -1855,11 +1858,40 @@
       ],
       "hostReads": []
     },
+    "js/runtime/release-countdown.js": {
+      "requires": [
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/home-releases.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/gallery-card-component.js",
+        "js/runtime/gallery-cover-preview-cache.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-interactions.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/player-and-waveform.js",
+        "js/runtime/release-countdown.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/trigger-anchor.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/mobile-home.js": {
       "requires": [
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/home-releases.js",
         "js/runtime/in-page-tabs.js",
-        "js/runtime/mobile-navigation.js"
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/view-state-helpers.js"
       ],
       "hostReads": []
     },

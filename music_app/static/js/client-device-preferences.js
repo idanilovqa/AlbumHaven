@@ -12,6 +12,7 @@
     'albumhaven.mobileGridColumns.v1': 'mobileGridColumns',
     'albumhaven.gallerySources.v1': 'gallerySources',
     'albumhaven.trackTableScalePercent.v1': 'trackTableScalePercent',
+    'albumhaven.releaseCountdown.v1': 'releaseCountdown',
   });
   const STRING_FIELDS = new Set(['albumOpenMode', 'compactPlayerMode']);
   const clone = (value) => JSON.parse(JSON.stringify(value));

@@ -85,7 +85,10 @@ def test_recent_albums_query_scopes_account_and_library_and_bounds_work():
     repository = PostgresRecentAlbums({'ALBUM_HAVEN_APP_DATABASE_URL': 'test'}, connect=lambda _: connection)
     assert repository.load(account_id=17, library_id=23) == []
     sql, parameters = connection.calls[0]
-    assert parameters == (17, 23, 24, 23)
+    assert parameters == (17, 23, 7, 24, 23)
+    assert 'h.played_at >= now() - make_interval(days => %s)' in sql
+    with pytest.raises(ValueError):
+        repository.load(account_id=17, library_id=23, period='decade')
     assert 'h.account_id = %s and h.library_id = %s' in sql
     with pytest.raises(ValueError):
         repository.load(account_id=17, library_id=23, limit=10000)

@@ -132,6 +132,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     track.mediaRef || track.media_ref || track.cueSegmentRef || track.cue_segment_ref || '',
   );
   const classes = ['album-track-table__row'];
+  // A track with nothing to play (a release that is not in the library yet) is a plain row: number, title, length.
+  const playable = track.playable !== false;
+  if (!playable) classes.push('album-track-table__row--static');
   if (track.isCurrent) classes.push('album-track-table__row--current');
   if (track.isPlaying) classes.push('album-track-table__row--playing');
   if (track.isSearchMatch) classes.push('album-track-table__row--search-match');
@@ -172,7 +175,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       'track-playing': track.isPlaying ? 'true' : '',
     },
     cells: {
-      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
+      number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${playable ? buildAlbumTrackPlayButtonHtml(track) : ''}</span>` },
       title: { content: titleHtml },
       ...optionalCells,
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },

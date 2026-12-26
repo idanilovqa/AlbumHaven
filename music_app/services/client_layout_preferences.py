@@ -26,7 +26,11 @@ _DEFAULTS = {
     "albumOpenMode": "modal",
     "compactPlayerMode": "expanded",
     "playerAppearance": {"seekbarMode": "default", "waveformFillColor": "#dadde2", "waveformEdgeColor": "#494950"},
+    # The countdown on an upcoming album added to the library: its look and where it sits on the card.
+    "releaseCountdown": {"style": "r3", "position": "over"},
 }
+RELEASE_COUNTDOWN_STYLES = ("o1", "f2", "f3", "c3", "r1", "r3", "o3", "n1")
+RELEASE_COUNTDOWN_POSITIONS = ("under", "bottom", "over")
 
 
 def normalize_profile(value: object) -> str:
@@ -96,6 +100,12 @@ def normalize_changes(value: object) -> dict[str, object]:
             result[key] = {
                 "defaultGalleryDisplayMode": _choice(item["defaultGalleryDisplayMode"], ("cards", "covers", "list")),
                 "defaultGalleryScalePercent": _integer(item["defaultGalleryScalePercent"], 80, 140),
+            }
+        elif key == "releaseCountdown":
+            item = _object(candidate, set(_DEFAULTS[key]))
+            result[key] = {
+                "style": _choice(item["style"], RELEASE_COUNTDOWN_STYLES),
+                "position": _choice(item["position"], RELEASE_COUNTDOWN_POSITIONS),
             }
         elif key == "mobileGridColumns":
             result[key] = _integer(candidate, 1, 3)

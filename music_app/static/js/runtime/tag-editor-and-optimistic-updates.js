@@ -2667,7 +2667,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -2765,7 +2765,8 @@ function renderTrackModalRelease(album) {
   const coverLookupLabel = hasUnseenAutomaticImprovement
     ? 'Open cover art look up gallery; new automatic cover candidate available'
     : 'Open cover art look up gallery';
-  const coverToolsHtml = `
+  // A release that is not in the library (Home's release tabs) has no cover to look up or files to act on.
+  const coverToolsHtml = album?.remote_release === true ? '' : `
     ${ButtonComponent.renderActionButton({
       icon: 'search',
       ariaLabel: coverLookupLabel,
@@ -3380,6 +3381,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
+        playable: album?.remote_release !== true,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });

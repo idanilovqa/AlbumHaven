@@ -61,6 +61,8 @@ _INSTRUMENTAL_NOTE = re.compile(r"\s*[(\[]\s*instrumental(?:\s+version)?\s*[)\]]
 _YEAR_EDITION = re.compile(
     r"\s*(?:[\(\[]|\s-\s)\s*((?:19|20)\d\d)\s+(?:re-?mix(?:ed)?|re-?master(?:ed)?|re-?record(?:ed|ing)?|mix|version|edition)"
     r"\b[^)\]]*[\)\]]?\s*$", re.I)
+
+
 @dataclass(frozen=True)
 class LocalSong:
     """A library song under its corrected names. `tag_title` and `tag_album` are the file's names where a

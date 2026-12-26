@@ -8,7 +8,7 @@ service; with it, a server pg_ctl started from that data directory (a functional
 GitHub runners only: on a developer's machine the service is their own server, so this prints nothing.
 #>
 param(
-    [ValidatePattern('^\d+$')][string]$PostgresMajor = '17',
+    [ValidatePattern('^\d+$')][string]$PostgresMajor = '18',
     [string]$DataDirectory = '',
     [string]$ServerLogFile = '',
     [string]$Label = ''
@@ -45,9 +45,35 @@ try {
         # "all server processes terminated; reinitializing" and "database system was interrupted" are LOG lines. A lock
         # wait is "still waiting for" then "acquired ... after n ms", with who held the lock in a "Process holding" DETAIL.
         # A slow statement is "duration: n ms", cut short here: its start names it.
-        Get-Content -LiteralPath $_.FullName |
+        $lines = @(Get-Content -LiteralPath $_.FullName)
+        $lines |
             Select-String -Pattern 'checkpoint|still waiting|acquired \w+Lock|Process(es)? holding the lock|LOG:\s+duration: |deadlock|server process|terminat|reinitializ|database system was|WARNING|ERROR|FATAL|PANIC' |
+            Where-Object { $_.Line -notmatch 'LOG:\s+duration: .* plan:$' } |
             Select-Object -Last 400 | ForEach-Object { Write-Host $_.Line.Substring(0, [Math]::Min(400, $_.Line.Length)) }
+        # A slow statement's plan spans lines that start with a tab: the statement's text, of which the first line
+        # names it, then the plan from its first "(cost=" on. The last 40 plans, each cut at 4000 characters. A plan
+        # made for one call holds the call's values as quoted constants: each prints as '?', also one that spans
+        # lines or has no end.
+        $quoted = "'(?:[^']|'')*(?:'|$)"
+        $plans = New-Object Collections.Generic.List[string]
+        $plan = $null
+        foreach ($line in $lines) {
+            if (-not $line.StartsWith("`t")) {
+                if ($null -ne $plan) { $plans.Add($plan.ToString()) }
+                $plan = if ($line -match 'LOG:\s+duration: .* plan:$') { New-Object Text.StringBuilder $line } else { $null }
+                $inPlan = $false
+                continue
+            }
+            if ($null -eq $plan) { continue }
+            if ($line -match '\(cost=\d') { $inPlan = $true }
+            if ($inPlan) { [void]$plan.Append("`n$line") }
+            # On its own: a quote left open on this one line must not pair with one in the plan.
+            elseif ($line.StartsWith("`tQuery Text:")) { [void]$plan.Append("`n" + [regex]::Replace($line, $quoted, "'?'")) }
+        }
+        if ($null -ne $plan) { $plans.Add($plan.ToString()) }
+        $plans | Select-Object -Last 40 | ForEach-Object { [regex]::Replace($_, $quoted, "'?'") } | ForEach-Object {
+            if ($_.Length -gt 4000) { Write-Host "$($_.Substring(0, 4000))`n[plan cut at 4000 characters]" } else { Write-Host $_ }
+        }
     }
 } catch {
     Write-Host "Postgres server log unreadable: $($_.Exception.GetType().Name)"

@@ -1,5 +1,6 @@
 """Confirmed whole-folder removal for one exact duplicate album copy."""
 
+from functools import partial
 import hmac
 from pathlib import Path
 import shutil
@@ -73,7 +74,7 @@ class DuplicateCopyRemovalService:
         )
         self._publisher = publisher or PostgresScanCacheAdapter(config)
         self._reservation_acquirer = (
-            reservation_acquirer or acquire_structural_tag_edit_reservation
+            reservation_acquirer or partial(acquire_structural_tag_edit_reservation, caller="duplicate_removal")
         )
         self._remove_tree = remove_tree or shutil.rmtree
 

@@ -70,6 +70,29 @@ test('what never holds fails with Playwright\'s own words, and outside a clock n
   });
 });
 
+test('a state that holds for one look only fails and says when it held and when the verdict failed', async () => {
+  const { expect } = await load('clockExpect.js');
+  const { whileClockRuns } = await load('clockScope.js');
+  await show('<input id=a>');
+  // Only the page's own world, where the look reads, sees this value; Playwright's verdict reads the empty input.
+  await page.locator('#a').evaluate((element) => {
+    let reads = 0;
+    Object.defineProperty(element, 'value', { get: () => { reads += 1; return reads === 1 ? 'typed' : ''; } });
+  });
+  const said = /The look held at (\d+) ms, Playwright's verdict failed at (\d+) ms: the page changed again in between/u;
+  await assert.rejects(whileClockRuns(() => expect(page.locator('#a')).toHaveValue('typed', { timeout: 2000 })), (error) => {
+    // The runner prints the stack's words, not the message's.
+    for (const words of [error.message, error.stack]) {
+      const [, heldMs, failedMs] = said.exec(words) || [];
+      assert.ok(Number(heldMs) <= Number(failedMs), words);
+      assert.match(words, /Expected: "typed"[\s\S]*Received: ""/u);
+    }
+    return true;
+  });
+  // A page that is only slow never held, and does not say so.
+  await assert.rejects(whileClockRuns(() => expect(page.locator('#a')).toHaveValue('typed', { timeout: 60 })), (error) => !/The look held/u.test(error.stack));
+});
+
 test('a poll, a locator state and a refused toPass inside a clock', async () => {
   const { expect } = await load('clockExpect.js');
   const { waitForState, whileClockRuns } = await load('clockScope.js');

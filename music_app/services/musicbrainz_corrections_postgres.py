@@ -1398,6 +1398,25 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
         and not (%(approval)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}'))
 """
 
+# In _SYNC_SQL: which match of an album that shows an edition is to be read for its placement, MusicBrainz' (0765) where
+# it has a release there, else Discogs' (0777).
+_EDITION_READS_SQL = "".join(f"""
+    , {table}_to_read as (
+      update library.{table} matched
+      set edition_read_due = not matched.edition_read_due
+      from editions
+      where matched.library_id = (select library_id from active_library)
+        and matched.album_key = any(array(select album_key from scope))
+        and matched.library_id = editions.library_id and matched.album_key = editions.album_key
+        and matched.edition_read_due <> (editions.shown and {condition})
+    )""" for table, condition in (
+        ("local_album_musicbrainz_releases",
+         "editions.on_musicbrainz and matched.edition_placement is null"
+         " and coalesce(matched.match_quality, 'ambiguous') <> 'ambiguous'"
+         " and matched.edition_unplaced_release_mbid is distinct from matched.release_mbid"),
+        ("local_album_discogs_lookups",
+         "not editions.on_musicbrainz and matched.state = 'found' and not matched.edition_checked"),
+        ("local_album_discogs_releases", "not editions.on_musicbrainz and not matched.edition_checked")))
 # Write the shown values (applied or waiting for approval) beside the tag-derived ones
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
@@ -1444,28 +1463,18 @@ _SYNC_SQL = _active_library_cte() + f"""
              or albums.corrected_release_year is distinct from album_values.release_year
              or albums.corrected_edition is distinct from album_values.edition)
       returning albums.album_key
-    ), editions_to_read as (
-      update library.local_album_musicbrainz_releases decision
-      set edition_read_due = wanted.due
-      from (
-        select releases.library_id, releases.album_key,
-               releases.state = 'release' and releases.edition_placement is null
-               and coalesce(releases.match_quality, 'ambiguous') <> 'ambiguous'
-               and releases.edition_unplaced_release_mbid is distinct from releases.release_mbid
-               and btrim(coalesce(album_values.edition, albums.metadata ->> 'edition', '')) <> '' as due
-        from scope
-        join album_values on album_values.id = scope.id
-        cross join lateral (select metadata from library.local_albums where id = scope.id offset 0) albums
-        cross join lateral (
-          select * from library.local_album_musicbrainz_releases
-          where library_id = scope.library_id and album_key = scope.album_key offset 0
-        ) releases
-      ) wanted
-      where decision.library_id = (select library_id from active_library)
-        and decision.album_key = any(array(select album_key from scope))
-        and decision.library_id = wanted.library_id and decision.album_key = wanted.album_key
-        and decision.edition_read_due <> wanted.due
-    ), scope_tracks as materialized (
+    ), editions as materialized (
+      select scope.library_id, scope.album_key, coalesce(decision.state = 'release', false) as on_musicbrainz,
+             btrim(coalesce(album_values.edition, albums.metadata ->> 'edition', '')) <> '' as shown
+      from scope
+      join album_values on album_values.id = scope.id
+      cross join lateral (select metadata from library.local_albums where id = scope.id offset 0) albums
+      left join lateral (
+        select state from library.local_album_musicbrainz_releases
+        where library_id = scope.library_id and album_key = scope.album_key offset 0
+      ) decision on true
+    ){_EDITION_READS_SQL}
+    , scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
       select tracks.id, tracks.track_number, scope.album_key, track_artist.name as artist_name,
              case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number

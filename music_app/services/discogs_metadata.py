@@ -235,6 +235,14 @@ class DiscogsMetadataClient:
                 break
         return {"classification": "complete", "releases": items}
 
+    def master_main_release(self, master_id: int) -> JsonDict:
+        """The id of the release Discogs shows for the master; None when it names none."""
+        found = self._get(f"/masters/{int(master_id)}")
+        if found["classification"] != "complete":
+            return found
+        main = str(found["payload"].get("main_release") or "")
+        return {"classification": "complete", "release_id": int(main) if main.isdigit() and int(main) else None}
+
     def master_versions(self, master_id: int, *, per_page: int = 100) -> JsonDict:
         """The master's versions, one page: each release's id, format and year, for comparing their
         tracks."""

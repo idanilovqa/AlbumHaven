@@ -33,7 +33,7 @@ from music_app.services.album_ratings_postgres import PostgresAlbumRatingsServic
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
-from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
@@ -11655,8 +11655,11 @@ _ALBUM_PAGES_COLUMN = f"""(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
                                           discogs_fallback.track_sections),
-               'edition_own_tracks', case when decision.state = 'release' and decision.edition_placement = 'after'
-                                          then decision.edition_own_tracks end,
+               'edition_own_tracks', case
+                 when decision.state = 'release'
+                 then case when decision.edition_placement = 'after' then decision.edition_own_tracks end
+                 when discogs.discogs_release_id is not null and {discogs_edition_sql("album", "edition_placement")} = 'after'
+                 then {discogs_edition_sql("album", "edition_own_tracks")} end,
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
                'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
@@ -12186,9 +12189,9 @@ _BARE_BONUS_HEADING = re.compile(r"bonus(?: (?:tracks?|songs?|material))?\s*:?",
 
 
 def _apply_edition_section(album: dict[str, object] | None, pages: Mapping[str, object]) -> dict[str, object] | None:
-    """Songs only the album's edition has, after its main ones (``edition_own_tracks``, 0765), stand under
-    "<edition> bonus tracks", linking that edition; a heading that already names them ("Bonus EP") stays and takes
-    the link. ``edition_on_tracks``: a heading names the edition, so the header does not. Track rows only."""
+    """Songs only the album's edition has, after its main ones (``edition_own_tracks``, 0765, 0777), stand under
+    "<edition> bonus tracks", linking that edition on MusicBrainz, else on Discogs; a heading that already names them
+    ("Bonus EP") stays and takes the link. ``edition_on_tracks``: a heading names the edition, so the header does not. Track rows only."""
     if not album:
         return album
     album["edition_on_tracks"] = False
@@ -12211,7 +12214,10 @@ def _apply_edition_section(album: dict[str, object] | None, pages: Mapping[str, 
             album["edition_on_tracks"] = True
         elif row["section"] in shared:  # A heading over main songs too is not the edition's.
             continue
-        row["edition_release_mbid"] = pages.get("release_mbid")
+        if pages.get("state") == "release":
+            row["edition_release_mbid"] = pages.get("release_mbid")
+        else:
+            row["edition_discogs_release_id"] = pages.get("discogs_release_id")
     return album
 
 

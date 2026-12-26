@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.discogs_album_search import NOT_AUDIO, closest_edition, further_release
+from music_app.services.edition_placement import discogs_placement, discogs_songs, plain_edition
 from music_app.services.musicbrainz_discogs_fallback import (
     job_retry_delay,
     pair_discogs_tracks,
@@ -38,6 +39,9 @@ MAX_ALBUMS_PER_JOB = 20
 MAX_ORDER_VERSIONS = 6
 # The not-found answers of an earlier search looked at in one idle step.
 SWEPT_PER_STEP = 20
+# The matches whose edition is placed in one idle step, and how long the step rests once Discogs did not answer.
+PLACED_PER_STEP = 10
+_PLACING_RESTS = timedelta(minutes=10)
 # An album whose artist neither MusicBrainz nor Discogs found: searched alone, strictly (``search_album_alone``).
 NO_ARTIST_FOUND = "no_artist_found"
 
@@ -160,6 +164,40 @@ def musicbrainz_lacks_edition(album: dict[str, object], found: dict[str, object]
     return "files_edition" if state == "release_group" else None
 
 
+def place_edition(match: dict[str, object], *, discogs, masters: dict[int, dict | None]) -> dict[str, object]:
+    """Where the songs only the matched edition has stand in the album (0777): ``placement`` and ``own_tracks``, both
+    empty where that is not known. Compared with the album's MusicBrainz release group where its stored releases settle
+    it, else with the main release of the Discogs master (``masters``: those already asked for), or why Discogs did not
+    answer. An unsure pairing asks nothing."""
+    unknown = {"classification": "complete", "placement": None, "own_tracks": []}
+    if not match["track_pairing"] or match["match_quality"] == "ambiguous":
+        return unknown
+    placed = {"disc_position": match["disc_position"], "pairing": match["track_pairing"]}
+    settled = discogs_placement(match["tracks"], [release for release in match["group_releases"] or []
+                                                  if plain_edition([release])], **placed)
+    if settled is None and match["master_id"]:
+        master = int(match["master_id"])
+        if master not in masters:
+            found = _main_release(master, discogs=discogs)
+            if found["classification"] != "complete":
+                return found
+            masters[master] = found["release"]
+        if main := masters[master]:
+            settled = discogs_placement(match["tracks"], [{"tracks": discogs_songs(main["tracks"])}], **placed)
+    placement, own = settled or (None, [])
+    return {"classification": "complete", "placement": placement, "own_tracks": own}
+
+
+def _main_release(master_id: int, *, discogs) -> dict[str, object]:
+    """``release``: the release Discogs shows for the master, None when it has none any more."""
+    listed = discogs.master_main_release(master_id)
+    if listed["classification"] == "complete" and listed["release_id"]:
+        listed = discogs.release(listed["release_id"])
+    if listed["classification"] not in {"complete", "not_found"}:
+        return listed
+    return {"classification": "complete", "release": listed.get("release")}
+
+
 class AlbumDiscogsLookupProcessor:
     """Runs one queued artist's lookups, or one album's when it has no local artist."""
 
@@ -172,6 +210,7 @@ class AlbumDiscogsLookupProcessor:
         self._max_attempts = max_attempts
         # Where the sweep for answers of an earlier search is (``_queue_outdated``); None once it reached the end.
         self._swept_to: tuple[int, str] | None = (0, "")
+        self._place_from = datetime.min.replace(tzinfo=timezone.utc)
 
     def queue_artist(self, local_artist_id: int) -> int:
         """Once an artist's albums are decided: its job, when one of its albums is due."""
@@ -192,13 +231,34 @@ class AlbumDiscogsLookupProcessor:
         return sum(self._repository.enqueue(**target, reason="earlier_search", observed_at=observed_at)
                    for target in targets)
 
+    def _place_editions(self, observed_at: datetime) -> dict[str, object]:
+        """While no album is due: the next few matches of an album whose edition waits to be placed (0777), each master
+        asked for once."""
+        if observed_at < self._place_from:
+            return {"processed": False, "state": "idle"}
+        batch = self._repository.unplaced_editions(limit=PLACED_PER_STEP)
+        masters, placed = dict(batch["masters"]), []
+        for match in batch["matches"]:
+            result = place_edition(match, discogs=self._discogs, masters=masters)
+            if result["classification"] != "complete":
+                self._place_from = observed_at + _PLACING_RESTS
+                break
+            placed.append({**match, **result})
+        if not placed:
+            return {"processed": False, "state": "idle"}
+        left = self._repository.store_edition_placements(
+            placed, masters={key: release for key, release in masters.items() if key not in batch["masters"]},
+            observed_at=observed_at)
+        logging.getLogger(__name__).info("Discogs editions: %d matches placed, %d left.", len(placed), left)
+        return {"processed": True, "state": "succeeded", "placed": len(placed), "left": left}
+
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()
         job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at, lease_duration=self._lease)
         if not job and self._queue_outdated(observed_at):
             job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at, lease_duration=self._lease)
         if not job:
-            return {"processed": False, "state": "idle"}
+            return self._place_editions(observed_at)
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
         try:
             albums = self._repository.load_albums(job_id=job_id, worker_id=worker_id, limit=MAX_ALBUMS_PER_JOB,

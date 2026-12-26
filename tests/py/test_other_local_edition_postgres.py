@@ -22,25 +22,37 @@ CEDAR = "00000000-0000-4000-8000-0000000000b8"
 FIRST, DELUXE, OTHER = (f"00000000-0000-4000-8000-0000000000c{n}" for n in (6, 7, 8))
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag_albums_with_another_local_edition.sql"
 BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
+DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
+PER_ALBUM = MIGRATION.with_name("0779_look_for_other_editions_once_per_album_of_new_files.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
     with albums as (
       select albums.id, albums.album_key, albums.artist_id, lower(btrim(albums.title)) as title,
              lower(btrim(coalesce(albums.metadata ->> 'edition', ''))) as edition,
-             decision.release_group_mbid as release_group, decision.release_mbid as release
+             decision.release_group_mbid as release_group, decision.release_mbid as release,
+             discogs.id as discogs_release, discogs.master_id as discogs_master
       from library.local_albums albums
       left join library.local_album_musicbrainz_releases decision
         on decision.album_key = albums.album_key and decision.state = 'release'
        and (decision.certainty_tier is null or decision.decision_source = 'manual')
+      left join library.local_album_discogs_releases kept on kept.album_key = albums.album_key
+      left join library.local_album_discogs_lookups lookups
+        on lookups.album_key = albums.album_key and lookups.state = 'found'
+      left join integration.discogs_releases discogs
+        on discogs.id = coalesce(kept.discogs_release_id, lookups.discogs_release_id)
+       and albums.album_key not in (select album_key from library.local_album_musicbrainz_releases where state = 'release')
       where albums.id in (select tracks.album_id from library.local_tracks tracks
                           join library.local_track_files files on files.track_id = tracks.id
                           where not files.scan_cache_stale)
     )
     select one.album_key from albums one join albums other on other.id <> one.id and (
       one.release_group = other.release_group and one.release <> other.release
-      or (one.release is null or other.release is null) and one.artist_id = other.artist_id
-         and one.title = other.title and one.edition <> other.edition)
+      or (one.release is null or other.release is null) and case
+           when one.discogs_release = other.discogs_release then false
+           when one.discogs_master is not null and other.discogs_master is not null
+           then one.discogs_master = other.discogs_master
+           else one.artist_id = other.artist_id and one.title = other.title and one.edition <> other.edition end)
     group by one.album_key order by one.album_key
 """
 
@@ -225,6 +237,56 @@ def test_a_new_album_is_an_edition_once_it_has_files(library):
     assert library.flagged() == ["rel-cedar", "rel-new"]
 
 
+def _add_files(connection, songs):
+    connection.execute(
+        "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+        f" from library.local_tracks where track_key like 'scan-%%' and track_number {songs}")
+
+
+def _scan(library, albums):
+    """Albums of ten songs without files, each an edition of rel-cedar by its tag."""
+    library.run("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " select library_id, artist_id, 'scan-' || number, title, jsonb_build_object('edition', 'Edition ' || number)"
+                " from library.local_albums, generate_series(1, %s) number where album_key = 'rel-cedar'", albums)
+    library.run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+                " '{}'::jsonb from library.local_albums, generate_series(1, 10) place where album_key like 'scan-%%'")
+    library.run("truncate library.musicbrainz_correction_refresh_marks")
+
+
+def test_the_files_a_scan_adds_are_looked_at_once_per_album_and_statement(library):
+    _scan(library, 100)
+    with isolatedPostgres._connect(library.url) as connection:
+        with connection.transaction(force_rollback=True):
+            _add_files(connection, "<= 10")
+            marked = connection.execute(
+                "select count(*) as n from library.musicbrainz_correction_refresh_marks").fetchone()["n"]
+        with connection.transaction(force_rollback=True):
+            connection.execute("create temporary table looked_at (album_id bigint) on commit drop")
+            connection.execute(
+                "create or replace function library.mark_local_album_editions(p_album_id bigint) returns void"
+                " language sql security definer set search_path = pg_catalog"
+                " as $$ insert into pg_temp.looked_at values (p_album_id) $$")
+            looked = []
+            for songs in ("<= 5", "> 5"):  # Two statements share every album.
+                _add_files(connection, songs)
+                looked.append(connection.execute(
+                    "select count(*) as calls, count(distinct album_id) as albums from pg_temp.looked_at").fetchone())
+                connection.execute("truncate pg_temp.looked_at")
+    assert marked == 100
+    assert [tuple(row.values()) for row in looked] == [(100, 100), (100, 100)]
+
+
+def test_albums_whose_files_come_in_two_statements_are_flagged(library):
+    _scan(library, 2)
+    assert library.flagged() == []
+    for songs in ("<= 5", "> 5"):
+        with isolatedPostgres._connect(library.url) as connection:
+            _add_files(connection, songs)
+        assert library.flagged() == ["rel-cedar", "scan-1", "scan-2"]
+
+
 @pytest.mark.parametrize("write", [
     "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
@@ -250,10 +312,11 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        for migration in (MIGRATION, BY_KEY):  # The first brings its own functions back.
+        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM):  # The first brings its own functions and triggers back.
             connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
-          " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'"
+          " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \
+          " and total_albums > 0"  # 0777 looks for its own albums and finds none.
     assert [tuple(row.values()) for row in library.run(run)] == [(1, 0, False)]
     assert library.flagged() == ["rel-else", "rel-harbor"]
     assert [tuple(row.values()) for row in library.run(run)] == [(1, 1, True)]
@@ -316,6 +379,8 @@ def _rows_read(library, work):
     count = ("select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n"
              " from pg_stat_xact_user_tables where relname = any(%s)")
     with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        # A row the index alone answers is not counted, and vacuum decides when that is: here every row counts.
+        connection.execute("set local enable_indexonlyscan = off")
         work(connection)
         return connection.execute(count, (list(READ_TABLES),)).fetchone()["n"]
 

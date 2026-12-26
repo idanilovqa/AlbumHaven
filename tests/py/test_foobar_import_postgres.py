@@ -317,7 +317,7 @@ def test_a_second_read_stores_only_what_changed(foobar, monkeypatch):
                                 (statistics(2, SUMMER + 10 * MINUTE, SUMMER + 90 * MINUTE),))
     foobar.profile.main.execute(f"UPDATE {PLAY_TIMES}_data SET value = ? WHERE key = 102",
                                 (play_times([SUMMER + 10 * MINUTE, SUMMER + 90 * MINUTE]),))
-    foobar.profile.main.commit()
+    save_foobar(foobar)
     run(foobar)
 
     after = {row["record_key"]: row["changed_at"] for row in rows(

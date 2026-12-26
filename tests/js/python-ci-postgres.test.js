@@ -196,7 +196,7 @@ test('the printed Postgres log shows a slow statement\'s plan whole, without the
       encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' }, timeout: 60000,
     });
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /plan:\r?\n\s+Query Text: \/\* named \*\/\r?\n\s+Insert on made_up .*\r?\n\s+->  Seq Scan on made_up_files .*\r?\n\s+Filter: \(made_up_column/u);
+    assert.match(run.stdout, /plan:\r?\n\s+Query Text: \/\* named \*\/\r?\n\s+Insert on made_up .*\r?\n\s+->  Seq Scan on made_up_files .*\r?\n\s+Filter: \(\(made_up_column/u);
     assert.match(run.stdout, /made_up_column = '\?'::text\) AND \(other = '\?'::text\) AND \(third = ANY \('\?'::text\[\]\)/u);
     assert.match(run.stdout, /Query Text: select '\?'\r?\n\s+Seq Scan on made_up_other .*\r?\n\s+Filter: \(made_up_column = '\?'::text\)/u);
     assert.doesNotMatch(run.stdout, /value_/u);

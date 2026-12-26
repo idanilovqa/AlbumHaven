@@ -544,7 +544,8 @@ def test_foobar_source_routes_act_for_the_signed_in_account_and_report_its_state
     source = "/utilities/integrations/foobar/source"
 
     status, _headers, body = _run_asgi_request(asgi_app, "GET", source)
-    assert (status, _decode_json(body)) == (200, {"ok": True, "phase": "preview", "can_manage": True})
+    assert (status, _decode_json(body)) == (
+        200, {"ok": True, "phase": "preview", "can_manage": True, "can_browse": False})
 
     for path, payload in (
         (source, {"location": " D:/foobar ", "zone": "Europe/Riga"}),

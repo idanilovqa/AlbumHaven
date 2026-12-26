@@ -102,16 +102,13 @@ def remove_source(config: Any, account_id: int) -> None:
     change_source(config, account_id, phase=REMOVING, sync_enabled=False, write_back_enabled=False)
 
 
-def request_reconcile(config: Any, account_id: int) -> None:
-    """Another source's plays changed: an account with a foobar2000 source compares them again (one read by
-    key, then one keyed upsert)."""
-    from music_app.services.postgres_connections import leased_connection
-    from music_app.worker import database_url, enqueue
-
-    with leased_connection(database_url(config)) as connection:
-        known = store.load_source(connection, account_id) is not None
-    if known:
-        enqueue(config, SYNC_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
+def compare_with_lastfm(connection: Any, account_id: int) -> None:
+    """Has the foobar2000 plays stored so far compared with a Last.fm history that just changed, in the caller's
+    transaction: whichever was imported first, no page counts a play of both twice. foobar2000's files are not
+    read, so it works while they are gone or no longer followed."""
+    source = store.load_source(connection, account_id)
+    if source and source["read_at"] is not None and source["phase"] != REMOVING:
+        _compare_with_lastfm(connection, source)
 
 
 def run_sync_job(context) -> None:
@@ -163,11 +160,16 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
         return None
     imported = source["imported_at"] is not None
     writes_back = imported and source["write_back_enabled"] and source["kind"] == "folder"
+    first = source["read_at"] is None
+    if not first and _compare_with_lastfm(connection, source):
+        # Kept whatever becomes of the source below.
+        connection.commit()
+        source = store.load_source(connection, account_id)
     if writes_back:
         foobar_write_back.settle_interrupted(connection, account_id, Path(source["location"]))
-    file, seen, quiet = _source_file(source)
-    first = source["read_at"] is None
     known_seen, _, known_content = (source["source_stamp"] or "").rpartition("#")
+    # Without sync the source is what was read for its preview; only Last.fm or the account changes it.
+    file, seen, quiet = _source_file(source) if first or source["sync_enabled"] else (None, known_seen, True)
     changed_records: list[int] | None = []
     read_now = seen != known_seen
     content = ""
@@ -198,31 +200,18 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
             changed_records = None
     changed_tracks = None if changed_records is None else store.matched_track_ids(
         connection, account_id, changed_records) if changed_records else []
-    counted_at, matched_at = store.lastfm_counted(connection, account_id)
-    known_counted = source["lastfm_counted_at"]
-    lastfm_changed = counted_at != known_counted
-    if changed_tracks is None or (lastfm_changed and (
-            None in (counted_at, known_counted) or matched_at != source["lastfm_matched_at"])):
-        # The first read, or Last.fm matched its whole history again: every song foobar2000 knows is compared.
-        totals = _reconcile(connection, account_id, library_id, None, settle=imported)
-    else:
-        touched = [*changed_tracks]
-        if lastfm_changed:
-            # A Last.fm update matches again the artists it heard since; a scrobble can arrive two weeks late.
-            touched += store.tracks_of_artists_heard_since(
-                connection, account_id, int(known_counted.timestamp()) - LATE_SCROBBLE_SECONDS)
-        change = _reconcile(connection, account_id, library_id, touched, settle=imported)
-        totals = {name: (source["preview"] or {}).get(name, 0) + change.get(name, 0) for name in _TOTALS}
-    if read_now or lastfm_changed:
-        preview = {**(source["preview"] or {}), **totals}
-        if read_now and first:
-            preview.update(store.summary(connection, account_id))
-        elif read_now:
-            held = store.summary(connection, account_id, stored_records)
-            preview.update({name: preview.get(name, 0) + held[name] - held_before[name] for name in held})
-        store.save_source(connection, account_id, lastfm_counted_at=counted_at, lastfm_matched_at=matched_at,
-                          preview=preview)
     if read_now:
+        if first:
+            counted_at, matched_at = store.lastfm_counted(connection, account_id)
+            preview = {**_reconcile(connection, account_id, library_id, None, settle=imported),
+                       **store.summary(connection, account_id)}
+            store.save_source(connection, account_id, lastfm_counted_at=counted_at, lastfm_matched_at=matched_at)
+        else:
+            preview = _added(source["preview"], _reconcile(
+                connection, account_id, library_id, changed_tracks, settle=imported))
+            held = store.summary(connection, account_id, stored_records)
+            preview = _added(preview, {name: held[name] - held_before[name] for name in held})
+        store.save_source(connection, account_id, preview=preview)
         foobar_taste.observe(
             connection, account_id, library_id, None if changed_tracks is None else [*changed_tracks, *love_tracks])
     if imported and source["phase"] != "ready":
@@ -238,6 +227,31 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if writes_back:
         foobar_write_back.run(context, connection, store.load_source(connection, account_id))
     return None
+
+
+def _added(preview: dict[str, int] | None, change: dict[str, int]) -> dict[str, int]:
+    preview = preview or {}
+    return {**preview, **{name: preview.get(name, 0) + value for name, value in change.items()}}
+
+
+def _compare_with_lastfm(connection: Any, source: dict[str, Any]) -> bool:
+    """Compares the stored foobar2000 plays with a Last.fm history that changed since; False when it did not."""
+    account_id, library_id, settle = source["account_id"], source["library_id"], source["imported_at"] is not None
+    counted_at, matched_at = store.lastfm_counted(connection, account_id)
+    known_counted = source["lastfm_counted_at"]
+    if counted_at == known_counted:
+        return False
+    if None in (counted_at, known_counted) or matched_at != source["lastfm_matched_at"]:
+        # Last.fm's first import, or it matched its whole history again: every song foobar2000 knows is compared.
+        preview = {**(source["preview"] or {}), **_reconcile(connection, account_id, library_id, None, settle=settle)}
+    else:
+        # A Last.fm update matches again the artists it heard since; a scrobble can arrive two weeks late.
+        preview = _added(source["preview"], _reconcile(
+            connection, account_id, library_id, store.tracks_of_artists_heard_since(
+                connection, account_id, int(known_counted.timestamp()) - LATE_SCROBBLE_SECONDS), settle=settle))
+    store.save_source(connection, account_id, lastfm_counted_at=counted_at, lastfm_matched_at=matched_at,
+                      preview=preview)
+    return True
 
 
 def _source_file(source: dict[str, Any]) -> tuple[Path, str, bool]:

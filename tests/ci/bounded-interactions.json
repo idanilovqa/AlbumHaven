@@ -18793,22 +18793,6 @@
       "proof": "static"
     },
     {
-      "id": "py:services/foobar_import.py#request_reconcile",
-      "action": "Queue one account's foobar2000 run after its Last.fm history changed: one read by key and one keyed job upsert",
-      "entrypoints": [
-        "py:music_app/services/foobar_import.py#request_reconcile:reconciler:name"
-      ],
-      "owners": [
-        "music_app/services/foobar_import.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-14"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "py:services/foobar_import.py#run_sync_job",
       "action": "Read an account's foobar2000 folder or export in the worker when its file changed: the first read stores, matches and compares everything once (a backfill with progress on the job row), later reads only the records whose numbers changed and their songs; a source marked for removal is undone and deleted instead",
       "entrypoints": [

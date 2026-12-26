@@ -79,9 +79,10 @@ def remove(foobar) -> None:
     run(foobar)
 
 
-def accept(foobar) -> None:
-    assert foobar_import.change_source(
-        foobar.library.config, foobar.library.account_id, imported_at=datetime.now(timezone.utc))
+def accept(foobar, *, sync: bool = True) -> None:
+    source = foobar.library.config, foobar.library.account_id
+    assert foobar_import.change_source(*source, imported_at=datetime.now(timezone.utc))
+    assert foobar_import.change_source(*source, sync_enabled=sync)
     run(foobar)
 
 
@@ -171,8 +172,6 @@ def test_a_play_last_fm_also_saw_is_one_play_in_either_import_order_and_when_imp
     accept(foobar)
     assert shown(foobar)[0]["foobar"]["only_foobar"] == 2
     import_lastfm(foobar, *scrobbles)
-    assert ("foobar.sync", ) == tuple({kind for kind, _options in foobar.library.queued if kind == "foobar.sync"})
-    run(foobar)
     after_foobar_first = shown(foobar)[0]
 
     remove(foobar)
@@ -187,6 +186,58 @@ def test_a_play_last_fm_also_saw_is_one_play_in_either_import_order_and_when_imp
     [paired] = rows(foobar, "select lastfm_played_at from integration.foobar_plays "
                             "where account_id = %s and lastfm_played_at is not null")
     assert paired["lastfm_played_at"] == int(SUMMER.timestamp())
+
+
+@pytest.mark.parametrize("sync", [True, False])
+def test_both_import_orders_end_with_the_same_numbers_without_reading_foobar_again(foobar, sync):
+    """Owner (2026-12-26): the cross-check works regardless of what is imported first."""
+    _add_album(foobar.library, "Northern Lights", "Dusk", ["Arrival"])
+    add_song(foobar, 0, 4, [SUMMER + MINUTE, SUMMER + 60 * MINUTE])
+    add_song(foobar, 1, 1, [SUMMER + 300 * MINUTE])
+    scrobbles = [
+        LastfmScrobble(timestamp=int(SUMMER.timestamp()), artist="Northern Lights", track="Arrival", album=""),
+        scrobble(SUMMER + 200 * MINUTE, "Arrival"), scrobble(SUMMER + 301 * MINUTE, "Harbour")]
+
+    def numbers():
+        preview = foobar_import.source_status(foobar.library.config, foobar.library.account_id)["preview"]
+        return shown(foobar), preview, rows(
+            foobar, "select played_at, track_id, evidence from integration.lastfm_plays where account_id = %s "
+                    "order by played_at")
+
+    choose(foobar)
+    accept(foobar, sync=sync)
+    assert numbers()[1]["shared"] == 0
+    # foobar2000's folder is away while Last.fm imports: the plays already stored are enough.
+    away = foobar.folder.with_name("away")
+    foobar.profile.main.close()
+    foobar.folder.rename(away)
+    import_lastfm(foobar, *scrobbles)
+    foobar_first = numbers()
+    run(foobar)
+    assert numbers() == foobar_first
+
+    away.rename(foobar.folder)
+    remove(foobar)
+    choose(foobar)
+    accept(foobar, sync=sync)
+    assert numbers() == foobar_first
+    assert foobar_first[1]["shared"] == 2
+
+
+def test_with_sync_off_a_change_in_foobar_waits_until_sync_is_on(foobar):
+    add_song(foobar, 0, 1, [SUMMER])
+    choose(foobar)
+    accept(foobar, sync=False)
+    foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = 1",
+                                (statistics(3, SUMMER, SUMMER + 90 * MINUTE),))
+    save_foobar(foobar)
+    import_lastfm(foobar, scrobble(SUMMER, "Arrival"))
+    run(foobar)
+    assert shown(foobar)[0]["foobar"]["foobar_plays"] == 1
+
+    assert foobar_import.change_source(foobar.library.config, foobar.library.account_id, sync_enabled=True)
+    run(foobar)
+    assert shown(foobar)[0]["foobar"]["foobar_plays"] == 3
 
 
 def test_a_foobar_play_settles_a_last_fm_play_left_between_two_albums_and_removal_hands_it_back(foobar):
@@ -346,7 +397,7 @@ def test_undoing_the_import_takes_back_only_what_nobody_changed(foobar):
     # Nothing is switched on before the preview is accepted, and an accepted import is not accepted again.
     source = (foobar.library.config, foobar.library.account_id)
     assert not foobar_import.change_source(*source, sync_enabled=True)
-    accept(foobar)
+    accept(foobar, sync=False)
     assert not foobar_import.change_source(*source, imported_at=datetime.now(timezone.utc))
     assert not foobar_import.change_source(*source, write_back_enabled=True)
     set_preference(foobar, 1, rating=4)
@@ -546,12 +597,11 @@ def test_a_later_last_fm_update_compares_only_the_songs_of_the_artists_it_heard(
     assert (preview["shared"], preview["only_foobar"]) == (0, 2)
 
     foobar.library.lastfm.plays.append(scrobble(recent + 60 * MINUTE, "Arrival"))
-    run_lastfm(foobar.library)
     compared = []
     original = foobar_import._reconcile
     monkeypatch.setattr(foobar_import, "_reconcile", lambda connection, account, library_, tracks, **how: (
         compared.append(tracks), original(connection, account, library_, tracks, **how))[1])
-    run(foobar)
+    run_lastfm(foobar.library)
     run(foobar)
 
     # One comparison, of this artist's foobar2000 songs, and none when nothing changed.

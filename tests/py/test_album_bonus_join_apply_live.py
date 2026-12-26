@@ -468,3 +468,30 @@ def test_live_the_one_time_pass_queues_a_join_stored_before_stored_joins_queued_
         assert apply_bonus_joins(connection, library_id, sorted(queued)) == (bonus["album_key"], main["album_key"])
         assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
         connection.rollback()
+
+
+def test_live_a_song_of_a_join_taken_apart_does_not_keep_another_album_apart_while_its_own_album_remains(pair):
+    """The user's choice follows the album through a re-key, not one song to another album: while the album taken
+    apart still has its row, a different album holding one of its former songs is decided on its own."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        _take_apart(connection, library_id, bonus)
+        second = _second_bonus(connection, library_id, main)
+        moved = bonus["track_ids"][0]
+        connection.execute("update library.local_tracks set album_id = %s where id = %s", (second["id"], moved))
+        songs = second["track_ids"] + [moved]
+
+        decided = {"state": "joined", "reason": None, "bonus_album_id": second["id"], "main_album_id": main["id"],
+                   "release_mbid": str(uuid4()), "bonus_track_ids": songs,
+                   "bonus_signature": songs_signature(_songs(connection, songs)),
+                   "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+        _store_bonus_joins(connection, [{"bonus_joins": [decided]}], [second["id"], main["id"]],
+                           datetime.now(timezone.utc))
+
+        assert _stored(connection, library_id, second)["state"] == "joined", "decided on its own"
+        assert _stored(connection, library_id, bonus)["reason"] == "user_apart", "the user's record stays"
+        connection.rollback()

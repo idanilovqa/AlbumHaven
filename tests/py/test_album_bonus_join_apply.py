@@ -107,6 +107,28 @@ def test_an_applied_join_none_of_whose_songs_is_on_the_main_album_ends():
     assert bonus_join_steps([partly]) == []
 
 
+def test_songs_put_on_a_third_album_stay_there_when_the_join_ends_and_the_line_does_not_blame_missing_files():
+    """Something other than the join put the bonus songs on a third album (the user's Edit Tags move, whatever
+    their stored album tag says yet): the join ends, the songs stay where they were put, and Log History names
+    that album instead of saying the main album's files are gone."""
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    moved = _applied(on=THIRD, song={"current_title": "Another Album", "path": "/music/a.flac"},
+                     id=7, bonus_title="Solenium Extras", main_title="Solenium", main_shown=None)
+    (step,) = bonus_join_steps([moved])
+    assert step == Step("end", BONUS, (), "album_changed")
+    message = _history_entry(step, moved)["message"]
+    assert "are gone" not in message and "renamed or removed" not in message
+    assert "Another Album" in message and message.endswith("No file was moved.")
+
+
+def test_a_join_taken_apart_after_its_main_album_got_another_key_gives_the_songs_back():
+    """The main album was re-keyed and the pass has not ended the join yet: the songs are on the album under its
+    new key, and the user's Undo still gives them back."""
+    rekeyed = _applied(on=MAIN + " (canonical)", state="apart", reason="user_apart", main_exists=False)
+    assert bonus_join_steps([rekeyed]) == [Step("back", BONUS, (11, 12))]
+
+
 def test_a_join_taken_apart_is_no_longer_applied_even_when_no_song_moves():
     """Undo of a join whose songs already left the main album, or whose bonus album row is gone: no song goes
     back, and the record still stops being applied (its carried rating leaves the main album)."""

@@ -159,8 +159,10 @@ def test_the_track_path_detail_reads_the_known_artist_on_its_own_lease(monkeypat
     monkeypatch.setattr(repository_type, "_load_problematic_file_rows", lambda _self, **_options: rows)
 
     class Connection:
-        def execute(self, sql, params=None):
+        def execute(self, sql, params=None, **_options):
             text = str(sql)
+            if text.startswith("set local plan_cache_mode"):
+                return None
             if "library.local_track_files.private_path = %(path)s" in text:
                 return SimpleNamespace(fetchall=lambda: [{"album_id": 1}])
             if "library.ignored_repair_intents" in text:

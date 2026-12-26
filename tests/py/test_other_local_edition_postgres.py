@@ -271,6 +271,76 @@ def test_the_flag_is_read_by_key(library, sql):
     assert "Seq Scan" not in json.dumps(plan)
 
 
+READ_TABLES = ("local_albums", "local_tracks", "local_track_files", "cue_track_segments", "local_album_musicbrainz_releases")
+
+
+def _grow(library, albums):
+    """The library with `albums` more albums of ten songs, each matched to a release of a group of its own."""
+    first = library.run("select count(*) as n from library.local_albums")[0]["n"]
+    [last] = library.run("select (select max(id) from library.local_albums) as album,"
+                         " (select max(id) from library.local_tracks) as track")
+    with isolatedPostgres._connect(library.url) as connection:
+        run = connection.execute
+        for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
+            run(f"alter table library.{table} disable trigger user")
+        numbers = f"generate_series({first + 1}, {first + albums}) number"
+        run("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, artist_id, 'grown-' || number, 'Grown ' || number, '{}'::jsonb"
+            f" from library.local_albums, {numbers} where album_key = 'rel-none'")
+        run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+            " '{}'::jsonb from library.local_albums, generate_series(1, 10) place where id > %s", (last["album"],))
+        run("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+            " from library.local_tracks where id > %s", (last["track"],))
+        run("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+            f" select md5('group' || number)::uuid, 'Grown', now() from {numbers}")
+        run("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) select md5('release' || number)::uuid, md5('group' || number)::uuid, 'Grown', '[]'::jsonb,"
+            f" '[]'::jsonb, now() from {numbers}")
+        run("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, decision_source, matcher_version, observed_at) select library_id, 'grown-' || number,"
+            " 'release', md5('group' || number)::uuid, md5('release' || number)::uuid, 'automatic', 14, now()"
+            f" from library.local_albums, {numbers} where album_key = 'rel-none'")
+        for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
+            run(f"alter table library.{table} enable trigger user")
+    with isolatedPostgres._connect(library.url) as connection:
+        for table in READ_TABLES:
+            connection.execute(f"analyze library.{table}")
+
+
+def _rows_read(library, work):
+    """The table rows `work(connection)` reads, inside its functions too."""
+    count = ("select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n"
+             " from pg_stat_xact_user_tables where relname = any(%s)")
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        work(connection)
+        return connection.execute(count, (list(READ_TABLES),)).fetchone()["n"]
+
+
+def test_the_editions_of_ten_albums_are_counted_by_key_at_any_library_size(library):
+    """Joined to all albums, one album's answer took two seconds in a library of 15,000 and a refresh a minute."""
+    _pair(library)
+    ids = {row["album_key"]: row["id"] for row in library.run("select id, album_key from library.local_albums")}
+    read = {}
+    for grown in (3_000, 9_000):  # 3,000, then 12,000 albums.
+        _grow(library, grown)
+        ten = [ids["rel-harbor"], ids["rel-else"], *(row["id"] for row in library.run(
+            "select id from library.local_albums where album_key like 'grown-%%' order by id limit 8"))]
+        read[grown] = {
+            "one album": _rows_read(library, lambda connection: connection.execute(
+                "select library.local_album_has_other_edition(%s)", (ids["rel-harbor"],)).fetchone()),
+            "ten albums": _rows_read(library, lambda connection: connection.execute(
+                _OTHER_EDITIONS_SQL, {"album_ids": ten}).fetchall()),
+            "a title that joins no album": _rows_read(library, lambda connection: connection.execute(
+                "update library.local_albums set title = title || ' (new)' where id = %s", (ten[-1],))),
+        }
+    print("ROWS", read)
+    assert read[9_000]["one album"] <= 30 and read[9_000]["ten albums"] <= 200, read
+    assert all(read[9_000][work] <= rows + 5 for work, rows in read[3_000].items()), read
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+
+
 def _save(fixture, entries, **changed):
     fixture.adapter.persist_structural_tag_edit(
         changed_paths={entry["path"] for entry in entries},

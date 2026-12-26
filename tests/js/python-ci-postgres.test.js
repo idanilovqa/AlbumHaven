@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { jobSource: readJob, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
@@ -141,6 +143,10 @@ test('a CI Postgres names lock waits over 200 ms and statements over 500 ms, and
   for (const setting of ['log_lock_waits = on', "deadlock_timeout = '200ms'", 'log_checkpoints = on',
     "log_min_duration_statement = '500ms'", 'log_parameter_max_length = 0', 'log_parameter_max_length_on_error = 0']) assert.ok(enable.includes(setting), setting);
   assert.ok(enable.indexOf('alter system') < enable.indexOf('pg_reload_conf'));
+  // A slow statement's plan: nothing is measured inside a statement, so no other statement runs slower for it.
+  for (const setting of ["session_preload_libraries = 'auto_explain'", "auto_explain.log_min_duration = '250ms'",
+    ...['log_analyze', 'log_timing', 'log_buffers', 'log_nested_statements'].map((name) => `auto_explain.${name} = off`),
+    'auto_explain.log_parameter_max_length = 0']) assert.ok(enable.includes(setting), setting);
   assert.match(bootstrap, /WriteAllText\(\$StatePath[\s\S]*?Enable-LockWaitLog \$psql/);
 
   // The new roles' secrets are statement text, not parameters: that session logs none of its statements.
@@ -156,4 +162,52 @@ test('a CI Postgres names lock waits over 200 ms and statements over 500 ms, and
     'LOG:  duration: 2140.310 ms  statement: COMMIT',
   ]) assert.match(line, pattern);
   assert.doesNotMatch('STATEMENT:  select private_path from library.cover_references', pattern);
+});
+
+test('the printed Postgres log shows a slow statement\'s plan whole, without the rest of its text, and cuts a very long one', {
+  skip: process.platform !== 'win32' && 'the printer runs on Windows runners only',
+}, () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'postgres-log-'));
+  try {
+    fs.mkdirSync(path.join(data, 'log'));
+    const at = '2026-01-02 03:04:05 UTC LOG:  ';
+    fs.writeFileSync(path.join(data, 'log', 'server.log'), [
+      `${at}duration: 700.1 ms  plan:`,
+      '\tQuery Text: /* named */',
+      '\t    select second_line_of_the_text',
+      '\tInsert on made_up  (cost=0.00..1.00 rows=1 width=4)',
+      '\t  ->  Seq Scan on made_up_files  (cost=0.00..1.00 rows=1 width=4)',
+      "\t        Filter: ((made_up_column = 'it''s value_one'::text) AND (other = 'value_two",
+      "\t value_three'::text) AND (third = ANY ('{value_four}'::text[])))",
+      `${at}duration: 700.1 ms  plan:`,
+      "\tQuery Text: select 'value_five",
+      "\t value_six', made_up_column",
+      '\tSeq Scan on made_up_other  (cost=0.00..1.00 rows=1 width=4)',
+      "\t  Filter: (made_up_column = 'value_seven'::text)",
+      `${at}duration: 700.2 ms  execute <unnamed>: /* named */`,
+      '\t    select second_line_of_the_text',
+      `${at}checkpoint starting: time`,
+      `${at}duration: 900.0 ms  plan:`,
+      '\tQuery Text: select long_plan',
+      ...Array.from({ length: 300 }, (_, n) => `\t  ->  Seq Scan on part_${n}  (cost=0.00..1.00 rows=1 width=4)`),
+    ].join('\n'));
+    const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      path.join(root, 'scripts/ci/write-postgres-server-log.ps1'), '-DataDirectory', data], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' }, timeout: 60000,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /plan:\r?\n\s+Query Text: \/\* named \*\/\r?\n\s+Insert on made_up .*\r?\n\s+->  Seq Scan on made_up_files .*\r?\n\s+Filter: \(made_up_column/u);
+    assert.match(run.stdout, /made_up_column = '\?'::text\) AND \(other = '\?'::text\) AND \(third = ANY \('\?'::text\[\]\)/u);
+    assert.match(run.stdout, /Query Text: select '\?'\r?\n\s+Seq Scan on made_up_other .*\r?\n\s+Filter: \(made_up_column = '\?'::text\)/u);
+    assert.doesNotMatch(run.stdout, /value_/u);
+    assert.doesNotMatch(run.stdout, /second_line_of_the_text/u);
+    assert.match(run.stdout, /execute <unnamed>: \/\* named \*\//u);
+    assert.match(run.stdout, /checkpoint starting/u);
+    assert.match(run.stdout, /part_0 /u);
+    assert.doesNotMatch(run.stdout, /part_299 /u);
+    assert.match(run.stdout, /\[plan cut at 4000 characters\]/u);
+    assert.ok(run.stdout.length < 7000, String(run.stdout.length));
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true });
+  }
 });

@@ -47508,7 +47508,13 @@ function renderTagEditorArtwork(selectedPaths) {
     ? String(state.tagEditor.anchorPath || '')
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => getTagEditorTrackIdentity(item) === focusedPath);
-  const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
+  const album = state.tagEditor.album;
+  const coverRef = track?.cover_ref || album?.cover_ref || '';
+  // The address the gallery and Album Details already show this cover at: small, and new as soon as the cover is.
+  const coverSrc = coverRef && buildCoverUrl(coverRef, {
+    size: DISPLAY_COVER_MAX_SIZE,
+    revision: (coverRef === album?.cover_ref && albumCoverUrlRevision(album)) || albumCoverUrlRevision(track),
+  });
   const label = getTagEditorTrackDisplayName(track) || 'selected track';
   // Only an actor who may read paths gets a track's real location (`display_path`). A CUE track shows the
   // image file it plays (owner-only: only the owner's CUE structure carries it).
@@ -47518,7 +47524,7 @@ function renderTagEditorArtwork(selectedPaths) {
   const locationLabel = folderPath
     || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
-    ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
+    ? `<img src="${escapeHtml(coverSrc)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
   const canOpenFolder = Boolean(folderPath) && !(typeof window !== 'undefined' && window.AlbumHavenCapabilities
     && !window.AlbumHavenCapabilities.allows('library.files.open_location'));

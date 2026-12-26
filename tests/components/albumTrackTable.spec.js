@@ -65,12 +65,17 @@ for (const width of [390, 960]) {
     for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
       await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
     }
-    await page.evaluate(() => {
+    const render = (coverOfArtist) => page.evaluate((band) => {
       document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
-        { title: 'Steel Gate', coverOfArtist: 'Ironvale', duration: '3:42' },
+        { title: 'Steel Gate', ...(band ? { coverOfArtist: band } : {}), duration: '3:42' },
         { title: 'Own Song', duration: '2:10' },
       ] }] });
-    });
+    }, coverOfArtist);
+    // The same row without the band: two rows of one table can differ by a pixel where a browser rounds each
+    // row's place, so the row is measured against itself.
+    await render('');
+    const plainHeight = (await page.locator('.album-track-table__row').first().boundingBox()).height;
+    await render('Ironvale');
     const [covered, own] = [0, 1].map((index) => page.locator('.album-track-table__row').nth(index));
     const credit = covered.locator('.album-track-table__cover-of');
     await expect(credit).toBeVisible();
@@ -86,7 +91,7 @@ for (const width of [390, 960]) {
     expect(boxes.credit.left - boxes.text.right).toBeLessThan(16);
     expect(Math.abs(boxes.credit.bottom - boxes.text.bottom), 'on the title\'s line').toBeLessThanOrEqual(2);
     await expect(own.locator('.album-track-table__cover-of')).toHaveCount(0);
-    expect((await covered.boundingBox()).height).toBe((await own.boundingBox()).height);
+    expect((await covered.boundingBox()).height, 'the band adds no height to its row').toBe(plainHeight);
   });
 }
 

@@ -75,6 +75,16 @@ create table if not exists library.replaced_file_changes (
 comment on table library.replaced_file_changes is
   'Finished splits and conversions in the Edits Queue, with what became of their old files.';
 
+-- The queue's counts belong to the album, not to its comparison: a finished change stays listed when the album is
+-- unlinked or no longer compared. Each stored count's comparison belongs to an album already (0196), so the new key
+-- holds for every row there is and none is read here (not valid).
+alter table library.local_album_musicbrainz_correction_groups
+  drop constraint if exists local_album_musicbrainz_correction_gr_library_id_album_key_fkey,
+  drop constraint if exists local_album_musicbrainz_correction_groups_album_fkey,
+  add constraint local_album_musicbrainz_correction_groups_album_fkey
+    foreign key (library_id, album_key) references library.local_albums (library_id, album_key)
+    on update cascade on delete cascade not valid;
+
 -- The key of the Recycle Bin helper, by its hash only. The key itself is in one file on the server's own computer.
 create table if not exists ops.recycle_bin_helper_keys (
   library_id bigint primary key references library.libraries (id) on delete cascade,

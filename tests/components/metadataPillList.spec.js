@@ -1,5 +1,6 @@
-// Genre pill lists (cards, Album Details): compact whole pills on one line, at most four, then a "…" pill that
-// opens the rest over the surface without moving or growing anything; phone cards line their genres up.
+// Genre pill lists. A card (web and phone) shows only the compact pills its line holds whole: no "…", no popover, and
+// none rather than a cut one. The Album Details header shows at most four, then a "…" pill that opens the rest
+// below without moving or growing anything. Phone cards line their genres up.
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
@@ -44,7 +45,22 @@ async function mountCards(page, cards, { columns, cardWidth, align = 'stretch' }
 
 const box = (locator) => locator.evaluate((node) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }; });
 
-test('a card shows whole compact genre pills on its tracks line, at most four, then "…", keeping its height', async ({ page }) => {
+// Every drawn pill of a card's line is whole and inside the line, and the card has no "…" or popover.
+async function expectWholePillsOnly(card) {
+  const list = card.locator('.ui-metadata-pill-list');
+  await expect(list.locator('[data-metadata-pill-more]')).toHaveCount(0);
+  await expect(card.locator('.ui-metadata-pill-popover')).toHaveCount(0);
+  await expect(card.getByText('…', { exact: true })).toHaveCount(0);
+  const line = await box(list);
+  for (const pill of await list.locator('> .ui-metadata-pill:visible').all()) {
+    const b = await box(pill);
+    expect(b.x).toBeGreaterThanOrEqual(line.x - 0.5);
+    expect(b.right).toBeLessThanOrEqual(line.right + 0.5);
+    expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth), 'never cut or ellipsized').toBe(true);
+  }
+}
+
+test('a card shows only the whole compact genre pills its tracks line holds, no "…", keeping its height', async ({ page }) => {
   await mount(page, { width: 1440 });
   await mountCards(page, [
     { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES },
@@ -53,22 +69,26 @@ test('a card shows whole compact genre pills on its tracks line, at most four, t
   ], { columns: 3, cardWidth: 252, align: 'start' });
   const [debut, utopia, plain] = [0, 1, 2].map((index) => page.locator('section.album-card').nth(index));
   const shown = debut.locator('.ui-metadata-pill--genre:visible');
-  const count = await shown.count();
-  // The tracks line leaves room for one or two whole pills beside the count and the length.
-  expect(count).toBeGreaterThanOrEqual(1);
-  expect(count).toBeLessThanOrEqual(4);
-  const more = debut.getByRole('button', { name: 'Show all 17 genres' });
-  await expect(more).toBeVisible();
+  // The tracks line leaves room for one or two whole pills beside the count and the length: the leading genres.
+  const names = await shown.allTextContents();
+  expect(names.length).toBeGreaterThanOrEqual(1);
+  expect(names).toEqual(GENRES.slice(0, names.length));
+  await expectWholePillsOnly(debut);
   const list = await box(debut.locator('.ui-metadata-pill-list'));
-  for (const pill of [...await shown.all(), more]) {
+  for (const pill of await shown.all()) {
     const b = await box(pill);
     expect(Math.abs(b.y + b.h / 2 - (list.y + list.h / 2))).toBeLessThanOrEqual(1);
-    expect(b.right).toBeLessThanOrEqual(list.right + 0.5);
-    expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
     expect(b.h).toBeLessThanOrEqual(15);
   }
+  // The next genre would not have fit whole beside them.
+  await expect(debut.locator('.ui-metadata-pill--genre'), 'the rest are not kept hidden on the card').toHaveCount(names.length);
+  const next = await shown.last().evaluate((node, name) => {
+    const pill = node.cloneNode(); pill.textContent = name; node.after(pill);
+    const { width } = pill.getBoundingClientRect(); pill.remove(); return width;
+  }, GENRES[names.length]);
+  expect((await box(shown.last())).right + 3 + next).toBeGreaterThan(list.right + 0.5);
   await expect(utopia.locator('.ui-metadata-pill--genre:visible')).toHaveText(['art pop', 'electronic']);
-  await expect(utopia.locator('[data-metadata-pill-more]')).toBeHidden();
+  await expectWholePillsOnly(utopia);
   // U17: the genres sit on the tracks line, between the track count and the length, so the card keeps the height
   // of a card without genres and nothing stands above them.
   const [count_, length, line] = await Promise.all(['.track-count', '.album-length', '.gallery-card__genre']
@@ -91,35 +111,6 @@ test('cards in a row line their genre lines up at the bottom, a taller card besi
   const lines = page.locator('.gallery-card__genre');
   const [first, second] = [await box(lines.nth(0)), await box(lines.nth(1))];
   expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(0.5);
-});
-
-test('"…" opens the rest over the card in its own colour, and no card moves or grows', async ({ page }) => {
-  await mount(page, { width: 1440 });
-  await mountCards(page, [
-    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES },
-    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 6) },
-  ], { columns: 2, cardWidth: 252 });
-  const cards = page.locator('section.album-card');
-  const before = await Promise.all([0, 1].map((index) => box(cards.nth(index))));
-  const debut = cards.nth(0);
-  const shownCount = await debut.locator('.ui-metadata-pill-list > .ui-metadata-pill--genre:visible').count();
-  const more = debut.getByRole('button', { name: 'Show all 17 genres' });
-  await more.click();
-  const popover = debut.locator('.ui-metadata-pill-popover');
-  await expect(popover).toBeVisible();
-  await expect(more).toHaveAttribute('aria-expanded', 'true');
-  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(GENRES.slice(shownCount));
-  expect(await Promise.all([0, 1].map((index) => box(cards.nth(index))))).toEqual(before);
-  const [cardBox, popoverBox] = [await box(debut), await box(popover)];
-  expect(popoverBox.x).toBeGreaterThanOrEqual(cardBox.x);
-  expect(popoverBox.right).toBeLessThanOrEqual(cardBox.right);
-  expect(popoverBox.y).toBeGreaterThanOrEqual(cardBox.y);
-  expect(popoverBox.bottom).toBeLessThanOrEqual((await box(more)).y);
-  expect(await popover.evaluate((node) => getComputedStyle(node).backgroundColor))
-    .toBe(await debut.evaluate((node) => getComputedStyle(node).backgroundColor));
-  await more.click();
-  await expect(popover).toHaveCount(0);
-  await expect(more).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('the Album Details header keeps its genres on one line; "…" opens the rest below without moving it', async ({ page }) => {
@@ -149,7 +140,7 @@ test('the Album Details header keeps its genres on one line; "…" opens the res
 test('the "…" pill keeps its own colours on hover in a palette', async ({ page }) => {
   await mount(page, { width: 1440 });
   await page.evaluate((genres) => {
-    host.innerHTML = `<div style="width:400px">${buildMetadataPillListHtml(genres, { side: 'below' })}</div>`;
+    host.innerHTML = `<div style="width:400px">${buildMetadataPillListHtml(genres)}</div>`;
     fitMetadataPillLists(host);
   }, GENRES.slice(0, 8));
   const more = page.locator('[data-metadata-pill-more]');
@@ -184,12 +175,8 @@ for (const cardWidth of [112, 170]) {
       expect(tracks.w).toBeGreaterThan(0);
       const icon = withGenres.locator('.gallery-card__source-actions--details');
       if (await icon.count()) expect(line.x).toBeGreaterThanOrEqual((await box(icon)).right - 0.5);
-      // Whatever of the list is drawn stays inside the line.
-      for (const pill of await withGenres.locator('.ui-metadata-pill-list > .ui-metadata-pill:visible').all()) {
-        const pillBox = await box(pill);
-        expect(pillBox.x).toBeGreaterThanOrEqual(line.x - 0.5);
-        expect(pillBox.right).toBeLessThanOrEqual(line.right + 0.5);
-      }
+      // Whatever of the list is drawn is whole and inside the line, with no "…".
+      await expectWholePillsOnly(withGenres);
     }
     await page.screenshot({ path: `test-results/metadata-pill-list-phone-cards-${cardWidth}.png` });
   });
@@ -210,47 +197,38 @@ test('phone cards in a row keep their genres at the same level (row 32)', async 
   expect(new Set(bottoms).size).toBe(1);
 });
 
-test('on a phone card taller than its card, "…" keeps the rest inside the card and lets it scroll to the last genre', async ({ page }) => {
-  await mount(page, { width: 390, height: 844, phone: true });
-  await mountCards(page, [
-    { title: 'Debut', artist: 'Avlen', year: '1993', genres: GENRES, rating: 4 },
-    { title: 'Post', artist: 'Avlen', year: '1995', genres: GENRES.slice(0, 3), sourceCategories: ['hoard'] },
-  ], { columns: 3, cardWidth: 112 });
-  const debut = page.locator('section.album-card').nth(0);
-  await debut.getByRole('button', { name: 'Show all 17 genres' }).click();
-  const popover = debut.locator('.ui-metadata-pill-popover');
-  await expect(popover).toBeVisible();
-  const [card, open] = [await box(debut), await box(popover)];
-  // As wide as the card's text block, though the line left the list only its "…".
-  expect(open.w).toBeGreaterThanOrEqual(card.w - 2);
-  expect(open.y).toBeGreaterThanOrEqual(card.y);
-  expect(open.bottom).toBeLessThanOrEqual(card.bottom);
-  // Every genre not on the line is in the popover, and the last one can be scrolled into view inside the card.
-  const shown = Number(await debut.locator('[data-metadata-pill-list]').getAttribute('data-metadata-pill-shown'));
-  await expect(popover.locator('.ui-metadata-pill')).toHaveCount(GENRES.length - shown);
-  const last = popover.locator('.ui-metadata-pill').last();
-  await last.scrollIntoViewIfNeeded();
-  const lastBox = await box(last);
-  expect(lastBox.y).toBeGreaterThanOrEqual(card.y);
-  expect(lastBox.bottom).toBeLessThanOrEqual(card.bottom);
-});
-
-test('a genre wider than its card ellipsizes inside its pill, and "…" lists its full name', async ({ page }) => {
+test('a genre wider than its card line shows no pill rather than a cut one, and the order stays', async ({ page }) => {
   const LONG = 'atmospheric black metal and post-black metal';
   await mount(page, { width: 390, height: 844, phone: true });
   await mountCards(page, [
     { title: 'Only One', artist: 'Avlen', year: '2010', genres: [LONG] },
     { title: 'Long First', artist: 'Avlen', year: '2012', genres: [LONG, 'black metal', 'folk'] },
+    { title: 'Short First', artist: 'Avlen', year: '2014', genres: ['folk', LONG] },
   ], { columns: 2, cardWidth: 170, align: 'start' });
+  const cards = page.locator('section.album-card');
+  for (const [index, shown] of [[0, []], [1, []], [2, ['folk']]]) {
+    const card = cards.nth(index);
+    await expect(card.locator('.ui-metadata-pill-list > .ui-metadata-pill--genre:visible')).toHaveText(shown);
+    await expectWholePillsOnly(card);
+  }
+});
+
+test('in Album Details a genre wider than its line ellipsizes inside its pill, and "…" lists its full name', async ({ page }) => {
+  const LONG = 'atmospheric black metal and post-black metal';
+  await mount(page, { width: 390, height: 844, phone: true });
+  await page.evaluate((long) => {
+    host.innerHTML = [[long], [long, 'black metal', 'folk']]
+      .map((genres) => `<div style="width:170px;background:var(--panel)">${buildMetadataPillListHtml(genres)}</div>`).join('');
+    fitMetadataPillLists(host);
+  }, LONG);
   for (const [index, rest] of [[0, [LONG]], [1, [LONG, 'black metal', 'folk']]]) {
-    const card = page.locator('section.album-card').nth(index);
-    const list = card.locator('.ui-metadata-pill-list');
+    const list = page.locator('.ui-metadata-pill-list').nth(index);
     const first = list.locator('> .ui-metadata-pill--genre').first();
     const more = list.locator('[data-metadata-pill-more]');
     await expect(first).toBeVisible();
     await expect(more).toBeVisible();
     const [listBox, firstBox, moreBox] = [await box(list), await box(first), await box(more)];
-    // Whole pill borders inside the line: the name is cut by an ellipsis, never by the card's edge.
+    // Whole pill borders inside the line: the name is cut by an ellipsis, never by the line's edge.
     expect(firstBox.right).toBeLessThanOrEqual(moreBox.x);
     expect(moreBox.right).toBeLessThanOrEqual(listBox.right + 0.5);
     expect(await first.evaluate((node) => node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis')).toBe(true);

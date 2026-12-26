@@ -77492,14 +77492,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card shows whole compact genre pills on its tracks line, at most four, then \"…\", keeping its height",
+    "case": "a card shows only the whole compact genre pills its tracks line holds, no \"…\", keeping its height",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-compact-four-then-more",
+      "genre-pills-card-whole-only",
       "genre-row-keeps-card-height"
     ],
     "ownerApproval": "approved"
@@ -77516,21 +77516,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-rows-aligned"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
-    "case": "\"…\" opens the rest over the card in its own colour, and no card moves or grows",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-overlay-moves-nothing"
     ],
     "ownerApproval": "approved"
   },
@@ -77613,14 +77598,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "on a phone card taller than its card, \"…\" keeps the rest inside the card and lets it scroll to the last genre",
+    "case": "a genre wider than its card line shows no pill rather than a cut one, and the order stays",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-overlay-inside-card"
+      "genre-pills-card-none-rather-than-cut"
     ],
     "ownerApproval": "approved"
   },
@@ -77628,7 +77613,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a genre wider than its card ellipsizes inside its pill, and \"…\" lists its full name",
+    "case": "in Album Details a genre wider than its line ellipsizes inside its pill, and \"…\" lists its full name",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -122139,7 +122124,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-001 on a desktop cards and Album Details show four compact genre pills, then \"…\" opening the rest over the page",
+    "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",

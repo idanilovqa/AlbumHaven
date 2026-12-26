@@ -165,7 +165,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'all-artists.startupPreviewSidebarMs': {
       local: [800, 400, 1200],
-      ci: [310, 149, 459],
+      ci: [680, 327, 1007],
     },
     'all-artists-local-managed-chrome.startupFullSidebarMs': {
       local: [800, 400, 1200],

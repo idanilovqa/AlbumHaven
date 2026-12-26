@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import {
   defineTimingBudget,
   expectTimingBudget,
@@ -176,7 +177,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
               && url.pathname === '/utilities/cover-lookup/tasks'
               && url.searchParams.has('cursor');
           }, { timeout: MEASURED_WAIT_TIMEOUT_MS });
-          const startedAt = performance.now();
+          const startedAt = startClock();
           await scrollDrawerToNextPage(page, coverLookupActions.coverLookup, notification);
           await responsePromise;
           await expect.poll(
@@ -184,6 +185,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
             { timeout: MEASURED_WAIT_TIMEOUT_MS },
           ).toBeGreaterThan(previousCount);
           const durationMs = performance.now() - startedAt;
+          await stopClock();
           paginationTimings.push(durationMs);
           expectTimingBudget(expect, durationMs, PAGE_BUDGET, 'notification history page');
 

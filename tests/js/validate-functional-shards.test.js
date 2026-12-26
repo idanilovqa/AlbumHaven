@@ -36,7 +36,7 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 165],
+  ['gallery-search-visual', 166],
   ['cover-providers', 74],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 425 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 426 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 425 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 425);
+  assert.equal(cases.length, 426);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1011,7 +1011,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 80);
+  assert.equal(sharedReaderNames.length, 81);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1843,7 +1843,7 @@ test('functional workflow pins fixture and toolchain safety before one-worker ex
   const job = `${jobStep}\n${lane}`;
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));
   assert.match(job, new RegExp(FIXTURE_MANIFEST_SHA256));
-  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')17\b/);
+  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')18\b/);
   assert.match(job, /bootstrap-windows-postgres\.ps1[\s\S]*?(?:Provision|-Mode\s+Provision)/i);
   assert.match(
     job,

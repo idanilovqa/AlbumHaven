@@ -1449,6 +1449,15 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
+      "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/instantReturnOfflineData.spec.js",
       "case": "FTC-IAR-W20 after browsing online, an offline reload still opens every artist and album already seen, by the tree and by scrolling, and their details",
       "area": "gallery-search",

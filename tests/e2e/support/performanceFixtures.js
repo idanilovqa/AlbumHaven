@@ -3,7 +3,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test as base } from './baseFixtures.js';
+import { expect } from '../helpers/clockExpect.js';
+import { takeEndedClocks } from '../helpers/clockScope.js';
+import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
@@ -498,6 +500,15 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildPressesDuringScanWorkerSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Trivial Read, 95th Percentile', 'pressP95Ms', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Trivial Read, Slowest', 'pressMaxMs', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+    ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
+  ]);
+}
+
 function buildAlbumTitleSearchSummaryCards(_checkpoints, metricsPayload) {
   return [{
     label: 'Album Visible',
@@ -850,6 +861,19 @@ export const test = base.extend({
     const quarantined = findQuarantinedCase(testInfo);
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');
     await use(quarantined);
+  }, { auto: true }],
+  // Per measured time: how late its end can be at most (`latestMs`), each wait it held and how many looks that took. The
+  // time read is the page's own time plus no more than `latestMs`.
+  clockEnds: [async ({}, use, testInfo) => {
+    takeEndedClocks();
+    await use();
+    const clocks = takeEndedClocks();
+    if (clocks.length) {
+      await testInfo.attach('clock-ends', { body: JSON.stringify(clocks, null, 1), contentType: 'application/json' });
+      // A passing run keeps no attachment, only its log.
+      console.log(`[clock-ends] at most this late, ms (-: no look failed): ${clocks
+        .map(({ at, latestMs }) => `${at} ${latestMs === null ? '-' : Math.ceil(latestMs)}`).join(', ')}`);
+    }
   }, { auto: true }],
   syntheticSearchInventory: [async ({}, use) => {
     await use(await loadSyntheticSearchInventory());
@@ -1383,6 +1407,23 @@ export const test = base.extend({
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
         'search-during-scan.scanArtistSearchMs',
+      ],
+    });
+  },
+
+  pressesDuringScanWorkerLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'presses-during-scan-worker-local',
+      reportId: 'pressesDuringScanWorkerLocal',
+      caseId: 'FTC-SCAN-PRESSES-001P',
+      title: 'Presses During A Full Rescan In The Worker Process Benchmark',
+      intro: 'This synthetic performance report records a trivial signed-in read sampled at a fixed interval, and the same album and exact-artist searches, while the worker process runs a full rescan.',
+      buildSummaryCards: buildPressesDuringScanWorkerSummaryCards,
+      expectedTimingMetricIds: [
+        'presses-during-scan-worker.scanSearchMs',
+        'presses-during-scan-worker.scanArtistSearchMs',
+        'presses-during-scan-worker.pressP95Ms',
+        'presses-during-scan-worker.pressMaxMs',
       ],
     });
   },

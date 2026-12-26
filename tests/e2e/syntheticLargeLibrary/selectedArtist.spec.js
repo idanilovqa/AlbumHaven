@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   collectResponseTrafficDuringAction,
@@ -21,7 +22,7 @@ import {
   waitForPostgresBrowseWarmRoot,
   waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
-import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
+import { readStartupDiagnostics, recordSelectedStartup } from '../helpers/appOpenAllArtistsHelpers.js';
 import { markRelationProjectionStale } from '../helpers/postgresProjectionFixture.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-005Q';
@@ -106,17 +107,26 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       }
     });
 
-    const selectedStartupMs = await stepLogger.step(
-      'Open one selected artist while the full projection rebuild runs',
-      async () => measureActionTime(
-        () => galleryActions.goto(
-          `/?surface=albums&artist=${encodeURIComponent(COLD_SELECTED_ARTIST)}`,
+    const { sidebarArtistSelector, sidebarListSelector } = navigationPanelActions.navigationPanel;
+    const [firstShown, selectedStartupMs] = await Promise.all([
+      recordSelectedStartup(page, COLD_SELECTED_ARTIST, {
+        headingSelector: galleryActions.galleryPage.artistHeadingSelector,
+        albumCardSelector: galleryActions.galleryPage.albumCard.cardSelector,
+        sidebarArtistSelector,
+        sidebarListSelector,
+      }),
+      stepLogger.step(
+        'Open one selected artist while the full projection rebuild runs',
+        async () => measureActionTime(
+          () => galleryActions.goto(
+            `/?surface=albums&artist=${encodeURIComponent(COLD_SELECTED_ARTIST)}`,
+          ),
+          () => galleryActions.waitForSelectedArtistGallery(COLD_SELECTED_ARTIST, {
+            timeout: 120000,
+          }),
         ),
-        () => galleryActions.waitForSelectedArtistGallery(COLD_SELECTED_ARTIST, {
-          timeout: 120000,
-        }),
       ),
-    );
+    ]);
     const selectedStartupDiagnostics = await readStartupDiagnostics(page, {
       coverImageSelector: galleryActions.galleryPage.albumCard.coverImageSelector,
     });
@@ -142,13 +152,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     );
 
     await stepLogger.step('Keep stale tree rows out of the selected startup view', async () => {
-      expect((await galleryActions.readRelationProjectionReadiness()).ready).toBe(false);
-      expect(await navigationPanelActions.readHydratedSidebarArtistNames())
-        .toEqual([COLD_SELECTED_ARTIST]);
+      // The page asks for the complete tree 350 ms after this view shows, so a later look may find it, rightly.
+      expect(firstShown.projectionReady).toBe(false);
+      expect(firstShown.treeArtists).toEqual([COLD_SELECTED_ARTIST]);
     });
 
     // Kept for an over-target Home only: its requests, long tasks and frames, and phase marks.
-    const homeBreakdown = await observeInteractionBreakdown(page);
+    const homeBreakdown = await observeInteractionBreakdown(page, {
+      sidebarSelectors: { sidebarArtistSelector, sidebarListSelector },
+    });
     const homeMs = await stepLogger.step(
       'Supersede startup hydration through the visible Home control',
       async () => measureActionTime(
@@ -164,6 +176,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       ),
     );
     const homeTimeline = await homeBreakdown.stop();
+    console.log(`[cold-home] startup follow-up at the press: ${homeTimeline.startupFollowupAtPress}`);
     await expectAttachedTimingBudget(
       testInfo,
       'cold-home-timing',
@@ -301,7 +314,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
     const albumDetailsOpenMs = await stepLogger.step('Open one selected-artist album details modal and wait for playable tracks', async () => {
-      const openedAt = performance.now();
+      const openedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(firstAlbumName);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
       albumDetailsShellMs = performance.now() - openedAt;
@@ -310,6 +323,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       const contentMs = performance.now() - openedAt;
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 60000 });
       albumDetailsCoverMs = performance.now() - openedAt;
+      await stopClock();
       return contentMs;
     });
 

@@ -348,13 +348,30 @@
       headers: { 'Content-Type': 'text/html; charset=utf-8', [CLIENT_SETTLED_HEADER]: '1' },
     }));
 
+    const settlePage = async (cache, key, page) => putPage(cache, key, await withClient(cache, await page.text()));
+
     // The app-copy.js of build [version] was just kept: the pages of that build kept before it get it now,
     // once per build, so showing one never costs more than reading it.
     async function settlePages(cache, version) {
       const { pages } = await readMeta(cache);
       for (const key of Object.keys(pages).filter(kept => pages[kept].version === version)) {
         const page = await cache.match(new URL(key, origin).href);
-        if (page) await putPage(cache, key, await withClient(cache, await page.text()));
+        if (page) await settlePage(cache, key, page);
+      }
+    }
+
+    // The pages an earlier worker kept get their app-copy.js once this one has taken over, so no start has to
+    // add it. Each is read and written in a turn of its own: a page saved meanwhile is found as saved, other
+    // writes wait for one page at most, and a page that fails stays as it was. A start waits for none of it.
+    async function settleEarlierPages() {
+      const kept = await accountCache();
+      if (!kept) return;
+      for (const key of Object.keys((await readMeta(kept.cache)).pages)) {
+        await quietly(exclusive(async () => {
+          const target = await accountCache();
+          const page = await target?.cache.match(new URL(key, origin).href);
+          if (page && !page.headers.has(CLIENT_SETTLED_HEADER)) await settlePage(target.cache, key, page);
+        }));
       }
     }
 
@@ -474,7 +491,7 @@
     // read (app-copy.js). A copy shown because the server gave no answer also arrives with its Offline line
     // shown: a script still loaded by tag may be held behind that server, and the line never waits for one
     // (the page's inline app-copy-offline-line.js takes it away again at the server's first answer). A page
-    // kept by an earlier worker gets its app-copy.js here.
+    // of an earlier worker that settleEarlierPages has not reached yet gets its app-copy.js here.
     async function keptAnswer(cache, copy, ...attributes) {
       const settled = copy.headers.has(CLIENT_SETTLED_HEADER);
       if (settled && !attributes.length) return copy;
@@ -1342,10 +1359,11 @@
     }
 
     // The page asks to keep its current view, to forget every copy or the covers it saved anew, or
-    // whether a copy exists.
+    // whether a copy exists. This worker asks itself to settle the pages kept before it.
     async function message(data) {
       if (data?.type === 'forget') await forget();
       if (data?.type === 'covers-saved') await forgetCovers(data.references);
+      if (data?.type === 'settle-pages') await settleEarlierPages();
       if (data?.type === 'save') {
         const url = new URL(String(data.url || ''), origin);
         if (url.origin === origin && isAppPage(url)) {
@@ -1404,11 +1422,14 @@
       caches: root.caches, fetch: root.fetch.bind(root), origin: root.location.origin, mode, clients: root.clients,
     });
     root.addEventListener('install', event => event.waitUntil(worker.install(event).then(() => root.skipWaiting())));
-    // After a new format, the open app pages save as their own saves do. Each is a message to this
-    // worker: activation holds every request, and a save's fills must not.
+    // After a new format, the open app pages save as their own saves do; within one, the pages kept so far
+    // are settled. Each is a message to this worker: activation holds every request, and this work must not.
     root.addEventListener('activate', event => event.waitUntil(worker.activate().then(async (replaced) => {
       await root.clients.claim();
-      if (!replaced) return;
+      if (!replaced) {
+        root.registration.active?.postMessage({ type: 'settle-pages' });
+        return;
+      }
       const open = (await root.clients.matchAll({ type: 'window' })).map(client => client.url)
         .filter(url => isAppPage(new URL(url)));
       for (const url of Array.from(new Set(open)).slice(0, MAX_PAGES)) {

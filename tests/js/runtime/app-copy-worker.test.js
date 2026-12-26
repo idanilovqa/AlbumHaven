@@ -256,11 +256,11 @@ test('a new format deletes the earlier copy and saves the open app pages, at mos
   }
 });
 
-test('an update within the format deletes and saves nothing', async () => {
+test('an update within the format deletes and saves nothing, and leaves settling the kept pages to a message', async () => {
   const { sent, names } = await activatedOver(`${CACHE_PREFIX}acct-a`, ['/']);
 
   assert.equal(names.length, 2);
-  assert.deepEqual(sent, []);
+  assert.deepEqual(sent, [{ type: 'settle-pages' }]);
 });
 
 test('IAR-009: responses the server did not mark as copies are never kept', async () => {
@@ -3313,4 +3313,109 @@ test('a page kept by an earlier worker, with only the tag, still carries its scr
   const html = await (await handle(navigation('/'))).text();
   assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
   assert.match(html, /<title>Bj\u00f6rk<\/title>/);
+});
+
+// The pages of [addresses] as an earlier worker kept them: with the tag, and without this worker's mark.
+async function keptByEarlierWorker(options, addresses = ['/']) {
+  const harness = scriptedServer(options);
+  for (const address of addresses) await harness.save(address);
+  const store = harness.caches.stores.get(`${CACHE_PREFIX}acct-a`);
+  const stored = address => store.entries.get(`${ORIGIN}${address}`);
+  for (const address of addresses) {
+    const html = (await stored(address).clone().text()).replace(/<script type="module">[\s\S]*?<\/script>/, () => clientTag('v1'));
+    assert.deepEqual(scriptsOf(html), []);
+    store.entries.set(`${ORIGIN}${address}`, new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  }
+  return { ...harness, store, stored, settle: () => harness.worker.message({ type: 'settle-pages' }) };
+}
+const EARLIER_PAGES = ['/', '/?artist=Mono', '/?artist=Low', '/?artist=Can'];
+
+test('after an update every page kept before it gets its script once, and a start then shows it as stored', async () => {
+  const { handle, server, settle, stored, store, caches } = await keptByEarlierWorker({ mode: 'app', before: '<title>Bj\u00f6rk</title>' }, EARLIER_PAGES);
+  server.down = true;
+  await settle();
+  for (const address of EARLIER_PAGES) {
+    const html = await stored(address).clone().text();
+    assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE], address);
+    assert.match(html, /<title>Bj\u00f6rk<\/title>/);
+  }
+  const { put } = store;
+  store.put = request => assert.fail(`written again: ${request.url || request}`);
+  await settle();
+  store.put = put;
+  refuseDecoding(caches);
+  assert.deepEqual(scriptsOf(new TextDecoder().decode(await (await handle(navigation('/'))).arrayBuffer())), [APP_COPY_SOURCE]);
+});
+
+test('a start while the kept pages are being settled does not wait, and carries its script', async () => {
+  const { worker, event, server, settle, store } = await keptByEarlierWorker({ mode: 'app' });
+  server.down = true;
+  const { put } = store;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const reached = new Promise((resolve) => {
+    store.put = async (request, response) => { resolve(); await held; return put(request, response); };
+  });
+  let settled = false;
+  const settling = settle().then(() => { settled = true; });
+  await reached;
+
+  const answer = await worker.handle('page', navigation('/'), event);
+  assert.deepEqual(scriptsOf(await answer.text()), [APP_COPY_SOURCE]);
+  assert.equal(settled, false);
+  release();
+  await settling;
+});
+
+test('a page saved while the kept pages are being settled is never replaced by the older one', async () => {
+  const { server, save, settle, stored, store } = await keptByEarlierWorker({ mode: 'app' });
+  const { match } = store;
+  let saving;
+  // The save starts as the older page is read.
+  store.match = async (request, options) => {
+    const answer = await match(request, options);
+    if (!saving && String(request.url || request) === `${ORIGIN}/`) {
+      server.version = 'v2';
+      saving = save('/');
+      await new Promise(resolve => { setTimeout(resolve, 10); });
+    }
+    return answer;
+  };
+  await settle();
+  assert.ok(saving);
+  await saving;
+  assert.match(await stored('/').clone().text(), /<main>Library v2<\/main>/);
+});
+
+test('a page kept before the update whose script is not kept stays as it is, and is not read again to show it', async () => {
+  const { handle, server, settle, stored, caches } = await keptByEarlierWorker({ mode: 'app', keepScript: false });
+  server.down = true;
+  const before = await stored('/').clone().text();
+  await settle();
+  assert.equal(await stored('/').clone().text(), before);
+  refuseDecoding(caches);
+  assert.ok(new TextDecoder().decode(await (await handle(navigation('/'))).arrayBuffer()).includes(clientTag('v1')));
+});
+
+test('a kept page that cannot be settled stays whole, and the others are still settled', async () => {
+  const { handle, server, settle, stored, store } = await keptByEarlierWorker({ mode: 'app' }, EARLIER_PAGES);
+  server.down = true;
+  const before = await stored('/').clone().text();
+  const { put } = store;
+  store.put = async (request, response) => {
+    if (String(request.url || request) === `${ORIGIN}/`) throw new Error('QuotaExceededError');
+    return put(request, response);
+  };
+  await settle();
+  assert.equal(await stored('/').clone().text(), before);
+  for (const address of EARLIER_PAGES.slice(1)) assert.deepEqual(scriptsOf(await stored(address).clone().text()), [APP_COPY_SOURCE]);
+  assert.deepEqual(scriptsOf(await (await handle(navigation('/'))).text()), [APP_COPY_SOURCE], 'a start still adds it');
+});
+
+test('a sign-out before the kept pages are settled leaves no copy behind', async () => {
+  const { handle, settle, caches } = await keptByEarlierWorker({ mode: 'app' }, EARLIER_PAGES);
+  const settling = settle();
+  await handle(resource('/logout', 'POST'));
+  await settling;
+  assert.deepEqual(accountCaches(caches), []);
 });

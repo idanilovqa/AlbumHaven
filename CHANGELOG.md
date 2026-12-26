@@ -5,6 +5,7 @@
 - Covers: after a cover is saved, a page loads only that album again and puts the new cover on its card and in Album Details, also in another tab or on another device. Before, it loaded the whole gallery view. Whatever the page cannot place for certain still loads the view.
 - Player: a page reloaded right after a pause keeps its Play button and plays on from the same place. Before, it could show "Playing in another tab" over its own song.
 - Problematic Files: an album whose problem has changed since the list loaded is shown under its new problem. Before, that list could say "Nothing found."
+- Moving generated previews to another folder no longer reads more and more of the preview list as it goes on after an earlier, smaller move.
 - Tests: a page test no longer waits up to four minutes for a browser that has already closed.
 
 ## 0.12.224 - 2026-12-26

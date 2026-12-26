@@ -13,10 +13,12 @@ song is on.
   none of its own songs any more, or holds none of the bonus songs any more (their files were deleted, or their
   tags put them on another album). Its songs go back to the bonus album, except a song whose album tag names the
   album it is on (Edit Tags renamed the joined album, the bonus songs with it): that song is where its tags put
-  it, as a scan would have it.
+  it, as a scan would have it. A song on a third album while the main album stands stays there too: the join
+  did not put it there.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
 - ``back``: a join the user took apart (Undo) is no longer applied, and its songs still on the main album go back
-  to the bonus album (none when they already left it, or when the bonus album's row is gone).
+  to the bonus album; when no album has the main album's key any more, the songs its row took along do. None when
+  they already left it, or when the bonus album's row is gone.
 
 Each record is read by its albums' keys and locked for the transaction; nothing reads the library.
 
@@ -55,14 +57,19 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         songs = list(record.get("bonus_songs") or [])
         away = [song for song in songs if song.get("current_key") != bonus_key]
         on_main = tuple(sorted(int(song["track_id"]) for song in away if song.get("current_key") == main_key))
+        # The songs the join holds: those on the main album, or, once no album has its key (re-keyed, removed),
+        # those its row took along. A song on another album while the main album stands was put there by
+        # something else (the user's Edit Tags move) and stays there.
+        held = tuple(sorted(int(song["track_id"]) for song in away if not song.get("tag_names_album")
+                            and (not record.get("main_exists") or song.get("current_key") == main_key)))
         if record["state"] != "joined":
             if record.get("applied"):
-                steps.append(Step("back", bonus_key, on_main if record.get("bonus_exists") else ()))
+                back = on_main if record.get("main_exists") else held
+                steps.append(Step("back", bonus_key, back if record.get("bonus_exists") else ()))
         elif record.get("applied"):
             if record.get("main_exists") and record.get("main_own_live") and on_main:
                 continue
-            back = tuple(sorted(int(song["track_id"]) for song in away if not song.get("tag_names_album")))
-            steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
+            steps.append(Step("end", bonus_key, held if record.get("bonus_exists") else (), "album_changed"))
         elif not record.get("main_exists"):
             steps.append(Step("apart", bonus_key, (), "album_changed"))
         elif _as_decided(record, songs) and not away and not record.get("choices_differ"):
@@ -282,11 +289,12 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
             files=files, count=len(songs), undo_ref=ref("bonus_join", [record["id"]]),
             message=f"{songs_text(len(songs))} of {bonus_title} joined {main_title}{edition}. No file was moved.")
     album = {"album_title": bonus_title, "artist_name": record.get("artist_name")}
-    stayed = sorted({str(song.get("current_title") or "") for song in songs if song.get("tag_names_album")
-                     and song.get("current_key") != record["bonus_album_key"]})
+    elsewhere = [song for song in songs if song.get("current_key") != record["bonus_album_key"]]
+    stayed = sorted({str(song.get("current_title") or "") for song in elsewhere})
     if stayed and not step.track_ids:
-        message = (f"The bonus songs of {bonus_title} are songs of {', '.join(stayed)} now: their album tag was "
-                   "changed. No file was moved.")
+        why = (": their album tag was changed" if all(song.get("tag_names_album") for song in elsewhere)
+               else f", no longer of {main_title}")
+        message = f"The bonus songs of {bonus_title} are songs of {', '.join(stayed)} now{why}. No file was moved."
     else:
         why = (f"the files of {main_title} are gone" if record.get("main_exists") and record.get("main_songs")
                else f"{main_title or 'its main album'} was renamed or removed")

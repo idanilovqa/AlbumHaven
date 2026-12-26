@@ -302,7 +302,7 @@ _UNDONE_SQL = f"""
     on conflict (library_id, undo_ref) do nothing
 """
 # The join taken apart by the user, if still applied: the ids of its two albums, whether the bonus album still has
-# its row, and the files of its songs still on the main album (those go back).
+# its row, and its songs that are not on it (by track: a song without a file row is a song all the same).
 _TAKE_APART_SQL = """
     with taken as (
       update library.album_bonus_joins set state = 'apart', reason = 'user_apart', decided_at = now()
@@ -312,14 +312,25 @@ _TAKE_APART_SQL = """
     select (select array_agg(albums.id) from library.local_albums albums
             where albums.library_id = taken.library_id
               and albums.album_key in (taken.bonus_album_key, taken.main_album_key)) as album_ids,
-           (select array_agg(files.private_path order by files.private_path)
-            from library.local_albums main
-            join library.local_tracks tracks on tracks.album_id = main.id and tracks.id = any(taken.bonus_track_ids)
-            join library.local_track_files files on files.track_id = tracks.id
-            where main.library_id = taken.library_id and main.album_key = taken.main_album_key) as paths,
+           (select array_agg(tracks.id)
+            from library.local_tracks tracks
+            join library.local_albums held on held.id = tracks.album_id
+            where tracks.id = any(taken.bonus_track_ids) and tracks.library_id = taken.library_id
+              and held.album_key <> taken.bonus_album_key) as away,
            exists (select 1 from library.local_albums bonus where bonus.library_id = taken.library_id
                    and bonus.album_key = taken.bonus_album_key) as bonus_exists
     from taken
+"""
+# What the Undo gave back: of the songs that were away, those on the bonus album now, and their files.
+_GIVEN_BACK_SQL = """
+    select count(distinct tracks.id) as songs,
+           array_agg(files.private_path order by files.private_path)
+             filter (where files.private_path is not null) as paths
+    from library.local_tracks tracks
+    join library.local_albums bonus on bonus.id = tracks.album_id
+    left join library.local_track_files files on files.track_id = tracks.id
+    where tracks.id = any(%(away)s::bigint[]) and bonus.library_id = %(library_id)s
+      and bonus.album_key = %(bonus_key)s
 """
 # The undone mark alone, beside a statement that writes the entry (the CUE sheet's undo).
 UNDONE_MARK_CTE = """undone_mark as (
@@ -658,8 +669,8 @@ class HistoryUndo:
                 connection.rollback()
                 return LIBRARY_BUSY if context is None else ALREADY_APART
             row = _mapping(row)
-            songs = [str(path) for path in row["paths"] or []]
-            if songs and not row["bonus_exists"]:
+            away = [int(track_id) for track_id in row["away"] or []]
+            if away and not row["bonus_exists"]:
                 # No album to give the songs back to: the join stays as it is.
                 connection.rollback()
                 return BONUS_ALBUM_GONE
@@ -677,9 +688,11 @@ class HistoryUndo:
                 connection.rollback()
                 return LIBRARY_BUSY
             title = str(record["album"].get("album_title") or "")
+            back = _mapping(_first_row(connection.execute(_GIVEN_BACK_SQL, {
+                "away": away, "library_id": library_id, "bonus_key": str(record["album_key"])})))
             logged = append_params(history.entry(
-                "album_bonus_join_undo", album=record["album"], files=songs, count=len(songs),
-                message=_taken_apart_message(title, len(songs))),
+                "album_bonus_join_undo", album=record["album"], files=[str(path) for path in back["paths"] or []],
+                count=int(back["songs"]), message=_taken_apart_message(title, int(back["songs"]))),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

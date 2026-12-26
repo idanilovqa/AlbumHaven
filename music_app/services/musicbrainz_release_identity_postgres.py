@@ -1577,14 +1577,19 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 # album that now has none (no larger album in its group) goes. A joined bonus album, emptied, is not in the
 # job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed. The user's
 # choice holds for the songs, whatever key their album has: a decision for songs of a record the user took apart
-# (album_bonus_joins_user_apart_songs_idx) is stored apart as the user's, and the record under the key the album
-# had goes.
+# (album_bonus_joins_user_apart_songs_idx) under a key no album has any more is stored apart as the user's, and
+# that record goes. One shared song is enough then: the record has lost its album, and a song is on one album.
+# While the album taken apart still has its row, another album holding one of its former songs is decided on its
+# own.
 _STORE_BONUS_JOINS = """
     with incoming as (
       select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*,
              exists (select 1 from library.album_bonus_joins apart
                      where apart.reason = 'user_apart' and apart.bonus_track_ids && rows.bonus_track_ids
-                       and apart.library_id = bonus.library_id) as user_apart
+                       and apart.library_id = bonus.library_id and apart.bonus_album_key <> bonus.album_key
+                       and not exists (select 1 from library.local_albums left_album
+                                       where left_album.library_id = apart.library_id
+                                         and left_album.album_key = apart.bonus_album_key)) as user_apart
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
         bonus_track_ids bigint[], bonus_signature text, main_signature text)
@@ -1596,6 +1601,9 @@ _STORE_BONUS_JOINS = """
       where incoming.user_apart and apart.reason = 'user_apart'
         and apart.bonus_track_ids && incoming.bonus_track_ids and apart.library_id = incoming.library_id
         and apart.bonus_album_key <> incoming.bonus_album_key
+        and not exists (select 1 from library.local_albums left_album
+                        where left_album.library_id = apart.library_id
+                          and left_album.album_key = apart.bonus_album_key)
     ), stored as (
       insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
                                              release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at)

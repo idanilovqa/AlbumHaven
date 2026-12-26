@@ -28,7 +28,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
@@ -130,13 +130,13 @@ _STATE_SQL = f"""
 # The song values that wait with their album's match: shown before approval on a certain match alone.
 _SONG_VALUE_FIELDS_SQL = "'title', 'artist', 'track_number', 'disc_number'"
 # Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
-# of the album's own fields never, a song's value only on a certain match (a release the matcher does not hold back
+# of the album's own fields never, nor the artist's new name on its songs; a song's value only on a certain match (a release the matcher does not hold back
 # on; an album with a release group, a Discogs release or no match has none), any other at once. The decision is
 # read by its key, for a waiting song value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
-      when 'pending' then correction.field not in ({_ALBUM_OWN_FIELDS_SQL})
+      when 'pending' then correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
         and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or exists (
           select 1 from library.local_album_musicbrainz_releases certain
           where certain.library_id = correction.library_id and certain.album_key = correction.album_key

@@ -2449,9 +2449,11 @@ def notify_searchable_values_changed(database_url: object, album_keys: Iterable[
 
 
 def enable_background_correction_refresh(database_url: object,
-                                         on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
+                                         on_change: Callable[[tuple[str, ...]], None] | None = None, *,
+                                         after_seconds: float = 0) -> None:
     """Let Problematic Files invalidations refresh this database's stored corrections (the
-    application does this at startup, with MusicBrainz enrichment on or off), and refresh now.
+    application does this at startup, with MusicBrainz enrichment on or off), and refresh once:
+    ``after_seconds`` from now and between requests, so a start's first pages never compete with it.
     ``on_change`` receives the album keys whose corrected values changed."""
     url = str(database_url or "").strip()
     if url:
@@ -2459,10 +2461,11 @@ def enable_background_correction_refresh(database_url: object,
             _REFRESH_ENABLED.add(url)
             if on_change is not None:
                 _ON_CHANGE[url] = on_change
-        schedule_correction_refresh(url)
+        schedule_correction_refresh(url, after_seconds=after_seconds, between_requests=True)
 
 
-def schedule_correction_refresh(database_url: object, *, after_seconds: float = 0) -> None:
+def schedule_correction_refresh(database_url: object, *, after_seconds: float = 0,
+                                between_requests: bool = False) -> None:
     """Refresh stored corrections once, in the background, ``after_seconds`` from now; requests
     during a refresh fold into one more run. Never raises."""
     url = str(database_url or "").strip()
@@ -2473,16 +2476,22 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             _REFRESH_RUNNING[url] = True
             return
         _REFRESH_RUNNING[url] = False
-    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds), daemon=True,
+    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds, between_requests), daemon=True,
                      name="albumhaven-musicbrainz-corrections").start()
 
 
-def _refresh_until_settled(url: str, after_seconds: float = 0) -> None:
+def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:
     while True:
         if after_seconds:
             sleep(after_seconds)
+        if between_requests:
+            foreground_requests.wait_between_requests()
+        if after_seconds or between_requests:
             with _REFRESH_LOCK:
                 _REFRESH_RUNNING[url] = False  # this run takes every request made until now
+        if between_requests:
+            # Only the start's own run waits for requests; a run folded into it was asked for by a save.
+            after_seconds, between_requests = AFTER_SAVE_SECONDS, False
         try:
             MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": url}).refresh()
         except Exception as exc:

@@ -702,12 +702,12 @@ def create_asgi_app():
         from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
-        _app.state.empty_album_retirement_backfill.start()
+        _app.state.empty_album_retirement_backfill.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
         from music_app.services.one_time_grouping_passes import GroupingPasses
 
         _app.state.grouping_passes = GroupingPasses(runtime.config, logger=runtime.logger)
-        _app.state.grouping_passes.start()
+        _app.state.grouping_passes.start(after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS)
         from music_app.worker import web_runs_background
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
@@ -981,6 +981,8 @@ def create_asgi_app():
                         runtime.library_state, runtime.config,
                         revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
                         affected_album_keys=tuple(album_keys)),
+                    # After the first pages, like the relation warm-up.
+                    after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.

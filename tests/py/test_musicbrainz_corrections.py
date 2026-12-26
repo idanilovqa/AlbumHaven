@@ -223,6 +223,51 @@ def test_background_refreshes_run_only_where_enabled_and_fold_requests_into_one_
     assert runs == ["postgresql://s4", "postgresql://s4"]
 
 
+def test_a_starts_refresh_waits_for_the_first_pages_then_runs_and_a_saves_never_waits_for_requests(monkeypatch):
+    """Started at once, the refresh of a start read the database beside the start's first pages."""
+    import threading
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    events, request_done = [], threading.Event()
+
+    def between_requests():
+        events.append("waited for requests")
+        assert request_done.wait(5)
+
+    def settled():
+        for _ in range(100):
+            if not store._REFRESH_RUNNING:
+                return
+            threading.Event().wait(0.05)
+
+    monkeypatch.setattr(store, "sleep", lambda seconds: events.append(("slept", seconds)))
+    monkeypatch.setattr(foreground_requests, "wait_between_requests", between_requests)
+    monkeypatch.setattr(store.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: events.append("refreshed") or 0)
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(store, "_REFRESH_RUNNING", {})
+    monkeypatch.setattr(store, "_ON_CHANGE", {})
+
+    store.enable_background_correction_refresh("postgresql://s4", after_seconds=5.0)
+    for _ in range(100):
+        if "waited for requests" in events:
+            break
+        threading.Event().wait(0.05)
+    assert events == [("slept", 5.0), "waited for requests"], "The refresh ran beside a request in flight."
+    # A save during the wait is taken by the same run, which starts once its request has been answered.
+    store.schedule_correction_refresh("postgresql://s4", after_seconds=store.AFTER_SAVE_SECONDS)
+    request_done.set()
+    settled()
+    assert events == [("slept", 5.0), "waited for requests", "refreshed"]
+
+    del events[:]
+    store.schedule_correction_refresh("postgresql://s4", after_seconds=store.AFTER_SAVE_SECONDS)
+    settled()
+    assert events == [("slept", store.AFTER_SAVE_SECONDS), "refreshed"]
+
+
 def test_a_saves_refresh_starts_after_the_save_and_one_run_takes_every_request_made_meanwhile(monkeypatch):
     """Started at once, the refresh ran beside the save that asked for it, and the save's last steps waited for it."""
     import threading

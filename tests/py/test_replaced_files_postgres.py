@@ -141,6 +141,7 @@ def test_a_finished_change_leaves_seven_days_after_its_last_file_was_settled(fol
     assert _queue(connection, monkeypatch, after=timedelta(days=400))[1] == (1, 1), "one is still tried again"
 
     assert _told(folder, "in_bin", step=2, name="2.ape", queue_row=ROW) is True
+    _recount(connection)
     known["2.ape"] = ("in_bin", None)
     assert _queue(connection, monkeypatch, after=timedelta(days=6, hours=23)) == (
         [("finished", "flac", known)], (1, 1))

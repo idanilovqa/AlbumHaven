@@ -629,15 +629,20 @@ def _claim_batch_sql() -> str:
         ), claimed as (
           select id
           from app.generated_preview_relocation_items
-          where operation_id = %(operation_id)s::uuid and status = 'pending'
-          order by id
+          -- The pending items of this move, as one range of the claim index: with plain equalities, the statistics of
+          -- another move could make this read every item instead.
+          where (operation_id, status, id) >= (%(operation_id)s::uuid, 'pending', 0)
+            and (operation_id, status, id) <= (%(operation_id)s::uuid, 'pending', 9223372036854775807)
+          -- By id, as move and status are fixed; named whole, so the index gives the order and nothing is sorted.
+          order by operation_id, status, id
           for update skip locked
           limit %(limit)s
         )
         update app.generated_preview_relocation_items item
         set status = 'running', started_at = now(), attempt_count = attempt_count + 1
-        from claimed
-        where item.id = claimed.id
+        -- By the list of their ids: a join could read every item to find them.
+        where item.id = any(array(select id from claimed))
+          and item.status = 'pending'
         returning item.*;
     """
 
@@ -653,15 +658,20 @@ def _recover_interrupted_items_sql() -> str:
 
 def _complete_item_sql() -> str:
     return """
-        with finished as (
+        with item as materialized (
+          -- By its own key first: named with its move and status in one condition, it could be looked up through the
+          -- move, which reads every item of it.
+          select id, operation_id
+          from app.generated_preview_relocation_items
+          where id = %(item_id)s
+        ), finished as (
           update app.generated_preview_relocation_items
           set status = %(status)s,
               actual_bytes = %(byte_count)s,
               actual_sha256 = %(sha256)s,
               last_error = %(last_error)s,
               finished_at = now()
-          where id = %(item_id)s
-            and operation_id = %(operation_id)s::uuid
+          where id = (select id from item where operation_id = %(operation_id)s::uuid)
             and status = 'running'
           returning *
         ), inventory_moved as (

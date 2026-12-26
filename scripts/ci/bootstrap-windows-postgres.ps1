@@ -3,8 +3,8 @@ param(
     # Ready: only the provision preflight's service start and readiness wait (a functional job's lane servers
     # back up the service before any provision, scripts/ci/run-functional-job.ps1).
     [Parameter(Mandatory = $true)][ValidateSet('Contract', 'Ready', 'Provision', 'Teardown')][string]$Mode,
-    [string]$ServiceName = 'postgresql-x64-17',
-    [ValidateSet('17', '18')][string]$ExpectedMajorVersion = '17',
+    [string]$ServiceName,
+    [ValidateSet('17', '18')][string]$ExpectedMajorVersion = '18',
     [string]$Pgbin = $env:PGBIN,
     [string]$HostName = 'localhost',
     [string]$DatabaseSuffix,
@@ -420,13 +420,18 @@ function Assert-ProvisionPreflight([object]$Contract) {
 # Names a query that waits on another's lock, which the app log shows only as a slow request (FTC-GALLERY-NAV-036, run
 # 50591244234). A wait is reported after deadlock_timeout, which is also when Postgres looks for a deadlock: a real one
 # ends sooner, and nothing else changes. A statement over 500 ms is logged too, a COMMIT included: run 51022548035 held
-# two requests 2.2 s with no lock wait. Parameter values stay out of the log. Server-wide, so only on a GitHub runner's
-# own server.
+# two requests 2.2 s with no lock wait. Parameter values stay out of the log. A statement that ran 250 ms also leaves
+# its plan: a slow one may have a plan here that no other server gives it. Such a plan can hold the call's values;
+# write-postgres-server-log.ps1 prints them as '?'. Nothing is measured inside a statement (log_analyze would slow
+# every one). Server-wide, so only on a GitHub runner's own server.
 function Enable-LockWaitLog([string]$Psql) {
     if (-not $onGithubActions) { return }
     foreach ($setting in @(
         "log_lock_waits = on", "deadlock_timeout = '200ms'", "log_checkpoints = on",
-        "log_min_duration_statement = '500ms'", "log_parameter_max_length = 0", "log_parameter_max_length_on_error = 0"
+        "log_min_duration_statement = '500ms'", "log_parameter_max_length = 0", "log_parameter_max_length_on_error = 0",
+        "session_preload_libraries = 'auto_explain'", "auto_explain.log_min_duration = '250ms'",
+        "auto_explain.log_analyze = off", "auto_explain.log_timing = off", "auto_explain.log_buffers = off",
+        "auto_explain.log_nested_statements = off", "auto_explain.log_parameter_max_length = 0"
     )) {
         Invoke-PsqlText $Psql $AdminRole 'postgres' "alter system set $setting;"
     }
@@ -896,6 +901,7 @@ function Invoke-Teardown {
     Remove-Item -LiteralPath $StatePath -Force
 }
 
+if (-not $ServiceName) { $ServiceName = "postgresql-x64-$ExpectedMajorVersion" }
 if ([string]::IsNullOrWhiteSpace($StatePath)) { $StatePath = Join-Path $RunnerTemp "album-haven-postgres-$DatabaseSuffix.state.json" }
 Assert-ContractInputs
 if ($Mode -cne 'Contract') { Assert-DisposableServer }

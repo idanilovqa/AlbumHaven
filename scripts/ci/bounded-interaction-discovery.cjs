@@ -1258,12 +1258,12 @@ function reachableHazards(handler, context, index, hot = false) {
 const reachableCache = new WeakMap();
 function reachableFunctions(handler, index) {
   if (reachableCache.has(handler.node)) return reachableCache.get(handler.node);
-  const seen = new Set();
+  const seen = new Map();
   const queue = [handler];
   while (queue.length) {
     const def = queue.pop();
     if (seen.has(def.node)) continue;
-    seen.add(def.node);
+    seen.set(def.node, def.file.path);
     queue.push(...calledFunctions(def.node, { file: def.file, className: ownerOf(def.file, def.node).className }, index));
   }
   reachableCache.set(handler.node, seen);
@@ -1285,7 +1285,7 @@ function isHotEntrypoint(found, file, handlers, index) {
   if (found.kind === 'observer' || found.kind === 'worker') return true;
   if (found.kind !== 'timer') return false;
   if (found.timer === 'setInterval') return true;
-  const reached = new Set(handlers.flatMap(handler => [...reachableFunctions(handler, index)]));
+  const reached = new Set(handlers.flatMap(handler => [...reachableFunctions(handler, index).keys()]));
   for (let scope = ownerOf(file, found.node).scope; scope; scope = ownerOf(file, scope).scope) {
     if (reached.has(scope)) return true;
   }
@@ -1339,7 +1339,7 @@ function isNavigation(found, file, handlers, index, requestScopes, helperScopes)
     return Boolean(scope) && !helperScopes.has(scope) && requestPushesHistory(scope, file, index);
   }
   if (found.kind !== 'event' || !NAVIGATION_EVENTS.has(found.trigger)) return false;
-  return handlers.some(handler => [...reachableFunctions(handler, index)].some(node => requestScopes.has(node)));
+  return handlers.some(handler => [...reachableFunctions(handler, index).keys()].some(node => requestScopes.has(node)));
 }
 
 // The function that runs when the entrypoint fires: a listener, timer, or
@@ -2147,6 +2147,8 @@ function analyzeFiles(files) {
   index.callableNames = applicationCallableNames(files, index);
   const entrypoints = [];
   const hazards = [];
+  // Every file an entrypoint's calls reach, by its key.
+  const reached = {};
   const hotKeys = new Set();
   const navigationKeys = new Set();
   const entrypointsByFile = files.map(file => [file, fileEntrypoints(file, index, helpers, timers)]);
@@ -2170,6 +2172,8 @@ function analyzeFiles(files) {
       const callback = delegatesToCallers(found, file, timers) ? null : entrypointHandler(found, file);
       const callbackFile = found.handlerFile || file;
       const handlers = callback ? resolveCallable(callback, contextAt(callbackFile, callback), index) : [];
+      const files = handlers.flatMap(handler => [...reachableFunctions(handler, index).values()]);
+      reached[found.key] = [...new Set([...(reached[found.key] || []), file.path, ...files])].sort();
       const hot = isHotEntrypoint(found, file, handlers, index);
       if (hot) hotKeys.add(found.key);
       if (isNavigation(found, file, handlers, index, requestScopes, helperScopes)) navigationKeys.add(found.key);
@@ -2208,7 +2212,7 @@ function analyzeFiles(files) {
   for (const hazard of sortEntries(keyed)) if (!uniqueHazards.has(hazard.key)) uniqueHazards.set(hazard.key, hazard);
   const inventory = dedupeEntrypoints(entrypoints)
     .map(item => ({ ...item, hot: hotKeys.has(item.key), ...(navigationKeys.has(item.key) ? { navigation: true } : {}) }));
-  return { entrypoints: inventory, hazards: [...uniqueHazards.values()], storageWrites: storage.writes };
+  return { entrypoints: inventory, hazards: [...uniqueHazards.values()], reached, storageWrites: storage.writes };
 }
 
 // Direct hazards in one source, once per source position even when several

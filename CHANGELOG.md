@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.221 - 2026-12-25
+
+- Artist Info: when the gallery draws its rows again while an artist's panel is open (an album was added, or the window got narrower), the panel stays joined to its "i" button. Before, the button looked closed until the next scroll or resize.
+- CI: the full check, the heavy gates and the coverage run use PostgreSQL 18, started beside the installation of the dependencies.
+- CI: a heavy gates run takes over ordinary functional cases and Python contracts that passed on their first attempt in the full check of exactly the same code, and names each one. Measured targets and everything that checks a time always run.
+- Tests: the bounded-interaction guard for changed paths says which contracts each path selected or why none, refuses a file that is not a list of paths, and follows changed SQL text to the modules that run it.
+
 ## 0.12.220 - 2026-12-25
 
 - Artist tree: a rebuild of the tree waits while a row is pressed, so the press still opens its artist.

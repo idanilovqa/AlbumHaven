@@ -95662,6 +95662,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistInfoScrollAnchor.spec.js",
+    "case": "a library update that adds an album to another artist leaves the open panel on its divider \"i\", which still closes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a library update that adds an album to another artist leaves the open panel on its divider \"i\", which still closes it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistInfoScrollAnchor.spec.js",
+    "case": "a library update that adds an album to the panel's own artist leaves the open panel on its divider \"i\", which still closes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a library update that adds an album to the panel's own artist leaves the open panel on its divider \"i\", which still closes it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistInfoScrollAnchor.spec.js",
+    "case": "a narrower window leaves the open panel on its divider \"i\", which still closes it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a narrower window leaves the open panel on its divider \"i\", which still closes it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/libraryStatusPage.spec.js",
     "case": "a relations-only run lights step 4 with its progress and marks steps 1-3 not needed",
     "profile": null,

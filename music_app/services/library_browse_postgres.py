@@ -13330,8 +13330,8 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
             (
               select array[artist_genre.tag_name]
               from library.local_artist_musicbrainz_matches genre_match
-              -- The first name of musicbrainz_artist_display_genres (0171), by the artist's key: the view ranks every
-              -- artist's tags for each album asked.
+              -- The first name of the display genres view (0171), by the artist's key: the view, joined here, ranks
+              -- every artist's tags for each album asked.
               cross join lateral (
                 select tags.tag_name from integration.musicbrainz_artist_tags tags
                 where tags.artist_mbid = genre_match.artist_mbid and tags.is_genre and tags.vote_count >= 0

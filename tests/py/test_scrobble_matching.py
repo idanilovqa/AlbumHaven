@@ -1,9 +1,11 @@
 """One Last.fm play or love belongs to one local song, or to none."""
 from __future__ import annotations
 
+import random
+
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
+from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
 
 T = 1_700_000_000
 
@@ -565,6 +567,40 @@ def test_musicbrainz_recordings_decide_whether_a_song_on_another_album_is_the_sa
     assert [matcher.recording(song_id) for song_id in (1, 2, 3, 4)] == [1, 1, 3, 1]
 
 
+def _sound(seed: int) -> bytes:
+    return random.Random(seed).randbytes(1600)
+
+
+@pytest.mark.parametrize("first, second, same", [
+    # The sound decides over place and length: another take as long, or one recording in two places.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 240.0, "", 2), False),
+    ((10, "First", 1, 240.0, "", 1), (20, "First", 1, 240.0, "", 2), False),
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 250.0, "", 1), True),
+    ((None, "", None, 240.0, "", 1), (20, "Collected", 5, 240.0, "", 1), True),
+    # An edit begins like the whole song; its length still tells them apart.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 420.0, "", 1), False),
+    # MusicBrainz's word comes first.
+    ((10, "First", 1, 240.0, "aa", 1), (20, "Collected", 5, 240.0, "bb", 1), False),
+    ((10, "First", 1, 240.0, "aa", 1), (20, "Collected", 5, 240.0, "aa", 2), True),
+    # A sound not worked out yet leaves it to the lengths.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 241.0, "", None), True),
+    ((10, "First", 1, 240.0, "", None), (20, "Collected", 5, 250.0, "", None), False),
+])
+def test_what_two_songs_sound_like_decides_after_musicbrainz_and_before_their_lengths(first, second, same):
+    songs = [LocalSong(song_id, album_id, ("Artist",), "Harbour", album, 1, number, length, recording,
+                       fingerprint=b"" if seed is None else _sound(seed))
+             for song_id, (album_id, album, number, length, recording, seed) in enumerate((first, second), 1)]
+    assert (PlayMatcher(songs).recording(2) == 1) is same
+
+
+def test_only_songs_sharing_a_title_need_their_sound_and_only_where_musicbrainz_does_not_know_them():
+    def song(song_id, title, recording="", artist="Artist"):
+        return LocalSong(song_id, song_id * 10, (artist,), title, f"Album {song_id}", 1, 1, 240.0, recording)
+    matcher = PlayMatcher([song(1, "Harbour"), song(2, "Harbour", "aa"), song(3, "Alone"),
+                           song(4, "Known", "bb"), song(5, "Known", "cc"), song(6, "Alone", artist="Another")])
+    assert matcher.songs_to_compare() == [1, 2]
+
+
 @pytest.mark.parametrize("lengths, song_id", [((200, 201, 199), 2), ((90, 95, 300), None), ((200,), None)])
 def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_last_as_long(lengths, song_id):
     songs = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"], durations={2: 200.0})
@@ -573,3 +609,12 @@ def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_
         plays += [Play(at, "Artist", "This Is My Second Song", "Collected"), Play(at + length, "Artist", "Overture", "First")]
         at += 9000
     assert _learned(songs, plays)[0][1] == song_id
+
+
+def test_a_love_under_another_credit_marks_the_song_its_plays_are_of():
+    """A love names no album; the plays of its artist and title did."""
+    matcher = PlayMatcher(FIRST + OTHER)
+    plays = [Play(T, "A Singer", "Second Song", "First"), *_sent_as("A Singer", ["Third Song"])]
+    matcher.learn_names(plays)
+    assert [match.song_id for match in matcher.match_plays(plays)] == [2, 3]
+    assert matcher.loved_songs("A Singer", "Second Song") == (2,)

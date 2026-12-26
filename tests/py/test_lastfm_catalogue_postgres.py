@@ -29,11 +29,14 @@ class _Pages:
         self.chart: list[str] = []
         self.requests: list[tuple[str, str]] = []
         self.down = False
+        self.answer: LastfmError | None = None  # what Last.fm answers every request with instead
 
     def _asked(self, method: str, name: str) -> None:
         if self.down:
             raise LastfmError("Last.fm is unavailable.", retryable=True)
         self.requests.append((method, name))
+        if self.answer:
+            raise self.answer
 
     def artist_totals(self, _config, name):
         self._asked("totals", name)
@@ -71,12 +74,14 @@ def catalogue(library, monkeypatch):
                  "tag_artists"):
         monkeypatch.setattr(refresh.lastfm, f"get_{name}", getattr(pages, name))
     monkeypatch.setattr(store, "REQUEST_GAP_SECONDS", 0)
-    library.config.update(LASTFM_API_ENABLED=True, LASTFM_API_KEY="test-key")
+    library.config.update(LASTFM_API_ENABLED=True, LASTFM_API_KEY="test-key", LASTFM_API_SECRET="test-secret",
+                          ALBUM_HAVEN_BACKGROUND_MODE="worker")
     library.pages = pages
     # Names no other test or library uses.
     library.named = lambda name: f"{name} {library.account_id}"
     yield library
     with library.owner_connect() as connection:
+        connection.execute("delete from integration.lastfm_refresh_hold")
         connection.execute("delete from integration.lastfm_artist_pages where name like %s",
                            (f"% {library.account_id}",))
         connection.execute("delete from integration.lastfm_popularity where updated_at > now() - interval '1 hour' "
@@ -230,6 +235,13 @@ def test_an_album_the_library_credits_to_the_bands_fuller_name_takes_its_plays_t
     assert _popularity(catalogue, "album", [together]) == {together: (300, False)}
 
 
+def _announced(library) -> list[dict]:
+    with library.owner_connect() as connection:
+        return [row["refs"] for row in connection.execute(
+            "select refs from library.change_events where library_id = %s and 'lastfm_numbers' = any(kinds)",
+            (library.library_id,)).fetchall()]
+
+
 def test_an_artist_just_played_here_goes_first_once(catalogue):
     band = catalogue.named("Band")
     heard, skipped = _add_album(catalogue, band, "First", ["Harbour"]), _add_album(
@@ -253,9 +265,15 @@ def test_an_artist_just_played_here_goes_first_once(catalogue):
             "update integration.lastfm_artist_pages set full_fetched_at = now() - interval '25 hours' where name like %s",
             (f"% {catalogue.account_id}",))
         connection.commit()
+    assert _announced(catalogue) == []
     assert _schedule(catalogue) == [(_page_id(catalogue, band), refresh.PLAYED_PRIORITY)]
     _read(catalogue, band)
     assert _schedule(catalogue) == []
+    # Open pages hear which albums have new numbers; the ordinary reads before told no one.
+    with catalogue.connect() as connection:
+        key = connection.execute("select album_key from library.local_albums where library_id = %s and title = 'First'",
+                                 (catalogue.library_id,)).fetchone()["album_key"]
+    assert _announced(catalogue) == [{"album_keys": [key]}]
 
 
 def test_requests_of_every_process_share_one_pace(catalogue, monkeypatch):
@@ -287,7 +305,34 @@ def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(ca
     found = track_numbers(catalogue.config, catalogue.account_id, catalogue.library_id,
                           [*paths.values(), "nowhere.flac"])
     # No history is imported for the account, so the song carries everyone's plays and none of its own.
-    assert found == {paths[known]: {"listens": 900, "listens_estimated": False}}
+    assert found == {paths[known]: {"listens": 900, "listens_estimated": False, "popularity": score("track", 900)}}
+
+
+def test_cards_and_headers_read_the_listens_of_this_librarys_albums_and_artists_by_key(catalogue):
+    from music_app.services.lastfm_listens import read_gallery_listens
+
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour", "Shore"])
+    _add_album(catalogue, catalogue.named("Other"), "Unheard", ["Quiet"])
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 5000, 400)
+    catalogue.pages.albums[band] = [PageItem("First", 1100)]
+    _read(catalogue, band)
+    first, unheard = (_ids(catalogue, "local_albums", "title", title) for title in ("First", "Unheard"))
+    asked = (band.upper(), catalogue.named("Other"), "Nobody")
+    with catalogue.owner_connect() as connection:
+        connection.execute("update library.local_artists set artist_key = lower(name) where library_id = %s",
+                           (catalogue.library_id,))
+        connection.commit()
+
+    found = read_gallery_listens(catalogue.config, catalogue.library_id, [first, unheard, first], asked)
+    assert found == {"available": True, "albums": {str(first): {"plays": 1100, "estimated": False}},
+                     "artists": {band.upper(): {"plays": 5000, "estimated": False}}}
+    # Another library's keys answer nothing, and a server without a key says so.
+    assert read_gallery_listens(catalogue.config, catalogue.library_id + 1, [first], [band]) == {
+        "available": True, "albums": {}, "artists": {}}
+    catalogue.config["LASTFM_API_KEY"] = ""
+    assert read_gallery_listens(catalogue.config, catalogue.library_id, [first], [band])["available"] is False
 
 
 def test_an_albums_listens_ride_on_the_album_page_query_and_an_unknown_album_has_none(catalogue):
@@ -347,4 +392,196 @@ def test_a_page_under_another_spelling_joins_the_artist_only_by_its_musicbrainz_
             connection.execute("delete from library.local_artist_musicbrainz_matches where library_id = %s",
                                (catalogue.library_id,))
             connection.execute("delete from integration.musicbrainz_artists where mbid = %s", (mbid,))
+            connection.commit()
+
+
+def _hold(library):
+    with library.connect() as connection:
+        return store.refresh_hold(connection)
+
+
+def _end_pause(library) -> None:
+    with library.owner_connect() as connection:
+        connection.execute("update integration.lastfm_refresh_hold set retry_at = now() - interval '1 second'")
+        connection.commit()
+
+
+@pytest.mark.parametrize("answer, kind, seconds", [
+    (LastfmError("Pro Required", code=33), "refused", 60 * 60),
+    (LastfmError("Rate limit exceeded", code=29, retryable=True, retry_after_seconds=90), "limited", 90),
+])
+def test_an_answer_about_the_key_stops_every_read_and_each_further_one_doubles_the_pause(catalogue, answer, kind, seconds):
+    one, other = catalogue.named("Band"), catalogue.named("Other Band")
+    for name in (one, other):
+        _add_album(catalogue, name, "First", ["Harbour"])
+        catalogue.pages.totals[name] = ArtistTotals(name, "", 100, 10)
+    _schedule(catalogue)
+    del catalogue.pages.requests[:]
+    catalogue.pages.answer = answer
+    _read(catalogue, one)
+    _read(catalogue, other)
+    # One request found out; the page is not marked failed, and nothing more is read or queued.
+    assert catalogue.pages.requests == [("totals", one)]
+    assert _schedule(catalogue) == []
+    assert (refresh.SCHEDULE_JOB_KIND, {"dedupe_key": "all", "delay_seconds": refresh.SCHEDULE_SECONDS}) in catalogue.queued
+    hold = _hold(catalogue)
+    assert (hold["kind"], hold["error_code"], hold["answers"], hold["waiting"]) == (kind, answer.code, 1, True)
+    assert "test-key" not in str(hold) and "test-secret" not in str(hold)
+    with catalogue.connect() as connection:
+        assert store.load_page(connection, _page_id(catalogue, one))["last_error"] is None
+        assert connection.execute(
+            "select abs(extract(epoch from retry_at - now()) - %s) < 30 as set from integration.lastfm_refresh_hold",
+            (seconds,)).fetchone()["set"]
+
+    # The pause over, one page asks again; the same answer doubles it.
+    _end_pause(catalogue)
+    assert len(_schedule(catalogue)) == 1
+    _read(catalogue, one)
+    with catalogue.connect() as connection:
+        assert connection.execute(
+            "select answers = 2 and abs(extract(epoch from retry_at - now()) - %s) < 30 as set "
+            "from integration.lastfm_refresh_hold", (2 * seconds,)).fetchone()["set"]
+
+    # Answered again: the pause is gone and the rest is queued.
+    _end_pause(catalogue)
+    catalogue.pages.answer = None
+    _read(catalogue, one)
+    assert _hold(catalogue) is None
+    assert _page_id(catalogue, other) in dict(_schedule(catalogue))
+
+
+def test_a_changed_key_is_tried_at_once(catalogue):
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour"])
+    _schedule(catalogue)
+    catalogue.pages.answer = LastfmError("Invalid API key", code=10)
+    _read(catalogue, band)
+    assert _schedule(catalogue) == []
+    catalogue.config["LASTFM_API_KEY"] = "another-key"
+    catalogue.pages.answer = None
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 100, 10)
+    assert len(_schedule(catalogue)) == 1
+    _read(catalogue, band)
+    assert _hold(catalogue) is None
+
+
+def test_a_list_the_key_may_not_read_waits_a_day_and_does_not_stop_the_pages_again(catalogue):
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour"])
+    with catalogue.owner_connect() as connection:
+        connection.execute("delete from integration.lastfm_refresh_lists")
+        connection.commit()
+    catalogue.pages.answer = LastfmError("Pro Required", code=33)
+    assert _schedule(catalogue) == []
+    assert catalogue.pages.requests == [("chart", "")]
+    catalogue.pages.answer = None
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 100, 10)
+    _end_pause(catalogue)
+    _schedule(catalogue)
+    _read(catalogue, band)
+    del catalogue.pages.requests[:]
+    _schedule(catalogue)
+    assert ("chart", "") not in catalogue.pages.requests and _hold(catalogue) is None
+
+
+def test_the_web_process_reads_nothing_at_first_then_one_page_at_a_time(catalogue, monkeypatch):
+    catalogue.config["ALBUM_HAVEN_BACKGROUND_MODE"] = "inprocess"
+    one, other = catalogue.named("Band"), catalogue.named("Other Band")
+    for name in (one, other):
+        _add_album(catalogue, name, "First", ["Harbour"])
+        catalogue.pages.totals[name] = ArtistTotals(name, "", 100, 10)
+    monkeypatch.setattr(refresh, "_last_web_page", None)
+    monkeypatch.setattr(refresh, "_process_started", refresh.time.monotonic())
+    monkeypatch.setattr(refresh.foreground_requests, "idle_seconds", lambda: 60.0)
+    assert _schedule(catalogue) == [] and catalogue.pages.requests == []
+    assert catalogue.queued == [(refresh.SCHEDULE_JOB_KIND, {"dedupe_key": "all",
+                                                             "delay_seconds": refresh.WEB_SCHEDULE_SECONDS})]
+
+    monkeypatch.setattr(refresh, "_process_started", refresh.time.monotonic() - refresh.WEB_START_SECONDS)
+    assert len(_schedule(catalogue)) == 1
+    del catalogue.pages.requests[:]
+    _read(catalogue, one)
+    _read(catalogue, other)
+    assert {name for method, name in catalogue.pages.requests if method == "totals"} == {one}
+
+
+def test_the_web_process_reads_nothing_while_it_serves_requests(catalogue, monkeypatch):
+    catalogue.config["ALBUM_HAVEN_BACKGROUND_MODE"] = "inprocess"
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour"])
+    monkeypatch.setattr(refresh, "_last_web_page", None)
+    monkeypatch.setattr(refresh, "_process_started", refresh.time.monotonic() - refresh.WEB_START_SECONDS)
+    monkeypatch.setattr(refresh, "WEB_LONGEST_WAIT_SECONDS", 0)
+    monkeypatch.setattr(refresh.foreground_requests, "idle_seconds", lambda: 60.0)
+    _schedule(catalogue)
+    del catalogue.pages.requests[:]
+    monkeypatch.setattr(refresh.foreground_requests, "idle_seconds", lambda: 0.0)
+    _read(catalogue, band)
+    with catalogue.connect() as connection:
+        page = store.load_page(connection, _page_id(catalogue, band))
+        due = connection.execute("select %s <= now() as due", (page["next_due_at"],)).fetchone()["due"]
+    assert catalogue.pages.requests == [] and due and page["last_error"] is None and _hold(catalogue) is None
+
+
+def test_spellings_of_one_genre_count_together(catalogue):
+    names = [catalogue.named(name) for name in ("One", "Two", "Three")]
+    reason = f"test {catalogue.account_id}"
+    with catalogue.owner_connect() as connection:
+        pages = store.page_ids(connection, names)
+        store.set_reason(connection, reason, list(pages.values()), 25, refresh.DAY, replace=False)
+        for name, tags in zip(names, ([("hip-hop", 50)], [("Hip Hop", 60)], [("rock", 100)])):
+            store.replace_tags(connection, pages[name], tags)
+        connection.commit()
+        assert store.preferred_tags(connection, reason, 2) == ["Hip Hop", "rock"]
+
+
+@pytest.mark.parametrize("own_album_too", [False, True])
+def test_an_album_filed_under_the_wrong_artist_gives_its_plays_to_musicbrainzs_one(catalogue, own_album_too):
+    singer = catalogue.named("Singer")
+    band = f"Friends of {singer}"
+    _add_album(catalogue, singer, "Together", ["River"])
+    if own_album_too:
+        # The library keeps two albums of one name apart by their year.
+        with catalogue.owner_connect() as connection:
+            connection.execute("update library.local_albums set release_year = 1999 where library_id = %s "
+                               "and title = 'Together'", (catalogue.library_id,))
+            connection.commit()
+        _add_album(catalogue, singer, "Together", ["Another River"])
+    _add_album(catalogue, band, "Later", ["Tide"])
+    ids = {name: _ids(catalogue, "local_artists", "name", name) for name in (singer, band)}
+    mbids = {name: str(uuid.uuid4()) for name in ids}
+    with catalogue.owner_connect() as connection:
+        for name, artist_id in ids.items():
+            connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) "
+                               "values (%s, %s, now())", (mbids[name], name))
+            connection.execute(
+                "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state, "
+                "decision_source, evidence_summary) values (%s, %s, %s, 'matched', 'automatic', 'test')",
+                (catalogue.library_id, artist_id, mbids[name]))
+        album = connection.execute(
+            "select id, album_key from library.local_albums where library_id = %s and title = 'Together' order by id "
+            "limit 1", (catalogue.library_id,)).fetchone()
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, tag_differs, "
+            "matcher_version) values (%s, %s, %s, true, 4)", (catalogue.library_id, album["album_key"], mbids[band]))
+        connection.commit()
+    pages = catalogue.pages
+    pages.totals.update({singer: ArtistTotals(singer, "", 1000, 100), band: ArtistTotals(band, "", 40, 4)})
+    pages.albums[singer], pages.albums[band] = [PageItem("Together", 300)], [PageItem("Together", 25)]
+    _schedule(catalogue)
+    try:
+        _read(catalogue, singer)
+        _read(catalogue, band)
+        gone = 0 if own_album_too else 300
+        assert _popularity(catalogue, "artist", list(ids.values())) == {
+            ids[singer]: (1000 - gone, False), ids[band]: (40 + gone, False)}
+        assert _popularity(catalogue, "album", [album["id"]]) == {album["id"]: (25 + gone, False)}
+    finally:
+        with catalogue.owner_connect() as connection:
+            connection.execute("delete from library.local_album_artist_identities where library_id = %s",
+                               (catalogue.library_id,))
+            connection.execute("delete from library.local_artist_musicbrainz_matches where library_id = %s",
+                               (catalogue.library_id,))
+            connection.execute("delete from integration.musicbrainz_artists where mbid = any(%s::uuid[])",
+                               (list(mbids.values()),))
             connection.commit()

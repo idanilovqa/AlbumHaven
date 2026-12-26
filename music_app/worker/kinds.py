@@ -17,6 +17,8 @@ from music_app.services.lastfm_catalogue_refresh import REFRESH_JOB_KIND as LAST
 from music_app.services.lastfm_catalogue_refresh import SCHEDULE_JOB_KIND as LASTFM_SCHEDULE_JOB_KIND
 from music_app.services.lastfm_catalogue_refresh import run_refresh_page_job as run_lastfm_page_job
 from music_app.services.lastfm_catalogue_refresh import run_schedule_job as run_lastfm_schedule_job
+from music_app.services.lastfm_fingerprints import FINGERPRINT_JOB_KIND as LASTFM_FINGERPRINT_JOB_KIND
+from music_app.services.lastfm_fingerprints import run_fingerprint_job as run_lastfm_fingerprint_job
 from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
 from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
 from music_app.services.lastfm_love_sync import LOVE_SEND_JOB_KIND as LASTFM_LOVE_SEND_JOB_KIND
@@ -72,6 +74,12 @@ def _lastfm_catalogue_schedule(runner):
     return CatalogueScheduleStarter(runner.config) if catalogue_refresh_enabled(runner.config) else None
 
 
+def _lastfm_fingerprints(runner):
+    from music_app.services.lastfm_fingerprints import FingerprintStarter
+
+    return FingerprintStarter(runner.config)
+
+
 def _welcome_mail_worker(runner):
     from music_app.services.auth_welcome_worker import build_welcome_retry_worker
 
@@ -104,6 +112,10 @@ def register(registry: Registry) -> None:
     registry.add_service(HostedService("lastfm-catalogue", "maintenance", _lastfm_catalogue_schedule))
     registry.add_kind(JobKind(LASTFM_SCHEDULE_JOB_KIND, "maintenance", run_lastfm_schedule_job))
     registry.add_kind(JobKind(LASTFM_PAGE_JOB_KIND, "maintenance", run_lastfm_page_job))
+    # The sound of songs whose title repeats under one artist, so copies of one recording are told from other takes:
+    # a few files at a time, after everything else on its lane, in the worker process only.
+    registry.add_service(HostedService("lastfm-fingerprints", "maintenance", _lastfm_fingerprints))
+    registry.add_kind(JobKind(LASTFM_FINGERPRINT_JOB_KIND, "maintenance", run_lastfm_fingerprint_job))
     # Love turned on or off for a song, sent to Last.fm: the waiting rows of one account, the last state of each.
     registry.add_kind(JobKind(LASTFM_LOVE_SEND_JOB_KIND, "integrations", run_lastfm_love_send_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.

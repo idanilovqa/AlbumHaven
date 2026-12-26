@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], numbers: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -57,6 +57,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
         },
       },
     },
+    refreshLastfmNumbers: (albumKeys) => calls.numbers.push([...albumKeys]),
     state: {
       ui: { customCollectionArtworkByName: { Night: null, Day: null } },
       utility: {
@@ -163,6 +164,18 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   assert.equal(calls.appearance, 1);
   assert.equal(calls.appearanceOptions?.background, true, 'never disables the open editor');
   assert.equal(calls.settings, 1);
+});
+
+test('new Last.fm numbers are read again without refetching the gallery', () => {
+  const { context, calls, runTimers } = load();
+  context.startLibraryLiveEvents(1);
+  const source = FakeEventSource.instances[0];
+  source.emit('change', { kinds: ['lastfm_numbers'], refs: { album_keys: ['a::one', 'a::two'] } }, '2');
+  source.emit('change', { kinds: ['lastfm_numbers'], refs: { album_keys: ['b::one'] } }, '3');
+  runTimers();
+
+  assert.deepEqual(calls.numbers, [['a::one', 'a::two', 'b::one']]);
+  assert.equal(calls.viewRefreshes, 0);
 });
 
 test('unsaved Appearance and Library settings edits are never replaced', () => {

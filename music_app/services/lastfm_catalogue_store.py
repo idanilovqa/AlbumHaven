@@ -5,14 +5,18 @@ Every read and write is by key or by a small indexed range. Functions run on the
 commit to it."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from typing import Any
 
 from music_app.services.lastfm_catalogue import ArtistTotals, PageItem
-from music_app.services.lastfm_play_matching import album_key, artist_key, title_key
+from music_app.services.song_names import album_key, artist_key, name_key, title_key
 
 # Last.fm allows about five requests a second for one key; the crawler's pace is kept.
 REQUEST_GAP_SECONDS = 0.25
+
+# A shortened word in a genre's name keeps at least this many letters.
+SHORTENED_LETTERS = 3
 
 
 def take_request_slot(connection: Any) -> float:
@@ -27,6 +31,38 @@ def take_request_slot(connection: Any) -> float:
         (REQUEST_GAP_SECONDS, REQUEST_GAP_SECONDS, REQUEST_GAP_SECONDS)).fetchone()
     connection.commit()
     return max(0.0, float(row["wait"]))
+
+
+def refresh_hold(connection: Any) -> dict[str, Any] | None:
+    """The stored pause after Last.fm refused the key or asked for fewer requests, `waiting` until its time came."""
+    return connection.execute(
+        "select *, retry_at > now() as waiting from integration.lastfm_refresh_hold where only_row").fetchone()
+
+
+def hold_refresh(connection: Any, kind: str, error_code: int | None, message: str, credentials_hash: str,
+                 seconds: int, most_seconds: int) -> dict[str, Any]:
+    """Stores the pause: `seconds`, doubled by each further answer of this kind for these credentials."""
+    return connection.execute(
+        """insert into integration.lastfm_refresh_hold as hold
+             (only_row, kind, error_code, message, credentials_hash, retry_at)
+           values (true, %(kind)s, %(code)s, %(message)s, %(hash)s, now() + make_interval(secs => %(seconds)s))
+           on conflict (only_row) do update set
+             kind = excluded.kind, error_code = excluded.error_code, message = excluded.message,
+             credentials_hash = excluded.credentials_hash,
+             answers = case when hold.kind = excluded.kind and hold.credentials_hash = excluded.credentials_hash
+                            then hold.answers + 1 else 1 end,
+             first_at = case when hold.kind = excluded.kind and hold.credentials_hash = excluded.credentials_hash
+                             then hold.first_at else excluded.first_at end,
+             retry_at = now() + make_interval(secs => least(%(most)s, %(seconds)s * power(2,
+               case when hold.kind = excluded.kind and hold.credentials_hash = excluded.credentials_hash
+                    then least(hold.answers, 16) else 0 end)))
+           returning *""",
+        {"kind": kind, "code": error_code, "message": message[:500], "hash": credentials_hash,
+         "seconds": seconds, "most": most_seconds}).fetchone()
+
+
+def release_hold(connection: Any) -> None:
+    connection.execute("delete from integration.lastfm_refresh_hold where only_row")
 
 
 def page_ids(connection: Any, names: Sequence[str]) -> dict[str, int]:
@@ -187,7 +223,8 @@ def due_pages(connection: Any, limit: int) -> list[dict[str, Any]]:
 
 def page_reasons(connection: Any, page_id: int) -> dict[str, Any] | None:
     row = connection.execute(
-        """select max(similar_count) as similar_count, min(interval_seconds) as interval_seconds, count(*) as reasons
+        """select max(similar_count) as similar_count, min(interval_seconds) as interval_seconds, count(*) as reasons,
+                  coalesce(bool_or(reason = 'played'), false) as played
            from integration.lastfm_refresh_reasons where page_id = %s""", (page_id,)).fetchone()
     return row if row["reasons"] else None
 
@@ -330,10 +367,91 @@ def played_here_names(connection: Any, seconds: int, heard_seconds: int) -> list
 
 
 def preferred_tags(connection: Any, reason: str, limit: int) -> list[str]:
-    """The tags carrying the most weight among the pages kept for `reason`."""
+    """The genres carrying the most weight among the pages kept for `reason`, each once: spellings that differ only
+    in case, accents, spaces and punctuation ("hip-hop", "Hip Hop") or by a shortened word ("Prog Rock",
+    "Progressive Rock") add up, and the heaviest one stands for them."""
     rows = connection.execute(
-        """select tag.tag from integration.lastfm_refresh_reasons reason
+        """select tag.tag, sum(tag.weight) as weight from integration.lastfm_refresh_reasons reason
            join integration.lastfm_artist_tags tag on tag.page_id = reason.page_id
            where reason.reason = %s
-           group by tag.tag order by sum(tag.weight) desc, tag.tag limit %s""", (reason, limit)).fetchall()
-    return [row["tag"] for row in rows]
+           group by tag.tag order by weight desc, tag.tag""", (reason,)).fetchall()
+    return join_spellings([(row["tag"], int(row["weight"])) for row in rows], limit)
+
+
+def join_spellings(tags: Sequence[tuple[str, int]], limit: int) -> list[str]:
+    """`tags` come heaviest first; the joined genres go out by their joined weight."""
+    spelling: dict[str, str] = {}
+    weights: Counter[str] = Counter()
+    # The genres of several words by all of them but one, and that one's beginning: where a shortened word is found.
+    by_rest: dict[tuple[tuple[str, ...], str, tuple[str, ...]], list[tuple[str, str]]] = defaultdict(list)
+    for tag, weight in tags:
+        words = tuple(name_key(tag).split())
+        key = "".join(words)
+        if not key:
+            continue
+        rests = [((words[:place], word[:SHORTENED_LETTERS], words[place + 1:]), word)
+                 for place, word in enumerate(words)] if len(words) > 1 else []
+        if key not in spelling:
+            key = next((known for rest, word in rests for other, known in by_rest[rest]
+                        if _is_shortened(word, other)), key)
+        if key not in spelling:
+            spelling[key] = tag
+            for rest, word in rests:
+                by_rest[rest].append((word, key))
+        weights[key] += weight
+    return [spelling[key] for key, _weight in weights.most_common(limit)]
+
+
+def _is_shortened(word: str, other: str) -> bool:
+    """Whether one word is the other's beginning and at most half of it: "prog" of "progressive", but not "black" of
+    "blackened", which is another word."""
+    short, long = sorted((word, other), key=len)
+    return SHORTENED_LETTERS <= len(short) <= len(long) / 2 and long.startswith(short)
+
+
+def announce_numbers(connection: Any, page_id: int) -> None:
+    """Tells the open pages, once this transaction commits, that the albums of this page's artists have new
+    numbers (the library's change events)."""
+    connection.execute(
+        """select library.note_change(album.library_id, null, 'lastfm_numbers', 'album_keys',
+                                      array_agg(album.album_key))
+           from integration.lastfm_artist_page_links link
+           join library.local_albums album on album.artist_id = link.artist_id
+           where link.page_id = %s group by album.library_id""", (page_id,))
+
+
+def musicbrainz_owners(connection: Any, album_ids: Sequence[int]) -> dict[int, int]:
+    """The local artist each of these albums belongs to on MusicBrainz's word, where the library files it under
+    another one (read by the albums' keys). An album is listed only when all of this is stored: MusicBrainz's
+    certain artist for the album (its title, songs and song count agreed), another certain artist for the name it is
+    filed under, exactly one local artist matched to the album's one, and a name for it that holds the filed name
+    whole ("Singer", "Singer and Friends")."""
+    rows = connection.execute(
+        """select album.id as album_id, filed.name as filed_name, owner.id as owner_id, owner.name as owner_name,
+                  owner_artist.canonical_name
+           from library.local_albums album
+           join library.local_artists filed on filed.id = album.artist_id
+           join library.local_album_artist_identities identity
+             on identity.library_id = album.library_id and identity.album_key = album.album_key
+           join library.local_artist_musicbrainz_matches filed_match
+             on filed_match.library_id = album.library_id and filed_match.local_artist_id = album.artist_id
+            and filed_match.state = 'matched' and filed_match.artist_mbid <> identity.artist_mbid
+            and not (identity.artist_mbid = any(coalesce(filed_match.associated_artist_mbids, array[]::uuid[])))
+           join integration.musicbrainz_artists owner_artist on owner_artist.mbid = identity.artist_mbid
+           join library.local_artist_musicbrainz_matches owner_match
+             on owner_match.artist_mbid = identity.artist_mbid and owner_match.state = 'matched'
+            and owner_match.library_id = album.library_id
+           join library.local_artists owner on owner.id = owner_match.local_artist_id
+           where album.id = any(%s)""", (list(album_ids),)).fetchall()
+    owners: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        owners[row["album_id"]].append(row)
+    return {album_id: found[0]["owner_id"] for album_id, found in owners.items()
+            if len(found) == 1 and any(holds_name(name, found[0]["filed_name"])
+                                       for name in (found[0]["owner_name"], found[0]["canonical_name"]))}
+
+
+def holds_name(longer: object, name: object) -> bool:
+    """Whether `longer` is a fuller name with `name` in it, whole words only."""
+    fuller, held = artist_key(longer), artist_key(name)
+    return bool(held) and fuller != held and f" {held} " in f" {fuller} "

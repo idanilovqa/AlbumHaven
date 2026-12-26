@@ -2724,3 +2724,33 @@ def test_track_preference_read_answers_one_song_for_the_signed_in_person(app, mo
     else:
         assert payload["ok"] is False
         assert reads == []
+
+
+@pytest.mark.parametrize("query, status, asked", [
+    ({"album": ["4", "9"], "artist": ["Caf\u00e9 Trio"]}, 200, (1, [4, 9], ["Caf\u00e9 Trio"])),
+    ({}, 200, (1, [], [])),
+    ({"album": ["x"]}, 400, None),
+    ({"album": ["0"]}, 400, None),
+    ({"album": [str(number) for number in range(1, 102)]}, 400, None),
+])
+def test_gallery_listens_are_read_for_the_named_albums_and_artists_of_the_current_library(app, monkeypatch, query, status, asked):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    reads = []
+
+    def read(_config, library_id, album_ids, artists):
+        reads.append((library_id, album_ids, artists))
+        return {"available": True, "albums": {"4": {"plays": 12, "estimated": False}}, "artists": {}}
+
+    monkeypatch.setattr(routes, "read_gallery_listens", read)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    answered, _headers, response = _run_asgi_request(
+        asgi_app, "GET", "/lastfm-listens", query=query)
+
+    assert answered == status
+    assert reads == ([asked] if asked else [])
+    if status == 200:
+        assert _decode_json(response)["albums"] == {"4": {"plays": 12, "estimated": False}}

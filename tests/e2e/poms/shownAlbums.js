@@ -25,6 +25,26 @@ export class ShownAlbums {
     return card.locator('.gallery-card__edition');
   }
 
+  /** Where a card's title and edition stand: the title's box, the title's last line, each line the edition takes,
+   * and the width the edition and a space need on one line. */
+  cardEditionPlacement(card) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the boxes of a card's title and edition
+    return card.locator('.album-title-button').evaluate((button) => {
+      const name = button.querySelector('.gallery-card__title-name');
+      const edition = button.querySelector('.gallery-card__edition');
+      const rect = ({ left, right, top, bottom }) => ({ left, right, top, bottom });
+      const editionLines = [...edition.getClientRects()].map(rect);
+      return {
+        title: rect(button.getBoundingClientRect()),
+        nameLastLine: rect([...name.getClientRects()].at(-1)),
+        editionLines,
+        // Its pieces' widths together; a space is about three tenths of the font's size.
+        editionWidth: editionLines.reduce((width, line) => width + line.right - line.left, 0),
+        spaceWidth: parseFloat(getComputedStyle(edition).fontSize) * 0.3,
+      };
+    });
+  }
+
   discNumbers(index) {
     return this.discs.nth(index).locator('.album-track-table__row .album-track-table__number');
   }

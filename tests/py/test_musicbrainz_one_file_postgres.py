@@ -429,9 +429,14 @@ def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypat
     setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     handed: list[list[str]] = []
     one_file_sheet_requests.listen(handed.append)
+    _root_id, album_id = _album_ids(setup_url)
+    # One mark for the album: the hand-over is per batch of marks, and the fixture's writes leave more than one batch.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id) values (%s)",
+                           (album_id,))
     try:
         repository.refresh(observed_at=NOW)  # The marked albums, a batch at a time.
-        _root_id, album_id = _album_ids(setup_url)
         repository.refresh(album_ids=[album_id], observed_at=NOW)  # A decision's own albums.
     finally:
         one_file_sheet_requests.listen(None)

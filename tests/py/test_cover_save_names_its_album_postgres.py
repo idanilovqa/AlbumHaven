@@ -57,14 +57,14 @@ def _save_front(library):
     )
 
 
-def _selected_card(library, path: str) -> dict:
-    body = decode_json(library.request("GET", path)[2])
+def _selected_card(library, query: dict[str, str]) -> dict:
+    body = decode_json(library.request("GET", "/view-data", query=query)[2])
     cards = {
         id(album): album
         for groups in (body.get("primary_artist_groups"), body.get("family_artist_groups"), body.get("artist_groups"))
         for group in groups or [] for album in group["albums"] if album["key"] == library.album_key
     }
-    assert cards, f"{path} does not hold the saved album"
+    assert cards, f"the view {query} does not hold the saved album"
     revisions = {(card["cover_ref"], card["cover_revision"]) for card in cards.values()}
     assert len(revisions) == 1, revisions
     return next(iter(cards.values()))
@@ -105,23 +105,24 @@ def test_a_change_that_shows_on_other_albums_too_names_none(saved):
 
 
 def test_every_read_after_the_event_shows_the_saved_cover(saved):
-    pages = ("/view-data", "/view-data?artist=Selected+Artist")
-    before = {path: _selected_card(saved, path)["cover_ref"] for path in pages}
+    root, selected_artist = {}, {"artist": "Selected Artist"}
+    before = [_selected_card(saved, view)["cover_ref"] for view in (root, selected_artist)]
 
     _save_front(saved)
 
-    details = decode_json(saved.request("GET", f"/album-details?album_key={saved.album_key}&album_id={saved.album_id}")[2])
+    details = decode_json(saved.request(
+        "GET", "/album-details", query={"album_key": saved.album_key, "album_id": saved.album_id})[2])
     album = details["album"]
     assert album["cover_revision"] == "front-revision"
     assert len(album["tracks"]) == 2, "the details are whole although the queued work has not run"
     with isolatedPostgres._connect(saved.fixture.setup_url) as connection:
         assert connection.execute("select count(*) as rows from library.local_relation_dirty_albums").fetchone()["rows"], (
             "the queued work had already run")
-    for path in pages:
-        card = _selected_card(saved, path)
-        assert card["cover_ref"] != before[path], path
-        assert (card["cover_ref"], card["cover_revision"]) == (album["cover_ref"], "front-revision"), path
+    for view, replaced in zip((root, selected_artist), before):
+        card = _selected_card(saved, view)
+        assert card["cover_ref"] != replaced, view
+        assert (card["cover_ref"], card["cover_revision"]) == (album["cover_ref"], "front-revision"), view
         # The page puts the details' cover fields on the card: no field of the card may be missing or differ there.
         fields = {name: value for name, value in card.items() if value not in (None, "") and (
             name == "poor_art_quality" or name.startswith(("cover_", "remote_cover_", "local_cover_", "selected_cover")))}
-        assert {name: album.get(name) for name in fields} == fields, path
+        assert {name: album.get(name) for name in fields} == fields, view

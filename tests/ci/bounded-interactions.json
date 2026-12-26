@@ -4163,7 +4163,8 @@
       "entrypoints": [
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:click",
         "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:keydown",
-        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize"
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:timer:requestAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/floating-window.js"

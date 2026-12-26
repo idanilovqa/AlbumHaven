@@ -1,7 +1,7 @@
 name: Heavy Regression Gates
 # The run list shows each run's commit and selection, so a duplicate dispatch is visible before it starts.
 # scripts/ci/dispatch-heavy-gates.cjs builds the same name to refuse duplicates; keep the two identical.
-run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases != '' && format(' cases {0}', inputs.cases) || '' }}${{ inputs.targets != '' && format(' targets {0}', inputs.targets) || '' }}${{ inputs.repeat != '1' && format(' repeat {0}', inputs.repeat) || '' }}${{ inputs.installed != '' && format(' installed {0}', inputs.installed) || '' }}${{ inputs.plan_job != '' && format(' plan {0} job {1}', inputs.plan_run, inputs.plan_job) || '' }}"
+run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases != '' && format(' cases {0}', inputs.cases) || '' }}${{ inputs.targets != '' && format(' targets {0}', inputs.targets) || '' }}${{ inputs.repeat != '1' && format(' repeat {0}', inputs.repeat) || '' }}${{ inputs.installed != '' && format(' installed {0}', inputs.installed) || '' }}${{ inputs.plan_job != '' && format(' plan {0} job {1}', inputs.plan_run, inputs.plan_job) || '' }}${{ inputs.proof_run != '' && format(' proof {0}', inputs.proof_run) || '' }}"
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1
@@ -12,6 +12,11 @@ run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases 
 # its Python, Node and component stages and its measured targets, and one job per lane of its functional plan,
 # each lane alone on its runner as in a local gate. Its verdict job, named "Gate: <gate>", succeeds only when
 # every part succeeded and every planned case ran exactly once. Every other gate is one job of that name.
+#
+# With proof_run, a PR Gates run of the same commit, the gates do not repeat what that run already proved: a functional
+# case, or a Python contract test of bounded-interactions, that passed on its first attempt on the same tree and checks
+# no time (scripts/ci/heavy-gate-proof.cjs). Checks and measured targets start at once; the remainder job waits for the
+# proof and plans the rest. Every case is named with where it ran, and whatever is unclear runs here.
 #
 # Start it only through the dispatch helper, which puts every gate, case and target for one commit
 # into one run and refuses duplicates and dispatches past the account-wide job budget:
@@ -71,10 +76,16 @@ on:
         required: false
         default: ""
         type: string
+      # dispatch-heavy-gates.cjs finds it; --no-proof leaves it out.
+      proof_run:
+        description: "a PR Gates run of this commit: what it proved is taken over; empty runs everything. Not with focused or repeat"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
-  # Only to download a PR Gates run's ci-plan artifact for a replayed functional job.
+  # Only to read a PR Gates run: its ci-plan artifact for a replayed functional job, and its jobs and results as proof.
   actions: read
 
 env:
@@ -117,6 +128,8 @@ jobs:
           INSTALLED: ${{ inputs.installed }}
           PLAN_RUN: ${{ inputs.plan_run }}
           PLAN_JOB: ${{ inputs.plan_job }}
+          PROOF_RUN: ${{ inputs.proof_run }}
+          REF: ${{ inputs.ref }}
         run: |
           node -e '
             const allowed = ["search", "problematic-files", "html-reload", "edit-tags", "bounded-interactions", "focused", "android-update"];
@@ -139,6 +152,10 @@ jobs:
               fail("repeat goes with the focused or android-update gate.");
             }
             if (process.env.INSTALLED.trim() && !gates.includes("android-update")) fail("installed goes with android-update.");
+            if (process.env.PROOF_RUN) {
+              if (!/^[0-9]+$/.test(process.env.PROOF_RUN) || !/^[0-9a-f]{40}$/.test(process.env.REF)) fail("proof_run takes a run id, and a full commit as ref.");
+              if (gates.includes("focused") || repeat > 1) fail("a focused or repeated selection exists to run again: it takes no proof_run.");
+            }
           '
 
       - name: Checkout tested ref
@@ -175,13 +192,22 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/gate-plan"
           if [ -f scripts/ci/heavy-gate-parts.cjs ]; then
-            node scripts/ci/heavy-gate-parts.cjs matrix --gates "$GATES" --plans "$RUNNER_TEMP/gate-plan" --github-output "$GITHUB_OUTPUT"
+            node scripts/ci/heavy-gate-parts.cjs matrix --gates "$GATES" --plans "$RUNNER_TEMP/gate-plan" --github-output "$RUNNER_TEMP/matrix"
           else
             {
               echo "whole=$(jq -c '[.[] | select(. != "android-update") | {gate: .}]' <<<"$GATES")"
               for key in split search problematic_files edit_tags; do echo "$key=[]"; done
-            } >> "$GITHUB_OUTPUT"
+            } > "$RUNNER_TEMP/matrix"
           fi
+          # The checks jobs and the bounded-interactions gate are jobs of their own below: only the lanes and that gate
+          # wait for what PR Gates proves.
+          while IFS='=' read -r key value; do
+            case "$key" in
+              whole) value=$(jq -c 'map(select(.gate != "bounded-interactions"))' <<<"$value") ;;
+              search | problematic_files | edit_tags) value=$(jq -c 'map(select(.part == "lane"))' <<<"$value") ;;
+            esac
+            echo "$key=$value"
+          done < "$RUNNER_TEMP/matrix" >> "$GITHUB_OUTPUT"
 
       # Without an attempt in its name: a re-run of failed lanes reads the plan the first attempt made.
       - name: Upload the gates' plans
@@ -189,6 +215,73 @@ jobs:
         with:
           name: heavy-gate-plan
           path: ${{ runner.temp }}/gate-plan
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  # What the gates still have to run once the PR Gates run named by proof_run has proven what it can. It holds one
+  # Ubuntu runner, asks GitHub once every five minutes for at most 45, and goes on at once when that run was cancelled
+  # or is of another commit. It runs the trusted ref's planner on the tested ref's files, read as data. A gate it gives
+  # no output for, and every gate when this job fails, runs the whole plan of the plan job.
+  remainder:
+    name: Plan what PR Gates has not proven
+    needs: plan
+    if: ${{ inputs.proof_run != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    outputs:
+      search: ${{ steps.remainder.outputs.search }}
+      problematic_files: ${{ steps.remainder.outputs.problematic_files }}
+      edit_tags: ${{ steps.remainder.outputs.edit_tags }}
+      bounded: ${{ steps.remainder.outputs.bounded }}
+    steps:
+      - *validate-selection
+
+      - name: Checkout tested ref as data
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          path: tested
+          persist-credentials: false
+
+      - name: Checkout the trusted planner
+        uses: actions/checkout@v5
+        with: &trusted-planner
+          ref: ${{ github.sha }}
+          path: .trusted-proof
+          sparse-checkout: |
+            scripts
+            tests/ci
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Plan what is left to run
+        id: remainder
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATES: ${{ inputs.gates }}
+          PROOF_RUN: ${{ inputs.proof_run }}
+          REF: ${{ inputs.ref }}
+          PYTHON: python3
+        run: |
+          # The tested ref's case registry, its data matrix and its planned times, for the trusted planner.
+          for file in functional-shards.json test-data-matrix.json functional-first-start-cases.json ci-times-fallback.json; do
+            git -C tested show "HEAD:tests/ci/$file" > ".trusted-proof/tests/ci/$file"
+          done
+          mkdir -p "$RUNNER_TEMP/gate-remainder"
+          node .trusted-proof/scripts/ci/heavy-gate-proof.cjs remainder --gates "$GATES" --run "$PROOF_RUN" --ref "$REF" --tested tested --out "$RUNNER_TEMP/gate-remainder" --github-output "$GITHUB_OUTPUT"
+
+      # Without an attempt in its name: a re-run of failed jobs reads what the first attempt took over.
+      - name: Upload what is taken over and the plans of the rest
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-gate-remainder
+          path: ${{ runner.temp }}/gate-remainder
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
@@ -218,6 +311,7 @@ jobs:
           PART: ${{ matrix.part }}
           LANE: ${{ matrix.lane }}
           SHA256: ${{ matrix.sha256 }}
+          PLAN: ${{ matrix.plan }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           [[ "$GATE" =~ ^[a-z-]+$ && "$GATES" == *"\"$GATE\""* ]] || fail "The planned job names a gate outside the selection: $GATE"
@@ -227,6 +321,7 @@ jobs:
             lane) [[ "$LANE" =~ ^functional-[0-9]+$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "A lane job needs a lane of the plan and the plan's SHA-256: $LANE $SHA256" ;;
             *) fail "Unknown part: $PART" ;;
           esac
+          [[ -z "$PLAN" || ( "$PART" == lane && "$PLAN" == heavy-gate-remainder ) ]] || fail "Unknown plan: $PLAN"
 
       - name: Checkout tested ref
         uses: actions/checkout@v5
@@ -257,12 +352,12 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/replayed-plan
 
-      # A lane job: the plan the run's plan job made for this gate.
+      # A lane job: the plan the run's plan job made for this gate, or the remainder job's plan of what is left of it.
       - name: Download the run's gate plan
         if: ${{ matrix.part == 'lane' }}
         uses: actions/download-artifact@v4
         with:
-          name: heavy-gate-plan
+          name: ${{ matrix.plan || 'heavy-gate-plan' }}
           path: ${{ runner.temp }}/gate-plan
 
       # Like PR Gates, fetch fixtures with trusted scripts before any tested-ref code runs.
@@ -423,6 +518,34 @@ jobs:
           "ALBUM_HAVEN_APPEARANCE_VERIFY_SETUP_DATABASE_URL=$env:DATABASE_MIGRATOR_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_APPEARANCE_VERIFY_DATABASE_URL=$env:DATABASE_APP_URL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The contract tests PR Gates proved, kept only where this machine's PostgreSQL major version and runner image are
+      # those they ran on: this job's version manifest is compared with theirs. Without a manifest every test runs.
+      - name: Checkout the trusted proof reader
+        if: ${{ matrix.proven == 'true' }}
+        uses: actions/checkout@v5
+        with: *trusted-planner
+
+      - name: Download what PR Gates proved
+        if: ${{ matrix.proven == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-gate-remainder
+          path: ${{ runner.temp }}/gate-remainder
+
+      - name: Take over what PR Gates proved on the same PostgreSQL and image
+        if: ${{ matrix.proven == 'true' }}
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
+        run: |
+          $env:PGPASSWORD = $null
+          $results = "test-results/regression-gates/${{ matrix.gate }}"
+          node .trusted-proof/scripts/ci/write-foundation-version-manifest.cjs --profile=windows "--output=$results/version-manifest.json"
+          node .trusted-proof/scripts/ci/heavy-gate-proof.cjs accept `
+            --proof (Join-Path $env:RUNNER_TEMP "gate-remainder/${{ matrix.gate }}/proof.json") `
+            --versions "$results/version-manifest.json" --out "$results/taken-over.json" --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Nothing is taken over from PR Gates: every contract test runs here." }
+          exit 0
+
       - name: Run ${{ matrix.gate }} gate
         env:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.setup_chrome.outputs.chrome-path }}
@@ -532,45 +655,103 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The split gates: a matrix of the gate's checks job and its lanes, from the plan, at most ten at once so that one
-  # gate never holds more than ten of the account's runner slots.
-  search:
-    name: "search: ${{ matrix.lane || 'checks and measured targets' }}"
+  # The gate of the operation-count contracts: one whole job, after the remainder job when there is a proof to wait for.
+  bounded-interactions:
+    name: "Gate: bounded-interactions"
+    needs: [plan, remainder]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.gates), 'bounded-interactions') }}
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gate: bounded-interactions
+            proven: "${{ needs.remainder.outputs.bounded }}"
+    steps: *gate-steps
+
+  # The split gates. A gate's checks and measured targets start at once, in a job of their own. Its lanes are a matrix
+  # from the plan job, or from the remainder job when PR Gates proved some of its cases. At most nine lanes run at once,
+  # so that one gate never holds more than ten of the account's runner slots.
+  search-checks:
+    name: "search: checks and measured targets"
     needs: plan
-    if: ${{ needs.plan.outputs.search != '[]' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.split), 'search') }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 10
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.search) }}
+        include:
+          - gate: search
+            part: checks
+    steps: *gate-steps
+
+  search:
+    name: "search: ${{ matrix.lane }}"
+    needs: [plan, remainder]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.search != '[]' && needs.remainder.outputs.search != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        include: ${{ fromJSON(needs.remainder.outputs.search || needs.plan.outputs.search) }}
+    steps: *gate-steps
+
+  problematic-files-checks:
+    name: "problematic-files: checks and measured targets"
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.split), 'problematic-files') }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gate: problematic-files
+            part: checks
     steps: *gate-steps
 
   problematic-files:
-    name: "problematic-files: ${{ matrix.lane || 'checks and measured targets' }}"
-    needs: plan
-    if: ${{ needs.plan.outputs.problematic_files != '[]' }}
+    name: "problematic-files: ${{ matrix.lane }}"
+    needs: [plan, remainder]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.problematic_files != '[]' && needs.remainder.outputs.problematic_files != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 9
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.problematic_files) }}
+        include: ${{ fromJSON(needs.remainder.outputs.problematic_files || needs.plan.outputs.problematic_files) }}
+    steps: *gate-steps
+
+  edit-tags-checks:
+    name: "edit-tags: checks and measured targets"
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.split), 'edit-tags') }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gate: edit-tags
+            part: checks
     steps: *gate-steps
 
   edit-tags:
-    name: "edit-tags: ${{ matrix.lane || 'checks and measured targets' }}"
-    needs: plan
-    if: ${{ needs.plan.outputs.edit_tags != '[]' }}
+    name: "edit-tags: ${{ matrix.lane }}"
+    needs: [plan, remainder]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.edit_tags != '[]' && needs.remainder.outputs.edit_tags != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 9
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.edit_tags) }}
+        include: ${{ fromJSON(needs.remainder.outputs.edit_tags || needs.plan.outputs.edit_tags) }}
     steps: *gate-steps
 
   # A split gate's verdict, under the gate's own name: the gate passed on the commit when this job succeeded.
@@ -578,13 +759,16 @@ jobs:
   # slowest gate's lanes.
   search-verdict:
     name: "Gate: search"
-    needs: [plan, search]
+    needs: [plan, remainder, search-checks, search]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.search != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GATE: search
-      PARTS_RESULT: ${{ needs.search.result }}
+      CHECKS_RESULT: ${{ needs.search-checks.result }}
+      LANES_RESULT: ${{ needs.search.result }}
+      # Empty when nothing of the gate was taken over, and [] when every functional case of it was.
+      REMAINDER: ${{ needs.remainder.outputs.search }}
     steps: &verdict-steps
       - name: Checkout tested ref
         uses: actions/checkout@v5
@@ -597,13 +781,37 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Download the run's gate plan
+      - name: Checkout the trusted proof check
+        if: ${{ env.REMAINDER != '' }}
+        uses: actions/checkout@v5
+        with: *trusted-planner
+
+      - name: Download what was taken over
+        if: ${{ env.REMAINDER != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: heavy-gate-plan
+          name: heavy-gate-remainder
+          path: ${{ runner.temp }}/gate-remainder
+
+      # The trusted check comes before any script of the tested ref.
+      - name: Check that every case was planned or taken over
+        if: ${{ env.REMAINDER != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_RUN: ${{ inputs.proof_run }}
+          REF: ${{ inputs.ref }}
+        run: node .trusted-proof/scripts/ci/heavy-gate-proof.cjs check --gate "$GATE" --run "$PROOF_RUN" --ref "$REF" --tested . --dir "$RUNNER_TEMP/gate-remainder" --checks "$CHECKS_RESULT" --lanes "$LANES_RESULT"
+
+      - name: Download the run's gate plan
+        if: ${{ env.REMAINDER != '[]' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.REMAINDER != '' && 'heavy-gate-remainder' || 'heavy-gate-plan' }}
           path: ${{ runner.temp }}/gate-plan
 
       - name: Download every lane's blobs
+        if: ${{ env.REMAINDER != '[]' }}
         uses: actions/download-artifact@v4
         with:
           pattern: heavy-gate-blobs-${{ env.GATE }}-*
@@ -611,29 +819,36 @@ jobs:
           merge-multiple: true
 
       - name: Give the gate's verdict
+        if: ${{ env.REMAINDER != '[]' }}
         shell: bash
+        env:
+          PARTS_RESULT: ${{ env.CHECKS_RESULT == 'success' && env.LANES_RESULT || env.CHECKS_RESULT }}
         run: node scripts/ci/heavy-gate-parts.cjs verdict --gate "$GATE" --result "$PARTS_RESULT" --plan "$RUNNER_TEMP/gate-plan/$GATE/ci-plan.json" --blobs "$RUNNER_TEMP/blobs"
 
   problematic-files-verdict:
     name: "Gate: problematic-files"
-    needs: [plan, problematic-files]
+    needs: [plan, remainder, problematic-files-checks, problematic-files]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.problematic_files != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GATE: problematic-files
-      PARTS_RESULT: ${{ needs.problematic-files.result }}
+      CHECKS_RESULT: ${{ needs.problematic-files-checks.result }}
+      LANES_RESULT: ${{ needs.problematic-files.result }}
+      REMAINDER: ${{ needs.remainder.outputs.problematic_files }}
     steps: *verdict-steps
 
   edit-tags-verdict:
     name: "Gate: edit-tags"
-    needs: [plan, edit-tags]
+    needs: [plan, remainder, edit-tags-checks, edit-tags]
     if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.edit_tags != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GATE: edit-tags
-      PARTS_RESULT: ${{ needs.edit-tags.result }}
+      CHECKS_RESULT: ${{ needs.edit-tags-checks.result }}
+      LANES_RESULT: ${{ needs.edit-tags.result }}
+      REMAINDER: ${{ needs.remainder.outputs.edit_tags }}
     steps: *verdict-steps
 
   # The in-app update E2E that PR Gates runs once on its API 36 emulator, here repeated `repeat`

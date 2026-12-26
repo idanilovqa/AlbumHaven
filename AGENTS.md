@@ -362,8 +362,17 @@ This rule outranks convenience and applies to every agent, chat, and change.
 - A hosted run satisfies a gate only when the job named `Gate: <gate>`
   succeeded on the commit being handed off. For a split gate that is its
   verdict job, which needs every part of the gate and proves that every
-  planned functional case ran exactly once; a green lane or checks job
-  alone satisfies nothing. It uses isolated PostgreSQL 18, released synthetic
+  functional case of the gate either ran exactly once or was taken over by
+  name; a green lane or checks job alone satisfies nothing. A case is taken
+  over only from a PR Gates run of this repository on the same commit and
+  tree, where it passed on its first attempt in a job that succeeded. The
+  Python contract tests of the bounded-interactions gate are taken over the
+  same way, with the measurements that job recorded, and only from the same
+  PostgreSQL major version and runner image; its static validation, guard
+  tests and JavaScript contracts always run. A measured target, and a case or
+  contract that checks a time, is never taken over; whatever has no such proof
+  runs, and so does everything in a focused or repeated run or with the
+  helper's `--no-proof`. It uses isolated PostgreSQL 18, released synthetic
   fixtures, and the `local` timing contract. It is not the pull-request
   pipeline: it never records review coverage or authorizes merge or
   publication.
@@ -401,7 +410,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
   JavaScript and component tests, every `gallery-search-visual` functional
-  E2E suite case (planned into lanes from the case registry, each run exactly once),
+  E2E suite case (planned into lanes from the case registry, each run exactly once, or on a
+  hosted run taken over as "Where the mandatory regression gates run" allows),
   and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this

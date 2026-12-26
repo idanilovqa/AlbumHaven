@@ -73,7 +73,7 @@ from music_app.services.library_roots import (
 )
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
 from music_app.services import foreground_requests
-from music_app.services.postgres_connections import pooled_connection as _pooled_connection
+from music_app.services.postgres_connections import execute_on_one_plan, pooled_connection as _pooled_connection
 from music_app.services.opinion_read_seams import (
     build_popularity_browse_payload,
     build_viewer_opinion_preferences_payload,
@@ -4863,7 +4863,8 @@ class PostgresLibraryBrowseRepository:
                     and self._database_url not in _SEARCH_UTF8_FALLBACK_DATABASES
                 )
             try:
-                cursor = active_connection.execute(
+                cursor = execute_on_one_plan(
+                    active_connection,
                     _search_preview_sql(
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=use_utf8_prefilter,
@@ -4895,6 +4896,17 @@ class PostgresLibraryBrowseRepository:
         with self._connect_to_database() as owned_connection:
             return load_rows(owned_connection)
 
+    def plan_search_statements(self) -> None:
+        """Makes this connection's plans of the two search statements (with and without the prefilter on whole
+        paths) before a user waits for them. Every pattern is null, so no index or row is read for a match."""
+        nothing = {
+            "query_like": None, "query_latin_like": None, "query_utf8_prefilter": None, "include_missing": True,
+            "search_artist_keys": [], **_root_sidebar_params({}),
+        }
+        with self._connect_to_database() as connection:
+            for use_path_utf8_prefilter in (False, True):
+                execute_on_one_plan(connection, _search_preview_sql(
+                    use_utf8_prefilter=True, use_path_utf8_prefilter=use_path_utf8_prefilter), nothing)
 
     def _artist_search_projection_is_authoritative(
         self,

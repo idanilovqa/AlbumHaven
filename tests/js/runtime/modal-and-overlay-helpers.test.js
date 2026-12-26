@@ -2295,6 +2295,49 @@ test('a full-size preload that fails falls back to the viewer download of that p
   assert.equal(image.hidden, false);
 });
 
+// Offline, a cover the player alone has shown is kept only at the display size.
+for (const opened of ['from its decoded picture in Album Details', 'with no picture on the page']) {
+  test(`with only the small cover kept, Album Details and the full-size viewer show it, opened ${opened}`, async () => {
+    const { context, image, loading } = loadLightboxForPreloads();
+    const error = new FakeElement('image-lightbox-error');
+    const retry = new FakeElement('image-lightbox-retry');
+    error.hidden = true;
+    retry.hidden = true;
+    const overlay = new FakeElement('image-lightbox');
+    context.getLightboxElements = () => ({ image, loading, error, retry, overlay });
+    const album = { key: 'album', name: 'Album', cover_ref: 'cover-reference' };
+    const small = context.buildAlbumDisplayCoverUrl(album);
+    assert.match(small, /^\/cover\/cover-reference\?size=480&v=/, 'the picture Album Details shows');
+
+    const details = new FakeElement('album-details-cover');
+    details.src = small;
+    details.getBoundingClientRect = () => ({ width: 640 });
+    const failing = { decode: () => Promise.reject(new Error('not kept')) };
+    await context.sharpenAlbumDetailsCover(details, album, () => true, { devicePixelRatio: 1, createImage: () => failing });
+    assert.match(failing.src, /size=1000/, 'a sharper picture was asked for');
+    assert.equal(details.src, small);
+
+    const [item] = context.buildLightboxGalleryItemsForAlbum(album);
+    if (opened.startsWith('from')) context.state.lightbox.openingPreview = { src: item.src, preview: small };
+    context.showStandaloneLightboxItem(item);
+    if (opened.startsWith('from')) assert.equal(image.src, small, 'shown at once');
+    // The original and its one repeat fail; the small cover is the next source.
+    context.__preloaders[0].onerror();
+    context.__preloaders[1].onerror();
+    assert.equal(context.__preloaders[2].src, small);
+    context.__preloaders[2].onload();
+    context.__preloaders[2].resolveDecode();
+    await flushLightboxPromises();
+
+    assert.equal(image.src, small);
+    assert.equal(image.hidden, false);
+    assert.equal(loading.hidden, true);
+    assert.equal(error.hidden, true, 'no missing-cover message');
+    assert.equal(retry.hidden, false);
+    assert.equal(retry.textContent, 'Retry full-size cover');
+  });
+}
+
 test('lightbox exhausts broken sources without a native broken image and retries full source on reopen', async () => {
   const { context } = loadHelper();
   const image = new FakeElement('image-lightbox-image');

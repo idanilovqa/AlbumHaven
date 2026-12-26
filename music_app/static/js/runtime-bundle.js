@@ -24885,6 +24885,20 @@ function albumCoverUrlRevision(album) {
   return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
 }
 
+// The last revision the gallery showed each played cover at: it may move on to other albums while the song plays.
+// A cover changed outside this page meanwhile shows once the gallery has loaded its album again.
+const playerCoverRevisions = new Map();
+
+// The small cover both players show, at the gallery's address once the playing album has been loaded there.
+function playerCoverUrl(track) {
+  const coverRef = String(track?.coverRef || '');
+  if (!coverRef) return '';
+  const album = state.gallery?.albumIndex?.get(state.player.playbackQueue?.albumRef);
+  const shownRevision = album?.cover_ref === coverRef ? albumCoverUrlRevision(album) : '';
+  if (shownRevision) playerCoverRevisions.set(coverRef, shownRevision);
+  return buildCoverUrl(coverRef, { size: DISPLAY_COVER_MAX_SIZE, revision: playerCoverRevisions.get(coverRef) });
+}
+
 function buildAlbumDisplayCoverUrl(album) {
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
   const optimistic = state.coverLookup.optimisticAlbumCovers[signature];
@@ -44839,6 +44853,7 @@ async function fetchCoverForAlbum(album, options = {}) {
       : [data.updated_album].filter(Boolean);
     if (Number(data.downloaded_count || 0) > 0) {
       markAlbumCoverRefsFresh(updatedAlbums);
+      window.AlbumHavenAppCopy?.forgetCovers(updatedAlbums.map(updated => updated.cover_ref));
     }
     applyUpdatedAlbumsToCurrentView(updatedAlbums, { originalAlbum: album, preserveScroll: true, preserveGrouping: true });
     updateTrackModalIfStillShowingAlbum(album, updatedAlbums);
@@ -49934,6 +49949,7 @@ async function saveOrderedCoverSelection() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to save cover selection.');
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     const libraryId = Number(album.selected_covers_library_id || 0);
     const saved = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
       ...item,
@@ -52796,6 +52812,10 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   }
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
+    // The server writes cover.jpg, or an album file that already holds this picture: the album's cover now.
+    window.AlbumHavenAppCopy?.forgetCovers([
+      pendingRemoteSave.savedCoverRef, task.matched_cover_ref, readCoverUrlReference(task.current_cover_preview_url),
+    ]);
     if (task.matched_cover_ref) {
       dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
       selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
@@ -54673,6 +54693,7 @@ async function saveLocalCoverFromLookup(sourceRef) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to select local cover art');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums
@@ -55100,6 +55121,8 @@ async function saveRemoteCoverFromLookup() {
           ? previousOptimisticCovers[optimisticEntry[0]]
           : undefined,
         previousGallery,
+        // The file the worker writes when the album holds no copy of this picture.
+        savedCoverRef: optimisticCoverRef,
         saveGeneration: String(data.task?.save_generation || ''),
       });
       markCoverLookupTaskActionTaken(acceptedTaskId, optimisticAlbum || album, { persist: false });
@@ -55335,6 +55358,7 @@ async function savePastedCoverFromLookup(imageId) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
@@ -68014,18 +68038,19 @@ function setCurrentPlayerTrack(track, options = {}) {
 // Loads a cover only when the shown song or its artwork changes: redraws while it plays reuse it.
 function renderGlobalPlayerCover(els, track) {
   if (!els.coverButton) return;
-  const coverRef = track?.coverRef || '';
-  const coverKey = track ? `${playerTrackKey(track)}\n${coverRef}` : '';
+  const coverSrc = playerCoverUrl(track);
+  const coverKey = track ? `${playerTrackKey(track)}\n${coverSrc}` : '';
   if (state.player.coverKey === coverKey) return;
+  // The same song's cover at a new address: its picture stays unless the new one loads.
+  const keepsPicture = coverSrc && String(state.player.coverKey || '').startsWith(`${playerTrackKey(track)}\n`);
   state.player.coverKey = coverKey;
   const loadId = (state.player.coverLoadId || 0) + 1;
   state.player.coverLoadId = loadId;
   els.coverButton.hidden = false;
   els.coverButton.classList.toggle('is-idle-placeholder', !track);
-  els.coverButton.style.backgroundImage = '';
+  if (!keepsPicture) els.coverButton.style.backgroundImage = '';
   els.coverButton.textContent = '';
-  if (track && coverRef) {
-    const coverSrc = `/cover/${encodeURIComponent(coverRef)}`;
+  if (coverSrc) {
     const probe = new Image();
     probe.onload = () => {
       if (state.player.coverLoadId !== loadId) return;
@@ -68035,7 +68060,7 @@ function renderGlobalPlayerCover(els, track) {
     };
     probe.onerror = () => {
       if (state.player.coverLoadId !== loadId) return;
-      els.coverButton.style.backgroundImage = '';
+      if (!keepsPicture) els.coverButton.style.backgroundImage = '';
       els.coverButton.hidden = false;
       els.coverButton.classList.remove('is-idle-placeholder');
     };
@@ -69735,9 +69760,8 @@ function syncCompactPlayerUi(snapshot = {}) {
   }
   scheduleCompactPlayerMetadataRowRefresh(els);
   if (els.cover) {
-    els.cover.style.backgroundImage = track?.coverRef
-      ? `url("/cover/${encodeURIComponent(track.coverRef)}")`
-      : '';
+    const coverSrc = playerCoverUrl(track);
+    els.cover.style.backgroundImage = coverSrc ? `url("${coverSrc}")` : '';
     els.cover.classList.toggle('is-idle-placeholder', !track);
     els.cover.disabled = !track && !['docked', 'rail_artbox'].includes(compactPlayerPresentation);
     const openLabel = compactPlayerPresentation === 'floating' ? 'Double-click to open album details' : 'Expand player; double-click or Arrow Up for album details';

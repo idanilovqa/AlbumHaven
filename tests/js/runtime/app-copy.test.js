@@ -116,6 +116,18 @@ test('inside a shell that offers app copies the worker is registered at the orig
   assert.deepEqual(reported, [false]);
 });
 
+test('a confirmed cover save reaches the worker, and is nothing without one', async () => {
+  const { client, env, posted, settle } = setup();
+  client.forgetCovers(['reference']);
+  await settle();
+  assert.deepEqual(posted, []);
+  env.hadRegistration = true;
+  client.forgetCovers([undefined, '']);
+  client.forgetCovers(['reference', undefined]);
+  await settle();
+  assert.deepEqual(posted, [{ type: 'covers-saved', references: ['reference'] }]);
+});
+
 test('a shell without app copies gets no worker, and one left from before is removed with its copy', async () => {
   const { client, env, posted, registration, settle } = setup();
   env.hadRegistration = true;

@@ -962,6 +962,7 @@ async function fetchCoverForAlbum(album, options = {}) {
       : [data.updated_album].filter(Boolean);
     if (Number(data.downloaded_count || 0) > 0) {
       markAlbumCoverRefsFresh(updatedAlbums);
+      window.AlbumHavenAppCopy?.forgetCovers(updatedAlbums.map(updated => updated.cover_ref));
     }
     applyUpdatedAlbumsToCurrentView(updatedAlbums, { originalAlbum: album, preserveScroll: true, preserveGrouping: true });
     updateTrackModalIfStillShowingAlbum(album, updatedAlbums);

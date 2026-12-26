@@ -80,6 +80,15 @@ def _save(fixture, entries, *, before_commit=None, **options):
     return rows[0]
 
 
+def _by_table(seen):
+    """A `before_commit` that adds the rows the save's transaction read from each library table to `seen`."""
+    def read(connection):
+        seen.append({row["relname"]: int(row["read"]) for row in connection.execute(
+            """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
+               from pg_stat_xact_user_tables where schemaname = 'library'""").fetchall()})
+    return read
+
+
 def _saved_paths(fixture):
     return {row["private_path"] for row in edits._rows(fixture, "select private_path from library.local_track_files")}
 
@@ -122,14 +131,15 @@ def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library,
     """2,000 albums read 8.2 million rows (never analyzed) and 74 million (analyzed at one album) before 0486."""
     _know_one_album(still_library, state)
     before = _analyzes(still_library)
-    smaller = _save(still_library, _entries(still_library, 1_000))
+    tables = []
+    smaller = _save(still_library, _entries(still_library, 1_000), before_commit=_by_table(tables))
     refreshes = {table: count - before[table] for table, count in _analyzes(still_library).items()}
 
     # The same library again from one album, twice as large.
     _start_over(still_library)
     _know_one_album(still_library, state)
     before = _analyzes(still_library)
-    larger = _save(still_library, _entries(still_library, 2_000))
+    larger = _save(still_library, _entries(still_library, 2_000), before_commit=_by_table(tables))
     larger_refreshes = {table: count - before[table] for table, count in _analyzes(still_library).items()}
 
     print(f"first scan, {state}: {smaller} rows read at 1,000 albums, {larger} at 2,000; refreshes {refreshes}")
@@ -137,7 +147,10 @@ def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library,
     # Measured (run 51551783736): 906,054 and 1,008,074 rows never analyzed, 912,096 and 1,016,112 analyzed at one
     # album. The budgets are the larger of the two plus about 10%.
     assert smaller <= 1_000_000
-    assert larger - smaller <= 115 * 1_000, "each further album costs a fixed number of rows"
+    further = sorted(((rows - tables[0].get(table, 0), table) for table, rows in tables[1].items()), reverse=True)
+    assert larger - smaller <= 115 * 1_000, (
+        "each further album costs a fixed number of rows; the further 1,000 albums by table: "
+        + ", ".join(f"{table} {rows}" for rows, table in further if rows))
     assert set(refreshes.values()) == {MOST_REFRESHES}
     assert larger_refreshes == refreshes, "a library twice as large is refreshed as often"
     assert len(_saved_paths(still_library)) == 2_003

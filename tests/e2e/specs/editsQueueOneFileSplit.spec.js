@@ -70,6 +70,7 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   galleryActions,
   globalPlayerActions,
   managedAppLifecycle,
+  playbackEvidence,
   settingsModalAppBarActions,
   stepLogger,
   trackModalActions,
@@ -117,9 +118,12 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     for (const [index, song] of ONE_FILE_SONGS.entries()) {
       expect(await trackModalActions.readTrackPathByTitle(song)).toBe(fixture.parts[index]);
     }
+    const mark = await playbackEvidence.playbackMark();
     await trackModalActions.playTrackByTitle(ONE_FILE_SONGS[0]);
     await globalPlayerActions.waitForCurrentTrack({ path: fixture.parts[0], trackTitle: ONE_FILE_SONGS[0] });
-    await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 0.5 });
+    const audio = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: fixture.parts[0] });
+    expect(audio.nonZeroSamples, 'the new file plays its own sound').toBeGreaterThan(0);
+    expect(audio.renderedFrameDelta, 'and the player renders it').toBeGreaterThan(0);
   });
 });
 

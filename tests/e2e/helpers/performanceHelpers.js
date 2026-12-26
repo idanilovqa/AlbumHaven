@@ -45,8 +45,14 @@ export async function collectJsonResponsesDuringAction(page, matchesRequest, act
  * page or the wait was late. For `controlSelector` it notes, frame by frame, each change of that control: another
  * element in its place, a moved or resized box, or something else under its centre. Those are what Playwright's
  * click waits for (attached, stable, receives events), so a click that pressed late shows which one it waited on.
+ *
+ * With `sidebarSelectors`, it notes at the first press where the start-up hydration follow-up stood: `pending` (its
+ * timer still runs), `sent`, `applied` (the tree holds more than the selected artist) or `dropped`.
  */
-export async function observeInteractionBreakdown(page, { hiddenSelector = '', controlSelector = '' } = {}) {
+export async function observeInteractionBreakdown(
+  page,
+  { hiddenSelector = '', controlSelector = '', sidebarSelectors = null } = {},
+) {
   const startedAt = Date.now();
   const requests = [];
   const record = (request, failure = '') => {
@@ -68,7 +74,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
-  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control }) => {
+  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control, sidebarSelectors: sidebar }) => {
     const observe = (type, sink, options = {}) => {
       if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
       const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
@@ -85,7 +91,18 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       : null;
     hiddenObserver?.observe(watched, { attributes: true, attributeFilter: ['hidden'] });
     const pointerEvents = [];
-    const onPointerEvent = (event) => pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
+    const followup = { atPress: null };
+    const readFollowup = () => {
+      if (state.ui.pendingStartupHydrationFollowup) return 'pending';
+      const list = document.querySelector(sidebar.sidebarListSelector);
+      const rows = list?.albumHavenSidebarArtistsSource?.length ?? document.querySelectorAll(sidebar.sidebarArtistSelector).length;
+      if (list?.albumHavenSidebarArtistList?.windowed || rows > 1) return 'applied';
+      return state.awaitingInitialDataRefresh || state.busy ? 'sent' : 'dropped';
+    };
+    const onPointerEvent = (event) => {
+      pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
+      if (sidebar) followup.atPress ??= readFollowup();
+    };
     const pointerEventTypes = ['mousedown', 'click'];
     pointerEventTypes.forEach((type) => window.addEventListener(type, onPointerEvent, { capture: true, passive: true }));
     const controlFrames = [];
@@ -117,6 +134,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       hiddenChanges,
       hiddenObserver,
       pointerEvents,
+      followup,
       stopPointerEvents: () => pointerEventTypes.forEach((type) => window.removeEventListener(type, onPointerEvent, { capture: true })),
       controlFrames,
       controlWatch,
@@ -127,7 +145,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       startedAt: performance.now(),
       startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
-  }, { watchedSelector: hiddenSelector, controlSelector });
+  }, { watchedSelector: hiddenSelector, controlSelector, sidebarSelectors });
   return {
     async stop() {
       page.off('requestfinished', onFinished);
@@ -158,6 +176,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
                 durationMs: Math.round(input.duration),
               })),
             pointerEvents: sample.pointerEvents.map((event) => ({ type: event.type, sentMs: since(event.sentAt), atMs: since(event.at) })),
+            ...(sample.followup.atPress ? { startupFollowupAtPress: sample.followup.atPress } : {}),
             hiddenChanges: sample.hiddenChanges.map((change) => ({ atMs: since(change.at), hidden: change.hidden })),
             controlFrames: sample.controlFrames.map(({ at, ...frame }) => ({ atMs: since(at), ...frame })),
             controlFramesSeen: sample.controlWatch.frames,

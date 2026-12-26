@@ -42552,7 +42552,7 @@
       "databaseIdentity": "case:saved-cover-second-tab",
       "filesystemCopy": "media/cases/saved-cover-second-tab"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

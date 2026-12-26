@@ -673,6 +673,19 @@ test('a filter answer replaces the rows loaded before it, so an album whose prob
   assert.deepEqual(shown(), []);
 });
 
+test('a filter answer renews what else the list shows of an album, and an open detail whose problems changed', async () => {
+  const answer = (key) => ({ key, name: 'New Title', album_artist: 'New Artist', problem_reasons: ['Album not found'], detail_loaded: false });
+  const { context, filterBy } = loadFilterHelper([answer('listed'), answer('open')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...answer('listed'), name: 'Old Title', album_artist: 'Old Artist' },
+    { ...answer('open'), name: 'Old Title', problem_reasons: ['Missing cover art'], detail_loaded: true },
+  ];
+  await filterBy(['Album not found']);
+  assert.deepEqual(Array.from(utility.problematicFiles, (item) => [item.name, item.album_artist, item.detail_loaded]),
+    [['New Title', 'New Artist', false], ['New Title', 'New Artist', false]]);
+});
+
 test('a filter answer keeps an open detail with the same problems and the album a running save makes', async () => {
   const row = (key, reason) => ({ key, name: key, problem_reasons: [reason], detail_loaded: false });
   const { context, filterBy, shown } = loadFilterHelper([row('open', 'Album not found'), row('saving', 'Album not found')]);

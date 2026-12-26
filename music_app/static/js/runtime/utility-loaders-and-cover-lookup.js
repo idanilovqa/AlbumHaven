@@ -504,8 +504,8 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
 }
 
 // A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
-// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). A loaded detail with the same
-// problems stays, and so does the row of an album a save still running makes.
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
 function replaceOlderProblematicRows(items) {
   const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
     .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
@@ -514,8 +514,8 @@ function replaceOlderProblematicRows(items) {
   const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
   for (const owner of ['problematicFiles', 'problematicArtistItems']) {
     const loaded = state.utility[owner] || [];
-    const isOlder = (item) => newer.has(String(item?.key || ''))
-      && problems(item) !== problems(newer.get(String(item.key)));
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
     if (loaded.some(isOlder)) {
       state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
     }

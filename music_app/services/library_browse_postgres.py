@@ -3003,13 +3003,14 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(
+        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(
             _attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )), musicbrainz.get("credit_galleries")), track_sections), **release_discs)
+            )), musicbrainz.get("credit_galleries")), track_sections),
+            musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
     def build_series_payload(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
@@ -11654,6 +11655,8 @@ _ALBUM_PAGES_COLUMN = f"""(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
                                           discogs_fallback.track_sections),
+               'edition_own_tracks', case when decision.state = 'release' and decision.edition_placement = 'after'
+                                          then decision.edition_own_tracks end,
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
                'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
@@ -12176,6 +12179,39 @@ def _apply_track_sections(album: dict[str, object] | None,
                                    _positive_number(row.get("track_number")) or 0))
         if section:
             row["section"] = section
+    return album
+
+
+_BARE_BONUS_HEADING = re.compile(r"bonus(?: (?:tracks?|songs?|material))?\s*:?", re.IGNORECASE)
+
+
+def _apply_edition_section(album: dict[str, object] | None, pages: Mapping[str, object]) -> dict[str, object] | None:
+    """Songs only the album's edition has, after its main ones (``edition_own_tracks``, 0765), stand under
+    "<edition> bonus tracks", linking that edition; a heading that already names them ("Bonus EP") stays and takes
+    the link. ``edition_on_tracks``: a heading names the edition, so the header does not. Track rows only."""
+    if not album:
+        return album
+    album["edition_on_tracks"] = False
+    edition = str(album.get("display_edition") or album.get("edition") or "").strip()
+    own = pages.get("edition_own_tracks") or []
+    own = {tuple(place) for place in (json.loads(own) if isinstance(own, str) else own)}
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    placed = [(place, row) for row in rows
+              if not (row.get("local_extra") or row.get("release_set") or row.get("edition_disc"))
+              and (place := (local_disc_number(row.get("disc_number"), untagged),
+                             _positive_number(row.get("track_number")) or 0)) in own]
+    # One file at each place: of two, which one is the edition's own is not known.
+    if not edition or not own or sorted(place for place, _row in placed) != sorted(own):
+        return album
+    shared = {row.get("section") for row in rows if not any(row is one for _place, one in placed)}
+    for _place, row in placed:
+        if not row.get("section") or _BARE_BONUS_HEADING.fullmatch(str(row["section"]).strip()):
+            row["section"] = f"{edition} bonus tracks"
+            album["edition_on_tracks"] = True
+        elif row["section"] in shared:  # A heading over main songs too is not the edition's.
+            continue
+        row["edition_release_mbid"] = pages.get("release_mbid")
     return album
 
 

@@ -1086,6 +1086,9 @@
     "library.musicbrainz_original_year_repair": {
       "kind": "aggregate"
     },
+    "library.musicbrainz_edition_placement_backfill": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_release_group_editions_backfill": {
       "kind": "aggregate"
     },

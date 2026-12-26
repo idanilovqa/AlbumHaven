@@ -50,7 +50,7 @@ function albumHasLoadedDetails(album) {
 function albumDetailsCarryProviderData(album) {
   const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
   return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
-    || Boolean(album?.display_title || album?.display_artist)
+    || Boolean(album?.display_title || album?.display_artist || album?.display_edition)
     || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => row?.section || row?.title_transliteration)
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
 }

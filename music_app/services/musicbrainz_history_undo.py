@@ -50,7 +50,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
 # The Edit Tags fields a tag write records, as Log History names them.
-_FIELD_LABELS = {"album": "Album", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
+_FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
                  "disc_subtitle": "Disc subtitle", "genre": "Genre"}
 # File steps whose files go back by name (a track order's renames, a bonus disc's moves into disc folders), and the

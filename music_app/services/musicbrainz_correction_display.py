@@ -111,7 +111,7 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
     if not shown:
         return
     album_fields = {"album": ("name", "display_title"), "album_artist": ("album_artist", "display_artist"),
-                    "year": ("display_year", "display_year")}
+                    "year": ("display_year", "display_year"), "edition": ("edition", "display_edition")}
     listed = [track for track in album.get("tracks") or [] if isinstance(track, MutableMapping)]
     untagged = untagged_disc(track.get("disc_number") for track in listed)
     tracks = {(local_disc_number(track.get("disc_number"), untagged), _number(track.get("track_number"))): track
@@ -140,6 +140,9 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
 
 _PAYLOAD_SQL = """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
+           albums.corrected_edition, decision.edition_placement,
+           case when albums.other_local_edition
+                then coalesce(albums.corrected_edition, nullif(btrim(albums.metadata ->> 'edition'), '')) end as card_edition,
            latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
            """ + credit_artists_sql("releases.artist_credit", "albums.library_id") + """ as credit_artists,
            coalesce(identity.artist_mbid, artist_match.artist_mbid)::text as artist_mbid
@@ -160,8 +163,9 @@ _PAYLOAD_SQL = """
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
     where albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
-           or albums.corrected_release_year is not null
+           or albums.corrected_release_year is not null or albums.corrected_edition is not null
            or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null
+           or albums.other_local_edition or decision.edition_placement = 'after'
            or identity.artist_mbid is not null or artist_match.artist_mbid is not null);
 """
 
@@ -189,7 +193,9 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     ``display_year`` from its stored corrected values, only when they differ from what it shows
     (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
     original year, ``title_latin`` (with ``title_latin_language``) when its tag title
-    shows and has a stored Latin form, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
+    shows and has a stored Latin form, ``display_edition``, the edition its title loses, ``card_edition``, the edition a card names (only
+    while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
+    songs with its name, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
     (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
     One indexed read per response, on the connections requests use, so background work never delays it; a
     failure changes nothing."""
@@ -225,6 +231,12 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
         year = row.get("corrected_release_year")
         if year and str(year) != str(album.get("display_year") or album.get("year") or ""):
             album["display_year"] = str(year)
+        if row.get("corrected_edition") and row["corrected_edition"] != album.get("edition"):
+            album["display_edition"] = row["corrected_edition"]
+        if row.get("card_edition"):
+            album["card_edition"] = row["card_edition"]
+        if row.get("edition_placement") == "after":
+            album["edition_on_tracks"] = True  # The opened album says for certain.
         _apply_edition_year(album, row.get("original_year"), row.get("edition_year"))
     return payload
 

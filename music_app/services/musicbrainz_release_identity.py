@@ -30,6 +30,8 @@ from music_app.services.album_bonus_discs import find_bonus_disc
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.album_one_copy import COPY_SECONDS, fold_copies, is_whole_album, one_copy
+from music_app.services.edition_placement import edition_placement, placement_releases, settled_placement
+from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
@@ -222,6 +224,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
     # of its own: Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
+    # Compared under the title and the edition of its tags, whichever of the two names the edition.
+    albums = [{**album, "title": title_with_edition(album["title"], album.get("edition"))} for album in albums]
     albums = [{**album, "tracks": marked_files(matchable_tracks(album.get("tracks") or []), album.get("title"))}
               for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
@@ -778,8 +782,22 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         results[index]["disc_names"] = musicbrainz_disc_names(release)
         results[index]["main_disc"] = main_disc_count(local_discs(album.get("tracks") or []), original=None,
                                                       matched=release, fewest_discs=None)
+    _place_own_songs(results, asked, group_editions)
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
             "group_editions": group_editions}
+
+
+def _place_own_songs(results: list[dict[str, object]], asked: dict[tuple[str, str], object],
+                     group_editions: dict[str, list[dict[str, object]]]) -> None:
+    """Where each album's release has songs of its own (0765), from the group browses just asked for."""
+    listed = {mbid: placement_releases(asked["release_group_editions", mbid]["releases"], rows)
+              for mbid, rows in group_editions.items() if rows}
+    for result in results:
+        edition = result.get("edition")
+        if result["state"] == "release" and edition and edition["match_quality"] != "ambiguous":
+            edition["placement"], edition["own_tracks"] = edition_placement(
+                listed.get(result["release_group_mbid"]) or [], release_mbid=result["release_mbid"],
+                disc_position=result.get("disc_position"), pairing=edition["track_pairing"])
 
 
 def _is_another_part(album: dict[str, object], result: dict[str, object], release: dict[str, object],
@@ -1138,8 +1156,7 @@ _DISC_NUMBER = re.compile(r"\b(?:disc|disk|cd)\s*(\d{1,2})\b", re.IGNORECASE)
 
 def named_edition_disc(album: dict[str, object],
                        editions: list[dict[str, object]]) -> tuple[dict[str, object], int] | None:
-    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)"), from the group's browse: an
-    edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
+    """The edition and disc a local title names ("X [Deluxe Edition] (Disc 2)"), from the group's browse: an edition whose MusicBrainz name holds the title's, whose named disc holds the files (count, titles and
     lengths). Named exactly first, then the earliest. A specific edition is the album's, not the group's
     original (matcher 12); None when the title names none or no such disc fits."""
     title = str(album.get("title") or "")
@@ -1396,6 +1413,36 @@ def backfill_release_group_tags(repository, client, *, observed_at: datetime,
         done.append(mbid)
     return repository.finish_release_group_tags_batch(
         library_id=batch["library_id"], groups=groups, checked=len(done), after=done[-1] if done else None,
+        completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
+
+
+def backfill_edition_placement(repository, client, *, observed_at: datetime,
+                               limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """One batch of the one-time edition placement pass (0765): each album matched before it learns where its
+    release's own songs stand, from the group's stored releases where they settle it (``settled_placement``), else
+    from one browse of the group, for its dates. A group MusicBrainz no longer has leaves its albums unplaced; any
+    other unanswered browse stops the batch, to be asked again by the next. Its progress, or None once completed."""
+    batch = repository.edition_placement_batch(limit=limit, observed_at=observed_at)
+    if batch is None:
+        return None
+    placements, done = [], []
+    for group in batch["groups"]:
+        asked = [{"release_mbid": album["release_mbid"], "disc_position": album["disc_position"],
+                  "pairing": album["track_pairing"]} for album in group["albums"]]
+        placed = [settled_placement(group["releases"], **album) for album in asked]
+        if None in placed:
+            found = client.release_group_editions(group["release_group_mbid"])
+            if found.get("classification") not in {"complete", "not_found"}:
+                break
+            editions = found.get("releases") or []
+            listed = placement_releases(editions, release_group_edition_rows(editions))
+            placed = [edition_placement(listed, **album) for album in asked]
+        placements.extend({"album_key": album["album_key"], "release_mbid": album["release_mbid"],
+                           "placement": placement, "own_tracks": own}
+                          for album, (placement, own) in zip(group["albums"], placed) if placement)
+        done.append(group["release_group_mbid"])
+    return repository.finish_edition_placement_batch(
+        library_id=batch["library_id"], placements=placements, checked=len(done), after=done[-1] if done else None,
         completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
 
 

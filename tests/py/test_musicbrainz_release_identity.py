@@ -184,7 +184,11 @@ def _album(title: str, tracks=TRACKS, album_id: int = 1) -> dict[str, object]:
                        for number, (name, seconds) in enumerate(tracks, start=1)]}
 
 
-def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=("Ashen Wings",)):
+def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=("Ashen Wings",), deluxe=None):
+    """``deluxe``: the id of a second edition of the group, titled "Ashen Wings (Deluxe Edition)" and listed first."""
+    def name_of(release_id):
+        return f"{titles[0]} (Deluxe Edition)" if release_id == deluxe else titles[0]
+
     def get_json(url, _agent, **_kwargs):
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
@@ -197,12 +201,14 @@ def _client(*, remote_tracks=TRACKS, group_genres=(("power metal", 2),), titles=
                     "secondary-types": ["Live"], "first-release-date": "2000",
                     "genres": [{"name": name, "count": count} for name, count in group_genres]}, OK
         if parsed.path.endswith("/release") and "release-group" in query:
-            return {"releases": [{"id": RELEASE_ID, "date": "2000", "status": "Official",
+            return {"releases": [{"id": listed, "title": name_of(listed), "date": "2000", "status": "Official",
                                   "media": [{"track-count": len(remote_tracks), "tracks": [
                                       {"title": name, "length": seconds * 1000}
-                                      for name, seconds in remote_tracks]}]}]}, OK
+                                      for name, seconds in remote_tracks]}]}
+                                 for listed in filter(None, (deluxe, RELEASE_ID))]}, OK
         if "/release/" in parsed.path:
-            return {"id": RELEASE_ID, "title": titles[0], "date": "2000", "barcode": "731452340221",
+            asked = parsed.path.rsplit("/", 1)[-1]
+            return {"id": asked, "title": name_of(asked), "date": "2000", "barcode": "731452340221",
                     "release-group": {"id": group_id(ARTIST, titles[0])},
                     "artist-credit": [{"name": "Varrow", "joinphrase": "", "artist": {"id": ARTIST, "name": "Varrow"}}],
                     "media": [{"position": 1, "track-count": len(remote_tracks), "tracks": [
@@ -235,6 +241,15 @@ def test_title_tracks_and_count_make_a_certain_release_with_its_group_data():
     assert album["track_artists"] == [{"disc_number": 1, "track_number": 1, "artist": "Varrow",
                                        "artist_mbids": [ARTIST]}]
     assert album["main_disc"] == {"main_disc_count": 1, "source": "single_disc"}
+
+
+def test_an_edition_moved_from_the_title_to_its_tag_finds_the_same_release_again():
+    deluxe = "8c290dbc-d78d-32a3-8067-ea418cbcc7de"
+    for album, release in (
+            (_album("Ashen Wings (Deluxe Edition)"), deluxe), ({**_album("Ashen Wings"), "edition": "Deluxe Edition"}, deluxe),
+            (_album("Ashen Wings"), RELEASE_ID), ({**_album("Ashen Wings"), "edition": "Japan"}, RELEASE_ID)):
+        [found] = _resolve(album, deluxe=deluxe)["albums"]
+        assert (found["state"], found["release_mbid"]) == ("release", release)
 
 
 def test_a_same_titled_release_with_other_tracks_stays_unresolved():

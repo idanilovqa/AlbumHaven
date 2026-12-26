@@ -29,6 +29,21 @@ function albumShownYear(album) {
   return year && album?.display_edition_year ? `${year} (${album.display_edition_year})` : year;
 }
 
+// The edition Album Details names in its header: the one a corrected title lost, else the tag. None where the
+// heading over the edition's own songs names it.
+function albumShownEdition(album) {
+  return album?.edition_on_tracks ? '' : String(album?.display_edition || album?.edition || '').trim();
+}
+
+// The edition shown after an album's title, none while the title itself still ends with it. A card passes its
+// own (`card_edition`, sent only while the library holds another edition of the album).
+function albumTitleEdition(album, shown = albumShownEdition(album)) {
+  const edition = String(shown || '').trim();
+  const title = String(album?.display_title || album?.display_name || album?.name || '').replace(/[)\]}\s]+$/, '').toLowerCase();
+  const named = title.endsWith(edition.toLowerCase()) && !/[\p{L}\p{N}]$/u.test(title.slice(0, title.length - edition.length));
+  return named ? '' : edition;
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';

@@ -225,6 +225,7 @@ def test_postgres_lastfm_session_upsert_uses_stable_account_username_identity():
 
 def test_postgres_lastfm_save_stores_session_key_only_in_session_column(monkeypatch):
     from music_app.services import lastfm_postgres
+    from music_app.services.credential_encryption import decrypt_credential
 
     operations = []
 
@@ -261,5 +262,6 @@ def test_postgres_lastfm_save_stores_session_key_only_in_session_column(monkeypa
     settings_params = next(params for sql, params in operations if "insert into integration.lastfm_settings" in sql)
     session_params = next(params for sql, params in operations if "insert into integration.lastfm_sessions" in sql)
     assert "session_key" not in settings_params[2]["settings_payload"]
-    assert session_params[1] == "session-secret"
+    assert "session-secret" not in repr(operations)
+    assert decrypt_credential(session_params[1]) == "session-secret"
     assert "session_key" not in session_params[2]["source_payload"]

@@ -53,6 +53,29 @@ Get-ChildItem migrations\postgres\*.sql |
 The migrations are idempotent, but you should still back up a database that
 contains data you care about before upgrading it.
 
+## Saved provider credentials
+
+The session key Last.fm issues when an account connects is stored encrypted.
+Without further setup its key is derived from `ALBUM_HAVEN_AUTH_HMAC_SECRET`, so
+replacing that secret also disconnects every account from Last.fm.
+
+To replace the two secrets independently, set `ALBUM_HAVEN_CREDENTIAL_KEYS` to a
+private random value of at least 32 bytes and restart. Sessions saved before,
+in plain text or under another configured key, are encrypted with the first key
+at the next server start.
+
+To replace a credential key:
+
+1. Put the new key first and keep the old one: `NEW_KEY,OLD_KEY`. Restart.
+2. When the server has started without a warning about saved Last.fm sessions,
+   remove `OLD_KEY` and restart.
+
+Do not store the keys with database backups: a backup is readable with them. A
+database restored without its keys shows Last.fm as not connected, and the
+account connects again in Settings > Integrations. After going back to an Album
+Haven version without this encryption, each account also has to disconnect and
+connect again, because that version cannot read these sessions.
+
 ## Create the owner credential
 
 Run the bootstrap once in an interactive terminal:

@@ -5,7 +5,6 @@ import {
   listOneFileSplitFolder,
   matchOneFileSplitFixture,
   readOneFileAudio,
-  readTrashedOneFileOriginal,
   removeOneFileSplitFixture,
 } from '../helpers/oneFileSplitFixture.js';
 
@@ -94,17 +93,19 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   await stepLogger.step('Approved in its Split dialog, Write to files writes it with no album left unwritten', async () => {
     const toast = await approveAndWrite({ settingsModalAppBarActions, utilityEditsQueueActions, utilityTabBarActions });
     expect(toast).not.toMatch(/could not be written/u);
-    expect(await listOneFileSplitFolder(fixture), 'the new files alone: the original and the sheet it had are gone')
-      .toEqual(fixture.parts.map((part) => part.split(/[\\/]/u).at(-1)).sort());
-    const kept = await readTrashedOneFileOriginal(fixture);
-    expect(kept?.equals(original), 'the original is kept whole in the library\'s trash folder, never deleted').toBe(true);
+    // The Recycle Bin is switched off for these cases, so the original stays where it was: no test file reaches a real bin.
+    expect(await listOneFileSplitFolder(fixture), 'the new files beside the original; the sheet it had is gone')
+      .toEqual([...fixture.parts.map((part) => part.split(/[\\/]/u).at(-1)), `${fixture.album}.mp3`].sort());
+    expect((await readOneFileAudio(fixture)).equals(original), 'the original keeps every byte, never deleted').toBe(true);
   });
 
   await stepLogger.step('Log History shows the CUE sheet written first, then the split', async () => {
     expect(await readHistoryEntry({ utilityLogHistoryActions, utilityTabBarActions }, 'MusicBrainz CUE sheet written'))
       .toContain(`${fixture.album}.mp3 → 3 tracks`);
-    expect(await readHistoryEntry({ utilityLogHistoryActions, utilityTabBarActions }, 'MusicBrainz file split'))
-      .toContain(`${fixture.album}.mp3 → 3 files`);
+    const split = await readHistoryEntry({ utilityLogHistoryActions, utilityTabBarActions }, 'MusicBrainz file split');
+    expect(split).toContain(`${fixture.album}.mp3 → 3 files`);
+    expect(split, 'and says what became of the old file').toContain(`“${fixture.album}.mp3” could not be moved to the `
+      + 'Recycle Bin: it is switched off for this drive. The old file stays in its folder.');
     await settingsModalAppBarActions.closeSettings();
   });
 

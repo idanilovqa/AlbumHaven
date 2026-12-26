@@ -128,16 +128,6 @@ async function trashedCaseFolders(fixture) {
   return days.map((day) => path.join(trash, day, path.relative(root, fixture.owned))).filter(existsSync);
 }
 
-// The split's original as the app kept it in the root's trash folder (the Recycle Bin is switched off for these
-// cases, so no test file reaches a real one): its bytes, or null when it is not there.
-export async function readTrashedOneFileOriginal(fixture) {
-  for (const folder of await trashedCaseFolders(fixture)) {
-    const kept = path.join(folder, fixture.artist, fixture.album, path.basename(fixture.audio));
-    if (existsSync(kept)) return fs.readFile(kept);
-  }
-  return null;
-}
-
 export async function removeOneFileSplitFixture(fixture) {
   if (existsSync(fixture.owned)) await fs.rm(fixture.owned, { recursive: true });
   for (const folder of await trashedCaseFolders(fixture)) await fs.rm(folder, { recursive: true });

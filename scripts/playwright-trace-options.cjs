@@ -1,7 +1,7 @@
 // Performance configs keep a lean trace of a failing run and never retry: a retry would
 // re-measure, and the performance runner owns its own attempt policy.
 const PERFORMANCE_FAILURE_TRACE = Object.freeze({
-  mode: 'retain-on-failure',
+  mode: 'on',
   screenshots: false,
   snapshots: false,
   sources: true,

@@ -147,7 +147,7 @@ export function summarizeMainThread(events, { mark = MARK, windows, samples }) {
   const trees = new Map([...byThread].map(([key, list]) => [key, nested(list.sort((a, b) => a.ts - b.ts))]));
   return {
     markUs: marked.ts,
-    windows: windows.map(({ label, startUs, endUs }) => {
+    windows: windows.map(({ label, wallMs = null, startUs, endUs }) => {
       const inside = (trees.get(mainKey) || []).filter((task) => overlap(task, startUs, endUs) > 0);
       const task = (node) => {
         let elements = 0;
@@ -187,6 +187,7 @@ export function summarizeMainThread(events, { mark = MARK, windows, samples }) {
       }).filter((thread) => thread.ms >= 5).sort((a, b) => b.ms - a.ms).slice(0, 6);
       return {
         label,
+        wallMs,
         lengthMs: rounded(endUs - startUs),
         taskMs: rounded(taskUs),
         idleMs: rounded(endUs - startUs - taskUs),
@@ -237,7 +238,8 @@ export async function startAutopsy(page) {
   return {
     note(label, lengthMs = null) {
       const startUs = nowUs();
-      windows.push({ label, startUs, endUs: lengthMs === null ? null : startUs + lengthMs * 1000 });
+      // The wall clock joins a window to the calls in Playwright's own trace, the test's reads of response bodies among them.
+      windows.push({ label, wallMs: Date.now(), startUs, endUs: lengthMs === null ? null : startUs + lengthMs * 1000 });
     },
     end(label) { windows.find((window) => window.label === label).endUs = nowUs(); },
     async finish() {
@@ -269,7 +271,7 @@ function print(summary, { before, after, events }) {
     for (const script of item.scripts) say(`    script ${script.ms}: ${script.file} ${script.name}:${script.line}`);
   };
   for (const window of summary.windows) {
-    say(`${window.label}: ${window.lengthMs} ms, main thread in tasks ${window.taskMs}, outside every task ${window.idleMs}`);
+    say(`${window.label}: from ${window.wallMs}, ${window.lengthMs} ms, main thread in tasks ${window.taskMs}, outside every task ${window.idleMs}`);
     window.longTasks.forEach((item) => task('LONG TASK', item));
     window.shortTasks.forEach((item) => task('task', item));
     if (window.requests.length) say(`  requests: ${window.requests.join('; ')}`);

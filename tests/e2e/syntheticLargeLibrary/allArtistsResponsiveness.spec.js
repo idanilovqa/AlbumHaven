@@ -95,6 +95,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         details: {
           phase: 'startup_hydration',
           sidebarCount: startup.fullSidebarCount,
+          completeAtEntry: startup.fullSidebarCompleteAtEntry,
         },
       });
       await allArtistsLocalReport.recordTimingCheckpoint({
@@ -106,6 +107,18 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           previewVisibleAllArtistsCount: startup.previewVisibleAllArtistsCount,
           fullVisibleAllArtistsCount: startup.fullVisibleAllArtistsCount,
           fullSidebarCount: startup.fullSidebarCount,
+          completeAtEntry: startup.fullCountCompleteAtEntry,
+        },
+      });
+      // Says how this run took the two measures, for the recorded maxima: from the start-up entry to their end on
+      // the page's own clock, and 0 for an end already there when the entry was seen.
+      await allArtistsLocalReport.recordTimingCheckpoint({
+        key: 'measure-method-changed',
+        label: 'Later of the two start-up ends after the start-up entry, on the page\'s clock',
+        timingMs: Math.max(startup.fullSidebarMs, startup.fullCountSynchronizedMs),
+        details: {
+          measures: ['startupFullSidebarMs', 'startupFullAllArtistsCountMs'],
+          change: 'timed on the page\'s clock from the start-up entry; 0 when already complete as the entry was seen',
         },
       });
       expect(
@@ -174,9 +187,10 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
     });
 
     let selectedArtistRequestLifecycle = null;
-  const { selectedArtistSelectionMs, selectedArtistGalleryMs, selectedArtistCoversMs } = await stepLogger.step('Measure the selected artist tree selection and gallery readiness', async () => {
+  const { selectedArtistSelectionMs, selectedArtistGalleryMs, selectedArtistShownGalleryMs, selectedArtistCoversMs } = await stepLogger.step('Measure the selected artist tree selection and gallery readiness', async () => {
     let selectedArtistSelectionMs = 0;
     let selectedArtistGalleryMs = 0;
+    let selectedArtistShownGalleryMs = 0;
     let selectedArtistCoversMs = 0;
       const lifecycle = await runWithSelectedArtistRequestLifecycle(
         page,
@@ -192,8 +206,13 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           );
         await navigationPanelActions.waitForSidebarSelection(selectedArtistName, { timeout: 60000 });
         selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;
+        // This check reads what the page holds, and All Artists already holds this artist's heading and cards:
+        // it passes as soon as the selection is shown in the tree. selectedArtistGalleryMs therefore ends on the
+        // selection being shown, and its budget was set for that. The artist's shown gallery is the next measure.
         await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { timeout: 60000 });
         selectedArtistGalleryMs = performance.now() - selectedArtistStartedAt;
+        await galleryActions.waitForSelectedArtistGallery(selectedArtistName, { requireShownGallery: true, timeout: 60000 });
+        selectedArtistShownGalleryMs = performance.now() - selectedArtistStartedAt;
         await galleryActions.waitForVisibleGalleryCoversLoaded({
           minimumCount: 1,
           timeout: 60000,
@@ -202,6 +221,13 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         await stopClock();
         },
       );
+      // Recorded in every run and judged by no budget yet: its ceiling comes from its own recorded runs.
+      await allArtistsLocalReport.recordTimingCheckpoint({
+        key: 'recorded-measure',
+        label: 'Selected artist gallery shown, from the same click',
+        timingMs: selectedArtistShownGalleryMs,
+        details: { metricId: 'all-artists-local-managed-chrome.selectedArtistShownGalleryMs' },
+      });
       selectedArtistRequestLifecycle = lifecycle;
       testArtifacts.queueJsonAttachment('selected-artist-request-lifecycle', lifecycle);
       allArtistsLocalReport.recordTextCheckpoint({
@@ -243,6 +269,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
     return {
       selectedArtistSelectionMs,
       selectedArtistGalleryMs,
+      selectedArtistShownGalleryMs,
       selectedArtistCoversMs,
     };
     });
@@ -476,6 +503,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       selectedArtistName,
       selectedArtistSelectionMs,
       selectedArtistGalleryMs,
+      selectedArtistShownGalleryMs,
       selectedArtistCoversMs,
       allArtistsSelectionMs,
       allArtistsFirstAlbumsMs,

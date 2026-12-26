@@ -277,7 +277,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => searchToolbarActions.search('Neal Morse'),
           () => Promise.all([
             searchToolbarActions.waitForQuery('Neal Morse', { timeout: 60000 }),
-            galleryActions.waitForSelectedArtistGallery('Neal Morse', { timeout: 60000 }),
+            galleryActions.waitForSelectedArtistGallery('Neal Morse', { requireShownGallery: true, timeout: 60000 }),
             galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60000 }),
           ]),
         )
@@ -302,7 +302,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => navigationPanelActions.selectSidebarArtistByName(TREE_SELECTION_ARTIST),
           () => Promise.all([
             navigationPanelActions.waitForSidebarSelection(TREE_SELECTION_ARTIST),
-            galleryActions.waitForSelectedArtistGallery(TREE_SELECTION_ARTIST),
+            galleryActions.waitForSelectedArtistGallery(TREE_SELECTION_ARTIST, { requireShownGallery: true }),
             galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60_000 }),
           ]),
         ),

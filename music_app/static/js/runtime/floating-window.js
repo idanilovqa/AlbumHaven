@@ -31,6 +31,8 @@ function closeFloatingWindow(options = {}) {
   current.element.remove();
   current.backdrop?.remove();
   window.removeEventListener('resize', current.onResize);
+  window.removeEventListener('keydown', current.onKeyDown, true);
+  document.removeEventListener('click', current.onOutsideClick);
   if (options.restoreFocus !== false && current.returnFocus?.isConnected) current.returnFocus.focus({ preventScroll: true });
   current.onClose?.();
 }
@@ -57,7 +59,25 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
     element.style.bottom = `${Math.max(0, window.innerHeight - floatingWindowFloor() - FLOATING_WINDOW_EDGE)}px`;
   }
   document.body.append(element);
-  const current = { element, backdrop, onClose, returnFocus: anchor || document.activeElement, onResize: null };
+  const current = { element, backdrop, onClose, returnFocus: anchor || document.activeElement, onResize: null, onKeyDown: null, onOutsideClick: null };
+  // The window is the topmost surface: Escape closes it first, wherever focus is, and never the page beneath it.
+  // A confirmation dialog over the window keeps its own Escape.
+  current.onKeyDown = (event) => {
+    if (event.key !== 'Escape' || event.target.closest?.('.confirm-modal')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!closeChoiceSelectMenu(true)) closeFloatingWindow();
+  };
+  // On the window object, so it runs before every page and dialog key handler.
+  window.addEventListener('keydown', current.onKeyDown, true);
+  // A click that removed or hid what the window was opened from (its dialog closed, its page left) closes it too.
+  current.onOutsideClick = (event) => {
+    if (element.contains(event.target)) return;
+    requestAnimationFrame(() => {
+      if (floatingWindowState.current === current && anchor && !(anchor.isConnected && anchor.getClientRects().length)) closeFloatingWindow({ restoreFocus: false });
+    });
+  };
+  document.addEventListener('click', current.onOutsideClick);
   current.onResize = () => {
     if (floatingWindowUsesSheet() !== sheet) closeFloatingWindow();
     else if (!sheet) { const box = element.getBoundingClientRect(); placeFloatingWindow(element, box.left, box.top); }
@@ -67,23 +87,20 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
   if (!sheet) {
     const beside = anchor?.getBoundingClientRect?.();
     const width = element.getBoundingClientRect().width;
-    // Beside its anchor when there is room on the right, else on its left; with no anchor, top right of the page.
+    // Under a small anchor (a button), ending at its right edge; beside a large one (a card), on the side with room;
+    // with no anchor, top right of the page.
+    const under = beside && beside.height <= 80;
     const left = !beside ? window.innerWidth - width - 32
-      : beside.right + 12 + width <= window.innerWidth ? beside.right + 12 : beside.left - width - 12;
-    placeFloatingWindow(element, left, beside ? beside.top : 96);
+      : under ? beside.right - width
+        : beside.right + 12 + width <= window.innerWidth ? beside.right + 12 : beside.left - width - 12;
+    placeFloatingWindow(element, left, !beside ? 96 : under ? beside.bottom + 8 : beside.top);
     bindFloatingWindowDrag(element);
   }
   element.addEventListener('click', (event) => {
     if (event.target.closest('[data-close-floating-window]')) closeFloatingWindow();
     else handleChoiceSelectClick(event);
   });
-  element.addEventListener('keydown', (event) => {
-    if (handleChoiceSelectKeyDown(event)) return;
-    if (event.key !== 'Escape') return;
-    // The window is the topmost surface: its Escape must not also close Album Details or a page beneath it.
-    event.stopPropagation();
-    closeFloatingWindow();
-  });
+  element.addEventListener('keydown', handleChoiceSelectKeyDown);
   (element.querySelector('[autofocus]') || element).focus({ preventScroll: true });
   return { element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow };
 }
@@ -182,9 +199,7 @@ function handleChoiceSelectKeyDown(event) {
   }
   const option = event.target.closest?.('.choice-select__option');
   if (!option) return false;
-  if (event.key === 'Escape' || event.key === 'Tab') {
-    event.stopPropagation();
-    if (event.key === 'Escape') event.preventDefault();
+  if (event.key === 'Tab') {
     closeChoiceSelectMenu(true);
     return true;
   }

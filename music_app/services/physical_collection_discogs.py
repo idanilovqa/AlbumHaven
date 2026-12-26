@@ -24,9 +24,10 @@ class DiscogsUnavailable(Exception):
 
 
 def album_match_key(artist: object, title: object) -> str:
-    """One key for "the same album": case, accents, punctuation, a leading The and bracketed suffixes ignored."""
+    """One key for "the same album": case, accents, punctuation, a leading The, bracketed suffixes and a
+    translated title after " = " ignored."""
     def part(value: object) -> str:
-        raw = str(value or "")
+        raw = str(value or "").partition(" = ")[0]
         text = unicodedata.normalize("NFKD", _BRACKETED.sub("", raw).strip() or raw).casefold()
         text = "".join(char for char in text if char.isalnum())
         return text[3:] if text.startswith("the") and len(text) > 3 else text

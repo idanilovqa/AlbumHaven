@@ -149,6 +149,7 @@
         "css/button-component.css",
         "css/date-range-picker.css",
         "css/mobile-layout.css",
+        "css/physical-collection.css",
         "css/runtime/trigger-anchor.css"
       ],
       "reads": []

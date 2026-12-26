@@ -139,13 +139,12 @@ function buildPhysicalCardHtml(item, index, own) {
   const cover = own
     ? `<button class="album-card__artbox-trigger cover" type="button" data-physical-record="${index}" aria-label="Open ${escapeHtml(item.title)}">${artbox}</button>`
     : `<div class="album-card__artbox-trigger cover">${artbox}</div>`;
-  const grade = physicalGradeLabel(item);
-  const chips = [grade ? `<span class="track-count">${escapeHtml(grade)}</span>` : '', item.album ? '' : '<span class="track-count">No files</span>'].join('');
+  const status = [physicalGradeLabel(item), item.album ? '' : 'No files'].filter(Boolean).join(' · ');
   return `<section class="album-card physical-card" data-gallery-display="${display}">${cover}`
     + `<div class="album-body gallery-card-info"><h3 class="album-title">${escapeHtml(item.title)}</h3>`
     + `<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist">${escapeHtml(item.artist)}</span></div></div>`
     + `<p class="physical-card__edition">${escapeHtml(physicalEditionLine(item))}<br>${escapeHtml([item.label, item.catalog_number].filter(Boolean).join(' '))}</p>`
-    + `${chips ? `<div class="chip-row">${chips}</div>` : ''}</div></section>`;
+    + `${status ? `<p class="physical-card__status">${escapeHtml(status)}</p>` : ''}</div></section>`;
 }
 
 function renderPhysicalCollectionItems() {
@@ -271,8 +270,12 @@ function renderPhysicalWindowEditions(message = '') {
   if (!open?.list?.isConnected) return;
   const narrow = String(open.narrow || '').toLowerCase();
   const shown = narrow ? open.editions.filter((edition) => `${edition.label} ${edition.catalog_number} ${edition.title}`.toLowerCase().includes(narrow)) : open.editions;
+  // A redraw replaces the pressed button; focus goes to its replacement, or to the window, never to the page beneath.
+  const focused = open.list.contains(document.activeElement) ? document.activeElement : null;
+  const focusedMark = focused && ['data-physical-own', 'data-physical-want'].map((name) => (focused.hasAttribute(name) ? `[${name}="${focused.getAttribute(name)}"]` : '')).join('');
   open.list.innerHTML = shown.map((edition) => buildPhysicalEditionRowHtml(edition, open.mode)).join('')
     || `<p class="navigation-tree-empty" role="status">${escapeHtml(message || 'No match found')}</p>`;
+  if (focused) ((focusedMark && open.list.querySelector(focusedMark)) || open.list.closest('.floating-window')).focus({ preventScroll: true });
 }
 
 async function loadPhysicalWindowEditions(path) {

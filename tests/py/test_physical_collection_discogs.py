@@ -21,6 +21,7 @@ def result(release_id=11, title="Sample Band - First Record"):
 def test_album_match_key_ignores_case_accents_punctuation_article_and_bracketed_suffixes():
     assert album_match_key("The Sample Band", "Fírst Record (Remastered) [2011]") == album_match_key("sample band", "First record")
     assert album_match_key("Sample Band", "First Record") != album_match_key("Sample Band", "Second Record")
+    assert album_match_key("Sample Band", "First Record = Premier Disque") == album_match_key("Sample Band", "First Record")
     assert album_match_key("Sample Band", "( )").endswith("\x1f")
 
 

@@ -2,7 +2,8 @@
 .physical-collection-page {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  /* Above the gallery's own bar (60), below Album Details (108). */
+  z-index: 70;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -11,7 +12,8 @@
 }
 .shell-main-surface.has-physical-collection-page { position: relative; }
 .physical-collection-page[hidden] { display: none; }
-.physical-collection-back { display: none; }
+.physical-collection-page .physical-collection-back { display: none; }
+.physical-collection-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 18px; align-items: start; }
 .physical-collection-controls { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; }
 .physical-collection-member { width: 190px; }
 .physical-collection-search { flex: 1 1 180px; max-width: 320px; margin-left: auto; }
@@ -22,6 +24,8 @@
 .physical-collection-credit a:is(:hover, :focus-visible) { text-decoration: underline; }
 .physical-card .cover img { width: 100%; height: 100%; object-fit: cover; }
 .physical-card div.cover { cursor: default; }
+.physical-card .album-body { display: block; min-width: 0; }
+.physical-card__status { margin: 6px 0 0; font-size: 12px; font-weight: 700; }
 .physical-card__edition { margin: 4px 0 0; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 
 .physical-add-icon,
@@ -60,7 +64,7 @@
 
 .physical-discogs-mark { display: block; width: 18px; height: 18px; border-radius: 4px; background: url('/static/images/icons/service-discogs.png') center / contain no-repeat; }
 .physical-window-fields { display: flex; flex: 0 0 auto; flex-direction: column; gap: 10px; margin: 0; }
-.physical-window-input { width: 100%; box-sizing: border-box; }
+.floating-window .physical-window-input { flex: 0 0 auto; width: 100%; max-width: none; box-sizing: border-box; }
 .physical-window-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .physical-window-filters--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .physical-window-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -70,14 +74,15 @@
 .physical-edition-row:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
 .physical-edition-row__art { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .physical-edition-row__art img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.physical-edition-row__text { flex: 1 1 auto; overflow: hidden; }
+.physical-edition-row__text { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .physical-edition-row__text .utility-list-item-meta { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 900px) {
-  .physical-collection-back { display: inline-flex; }
+  .physical-collection-page .physical-collection-back { display: inline-flex; }
+  .physical-collection-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .physical-collection-member { flex: 1 1 140px; width: auto; }
   .physical-collection-search { flex-basis: 100%; max-width: none; margin-left: 0; order: 5; }
 }
 /* On a phone the header is not shown, so the album action joins the cover's buttons; elsewhere it stays out of them. */
-.physical-album-action--phone { display: none; }
-.mobile-album-actions .physical-album-action--phone { display: inline-flex; }
+.action-button.physical-album-action--phone { display: none; }
+@media (max-width: 900px) { .action-button.physical-album-action--phone { display: inline-flex; } }

@@ -52,10 +52,10 @@ $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
 $processes = @()
 try {
     if ($Lanes.Count -gt 1) {
-        # A runner's service is disabled and stopped until a provision first needs it; the base backups need it
-        # before that. The bootstrap's own preflight enables, starts and waits for it (-Mode Ready).
+        # The base backups need the service before any provision checks it: the bootstrap's own preflight (-Mode Ready)
+        # waits for it, and enables and starts it if it is not running.
         Invoke-BoundedStep 'service-ready' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Ready', '-ExpectedMajorVersion', '17',
+            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Ready', '-ExpectedMajorVersion', '18',
             '-Pgbin', "`"$Pgbin`"", '-HostName', '127.0.0.1', '-DatabaseSuffix', $DatabaseSuffix) 180
     }
     for ($lane = 2; $lane -le $Lanes.Count; $lane++) {

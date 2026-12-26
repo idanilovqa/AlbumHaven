@@ -230,7 +230,7 @@ function validateWorkflowContract(workflow) {
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
-    [/ExpectedMajorVersion\s+17/, 'PostgreSQL 17'],
+    [/ExpectedMajorVersion\s+18/, 'PostgreSQL 18'],
     [/9\.0\.2-essentials_build-www\.gyan\.dev/,'FFmpeg 9.0.2-essentials_build-www.gyan.dev'],
   ], 'foundation workflow', errors);
 

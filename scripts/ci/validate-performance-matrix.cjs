@@ -115,6 +115,8 @@ function namedWorkflowStep(job, name) {
 // they build their own library. Its own job only saves it on a miss, and no shard waits for that job.
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const LIBRARY_IMAGE_SHARD_PREFIX = 'synthetic-production-library-';
+// Both levels' keys name the server's major, so an image one major dumped is never restored into another.
+const POSTGRES_MAJOR = require('../../.github/actions/windows-postgres/binaries.json').version.split('.')[0];
 const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
   "hashFiles('album-haven-app/migrations/postgres/**')",
   "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**')",
@@ -137,11 +139,11 @@ function validateRawLibraryImage(job, performanceJob, release, manifest) {
   if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || /lookup-only/.test(restore)
     || !/\n\s+id:\s*raw_library_image_cache\s/.test(restore)
     || !/if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(restore)
-    || !key.startsWith('performance-library-raw-image-') || !release || !manifest
+    || !key.startsWith(`performance-library-raw-image-postgres-${POSTGRES_MAJOR}-`) || !release || !manifest
     || !key.includes(release) || !key.includes(manifest) || /music_app/.test(key)
     || !RAW_LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
     || (key.match(/\$\{\{/g) || []).length !== RAW_LIBRARY_IMAGE_KEY_INPUTS.length) {
-    errors.push('the image job must restore the raw library image on a prepared miss, under the fixture release and manifest, the migrations and the loader, never the app code');
+    errors.push('the image job must restore the raw library image on a prepared miss, under the PostgreSQL major, the fixture release and manifest, the migrations and the loader, never the app code');
   }
   const build = namedWorkflowStep(job, 'Build and dump the library image');
   if (!/if \("\$\{\{ steps\.raw_library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*@\{ RawLibraryImage = [^\n]*\n\s*\} else \{\s*\n\s*@\{ RawLibraryImageExport = /.test(build)
@@ -232,9 +234,10 @@ function validateLibraryImage(workflow, performanceJob) {
   // The image job only checks for the key: the shards restore it themselves.
   if (!/\n\s+lookup-only:\s*true\s/.test(restore)) errors.push('the library image job must only look up the cached image (lookup-only: true)');
   if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || !release || !manifest
+    || !key.startsWith(`performance-library-image-postgres-${POSTGRES_MAJOR}-`)
     || !key.includes(release) || !key.includes(manifest) || !LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
     || (key.match(/\$\{\{/g) || []).length !== LIBRARY_IMAGE_KEY_INPUTS.length) {
-    errors.push('the library image cache key must be the shards\' fixture release and manifest, the migration set and the preparation code');
+    errors.push('the library image cache key must be the PostgreSQL major, the shards\' fixture release and manifest, the migration set and the preparation code');
   }
   const miss = /if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/;
   for (const name of ['Fetch immutable performance fixture', 'Build and dump the library image', 'Save the library image to the cache']) {

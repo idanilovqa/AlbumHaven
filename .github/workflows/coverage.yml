@@ -83,6 +83,18 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The Python jobs' PostgreSQL binaries, downloaded here on a cache miss instead of in each of them.
+  windows_postgres:
+    name: PostgreSQL binaries
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/windows-postgres
+        with:
+          mode: fill
+
   # The Python suite as PR Gates' test_python runs it (the same shards, pytest workers and Postgres
   # servers; keep the provisioning steps in step with that job), measured by coverage.py through
   # pytest-cov: each pytest worker writes its own data file and the controller combines them. Four
@@ -90,6 +102,7 @@ jobs:
   # discarded after the job, so nothing is torn down.
   python:
     name: "Python tests: ${{ matrix.shard }}/${{ strategy.job-total }}"
+    needs: windows_postgres
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.python }}
     runs-on: windows-2025
     timeout-minutes: 45
@@ -103,6 +116,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -128,11 +147,14 @@ jobs:
       - name: Install Python dependencies
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-coverage.txt
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for Python tests
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -150,7 +172,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -191,7 +213,7 @@ jobs:
           $pwfile = Join-Path $root 'pwfile'
           [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
           try {
-            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
           } finally {
             Remove-Item -LiteralPath $pwfile -Force
@@ -274,7 +296,7 @@ jobs:
             $pwfile = Join-Path $dedicatedRoot 'pwfile'
             [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
             try {
-              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
             } finally {
               Remove-Item -LiteralPath $pwfile -Force

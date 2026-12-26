@@ -1,0 +1,46 @@
+name: PostgreSQL for the Windows jobs
+description: >-
+  Production's PostgreSQL major, which the runner image does not carry. One Ubuntu job fills the cache with a trimmed
+  copy of the vendor's binaries (mode fill); every Windows job restores that copy and starts the server in the
+  background (mode start). The job then waits for it with windows-postgres.ps1 -Mode Join before its first database step.
+inputs:
+  mode:
+    description: "fill: put the trimmed binaries in the cache unless they are there. start: restore them and start the server."
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Name the pinned binaries
+      id: key
+      shell: pwsh
+      run: '& "$env:GITHUB_ACTION_PATH/windows-postgres.ps1" -Mode Key'
+
+    # One relative path and enableCrossOsArchive in every use: Ubuntu writes this entry, Windows reads it.
+    - name: Restore the trimmed binaries
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: .windows-postgres
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true
+        lookup-only: ${{ inputs.mode == 'fill' }}
+
+    - name: Download, verify and trim the vendor's binaries
+      if: ${{ inputs.mode == 'fill' && steps.cache.outputs.cache-hit != 'true' }}
+      shell: pwsh
+      run: '& "$env:GITHUB_ACTION_PATH/windows-postgres.ps1" -Mode Fill'
+
+    - name: Save the trimmed binaries
+      if: ${{ inputs.mode == 'fill' && steps.cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v4
+      with:
+        path: .windows-postgres
+        key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true
+
+    - name: Start the server in the background
+      if: ${{ inputs.mode == 'start' }}
+      shell: pwsh
+      env:
+        RESTORE_STARTED_MS: ${{ steps.key.outputs.started_ms }}
+      run: '& "$env:GITHUB_ACTION_PATH/windows-postgres.ps1" -Mode Start'

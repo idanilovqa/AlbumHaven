@@ -42,6 +42,7 @@ from threading import Event
 from time import monotonic
 from typing import Any, NamedTuple
 
+from music_app.services.edit_tag_timings import persistence_stage
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_watch_suppression import suppress_library_watch_events
 from music_app.services.postgres_connections import session_connection
@@ -356,7 +357,8 @@ class MediaWriteReservation:
         queue_reconcile = queue_reconcile or self.queue_reconcile
         expected = self.stored_identity(raw_path)
         try:
-            handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
+            with persistence_stage("open"):
+                handle = open(raw_path, "rb")  # noqa: SIM115 - held open through the write below
         except FileNotFoundError as error:
             if queue_reconcile is not None:
                 queue_reconcile(raw_path)
@@ -366,7 +368,8 @@ class MediaWriteReservation:
             if expected is not None and actual is not None and actual != expected:
                 if read_current is None:
                     from music_app.services.metadata import read_metadata_for_file as read_current
-                current = read_current(Path(raw_path))
+                with persistence_stage("identity_reread"):
+                    current = read_current(Path(raw_path))
                 reread = (current.get("file_volume_id"), current.get("file_object_id"))
                 # Replaced again between the open and the re-read: stop rather than guess.
                 replaced_again = None not in reread and (int(reread[0]), int(reread[1])) != actual

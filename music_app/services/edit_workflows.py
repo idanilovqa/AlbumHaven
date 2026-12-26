@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 from collections import ChainMap
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
+import logging
 from time import perf_counter, sleep
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
-from music_app.services.edit_tag_timings import EditTagTimingRecorder
+from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_persistence_stages, persistence_stage
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
@@ -20,6 +21,8 @@ from music_app.services.scan_cache_persistence import (
     StructuralTagEditTracksNotCurrent,
 )
 
+
+_LOGGER = logging.getLogger(__name__)
 
 JsonDict = dict[str, object]
 ConfigDict = dict[str, object]
@@ -59,20 +62,27 @@ def restore_media_tag_values(
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
 
 
-def _is_missing_file(exc: BaseException) -> bool:
-    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """The error and those it wraps, outermost first."""
     # The app's writer chains mutagen's error with "from", and mutagen wraps the OS error as MutagenError(error).
     pending, seen = [exc], set()
     while pending and len(seen) < 8:
-        error = pending.pop()
+        error = pending.pop(0)
         if error is None or id(error) in seen:
             continue
         seen.add(id(error))
-        if isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT:
-            return True
-        pending.extend((error.__cause__, error.__context__))
-        pending.extend(arg for arg in error.args[:1] if isinstance(arg, BaseException))
-    return False
+        yield error
+        pending[:0] = [
+            error.__cause__, error.__context__, *(arg for arg in error.args[:1] if isinstance(arg, BaseException)),
+        ]
+
+
+def _is_missing_file(exc: BaseException) -> bool:
+    """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
+    return any(
+        isinstance(error, FileNotFoundError) or getattr(error, "errno", None) == errno.ENOENT
+        for error in _error_chain(exc)
+    )
 
 
 def _unsaved_reason(exc: BaseException) -> str:
@@ -91,19 +101,41 @@ def write_media_tags_retrying_transient_errors(
 ) -> tuple[str, bool, list[str]]:
     """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
     scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
-    back-off (about 3 s in all) before it counts as failed."""
+    back-off (about 3 s in all) before it counts as failed. One line then says how often, how long and why."""
+    waited_ms = 0.0
+    held: Exception | None = None
     for attempt in range(_RESTORE_ATTEMPTS):
         try:
-            return apply_repairs_worker(path, values)
+            written = apply_repairs_worker(path, values)
+            if held is not None:
+                _log_tag_write_retries(held, "written", attempt + 1, waited_ms)
+            return written
         except Exception as exc:
             # A missing file does not come back by waiting, so only a passing lock is retried.
             transient = (
                 isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
             ) and not _is_missing_file(exc)
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
+                if held is not None:
+                    _log_tag_write_retries(exc if transient else held, "failed", attempt + 1, waited_ms)
                 raise
-        sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+            held = exc
+        wait_started = perf_counter()
+        with persistence_stage("retry_wait"):
+            sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+        waited_ms += (perf_counter() - wait_started) * 1000.0
     raise AssertionError("unreachable")
+
+
+def _log_tag_write_retries(held: Exception, outcome: str, tries: int, waited_ms: float) -> None:
+    """Never the error's own text: it holds the file's path."""
+    chain = list(_error_chain(held))
+    os_error = next(error for error in chain if isinstance(error, OSError))
+    step = next((error.tag_write_step for error in chain if hasattr(error, "tag_write_step")), "unknown")
+    _LOGGER.warning(
+        "Tag write needed %d tries: %s, step=%s waited_ms=%.0f error=%s winerror=%s errno=%s",
+        tries, outcome, step, waited_ms, type(os_error).__name__, getattr(os_error, "winerror", None), os_error.errno,
+    )
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -265,13 +297,18 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
-def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages=None):
     """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
-    loaded (design 2026-12-08, section 4)."""
-    if verified_media_write is None:
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
-    with verified_media_write(raw_path, entry):
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+    loaded (design 2026-12-08, section 4). ``file_stages`` takes the time of each step, a failed write's too."""
+    verified = nullcontext() if verified_media_write is None else verified_media_write(raw_path, entry)
+    started_at = perf_counter()
+    with collect_persistence_stages() as stages:
+        try:
+            with verified:
+                return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+        finally:
+            if file_stages is not None:
+                file_stages.append({**stages, "total": (perf_counter() - started_at) * 1000.0})
 
 
 def _run_edit_jobs(
@@ -290,6 +327,7 @@ def _run_edit_jobs(
     edit_write_workers: int,
     keep_saved_files: Callable[[BaseException], bool] | None = None,
     verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
+    file_stages: list[dict[str, float]] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
     """Write every job's tags. A failure puts every written file back and returns the logged failure. When
     ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
@@ -305,7 +343,7 @@ def _run_edit_jobs(
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs, file_stages,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -933,6 +971,7 @@ def _handle_edit_tags_request_after_reservation(
                     perf_counter() - intent_prepare_started
                 ) * 1000.0
 
+    file_stages: list[dict[str, float]] = []
     media_writes_started = perf_counter()
     changed_files, job_skipped_files, job_error = _run_edit_jobs(
         album=album,
@@ -960,6 +999,7 @@ def _handle_edit_tags_request_after_reservation(
             else lambda _failure: True
         ),
         verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
+        file_stages=file_stages,
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
     unsaved_tracks: list[JsonDict] = []
@@ -1136,6 +1176,7 @@ def _handle_edit_tags_request_after_reservation(
         timing_recorder.record("reservation_wait", reservation_wait_ms)
         timing_recorder.record("intent_prepare", intent_prepare_ms)
         timing_recorder.record("media_writes", media_writes_ms)
+        timing_recorder.record_media_write_files(file_stages)
         timing_recorder.record(
             "files_verified_checkpoint", files_verified_checkpoint_ms
         )

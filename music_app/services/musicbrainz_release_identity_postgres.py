@@ -42,6 +42,7 @@ from music_app.services.musicbrainz_release_identity import (
     certainty_marker,
 )
 from music_app.services.musicbrainz_track_order import track_order_proposals
+from music_app.services.release_versions import PART_IN_TITLE
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
 JOB_KIND = ALBUM_COMPARISON_JOB_KIND
@@ -1324,10 +1325,23 @@ _UPSERT_DISCOGS_LINKS = """
 """
 
 # A decision an older matcher made that the versions since can change: any made before the last
-# version that re-checks everything, else any but a release whose tracks pair in order.
-_OLDER_MATCHER_SQL = """(releases.matcher_version < %(recheck_all_before)s
-         or (releases.matcher_version < %(matcher_version)s
-             and not (releases.state = 'release' and releases.match_quality is not distinct from 'order_exact')))"""
+# version that re-checks everything; before the last "uncertain" one, any but a release whose tracks pair in
+# order; else one without a release of an album whose title names a part.
+def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_before: str, version: str) -> str:
+    return f"""({decision}.matcher_version < {all_before}
+         or ({decision}.matcher_version < {uncertain_before}
+             and not ({decision}.state = 'release' and {decision}.match_quality is not distinct from 'order_exact'))
+         or ({decision}.matcher_version < {version} and {decision}.state <> 'release'
+             and {albums}.title ~ '{PART_IN_TITLE}'))"""
+
+
+def last_scoped(scope: str) -> int:
+    """The last matcher version of this scope, 0 for none."""
+    return max((version for version, of in RELEASE_MATCHER_SCOPES.items() if of == scope), default=0)
+
+
+_OLDER_MATCHER_SQL = older_matcher_sql("albums", "releases", all_before="%(recheck_all_before)s",
+                                       uncertain_before="%(recheck_uncertain_before)s", version="%(matcher_version)s")
 
 # Album comparison for artists with an identity: those with albums due, or ``force`` (every
 # artist, and every album without one when no artist is named).
@@ -1636,7 +1650,7 @@ def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,
                     local_artist_ids: list[int] | None) -> dict[str, object]:
     return {"reason": _bounded_text(reason, 128, required=True), "observed_at": _aware_utc(observed_at),
             "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION, "force": bool(force),
-            "recheck_all_before": max(version for version, scope in RELEASE_MATCHER_SCOPES.items() if scope == "all"),
+            "recheck_all_before": last_scoped("all"), "recheck_uncertain_before": last_scoped("uncertain"),
             "local_artist_ids": None if local_artist_ids is None else [_positive_id(i) for i in local_artist_ids]}
 
 

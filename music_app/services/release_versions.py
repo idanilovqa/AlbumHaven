@@ -105,9 +105,27 @@ _RUSSIAN_ORDINALS = {word: number for number, stem in enumerate(
     for word in (fold(stem + ending) for ending in ("ый", "ой", "ий", "ая", "ья", "ое", "ье"))}
 
 
+def _either_case(pattern: str) -> str:
+    """``pattern`` of letters and sets of letters ("дв[ае]"), each in both cases: a database's locale may fold no Cyrillic."""
+    return re.sub(r"\[(\w+)\]|(\w)", lambda found: f"[{(letters := found[1] or found[2])}{letters.upper()}]", pattern)
+
+
+# A title that may name a part, as SQL reads it too: every title ``_named_part`` finds a part in, and some more.
+# Among them the words of the other script that were read as numbers before 15 ("Odin", "Тень").
+_PART_WORDS = "[ivxIVX]{1,5}|" + _either_case("|".join([*_NUMBER_WORDS, *_CYRILLIC_NUMBER_WORDS]))
+_CYRILLIC_PART_WORDS = _either_case("од[ин]|дв[ае]|тр[ие]|четы|четв|пят|шест|сем|седьм|вос[еь]м|девят|десят|перв|втор|тен")
+PART_IN_TITLE = "[0-9\u2160-\u217f]|(^|[^a-zA-Z])(" + _PART_WORDS + ")($|[^a-zA-Z])|[a-z][IVX]{1,5}($|[^a-zA-Z])" \
+    "|(^|[^а-яёА-ЯЁ])(" + _CYRILLIC_PART_WORDS + ")"
+
+
 def _with_digits(title: object) -> str:
-    folded = _numbers_as_digits(fold(title), _NUMBER_WORDS)
-    return _numbers_as_digits(folded, {**_CYRILLIC_NUMBER_WORDS, **_RUSSIAN_ORDINALS})
+    text, folded = str(title or ""), fold(title)
+    # Each script's own words: folded, "Odin" is the Russian for one and "Тень" an English ten.
+    if re.search("[a-zA-Z]", text):
+        folded = _numbers_as_digits(folded, _NUMBER_WORDS)
+    if re.search("[а-яёА-ЯЁ]", text):
+        folded = _numbers_as_digits(folded, {**_CYRILLIC_NUMBER_WORDS, **_RUSSIAN_ORDINALS})
+    return folded
 
 
 def _number(numeral: str) -> int | None:
@@ -161,6 +179,18 @@ def names_another_part(album_title: object, names: Iterable[object], *, disc: ob
     if number in _numbers(name for name in names if name):
         return False
     return not (disc and int(disc) == number and series and _with_digits(release_title).startswith(series))
+
+
+def names_other_part(album_title: object, names: Iterable[object]) -> bool:
+    """Whether one of ``names`` gives a part of its own that is not the one the album's title names."""
+    named = _named_part(album_title)
+    return named is not None and any(other[0] != named[0] for other in map(_named_part, names) if other)
+
+
+def same_series(album_title: object, series: object) -> bool:
+    """Whether the album's title names a part of the series of this name."""
+    named = _named_part(album_title)
+    return named is not None and named[1] == _with_digits(series)
 
 
 # The words that name a recording of its own, each with its Russian form. An edition's words ("remastered",

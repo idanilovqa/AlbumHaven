@@ -14,11 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
-from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
-
-# Decisions made before the last version that re-checks everything are made again.
-_RECHECK_ALL_BEFORE = max(version for version, scope in RELEASE_MATCHER_SCOPES.items() if scope == "all")
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity_postgres import (
+    COMPARED_TRACK_SQL, last_scoped, older_matcher_sql)
 
 
 def compared_album_sql(albums: str) -> str:
@@ -28,20 +26,15 @@ def compared_album_sql(albums: str) -> str:
                    and {COMPARED_TRACK_SQL})"""
 
 
-def _older_matcher_sql(decision: str) -> str:
-    """A decision the versions since can change: as the matcher's own enqueue reads it."""
-    return f"""({decision}.matcher_version < {int(_RECHECK_ALL_BEFORE)}
-         or ({decision}.matcher_version < {int(RELEASE_MATCHER_VERSION)}
-             and not ({decision}.state = 'release' and {decision}.match_quality is not distinct from 'order_exact')))"""
-
-
 def matching_done_sql(albums: str, decision: str) -> str:
     """True when the matcher is done with ``albums``; ``decision`` is its local_album_musicbrainz_releases row,
     left joined (no row is not done)."""
+    older = older_matcher_sql(albums, decision, all_before=str(last_scoped("all")),
+                              uncertain_before=str(last_scoped("uncertain")), version=str(RELEASE_MATCHER_VERSION))
     return f"""({compared_album_sql(albums)}
         and {decision}.album_key is not null
         and ({decision}.decision_source = 'manual'
-             or (not {_older_matcher_sql(decision)}
+             or (not {older}
                  and ({decision}.state in ('release', 'release_group')
                       or ({decision}.diagnostic is distinct from 'budget_exhausted'
                           and ({decision}.diagnostic is not distinct from 'duplicate'

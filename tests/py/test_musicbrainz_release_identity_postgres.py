@@ -271,6 +271,47 @@ def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forc
     assert queued() == {ids["other"], ids["amber"], ("album", loose)}
 
 
+def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_release(monkeypatch):
+    from music_app.services import musicbrainz_matching_done as done
+    from music_app.services import musicbrainz_release_identity_postgres as stored
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts"})
+    monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 9)
+    monkeypatch.setattr(done, "RELEASE_MATCHER_VERSION", 9)
+
+    def decided(title, state, *, version=8, quality=None):
+        """Whether the album, so titled and decided, is asked again; read alike by "the matcher is done"."""
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
+            connection.execute("update library.local_albums set title = %s where album_key = 'rel-else'", (title,))
+            connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                               " values (%s, 'Amber Cedar', %s) on conflict do nothing", (GROUP, NOW))
+            connection.execute(
+                "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+                " refreshed_at) values (%s, %s, 'Amber Cedar', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+                (RELEASE, GROUP, NOW))
+            connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-else'")
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " release_mbid, diagnostic, signals, decision_source, matcher_version, observed_at, match_quality)"
+                " values (%s, 'rel-else', %s, %s, %s, %s, '{}', 'automatic', %s, %s, %s)",
+                (library_id, state, None if state == "unresolved" else GROUP, RELEASE if state == "release" else None,
+                 "title_only" if state == "unresolved" else None, version, NOW, quality))
+            open_now = albums["else"] not in done.matching_done(
+                connection, library_id=library_id, album_ids=[albums["else"]])
+            connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+        due = repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["other"]) == 1
+        assert state == "unresolved" or due is open_now
+        return due
+
+    for title in ("Harbour Vol. 2", "Harbour II: Far Shore", "Гавань. Часть первая"):
+        assert decided(title, "release_group") and decided(title, "unresolved")
+        assert not decided(title, "release", quality="reordered") and not decided(title, "release_group", version=9)
+    assert not decided("Harbour", "release_group") and not decided("Harbour", "unresolved")
+    # What an older version left is asked again as before.
+    assert decided("Harbour", "release", version=7, quality="reordered")
+
+
 def test_an_owners_manual_release_choice_is_never_replaced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

@@ -89,7 +89,8 @@ from music_app.services.musicbrainz_track_order import (
     same_tracklist,
     track_length_agrees,
 )
-from music_app.services.release_versions import is_other_performance, marked_files, names_another_part
+from music_app.services.release_versions import (
+    is_other_performance, marked_files, names_another_part, names_other_part, same_series)
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
@@ -157,12 +158,14 @@ from music_app.services.tracklist_sections import (
 # 14: an instrumental song, disc or release never matches the vocal one, and an album titled as a numbered part
 # only a release that names the part (release_versions.py), and the edition of an album's tag counts where its title
 # names none; 0493 and 0760 queue the certain decisions these can change.
+# 15: an album titled as a numbered part keeps a release that names no part, where the songs and their lengths agree.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
-# "uncertain" every one except a release whose tracks pair in the release's order. A decision of
+# "uncertain" every one except a release whose tracks pair in the release's order, "parts" those without a
+# release of albums whose title names a part (``PART_IN_TITLE``). A decision of
 # a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all", 14: "uncertain"}
+                          13: "all", 14: "uncertain", 15: "parts"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -803,14 +806,21 @@ def _place_own_songs(results: list[dict[str, object]], asked: dict[tuple[str, st
 
 def _is_another_part(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                      group: dict[str, object]) -> bool:
-    """Whether the album's title names a part of a series ("Harbour, Vol. 2") that its chosen release does not."""
+    """Whether the album's title names a part of a series ("Harbour, Vol. 2") and its chosen release another, or none
+    where the songs and their lengths do not both agree. A release naming none is often the part all the same: the
+    number is the tag's own, and stays in the title (``album_loses_part``)."""
     disc = result.get("disc_position")
     discs = [medium.get("title") for medium in release.get("media") or []
              if disc in (None, int(medium.get("position") or 0))]
-    series = [part.get("number") for part in release.get("series") or [] if isinstance(part, dict)]
-    return names_another_part(album.get("title"), [
-        release.get("title"), release.get("disambiguation"), group.get("title"), *discs, *series],
-        disc=disc, release_title=release.get("title"))
+    series = [part for part in release.get("series") or [] if isinstance(part, dict)]
+    title, names = album.get("title"), [release.get("title"), release.get("disambiguation"), group.get("title"), *discs]
+    if not names_another_part(title, [*names, *(part.get("number") for part in series)],
+                              disc=disc, release_title=release.get("title")):
+        return False
+    # A place in a series of another name ("Tide Archive 41") is no part of the album's.
+    return names_other_part(title, [*names, *(f"{part.get('name')} {part.get('number')}" for part in series
+                                              if same_series(title, part.get("name")))]) \
+        or not {"track_list", "durations"} <= set(result["signals"])
 
 
 def _is_another_version(album: dict[str, object], result: dict[str, object], release: dict[str, object],

@@ -137,10 +137,17 @@ function installMobileLibraryModeRailGestures() {
   }, { passive: true });
 }
 
+// The library navigation modes: each names its tree's heading.
+const LIBRARY_NAVIGATION_MODE_HEADINGS = { artists: 'Artists', 'custom-collections': 'Custom Collections', playlists: 'Playlists', 'album-tops': 'Album Tops' };
+
+function normalizeLibraryNavigationMode(mode) {
+  return Object.hasOwn(LIBRARY_NAVIGATION_MODE_HEADINGS, mode) ? mode : 'artists';
+}
+
 function syncLibraryNavigationModePresentation(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
-  if (heading) heading.textContent = normalized === 'custom-collections' ? 'Custom Collections' : 'Artists';
+  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODE_HEADINGS[normalized];
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -403,11 +410,13 @@ function libraryNavigationMainPanelKey(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) {
     return `page:${String(state.ui?.nonAlbumCollectionName || '').trim()}|${String(view.query || '').trim()}`;
   }
+  if (resolveViewAlbumTop(view)) return `album-top:${resolveViewAlbumTop(view)}`;
   return `gallery:${String(view.query || '').trim()}|${String(view.selected_artist || '').trim()}|${view.all_artists_active ? 1 : 0}`;
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
-  if (libraryLooseTracksPageOpen()) return 'custom-collections';
+  if (libraryLooseTracksPageOpen()) return playlistPageRef(state.ui?.nonAlbumCollectionName) ? 'playlists' : 'custom-collections';
+  if (resolveViewAlbumTop(view)) return 'album-tops';
   const searchWithoutArtist = String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
@@ -456,7 +465,8 @@ function clearedSearchKeptGalleryArtist(previousKey, key) {
 // A page opening, switching or closing changes what the tree selects, in whichever tree is shown.
 function syncLibraryNavigationAfterPageChange() {
   if (syncLibraryNavigationToMainPanel()) return;
-  if (state.ui?.libraryNavigationMode === 'custom-collections') syncCustomCollectionNavigationSelection();
+  if (Object.hasOwn(SAVED_LIST_KINDS, state.ui?.libraryNavigationMode)) renderSavedListNavigation(state.ui.libraryNavigationMode);
+  else if (state.ui?.libraryNavigationMode === 'custom-collections') syncCustomCollectionNavigationSelection();
   else if (typeof renderSidebar === 'function') renderSidebar();
 }
 
@@ -522,7 +532,7 @@ function renderCustomCollectionNavigation(collections, { failure = '' } = {}) {
 }
 
 async function setLibraryNavigationMode(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const switched = state.ui.libraryNavigationMode !== normalized;
   state.ui.libraryNavigationMode = normalized;
   syncLibraryNavigationModePresentation(normalized);
@@ -530,6 +540,12 @@ async function setLibraryNavigationMode(mode) {
     const list = document.getElementById('sidebar-list');
     if (list) list.dataset.navigationTree = 'artists';
     renderSidebar();
+    return normalized;
+  }
+  if (Object.hasOwn(SAVED_LIST_KINDS, normalized)) {
+    document.getElementById('sidebar-list').dataset.navigationTree = normalized;
+    if (switched) setDesktopLibraryModeRailVisible(true);
+    await showSavedListNavigation(normalized);
     return normalized;
   }
   const key = customCollectionCatalogUrl().search;
@@ -572,6 +588,7 @@ function handleLibraryNavigationClick(event) {
     void setLibraryNavigationMode(modeButton.getAttribute('data-library-navigation-mode'));
     return true;
   }
+  if (handleSavedListClick(event)) return true;
   const collectionButton = event.target.closest?.('[data-open-custom-collection]');
   const allLooseTracksButton = event.target.closest?.('[data-open-loose-tracks]');
   if (!collectionButton && !allLooseTracksButton) return false;

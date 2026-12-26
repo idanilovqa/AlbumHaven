@@ -906,6 +906,18 @@
     },
     "integration.foobar_write_back": {
       "account": "account_id"
+    },
+    "app.saved_lists": {
+      "account": "account_id"
+    },
+    "app.saved_list_items": {
+      "owner": [["track_id", "track"]]
+    },
+    "app.playlist_imports": {
+      "account": "account_id"
+    },
+    "app.playlist_import_items": {
+      "owner": [["track_id", "track"]]
     }
   }
 }

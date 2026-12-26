@@ -180,6 +180,7 @@ function loadRuntime(overrides = {}) {
       .replaceAll('"', '&quot;'),
     console,
     hasHydratedLibraryNonAlbumTracks: () => false,
+    resolveViewAlbumTop: view => String(view?.selected_album_top || ''),
     albumHasDisplayCover: album => Boolean(album?.cover_url),
     buildAlbumDisplayCoverUrl: album => album?.cover_url || '',
     buildAlbumLightboxCoverUrl: album => album?.cover_url || '',

@@ -40,7 +40,6 @@ function utilityState(items = []) {
       activeTab: 'problematic-files', problematicFiles: items, loaded: false, loading: false, loadPromise: null,
       detailLoadPromises: {}, selectedProblematicKey: '',
       problematicDiagnostics: { summaryLoad: null, detailLoads: {}, lastDetailLoad: null },
-      localPlaylistImport: { selectedFile: null, analyzeBusy: false, error: '', lastAnalysis: null },
     },
   };
 }
@@ -109,34 +108,6 @@ test('Problematic Files summary and detail repeat a pending answer from a cold s
   assert.deepEqual(capture.urls(), [
     '/utilities/problematic-files?limit=50', '/utilities/problematic-files?limit=50', detailUrl, detailUrl,
   ], 'each pending answer repeats the same request once');
-});
-
-test('request capture: local playlist analysis posts once to the advertised analysis route', async () => {
-  const id = 'js:runtime/utility-loaders-and-cover-lookup.js#runLocalPlaylistImportAnalysis';
-  const integration = { key: 'local_playlist_import', analyze_route: '/utilities/imports/local-playlists/analyze' };
-  await measureInteractionContract(id, {
-    setup(clicks) {
-      const session = { clicks, capture: createRequestCapture(() => jsonResponse({ ok: true, analysis: { status: { key: 'preview_contract_ready' } } })) };
-      const state = utilityState();
-      state.utility.localPlaylistImport.selectedFile = { name: 'mix.m3u8' };
-      session.context = loadUtilityLoaders(session.capture, state, { getSelectedUtilityIntegration: () => session.integration });
-      return session;
-    },
-    async act(session) {
-      const { capture, clicks, context } = session;
-      const before = capture.requests.length;
-      const clickMany = () => Promise.all(Array.from({ length: clicks }, () => context.runLocalPlaylistImportAnalysis()));
-      session.integration = integration;
-      await clickMany();
-      session.integration = null;
-      await clickMany();
-      const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
-      assert.deepEqual(requests, [
-        { url: '/utilities/imports/local-playlists/analyze', method: 'POST' }, { url: '/utilities/imports/local-playlists/analyze', method: 'POST' },
-      ]);
-      return { requests };
-    },
-  });
 });
 
 test('request capture: closing Settings resumes a deferred view on its own endpoint, once', async () => {

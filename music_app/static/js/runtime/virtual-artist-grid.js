@@ -4106,7 +4106,9 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
+    // An Album Top shows its albums alone.
+    showArtistSectionHeaders: !String(state.view.selected_album_top || '').trim()
+      && (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },

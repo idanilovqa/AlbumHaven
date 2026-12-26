@@ -119603,5 +119603,50 @@
       "the-half-heart-s-choices-are-reached-and-left-with-the-keyboard"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "a playlist opens from the side bar with every song, and Edit renames it and takes songs out",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playlist-opens-from-the-side-bar-with-every-song-and-edit-renames-it-and-takes-songs-out"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "an Album Top is made from the library search and opens as a gallery of its own",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-top-is-made-from-the-library-search-and-opens-as-a-gallery-of-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
+    "case": "playlist files show what was found, take the chosen kind and open once imported",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "playlist-files-show-what-was-found-take-the-chosen-kind-and-open-once-imported"
+    ],
+    "ownerApproval": "approved"
   }
 ]

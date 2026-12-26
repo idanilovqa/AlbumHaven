@@ -1117,6 +1117,16 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
     request_inventory_mutation_revision = int(
         library_state.get("inventory_mutation_revision") or 0
     )
+    if "album_top" in request.query_params:
+        actor = request.state.current_actor
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_album_top_payload(
+            account_id=actor.account_id, library_id=actor.current_library_id,
+            ref=request.query_params["album_top"], query_params=request.query_params,
+        )
+        if payload is None:
+            return JSONResponse({"ok": False, "error": "This Album Top no longer exists."}, status_code=404)
+        payload["inventory_mutation_revision"] = request_inventory_mutation_revision
+        return payload
     # The root gallery is always a published page: the full tier read every album, track and file (audit 2026-12-09
     # H1), so it answers the first page as the default request does.
     default_root_gallery_page = _is_postgres_root_album_browse_request(request)

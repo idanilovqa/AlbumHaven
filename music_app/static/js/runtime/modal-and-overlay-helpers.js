@@ -374,7 +374,16 @@ function openVersionPickerModal(album) {
 // collection page is named (URL, history, tree selection, recounts); these two helpers are its only readers.
 const LOOSE_TRACKS_INTERVIEWS_KEY = '@interviews';
 
+// A playlist opens as a page of this table (saved-lists.js), under a reserved page key.
+const PLAYLIST_PAGE_PREFIX = '@playlist:';
+function playlistPageRef(pageKey) {
+  const key = String(pageKey || '');
+  return key.startsWith(PLAYLIST_PAGE_PREFIX) ? key.slice(PLAYLIST_PAGE_PREFIX.length) : '';
+}
+
 function trackBelongsToLooseTracksPage(track, collectionKey) {
+  // A playlist's rows are read for it alone.
+  if (playlistPageRef(collectionKey)) return true;
   const exceptionType = String(track?.exception_type || '').trim();
   if (collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY) return exceptionType === 'Interview';
   return exceptionType === 'Custom Collection'
@@ -382,6 +391,7 @@ function trackBelongsToLooseTracksPage(track, collectionKey) {
 }
 
 function looseTracksPageTitle(collectionKey) {
+  if (playlistPageRef(collectionKey)) return playlistPageTitle(collectionKey);
   return collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY ? 'Interviews' : collectionKey;
 }
 
@@ -396,6 +406,7 @@ function getVisibleNonAlbumTracks(options = {}) {
   // artist, every Loose Tracks item opened empty).
   if (options.libraryWide) {
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) return openPlaylist(collectionName)?.rows || [];
     // A collection lists from the library-wide rows only once they are all read.
     const pagesFollow = Boolean(collectionName) && libraryLooseTracksIncomplete(view);
     const hydrated = !pagesFollow && (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks());
@@ -764,6 +775,7 @@ function syncOpenLooseTracksToInventory() {
   if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
   const view = state.view || {};
   const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (playlistPageRef(collectionName)) return;
   if (collectionName && !completeLibraryLooseTracks(view) && libraryNonAlbumCollectionCache?.collection === collectionName) {
     // The open collection was read on its own: only it is asked again.
     if (libraryNonAlbumCollectionRequest || hasHydratedCollectionLooseTracks(collectionName, view)) return;
@@ -1338,6 +1350,7 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
     // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
     // opening one collection read every loose track of the library, 809 KB, before showing a row).
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) return loadPlaylistPage(collectionName);
     if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()
         && !hasPartialLibraryNonAlbumTracks()) {
       return hydrateLibraryCollectionTracks(collectionName);
@@ -1580,8 +1593,9 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
       lengthDisplay: formatAlbumDuration(sectionSeconds),
     };
   }).filter(Boolean);
-  const totalSeconds = paged
-    ? Number(totals.duration_seconds) || 0
+  const playlistSeconds = playlistPageRef(collectionKey) ? openPlaylist(collectionKey)?.seconds : undefined;
+  const totalSeconds = paged || playlistSeconds !== undefined
+    ? Number(paged ? totals.duration_seconds : playlistSeconds) || 0
     : visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
   // Decided over every row, so rows appended later fit the columns the first paint drew; while pages follow,
@@ -1740,6 +1754,7 @@ async function fetchCustomCollectionArtwork(name) {
 
 async function loadCustomCollectionArtwork(collectionName) {
   const name = String(collectionName || '').trim();
+  if (playlistPageRef(name)) return null;
   if (!name) return null;
   const request = ++customCollectionArtworkRequest;
   const artwork = await fetchCustomCollectionArtwork(name);
@@ -2059,6 +2074,8 @@ function openNonAlbumModal(options = {}) {
   const libraryWide = options.libraryWide === true;
   const collectionName = String(options.collectionName || '').trim();
   const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
+  const playlistPage = libraryWide && Boolean(playlistPageRef(collectionName));
+  const playlist = playlistPage ? openPlaylist(collectionName) : null;
   const syncNavigation = options.syncNavigation !== false;
   const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
     && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
@@ -2070,11 +2087,11 @@ function openNonAlbumModal(options = {}) {
   const page = setNonAlbumPagePresentation(els.overlay, true);
   // Switching collections keeps the page open, so the tab title is renamed here too.
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
-  const partial = libraryWide && hasPartialLibraryNonAlbumTracks();
+  const partial = libraryWide && !playlistPage && hasPartialLibraryNonAlbumTracks();
   // The library-wide list a tag edit changed stays the one shown while the inventory revision moves on.
   // A collection lists from the library-wide rows only once every page of them is read.
-  const pagesFollow = libraryWide && libraryLooseTracksIncomplete();
-  const hydrationPending = libraryWide
+  const pagesFollow = libraryWide && !playlistPage && libraryLooseTracksIncomplete();
+  const hydrationPending = playlistPage ? !playlist : libraryWide
     ? (collectionName
       ? !completeLibraryLooseTracks() && (needsNonAlbumHydration({ libraryWide }) || pagesFollow)
       : !currentLibraryLooseTracks() && needsNonAlbumHydration({ libraryWide }))
@@ -2091,13 +2108,13 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = !hydrationPending
+  const subtitle = playlistPage ? (playlist ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
     : libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…';
   const title = looseTracksPageTitle(collectionName) || 'Loose Tracks';
-  const leadingHtml = collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
+  const leadingHtml = playlistPage ? '' : collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
     ? buildCustomCollectionHeaderArtworkMarkup(collectionName, collectionArtwork)
     : !libraryWide && state.view.selected_artist
     ? ButtonComponent.renderActionButton({
@@ -2114,7 +2131,7 @@ function openNonAlbumModal(options = {}) {
       title,
       subtitle,
       leadingHtml,
-      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
+      actionsHtml: playlistPage ? (playlist ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
@@ -2128,7 +2145,7 @@ function openNonAlbumModal(options = {}) {
       subtitle,
     });
   }
-  const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const waitExhausted = hydrationPending && libraryWide && !playlistPage && libraryNonAlbumWaitExhausted();
   const plan = !hydrationPending && looseTracks.length
     ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK, collectionName, totals: pageTotals })
     : null;
@@ -2139,10 +2156,10 @@ function openNonAlbumModal(options = {}) {
     ? buildNonAlbumTrackLoadingMarkup()
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : looseTracksEmptyMarkup();
+      : playlistPage ? '<div class="utility-empty-state">No songs yet</div>' : looseTracksEmptyMarkup();
   // A collection paints its final layout, its big artbox included when its artwork is known, while its rows load.
-  const collectionLayout = collectionName && (plan || (hydrationPending && collectionArtwork?.image_url));
-  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
+  const collectionLayout = collectionName && !playlistPage && (plan || (hydrationPending && collectionArtwork?.image_url));
+  els.table.innerHTML = (playlistPage ? '' : buildLooseTracksPreparationNoteHtml()) + (collectionLayout
     ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
     : tracksHtml);
   // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
@@ -2170,6 +2187,7 @@ function openNonAlbumModal(options = {}) {
     if (!hydrationPending) restoreLooseTracksSearchContext(els);
     rowsRender.settle();
     if (pages && looseTracksOpenPages === pages) observeLooseTracksPageEnd(els.table);
+    if (playlistPage && plan) observePlaylistPageEnd(els.table, plan, collectionName);
   };
   const later = plan?.later || [];
   const appendLaterRows = () => appendNonAlbumTrackChunks(els.table, plan, later, {
@@ -2208,7 +2226,7 @@ function openNonAlbumModal(options = {}) {
         // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
         // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
         // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
-        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
+        const known = playlistPage || Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
           || Boolean(collectionName && currentCollectionLooseTracks(collectionName));
         // While the one-time build runs, its status poll asks again when the build is done.
         const idle = !libraryNonAlbumHydrationRequest && !libraryNonAlbumCollectionRequest

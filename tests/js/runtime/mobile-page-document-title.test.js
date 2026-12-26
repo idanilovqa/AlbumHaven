@@ -37,6 +37,7 @@ function load(width) {
   };
   const context = {
     window: { innerWidth: width }, document, console, state: { view: {}, ui: {} },
+    looseTracksPageTitle: name => name, playlistPageRef: () => '',
   };
   vm.createContext(context);
   vm.runInContext(source, context);

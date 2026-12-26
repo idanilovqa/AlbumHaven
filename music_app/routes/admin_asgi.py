@@ -78,6 +78,9 @@ _CAPABILITY_GROUPS = (
             ("library.playlists.create", "Create playlists"),
             ("library.playlists.manage", "Edit own playlists"),
             ("library.playlists.items.manage", "Manage playlist items"),
+            ("library.album_tops.create", "Create Album Tops"),
+            ("library.album_tops.manage", "Edit own Album Tops"),
+            ("library.album_tops.items.manage", "Manage Album Top albums"),
             ("library.track_preferences.manage", "Track preferences"),
             ("library.album_preferences.manage", "Rate albums"),
             ("library.discovery.read", "Discovery and listening views"),
@@ -104,6 +107,7 @@ _LISTENER_DEFAULTS = frozenset(
         "library.media.read",
         "library.resources.read",
         "library.playlists.create",
+        "library.album_tops.create",
         "library.discovery.read",
     }
 )

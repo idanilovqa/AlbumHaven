@@ -1180,7 +1180,13 @@ function renderGalleryMainContext(bar, context) {
   const inlineDivider = bar.querySelector('[data-gallery-context-artist-divider]');
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
-  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : context.kind;
+  const albumTop = !mobileHome && resolveViewAlbumTop(state.view) ? state.view.album_top : null;
+  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : context.kind;
+  const editAlbumTop = bar.querySelector('[data-edit-saved-list]');
+  if (!albumTop) editAlbumTop?.remove();
+  else if (!editAlbumTop) {
+    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', savedListEditButtonHtml('album-tops', 'gallery-action-button'));
+  }
   summary.hidden = false;
   if (metadata) {
     metadata.hidden = true;
@@ -1198,6 +1204,10 @@ function renderGalleryMainContext(bar, context) {
   if (mobileHome) {
     name.textContent = document.getElementById('mobile-home')?.dataset.accountName || 'My music';
     summary.textContent = '';
+    oldInfo?.remove();
+  } else if (albumTop) {
+    name.textContent = albumTop.title;
+    summary.textContent = savedListCount('album-tops', state.view.album_count);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
@@ -1712,6 +1722,13 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
+  openAlbumTopFromLocation();
+}
+
+// The page renders unsearched browsing first; an Album Top's URL (a reload, a shared link) then opens it.
+function openAlbumTopFromLocation() {
+  const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
+  if (resolveViewAlbumTop(locationState) && !state.view.selected_album_top) void showAlbumTopGallery(locationState, false);
 }
 
 function createGalleryFamilyPaintController(toggle) {

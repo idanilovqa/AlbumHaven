@@ -1087,9 +1087,11 @@ function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
+  // An Album Top's gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
-    && !String(view?.selected_artist || '').trim();
+    && !String(view?.selected_artist || '').trim()
+    && !String(view?.selected_album_top || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {
@@ -1265,6 +1267,17 @@ function resolveMainGalleryCategorySelection(fallbackCategories = null) {
   );
 }
 
+// An Album Top's view comes only with its own payload: any other view the server sends clears it, while local
+// patches of the current view keep it.
+function resolveRuntimeAlbumTopFields(source, base) {
+  const owns = (key) => Object.prototype.hasOwnProperty.call(source, key);
+  const from = owns('selected_album_top') ? source : ['artist_groups', 'selected_artist', 'query'].some(owns) ? {} : base;
+  return {
+    selected_album_top: normalizeRuntimeString(from.selected_album_top, ''),
+    album_top: isRuntimePlainObject(from.album_top) ? { ...from.album_top } : null,
+  };
+}
+
 function normalizeViewPayload(payload, fallbackView = null) {
   const defaults = typeof appBootstrap?.getInitialView === 'function'
     ? appBootstrap.getInitialView()
@@ -1405,6 +1418,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
       initialViewPartialFallback,
     ),
     gallery_page: isRuntimePlainObject(source.gallery_page) ? { ...source.gallery_page } : null,
+    ...resolveRuntimeAlbumTopFields(source, base),
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };
@@ -2650,6 +2664,11 @@ function appendPlaylistStateParams(params, view, resolvedSurface) {
   }
 }
 
+// An Album Top's gallery belongs to unsearched, artist-less browsing.
+function resolveViewAlbumTop(view = {}) {
+  return view.query || view.selected_artist || view.all_artists_active ? '' : String(view.selected_album_top || '').trim();
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -2663,6 +2682,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewAlbumTop(view)) params.set('album_top', resolveViewAlbumTop(view));
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -2736,6 +2756,11 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
+  // An Album Top is one whole view: never paged, tiered, anchored or filtered like artists.
+  if (resolvedSurface === 'albums' && resolveViewAlbumTop(view)) {
+    params.set('album_top', resolveViewAlbumTop(view));
+    return `/view-data?${params}`;
+  }
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -2780,6 +2805,7 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
+    selected_album_top: u.searchParams.get('album_top') || '',
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),
@@ -9027,13 +9053,6 @@ const state = {
       requestGeneration: 0,
       followToken: 0,
     },
-    localPlaylistImport: {
-      selectedFile: null,
-      selectedFileName: '',
-      analyzeBusy: false,
-      error: '',
-      lastAnalysis: null,
-    },
     integrationDrafts: {
       lastfm: {
         username: '',
@@ -9372,6 +9391,11 @@ function renderSidebar() {
         && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
       void setLibraryNavigationMode('custom-collections');
     }
+    return;
+  }
+  if (Object.hasOwn(SAVED_LIST_KINDS, state.ui.libraryNavigationMode)) {
+    renderSavedListNavigation(state.ui.libraryNavigationMode);
+    if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }
   const sidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride) ? state.gallery.sidebarArtistsOverride : null;
@@ -11465,7 +11489,13 @@ function renderGalleryMainContext(bar, context) {
   const inlineDivider = bar.querySelector('[data-gallery-context-artist-divider]');
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
-  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : context.kind;
+  const albumTop = !mobileHome && resolveViewAlbumTop(state.view) ? state.view.album_top : null;
+  if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : context.kind;
+  const editAlbumTop = bar.querySelector('[data-edit-saved-list]');
+  if (!albumTop) editAlbumTop?.remove();
+  else if (!editAlbumTop) {
+    bar.querySelector('.gallery-bar__actions')?.insertAdjacentHTML('afterbegin', savedListEditButtonHtml('album-tops', 'gallery-action-button'));
+  }
   summary.hidden = false;
   if (metadata) {
     metadata.hidden = true;
@@ -11483,6 +11513,10 @@ function renderGalleryMainContext(bar, context) {
   if (mobileHome) {
     name.textContent = document.getElementById('mobile-home')?.dataset.accountName || 'My music';
     summary.textContent = '';
+    oldInfo?.remove();
+  } else if (albumTop) {
+    name.textContent = albumTop.title;
+    summary.textContent = savedListCount('album-tops', state.view.album_count);
     oldInfo?.remove();
   } else if (context.kind === 'gallery' || context.kind === 'family') {
     name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
@@ -11997,6 +12031,13 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
+  openAlbumTopFromLocation();
+}
+
+// The page renders unsearched browsing first; an Album Top's URL (a reload, a shared link) then opens it.
+function openAlbumTopFromLocation() {
+  const locationState = typeof parseBrowserUrlState === 'function' ? parseBrowserUrlState(window.location.href) : {};
+  if (resolveViewAlbumTop(locationState) && !state.view.selected_album_top) void showAlbumTopGallery(locationState, false);
 }
 
 function createGalleryFamilyPaintController(toggle) {
@@ -18145,10 +18186,17 @@ function installMobileLibraryModeRailGestures() {
   }, { passive: true });
 }
 
+// The library navigation modes: each names its tree's heading.
+const LIBRARY_NAVIGATION_MODE_HEADINGS = { artists: 'Artists', 'custom-collections': 'Custom Collections', playlists: 'Playlists', 'album-tops': 'Album Tops' };
+
+function normalizeLibraryNavigationMode(mode) {
+  return Object.hasOwn(LIBRARY_NAVIGATION_MODE_HEADINGS, mode) ? mode : 'artists';
+}
+
 function syncLibraryNavigationModePresentation(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
-  if (heading) heading.textContent = normalized === 'custom-collections' ? 'Custom Collections' : 'Artists';
+  if (heading) heading.textContent = LIBRARY_NAVIGATION_MODE_HEADINGS[normalized];
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -18411,11 +18459,13 @@ function libraryNavigationMainPanelKey(view = state.view || {}) {
   if (libraryLooseTracksPageOpen()) {
     return `page:${String(state.ui?.nonAlbumCollectionName || '').trim()}|${String(view.query || '').trim()}`;
   }
+  if (resolveViewAlbumTop(view)) return `album-top:${resolveViewAlbumTop(view)}`;
   return `gallery:${String(view.query || '').trim()}|${String(view.selected_artist || '').trim()}|${view.all_artists_active ? 1 : 0}`;
 }
 
 function libraryNavigationModeForMainPanel(view = state.view || {}) {
-  if (libraryLooseTracksPageOpen()) return 'custom-collections';
+  if (libraryLooseTracksPageOpen()) return playlistPageRef(state.ui?.nonAlbumCollectionName) ? 'playlists' : 'custom-collections';
+  if (resolveViewAlbumTop(view)) return 'album-tops';
   const searchWithoutArtist = String(view.query || '').trim()
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
@@ -18464,7 +18514,8 @@ function clearedSearchKeptGalleryArtist(previousKey, key) {
 // A page opening, switching or closing changes what the tree selects, in whichever tree is shown.
 function syncLibraryNavigationAfterPageChange() {
   if (syncLibraryNavigationToMainPanel()) return;
-  if (state.ui?.libraryNavigationMode === 'custom-collections') syncCustomCollectionNavigationSelection();
+  if (Object.hasOwn(SAVED_LIST_KINDS, state.ui?.libraryNavigationMode)) renderSavedListNavigation(state.ui.libraryNavigationMode);
+  else if (state.ui?.libraryNavigationMode === 'custom-collections') syncCustomCollectionNavigationSelection();
   else if (typeof renderSidebar === 'function') renderSidebar();
 }
 
@@ -18530,7 +18581,7 @@ function renderCustomCollectionNavigation(collections, { failure = '' } = {}) {
 }
 
 async function setLibraryNavigationMode(mode) {
-  const normalized = mode === 'custom-collections' ? mode : 'artists';
+  const normalized = normalizeLibraryNavigationMode(mode);
   const switched = state.ui.libraryNavigationMode !== normalized;
   state.ui.libraryNavigationMode = normalized;
   syncLibraryNavigationModePresentation(normalized);
@@ -18538,6 +18589,12 @@ async function setLibraryNavigationMode(mode) {
     const list = document.getElementById('sidebar-list');
     if (list) list.dataset.navigationTree = 'artists';
     renderSidebar();
+    return normalized;
+  }
+  if (Object.hasOwn(SAVED_LIST_KINDS, normalized)) {
+    document.getElementById('sidebar-list').dataset.navigationTree = normalized;
+    if (switched) setDesktopLibraryModeRailVisible(true);
+    await showSavedListNavigation(normalized);
     return normalized;
   }
   const key = customCollectionCatalogUrl().search;
@@ -18580,6 +18637,7 @@ function handleLibraryNavigationClick(event) {
     void setLibraryNavigationMode(modeButton.getAttribute('data-library-navigation-mode'));
     return true;
   }
+  if (handleSavedListClick(event)) return true;
   const collectionButton = event.target.closest?.('[data-open-custom-collection]');
   const allLooseTracksButton = event.target.closest?.('[data-open-loose-tracks]');
   if (!collectionButton && !allLooseTracksButton) return false;
@@ -19013,6 +19071,443 @@ function handleArtistsDrawerKeydown(event) {
 }
 
 // END js/runtime/shell-navigation-drawer.js
+
+// BEGIN js/runtime/saved-lists.js
+
+// Playlists and Album Tops: the account's own lists in the side bar, the page or gallery each opens, and the one
+// dialog that makes, edits or imports them. A playlist opens as a page of the Loose Tracks table, under a reserved
+// page key; an Album Top is a gallery view (view.selected_album_top).
+const SAVED_LIST_KINDS = {
+  playlists: { kind: 'playlist', route: '/playlists', name: 'Playlist', heading: 'Playlists', unit: 'song', find: 'Add songs from your library', ids: 'track_ids', actions: 'library.playlists' },
+  'album-tops': { kind: 'album_top', route: '/album-tops', name: 'Album Top', heading: 'Album Tops', unit: 'album', find: 'Add albums from your library', ids: 'album_ids', actions: 'library.album_tops' },
+};
+const PLAYLIST_FILE_TYPES = '.fpl,.fplite,.m3u,.m3u8,.pls,.xspf,.wpl,.zpl,.asx';
+const SAVED_LIST_SEARCH_DELAY_MS = 250;
+const savedLists = { lists: {}, titles: {}, requests: {}, playlist: null };
+
+function savedListAllowed(mode, action) {
+  const capabilities = window.AlbumHavenCapabilities;
+  return typeof capabilities?.allows !== 'function' || capabilities.allows(`${SAVED_LIST_KINDS[mode].actions}.${action}`);
+}
+
+async function requestSavedLists(url, { method = 'GET', json, body } = {}) {
+  const response = await fetch(url, {
+    method,
+    headers: { Accept: 'application/json', ...(json ? { 'Content-Type': 'application/json' } : {}) },
+    ...(json ? { body: JSON.stringify(json) } : body ? { body } : {}),
+  });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok || answer.ok === false) throw new Error(answer.error || 'This could not be done. Please try again.');
+  return answer;
+}
+
+// Makes (no ref), renames, deletes or, with `/items` after the ref, fills one list.
+function changeSavedList(mode, method, ref = '', json = null) {
+  return requestSavedLists(`${SAVED_LIST_KINDS[mode].route}${ref && `/${ref}`}`, { method, json });
+}
+
+function savedListCount(mode, count) {
+  const { unit } = SAVED_LIST_KINDS[mode];
+  return `${Number(count || 0).toLocaleString('en-US')} ${unit}${Number(count) === 1 ? '' : 's'}`;
+}
+
+// ---- The side bar
+
+function openSavedListRef(mode) {
+  if (mode === 'playlists') return libraryLooseTracksPageOpen() ? playlistPageRef(state.ui?.nonAlbumCollectionName) : '';
+  return libraryLooseTracksPageOpen() ? '' : resolveViewAlbumTop(state.view);
+}
+
+function renderSavedListNavigation(mode, failure = '') {
+  const list = document.getElementById('sidebar-list');
+  if (!list) return;
+  const { name } = SAVED_LIST_KINDS[mode];
+  const tree = window.NavigationTree;
+  const lists = savedLists.lists[mode];
+  const open = openSavedListRef(mode);
+  const add = savedListAllowed(mode, 'create') ? tree.renderItem({
+    action: true, variant: 'panel', key: 'new-saved-list', label: `New ${name}`, icon: '+',
+    attributes: { 'data-new-saved-list': mode },
+  }) + tree.renderSeparator({ label: SAVED_LIST_KINDS[mode].heading }) : '';
+  const rows = failure ? tree.renderEmpty({ text: failure })
+    : lists ? lists.map(({ ref, title, count }) => tree.renderItem({
+      action: true, variant: 'panel', key: ref, label: title, count, selected: ref === open,
+      attributes: { 'data-open-saved-list': ref, 'data-saved-list-mode': mode },
+    })).join('') : tree.renderSkeleton({ count: 3 });
+  const html = add + rows;
+  if (list.dataset.sidebarStructureSignature === html) return;
+  list.dataset.sidebarVirtualized = 'false';
+  list.innerHTML = html;
+  // The Artists tree rebuilds from scratch when it returns.
+  list.dataset.sidebarStructureSignature = html;
+  list.albumHavenSidebarVirtualWindow = null;
+}
+
+function loadSavedLists(mode, { fresh = false } = {}) {
+  if (!fresh && savedLists.requests[mode]) return savedLists.requests[mode];
+  const request = requestSavedLists(SAVED_LIST_KINDS[mode].route).then(({ lists }) => {
+    if (savedLists.requests[mode] !== request) return;
+    savedLists.lists[mode] = lists;
+    lists.forEach(({ ref, title }) => { savedLists.titles[ref] = title; });
+    if (state.ui.libraryNavigationMode === mode) renderSavedListNavigation(mode);
+  }).catch((error) => {
+    if (savedLists.requests[mode] === request && !savedLists.lists[mode] && state.ui.libraryNavigationMode === mode) {
+      renderSavedListNavigation(mode, error.message);
+    }
+  }).finally(() => { if (savedLists.requests[mode] === request) delete savedLists.requests[mode]; });
+  savedLists.requests[mode] = request;
+  return request;
+}
+
+async function showSavedListNavigation(mode) {
+  renderSavedListNavigation(mode);
+  // The live feed keeps a list that was read current.
+  if (!savedLists.lists[mode]) await loadSavedLists(mode);
+}
+
+function openSavedList(mode, ref) {
+  if (mode === 'playlists') {
+    savedLists.playlist = null;
+    openLooseTracksPage({ collectionName: `${PLAYLIST_PAGE_PREFIX}${ref}` });
+    return;
+  }
+  const page = getNonAlbumModalElements().overlay;
+  if (page && !page.hidden) closeNonAlbumModal();
+  void showAlbumTopGallery({ selected_album_top: ref });
+}
+
+// The gallery of one Album Top, or All artists once it is gone.
+function showAlbumTopGallery(request, push = true) {
+  return fetchAndRender(buildUrl({
+    surface_request: 'albums', visible_library_categories: state.view?.visible_library_categories || [], ...request,
+  }), push);
+}
+
+function handleSavedListClick(event) {
+  const target = (name) => event.target.closest?.(`[${name}]`);
+  const open = target('data-open-saved-list');
+  const create = target('data-new-saved-list');
+  const edit = target('data-edit-saved-list');
+  if (!open && !create && !edit) return false;
+  event.preventDefault();
+  if (open) openSavedList(open.getAttribute('data-saved-list-mode'), open.getAttribute('data-open-saved-list'));
+  else if (create) openSavedListDialog(create.getAttribute('data-new-saved-list'));
+  else void editSavedList(edit.getAttribute('data-edit-saved-list'));
+  if (!edit && isArtistsDrawerMobileViewport()) closeArtistsDrawer({ restoreFocus: false });
+  return true;
+}
+
+function savedListEditButtonHtml(mode, className) {
+  if (!savedListAllowed(mode, 'manage')) return '';
+  const label = `Edit ${SAVED_LIST_KINDS[mode].name}`;
+  return ButtonComponent.renderActionButton({
+    icon: 'edit', ariaLabel: label, title: label, className, attributes: { 'data-edit-saved-list': mode },
+  });
+}
+
+// ---- The playlist page (openNonAlbumModal asks these for a page key that names a playlist)
+
+function openPlaylist(pageKey) {
+  const ref = playlistPageRef(pageKey);
+  return ref && savedLists.playlist?.ref === ref ? savedLists.playlist : null;
+}
+
+function playlistPageTitle(pageKey) {
+  return openPlaylist(pageKey)?.title || savedLists.titles[playlistPageRef(pageKey)] || 'Playlist';
+}
+
+async function loadPlaylistPage(pageKey, { more = false } = {}) {
+  const ref = playlistPageRef(pageKey);
+  const held = openPlaylist(pageKey);
+  const after = more ? held?.after : 0;
+  if (more && !after) return [];
+  const answer = await requestSavedLists(`/playlists/${encodeURIComponent(ref)}/songs?after=${after || 0}`);
+  // Another playlist was opened, or this one was read again, while the page was on its way.
+  if (more && openPlaylist(pageKey) !== held) return [];
+  const rows = answer.library_non_album_tracks || [];
+  savedLists.playlist = more
+    ? Object.assign(held, { rows: held.rows.concat(rows), after: answer.after })
+    : { ref, title: answer.list.title, count: answer.list.count, seconds: answer.duration_seconds, rows, after: answer.after };
+  return rows;
+}
+
+let playlistPageEndObserver = null;
+// Later pages join the drawn table as its end comes near.
+function observePlaylistPageEnd(table, plan, pageKey) {
+  playlistPageEndObserver?.disconnect();
+  playlistPageEndObserver = null;
+  const held = openPlaylist(pageKey);
+  const last = table.querySelector('.compact-data-table-body')?.lastElementChild;
+  if (!held?.after || !last || typeof IntersectionObserver !== 'function') return;
+  const current = () => openPlaylist(pageKey) === held && last.isConnected;
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    observer.disconnect();
+    const drawn = held.rows.length;
+    loadPlaylistPage(pageKey, { more: true }).then((rows) => {
+      if (!current()) return;
+      // A page whose songs have no working file adds no rows; the next one may.
+      if (rows.length) appendNonAlbumTrackChunk(table, plan, { groupIndex: 0, items: rows, startingIndex: drawn, rowOffset: drawn });
+      attachSharedPlayer();
+      nonAlbumTrackSelectionController?.refreshRows?.();
+      observePlaylistPageEnd(table, plan, pageKey);
+    }).catch((error) => { if (current()) showToast(error.message, 'error', 3200); });
+  }, { rootMargin: '0px 0px 1200px 0px' });
+  observer.observe(last);
+  playlistPageEndObserver = observer;
+}
+
+// ---- Changes: this tab's own and those the live feed reports
+
+function refreshSavedLists(mode) {
+  if (savedLists.lists[mode] || state.ui.libraryNavigationMode === mode) void loadSavedLists(mode, { fresh: true });
+  const ref = openSavedListRef(mode);
+  if (!ref) {
+    if (mode === 'playlists') savedLists.playlist = null;
+    return;
+  }
+  if (mode === 'playlists') {
+    void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage).catch(() => closeNonAlbumModal());
+  } else void showAlbumTopGallery({ selected_album_top: ref }, false);
+}
+
+function savedListRemoved(mode, ref) {
+  savedLists.lists[mode] = savedLists.lists[mode]?.filter((item) => item.ref !== ref);
+  if (openSavedListRef(mode) === ref) {
+    if (mode === 'playlists') closeNonAlbumModal();
+    else void showAlbumTopGallery({ all_artists_active: true });
+  }
+  void setLibraryNavigationMode(mode);
+}
+
+// ---- The dialog
+
+function savedListEntryHtml(mode, item, action) {
+  const id = item.id;
+  const detail = [item.artist, mode === 'playlists' ? item.album : item.year].filter(Boolean).join(' · ');
+  const button = action === 'add'
+    ? ButtonComponent.renderButton({ label: 'Add', size: 'small', ariaLabel: `Add ${item.title}`, attributes: { 'data-saved-list-add': id } })
+    : ButtonComponent.renderActionButton({ icon: 'close', presentation: 'bare', ariaLabel: `Remove ${item.title}`, attributes: { 'data-saved-list-drop': id } });
+  return `<li class="saved-list-entry">${buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' })}<span class="saved-list-entry__text"><span>${escapeHtml(item.title || '')}</span><small>${escapeHtml(detail)}</small></span>${button}</li>`;
+}
+
+function savedListDialogHtml(title) {
+  return `<div class="saved-list-form">
+    <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(title)}" data-saved-list-title></label>
+    ${document.getElementById('saved-list-search-field').innerHTML}
+    <ul class="saved-list-entries" data-saved-list-entries aria-live="polite"></ul>
+    <input type="file" accept="${PLAYLIST_FILE_TYPES}" multiple hidden data-saved-list-files></div>`;
+}
+
+// `saved` (with the entries it holds) edits that list; without it a new one is made. Nothing is written before Save.
+function openSavedListDialog(mode, saved = null) {
+  const { name, ids, find } = SAVED_LIST_KINDS[mode];
+  const chosen = new Map((saved?.entries || []).map((item) => [item.id, item]));
+  const held = new Set(chosen.keys());
+  let found = null;
+  let timer = 0;
+  let generation = 0;
+  let files = null;
+  let remove = false;
+  let extra = null;
+  const finished = showAppFormDialog({
+    title: `${saved ? 'Edit' : 'New'} ${name}`,
+    submitLabel: saved ? 'Save' : 'Create',
+    submitEnabled: Boolean(saved),
+    contentHtml: savedListDialogHtml(saved?.title || ''),
+    onMount(content, controls) {
+      const field = (key) => content.querySelector(key === 'search' ? 'input[type="search"]' : `[data-saved-list-${key}]`);
+      Object.assign(field('search'), { placeholder: find, ariaLabel: find });
+      const draw = () => {
+        const items = found || [...chosen.values()];
+        field('entries').innerHTML = items.map((item) => savedListEntryHtml(mode, item, chosen.has(item.id) ? 'drop' : 'add')).join('')
+          || (found ? '<li class="utility-empty-state compact">No match found</li>' : '');
+      };
+      const submit = document.getElementById('app-form-submit');
+      const leave = (action) => { action(); document.getElementById('app-form-cancel').click(); };
+      field('title').addEventListener('input', (event) => controls.setSubmitEnabled(Boolean(event.target.value.trim())));
+      field('title').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); submit.click(); } });
+      field('search').addEventListener('input', (event) => {
+        clearTimeout(timer);
+        const query = event.target.value.trim();
+        const asked = ++generation;
+        if (query.length < 2) { found = null; draw(); return; }
+        timer = setTimeout(() => {
+          const kind = SAVED_LIST_KINDS[mode].kind;
+          requestSavedLists(`/library/list-search?${new URLSearchParams({ q: query, kind })}`).then((answer) => {
+            if (asked === generation) { found = answer.found; draw(); }
+          }).catch((error) => { if (asked === generation) document.getElementById('app-form-error').textContent = error.message; });
+        }, SAVED_LIST_SEARCH_DELAY_MS);
+      });
+      field('entries').addEventListener('click', (event) => {
+        const add = event.target.closest('[data-saved-list-add]');
+        const drop = event.target.closest('[data-saved-list-drop]');
+        if (add) { const id = Number(add.dataset.savedListAdd); chosen.set(id, found.find((item) => item.id === id)); }
+        else if (drop) chosen.delete(Number(drop.dataset.savedListDrop));
+        else return;
+        draw();
+        field('search').focus();
+      });
+      field('files').addEventListener('change', (event) => {
+        if (event.target.files.length) leave(() => { files = [...event.target.files]; });
+      });
+      const canImport = window.AlbumHavenCapabilities?.allows?.('integration.local_playlists.analyze') !== false;
+      if (saved || canImport) {
+        const holder = document.createElement('div');
+        holder.innerHTML = ButtonComponent.renderButton({ label: saved ? 'Delete' : 'Import file', className: 'saved-list-form__extra' });
+        extra = holder.firstElementChild;
+        extra.addEventListener('click', () => (saved ? leave(() => { remove = true; }) : field('files').click()));
+        document.getElementById('app-form-cancel').before(extra);
+      }
+      draw();
+      field('title').focus();
+    },
+    onClose() { clearTimeout(timer); generation += 1; extra?.remove(); },
+    async onSubmit(content) {
+      const title = content.querySelector('[data-saved-list-title]').value;
+      let list = saved;
+      if (!saved) ({ list } = await changeSavedList(mode, 'POST', '', { title }));
+      else if (title.trim() !== saved.title) await changeSavedList(mode, 'PATCH', saved.ref, { title });
+      const added = [...chosen.keys()].filter((id) => !held.has(id));
+      const dropped = [...held].filter((id) => !chosen.has(id));
+      if (dropped.length) await changeSavedList(mode, 'DELETE', `${list.ref}/items`, { [ids]: dropped });
+      if (added.length) await changeSavedList(mode, 'POST', `${list.ref}/items`, { [ids]: added });
+      return list;
+    },
+  });
+  return finished.then(async (list) => {
+    if (files) return openPlaylistImport(files);
+    if (remove) return deleteSavedList(mode, saved);
+    if (!list) return null;
+    if (saved) {
+      refreshSavedLists(mode);
+    } else {
+      await loadSavedLists(mode, { fresh: true });
+      openSavedList(mode, list.ref);
+    }
+    return list;
+  });
+}
+
+async function editSavedList(mode) {
+  const ref = openSavedListRef(mode);
+  if (mode === 'album-tops') {
+    const albums = (state.view.artist_groups || []).flatMap((group) => group.albums || []);
+    return openSavedListDialog(mode, { ref, title: state.view.album_top?.title || '',
+      entries: albums.map((album) => ({ id: Number(album.album_id), title: album.display_name || album.name, artist: album.album_artist, year: album.year, cover_ref: album.cover_ref })) });
+  }
+  const held = openPlaylist(state.ui.nonAlbumCollectionName);
+  if (!held) return null;
+  // The rows read so far: a long playlist lists more once it is scrolled.
+  return openSavedListDialog(mode, { ref, title: held.title,
+    entries: held.rows.map((row) => ({ id: Number(row.track_id), title: row.title, artist: row.artist, album: row.album, cover_ref: row.cover_ref })) });
+}
+
+async function deleteSavedList(mode, saved) {
+  const confirmed = await showAppFormDialog({ title: `Delete ${saved.title}?`, submitLabel: 'Delete',
+    description: 'Your music files stay.',
+    onSubmit: () => changeSavedList(mode, 'DELETE', saved.ref) });
+  if (confirmed) savedListRemoved(mode, saved.ref);
+  return confirmed;
+}
+
+// ---- Importing playlist files
+
+function choosePlaylistFiles() {
+  const input = document.createElement('input');
+  Object.assign(input, { type: 'file', multiple: true, accept: PLAYLIST_FILE_TYPES });
+  input.addEventListener('change', () => { if (input.files.length) void openPlaylistImport([...input.files]); });
+  input.click();
+}
+
+function playlistImportSummary(item, kind) {
+  const count = (number, unit) => `${number.toLocaleString('en-US')} ${unit}${number === 1 ? '' : 's'}`;
+  return [
+    kind === 'album_top' ? `${count(item.albums, 'album')} found` : `${count(item.songs, 'song')} found`,
+    item.repeated && kind === 'playlist' ? `${count(item.repeated, 'repeat')} removed` : '',
+    item.missing ? `${count(item.missing, 'song')} not in your library` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+function playlistImportRowHtml(entry, index) {
+  if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
+  const { preview } = entry;
+  const missing = preview.missing_names?.length
+    ? `<details><summary>Not found</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}</ul></details>` : '';
+  return `<li class="saved-list-import" data-playlist-import="${index}">
+    <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
+    ${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}
+    <small data-playlist-import-summary></small>${missing}</li>`;
+}
+
+// Every file is read first, one at a time, and nothing is added before Import.
+async function openPlaylistImport(files) {
+  const entries = [];
+  let closed = false;
+  const imported = await showAppFormDialog({
+    title: files.length === 1 ? 'Import playlist' : 'Import playlists',
+    submitLabel: 'Import', submitEnabled: false,
+    contentHtml: '<ul class="saved-list-entries saved-list-imports" data-playlist-imports></ul><p role="status" data-playlist-import-progress></p>',
+    onMount(content, controls) {
+      const list = content.querySelector('[data-playlist-imports]');
+      const progress = content.querySelector('[data-playlist-import-progress]');
+      const show = (index) => {
+        const row = list.querySelector(`[data-playlist-import="${index}"]`);
+        const entry = entries[index];
+        if (!row) return;
+        ButtonComponent.syncTextSwitch(row.querySelector('.ui-text-switch'), entry.kind === 'album_top');
+        row.querySelector('[data-playlist-import-summary]').textContent = playlistImportSummary(entry.preview, entry.kind);
+      };
+      list.addEventListener('click', (event) => {
+        const choice = event.target.closest('[data-playlist-import-kind]');
+        if (!choice) return;
+        const index = Number(choice.closest('[data-playlist-import]').dataset.playlistImport);
+        entries[index].kind = choice.getAttribute('data-playlist-import-kind');
+        show(index);
+      });
+      void (async () => {
+        for (const [index, file] of files.entries()) {
+          if (closed) return;
+          progress.textContent = `Reading ${file.name}…`;
+          const entry = { file: file.name };
+          try {
+            entry.preview = (await requestSavedLists(`/utilities/imports/local-playlists/analyze?${new URLSearchParams({ filename: file.name })}`,
+              { method: 'POST', body: file })).preview;
+            entry.kind = entry.preview.kind;
+          } catch (error) { entry.error = error.message; }
+          if (closed) return;
+          entries.push(entry);
+          list.insertAdjacentHTML('beforeend', playlistImportRowHtml(entry, index));
+          show(index);
+        }
+        progress.remove();
+        controls.setSubmitEnabled(entries.some((entry) => entry.preview?.ref));
+      })();
+    },
+    onClose() { closed = true; },
+    async onSubmit(content) {
+      let last = null;
+      for (const [index, entry] of entries.entries()) {
+        if (!entry.preview?.ref || entry.done) continue;
+        const title = content.querySelector(`[data-playlist-import="${index}"] [data-playlist-import-title]`).value;
+        entry.done = last = await requestSavedLists('/utilities/imports/local-playlists/import',
+          { method: 'POST', json: { ref: entry.preview.ref, kind: entry.kind, title } });
+      }
+      return last || entries.findLast((entry) => entry.done)?.done;
+    },
+  });
+  if (!imported) {
+    // An import stopped by an error may have added the lists before it.
+    if (entries.some((entry) => entry.done)) Object.keys(SAVED_LIST_KINDS).forEach((mode) => refreshSavedLists(mode));
+    return null;
+  }
+  Object.keys(SAVED_LIST_KINDS).forEach((mode) => { void loadSavedLists(mode, { fresh: true }); });
+  if (typeof closeUtilityModal === 'function' && document.getElementById('utility-modal')?.hidden === false) closeUtilityModal();
+  openSavedList(imported.kind === 'album_top' ? 'album-tops' : 'playlists', imported.list.ref);
+  return imported;
+}
+
+// END js/runtime/saved-lists.js
 
 // BEGIN js/runtime/account-menu.js
 
@@ -22865,7 +23360,16 @@ function openVersionPickerModal(album) {
 // collection page is named (URL, history, tree selection, recounts); these two helpers are its only readers.
 const LOOSE_TRACKS_INTERVIEWS_KEY = '@interviews';
 
+// A playlist opens as a page of this table (saved-lists.js), under a reserved page key.
+const PLAYLIST_PAGE_PREFIX = '@playlist:';
+function playlistPageRef(pageKey) {
+  const key = String(pageKey || '');
+  return key.startsWith(PLAYLIST_PAGE_PREFIX) ? key.slice(PLAYLIST_PAGE_PREFIX.length) : '';
+}
+
 function trackBelongsToLooseTracksPage(track, collectionKey) {
+  // A playlist's rows are read for it alone.
+  if (playlistPageRef(collectionKey)) return true;
   const exceptionType = String(track?.exception_type || '').trim();
   if (collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY) return exceptionType === 'Interview';
   return exceptionType === 'Custom Collection'
@@ -22873,6 +23377,7 @@ function trackBelongsToLooseTracksPage(track, collectionKey) {
 }
 
 function looseTracksPageTitle(collectionKey) {
+  if (playlistPageRef(collectionKey)) return playlistPageTitle(collectionKey);
   return collectionKey === LOOSE_TRACKS_INTERVIEWS_KEY ? 'Interviews' : collectionKey;
 }
 
@@ -22887,6 +23392,7 @@ function getVisibleNonAlbumTracks(options = {}) {
   // artist, every Loose Tracks item opened empty).
   if (options.libraryWide) {
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) return openPlaylist(collectionName)?.rows || [];
     // A collection lists from the library-wide rows only once they are all read.
     const pagesFollow = Boolean(collectionName) && libraryLooseTracksIncomplete(view);
     const hydrated = !pagesFollow && (hasHydratedLibraryNonAlbumTracks() || hasPartialLibraryNonAlbumTracks());
@@ -23255,6 +23761,7 @@ function syncOpenLooseTracksToInventory() {
   if (looseTracksPreparationPercent() !== null || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.has('library')) return;
   const view = state.view || {};
   const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (playlistPageRef(collectionName)) return;
   if (collectionName && !completeLibraryLooseTracks(view) && libraryNonAlbumCollectionCache?.collection === collectionName) {
     // The open collection was read on its own: only it is asked again.
     if (libraryNonAlbumCollectionRequest || hasHydratedCollectionLooseTracks(collectionName, view)) return;
@@ -23829,6 +24336,7 @@ async function hydrateDeferredNonAlbumTracks(options = {}) {
     // A collection page reads its own collection unless the library-wide list is already held (owner 2026-12-07:
     // opening one collection read every loose track of the library, 809 KB, before showing a row).
     const collectionName = String(options.collectionName || '').trim();
+    if (playlistPageRef(collectionName)) return loadPlaylistPage(collectionName);
     if (collectionName && !String(state.view?.query || '').trim() && !completeLibraryLooseTracks()
         && !hasPartialLibraryNonAlbumTracks()) {
       return hydrateLibraryCollectionTracks(collectionName);
@@ -24071,8 +24579,9 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
       lengthDisplay: formatAlbumDuration(sectionSeconds),
     };
   }).filter(Boolean);
-  const totalSeconds = paged
-    ? Number(totals.duration_seconds) || 0
+  const playlistSeconds = playlistPageRef(collectionKey) ? openPlaylist(collectionKey)?.seconds : undefined;
+  const totalSeconds = paged || playlistSeconds !== undefined
+    ? Number(paged ? totals.duration_seconds : playlistSeconds) || 0
     : visibleItems.reduce((sum, item) => sum + (Number(item?.duration_seconds) || 0), 0);
   const groupIndexes = new Map(groups.map((group, index) => [group.sectionKey, index]));
   // Decided over every row, so rows appended later fit the columns the first paint drew; while pages follow,
@@ -24231,6 +24740,7 @@ async function fetchCustomCollectionArtwork(name) {
 
 async function loadCustomCollectionArtwork(collectionName) {
   const name = String(collectionName || '').trim();
+  if (playlistPageRef(name)) return null;
   if (!name) return null;
   const request = ++customCollectionArtworkRequest;
   const artwork = await fetchCustomCollectionArtwork(name);
@@ -24550,6 +25060,8 @@ function openNonAlbumModal(options = {}) {
   const libraryWide = options.libraryWide === true;
   const collectionName = String(options.collectionName || '').trim();
   const collectionArtwork = state.ui.customCollectionArtworkByName?.[collectionName] || null;
+  const playlistPage = libraryWide && Boolean(playlistPageRef(collectionName));
+  const playlist = playlistPage ? openPlaylist(collectionName) : null;
   const syncNavigation = options.syncNavigation !== false;
   const samePage = !els.overlay.hidden && state.ui.nonAlbumLibraryWide === libraryWide
     && String(state.ui.nonAlbumCollectionName || '').trim() === collectionName;
@@ -24561,11 +25073,11 @@ function openNonAlbumModal(options = {}) {
   const page = setNonAlbumPagePresentation(els.overlay, true);
   // Switching collections keeps the page open, so the tab title is renamed here too.
   if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
-  const partial = libraryWide && hasPartialLibraryNonAlbumTracks();
+  const partial = libraryWide && !playlistPage && hasPartialLibraryNonAlbumTracks();
   // The library-wide list a tag edit changed stays the one shown while the inventory revision moves on.
   // A collection lists from the library-wide rows only once every page of them is read.
-  const pagesFollow = libraryWide && libraryLooseTracksIncomplete();
-  const hydrationPending = libraryWide
+  const pagesFollow = libraryWide && !playlistPage && libraryLooseTracksIncomplete();
+  const hydrationPending = playlistPage ? !playlist : libraryWide
     ? (collectionName
       ? !completeLibraryLooseTracks() && (needsNonAlbumHydration({ libraryWide }) || pagesFollow)
       : !currentLibraryLooseTracks() && needsNonAlbumHydration({ libraryWide }))
@@ -24582,13 +25094,13 @@ function openNonAlbumModal(options = {}) {
   const pendingTotal = libraryWide && hydrationPending && typeof customCollectionCatalogTrackCount === 'function'
     ? customCollectionCatalogTrackCount(collectionName)
     : undefined;
-  const subtitle = !hydrationPending
+  const subtitle = playlistPage ? (playlist ? savedListCount('playlists', playlist.count) : '') : !hydrationPending
     ? `${formatLooseTrackCount(listTotals ? Number(listTotals.track_count) || 0 : looseTracks.length)}${scope}`
     : Number.isInteger(pendingTotal)
     ? formatLooseTrackCount(pendingTotal)
     : libraryWide ? 'Loading loose tracks across the library…' : 'Loading loose tracks…';
   const title = looseTracksPageTitle(collectionName) || 'Loose Tracks';
-  const leadingHtml = collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
+  const leadingHtml = playlistPage ? '' : collectionName && collectionName !== LOOSE_TRACKS_INTERVIEWS_KEY
     ? buildCustomCollectionHeaderArtworkMarkup(collectionName, collectionArtwork)
     : !libraryWide && state.view.selected_artist
     ? ButtonComponent.renderActionButton({
@@ -24605,7 +25117,7 @@ function openNonAlbumModal(options = {}) {
       title,
       subtitle,
       leadingHtml,
-      actionsHtml: looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
+      actionsHtml: playlistPage ? (playlist ? savedListEditButtonHtml('playlists', 'album-details-header__action') : '') : looseTracks.length ? buildLooseTracksHeaderActionsHtml({ showClose: !page }) : '',
     });
   }
   if (typeof presentMobilePage === 'function') {
@@ -24619,7 +25131,7 @@ function openNonAlbumModal(options = {}) {
       subtitle,
     });
   }
-  const waitExhausted = hydrationPending && libraryWide && libraryNonAlbumWaitExhausted();
+  const waitExhausted = hydrationPending && libraryWide && !playlistPage && libraryNonAlbumWaitExhausted();
   const plan = !hydrationPending && looseTracks.length
     ? planNonAlbumTrackSections(looseTracks, { firstRows: LOOSE_TRACKS_ROWS_PER_CHUNK, collectionName, totals: pageTotals })
     : null;
@@ -24630,10 +25142,10 @@ function openNonAlbumModal(options = {}) {
     ? buildNonAlbumTrackLoadingMarkup()
     : plan
       ? `${plan.html}${partial || looseTracksScanRunning() ? buildLooseTracksPartialNoteHtml() : ''}`
-      : looseTracksEmptyMarkup();
+      : playlistPage ? '<div class="utility-empty-state">No songs yet</div>' : looseTracksEmptyMarkup();
   // A collection paints its final layout, its big artbox included when its artwork is known, while its rows load.
-  const collectionLayout = collectionName && (plan || (hydrationPending && collectionArtwork?.image_url));
-  els.table.innerHTML = buildLooseTracksPreparationNoteHtml() + (collectionLayout
+  const collectionLayout = collectionName && !playlistPage && (plan || (hydrationPending && collectionArtwork?.image_url));
+  els.table.innerHTML = (playlistPage ? '' : buildLooseTracksPreparationNoteHtml()) + (collectionLayout
     ? buildCustomCollectionDetailMarkup(looseTracks, collectionName, collectionArtwork, { tracksHtml })
     : tracksHtml);
   // The search this table was drawn for, so a redraw for another search knows what the user was looking at.
@@ -24661,6 +25173,7 @@ function openNonAlbumModal(options = {}) {
     if (!hydrationPending) restoreLooseTracksSearchContext(els);
     rowsRender.settle();
     if (pages && looseTracksOpenPages === pages) observeLooseTracksPageEnd(els.table);
+    if (playlistPage && plan) observePlaylistPageEnd(els.table, plan, collectionName);
   };
   const later = plan?.later || [];
   const appendLaterRows = () => appendNonAlbumTrackChunks(els.table, plan, later, {
@@ -24699,7 +25212,7 @@ function openNonAlbumModal(options = {}) {
         // Library-wide answers repaint through rerenderOpenLibraryNonAlbumModal, and a still-preparing answer
         // waits for its armed retry. A loading table that no answer replaced (owner 2026-12-05: a search
         // cleared at once stayed on its placeholder rows) is redrawn once its list is known, or asks once more.
-        const known = Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
+        const known = playlistPage || Boolean(currentLibraryLooseTracks()) || !needsNonAlbumHydration({ libraryWide })
           || Boolean(collectionName && currentCollectionLooseTracks(collectionName));
         // While the one-time build runs, its status poll asks again when the build is done.
         const idle = !libraryNonAlbumHydrationRequest && !libraryNonAlbumCollectionRequest
@@ -32869,7 +33382,8 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings',
+  'playlist.updated', 'playlist.removed', 'album_top.updated', 'album_top.removed']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -32894,6 +33408,8 @@ function flushLibraryLiveEvents() {
   if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
     refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
   }
+  if (kinds.has('playlist.updated') || kinds.has('playlist.removed') || resync) refreshSavedLists('playlists');
+  if (kinds.has('album_top.updated') || kinds.has('album_top.removed') || resync) refreshSavedLists('album-tops');
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {
@@ -35275,7 +35791,7 @@ function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
   if (item?.key === 'local_playlist_import') {
-    return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
+    return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
     return `<div class="utility-rule-detail">${buildFoobarSourceSection()}
@@ -46290,76 +46806,6 @@ async function reconcileLastfmTimeZoneDraft(lastfm) {
   provenance.source = 'detected';
   provenance.value = detectedTimeZone;
   await persistDetectedLastfmTimeZone(detectedTimeZone, provenance);
-}
-
-function handleLocalPlaylistImportFileSelection(file) {
-  state.utility.localPlaylistImport = {
-    ...(state.utility.localPlaylistImport || {}),
-    selectedFile: file || null,
-    selectedFileName: file?.name || '',
-    error: '',
-    lastAnalysis: null,
-  };
-  renderUtilityModalContent();
-}
-
-async function runLocalPlaylistImportAnalysis() {
-  const importState = state.utility.localPlaylistImport || {};
-  if (importState.analyzeBusy) return;
-  const selectedFile = importState.selectedFile || null;
-  if (!selectedFile) {
-    state.utility.localPlaylistImport = {
-      ...importState,
-      error: 'Select a local playlist file before running analysis.',
-      lastAnalysis: null,
-    };
-    renderUtilityModalContent();
-    return;
-  }
-  state.utility.localPlaylistImport = {
-    ...importState,
-    analyzeBusy: true,
-    error: '',
-  };
-  renderUtilityModalContent();
-  try {
-    const formData = new FormData();
-    formData.append('playlist_file', selectedFile);
-    const selectedIntegration = typeof getSelectedUtilityIntegration === 'function'
-      ? getSelectedUtilityIntegration()
-      : null;
-    const analyzeRoute = String(selectedIntegration?.analyze_route || '/utilities/imports/local-playlists/analyze');
-    const response = await fetch(analyzeRoute, {
-      method: 'POST',
-      body: formData,
-      headers: { Accept: 'application/json' },
-    });
-    const data = await response.json();
-    if (!response.ok || data?.ok === false) {
-      throw new Error(String(data?.error || 'Unable to analyze the selected local playlist.'));
-    }
-    state.utility.localPlaylistImport = {
-      ...state.utility.localPlaylistImport,
-      selectedFile,
-      selectedFileName: selectedFile?.name || '',
-      analyzeBusy: false,
-      error: '',
-      lastAnalysis: data.analysis || null,
-    };
-  } catch (error) {
-    console.error('[AlbumHaven][LocalPlaylistImport] Failed to analyze playlist.', error);
-    state.utility.localPlaylistImport = {
-      ...state.utility.localPlaylistImport,
-      selectedFile,
-      selectedFileName: selectedFile?.name || '',
-      analyzeBusy: false,
-      error: String(error?.message || 'Unable to analyze the selected local playlist.'),
-      lastAnalysis: null,
-    };
-    showToast('Unable to analyze the selected local playlist.', 'error', 3200);
-  } finally {
-    renderUtilityModalContent();
-  }
 }
 
 // A prefetch this recent is as fresh as a forced reload; inventory changes
@@ -68220,7 +68666,9 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    showArtistSectionHeaders: !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
+    // An Album Top shows its albums alone.
+    showArtistSectionHeaders: !String(state.view.selected_album_top || '').trim()
+      && (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },
@@ -71092,10 +71540,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
-  const analyzeLocalPlaylistButton = event.target.closest('[data-analyze-local-playlist="1"]');
-  if (analyzeLocalPlaylistButton) {
+  const importPlaylistButton = event.target.closest('[data-local-playlist-import="1"]');
+  if (importPlaylistButton) {
     event.preventDefault();
-    await runLocalPlaylistImportAnalysis();
+    choosePlaylistFiles();
     return;
   }
 
@@ -71891,14 +72339,6 @@ function renderUtilityModalContentAndRestoreProblemExclusionFocus(rowKey) {
 
 function handleUtilityBootstrapInput(event) {
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
-  const localPlaylistFileInput = event.target.closest('[data-local-playlist-import-file]');
-  if (localPlaylistFileInput) {
-    const file = Array.isArray(localPlaylistFileInput.files)
-      ? (localPlaylistFileInput.files[0] || null)
-      : (localPlaylistFileInput.files?.[0] || null);
-    handleLocalPlaylistImportFileSelection(file);
-    return;
-  }
   const lastfmInput = event.target.closest('[data-lastfm-field]');
   if (lastfmInput) {
     const field = lastfmInput.getAttribute('data-lastfm-field') || '';
@@ -72952,6 +73392,7 @@ function handleGalleryBootstrapClick(event) {
       && resolveViewSurface(state.view || {}) === 'albums'
       && !String(state.view?.query || '').trim()
       && !String(state.view?.selected_artist || '').trim()
+      && !String(state.view?.selected_album_top || '').trim()
       && !(Array.isArray(state.view?.related_filter_artists) && state.view.related_filter_artists.length)
       && !Boolean(state.view?.primary_filter_active)
       && !Boolean(state.view?.gallery_page?.has_previous)
@@ -73016,6 +73457,8 @@ function handleGalleryBootstrapClick(event) {
       } : {}),
       query: activeSearchQuery,
       selected_artist: '',
+      selected_album_top: '',
+      album_top: null,
       all_artists_active: !opensMobileHome,
       related_filter_artists: [],
       primary_filter_active: false,
@@ -76524,7 +76967,7 @@ function currentAlbumHavenPageTitle() {
     return String(album?.display_name || album?.name || 'Album');
   }
   if (open('utility-modal')) return 'Settings';
-  if (open('non-album-modal')) return String(state.ui?.nonAlbumCollectionName || '').trim() || 'Loose Tracks';
+  if (open('non-album-modal')) return looseTracksPageTitle(String(state.ui?.nonAlbumCollectionName || '').trim()) || 'Loose Tracks';
   const query = String(state.view?.query || '').trim();
   if (query) return `Search: ${query}`;
   return String(state.view?.selected_artist || '').trim();
@@ -76798,7 +77241,7 @@ function syncMobileAlbumHeader() {
   const identity = document.querySelector('#track-modal .mobile-album-identity');
   const albumPage = active?.kind === 'album' && usesMobilePageLayout();
   const collectionPage = active?.kind === 'non-album'
-    && Boolean(active.collectionName)
+    && Boolean(active.collectionName) && !playlistPageRef(active.collectionName)
     && usesMobilePageLayout();
   const collectionArtwork = collectionPage
     ? state.ui?.customCollectionArtworkByName?.[active.collectionName] || null
@@ -77411,6 +77854,7 @@ function shouldShowMobileHome() {
   return usesMobilePageLayout() && new URL(window.location.href).searchParams.get('all_artists') !== '1'
     && !state.ui?.pendingViewTransition
     && !state.view.all_artists_active && !String(state.view.query || '').trim() && !String(state.view.selected_artist || '').trim()
+    && !String(state.view.selected_album_top || '').trim()
     && state.view?.shell_layout?.slots?.main_content?.content_kind !== 'discovery_center_page';
 }
 function renderMobileHome() {

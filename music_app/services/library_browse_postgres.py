@@ -2970,6 +2970,40 @@ class PostgresLibraryBrowseRepository:
             viewer_opinion_preferences={},
         )
 
+    def build_album_top_payload(
+        self, *, account_id: int, library_id: int, ref: str, query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """One of the account's Album Tops as a gallery: its albums in its own order, whatever their artist. None
+        when the account has no such list."""
+        from music_app.services import playlist_import, saved_lists
+
+        with self._connect_to_database() as connection:
+            saved = saved_lists.find_list(connection, account_id, library_id, saved_lists.ALBUM_TOP, ref)
+            if saved is None:
+                return None
+            playlist_import.relink(connection, saved["id"], library_id)
+            connection.commit()
+            album_ids = saved_lists.album_ids(connection, saved)
+            rows = [_row_mapping(row) for row in connection.execute(_listed_album_rows_sql(), {
+                **_root_sidebar_params(_root_sidebar_view_state(query_params or {})), "album_ids": album_ids,
+            }).fetchall()] if album_ids else []
+        order = {album_id: number for number, album_id in enumerate(album_ids)}
+        albums = sorted(_root_album_browse_album_payloads(rows, saved["title"], include_total_duration_seconds=True),
+                        key=lambda album: order[album["album_id"]])
+        return {
+            "surface": {"active": "albums"},
+            "query": "",
+            "selected_artist": "",
+            "all_artists_active": False,
+            "selected_album_top": saved["ref"],
+            "album_top": {"ref": saved["ref"], "title": saved["title"], "count": saved["count"]},
+            "artist_groups": [{"artist": saved["title"], "artist_display": saved["title"], "albums": albums,
+                               "sections": []}] if albums else [],
+            "primary_artist_groups": [],
+            "family_artist_groups": [],
+            "album_count": len(albums),
+        }
+
     def build_search_payload(
         self,
         *,
@@ -11789,6 +11823,45 @@ def _visible_album_clause(
              )
              )
     """.strip()
+
+
+def _listed_album_rows_sql() -> str:
+    """The visible albums among ``%(album_ids)s``, each read by its key."""
+    return f"""
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        search_candidate_album_ids as materialized (
+          select library.local_albums.library_id, library.local_albums.id as album_id
+          from library.local_albums
+          join bootstrap_context on bootstrap_context.library_id = library.local_albums.library_id
+          where library.local_albums.id = any(%(album_ids)s::bigint[])
+            and ({_visible_album_clause("library.local_albums")})
+        ),
+        {_eligible_album_tracks_cte_sql(candidate_albums_only=True)},
+        track_rollups as (
+          select eligible_album_tracks.album_id,
+                 count(distinct eligible_album_tracks.track_id)::integer as track_count,
+                 coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
+          from eligible_album_tracks
+          group by eligible_album_tracks.album_id
+        )
+        select artists.id as artist_id, artists.name as artist_name, artists.sort_name as artist_sort_name,
+               'owner' as featured_kind, albums.id as album_id, albums.album_key, albums.title as album_title,
+               albums.release_year as album_release_year, albums.cover_path as album_cover_path,
+               albums.metadata as album_metadata, track_rollups.track_count, track_rollups.total_duration_seconds
+        from track_rollups
+        join library.local_albums albums on albums.id = track_rollups.album_id
+        left join library.local_artists artists
+          on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    """
 
 
 def _headers_visible_albums_sql() -> str:

@@ -268,13 +268,6 @@ const state = {
       requestGeneration: 0,
       followToken: 0,
     },
-    localPlaylistImport: {
-      selectedFile: null,
-      selectedFileName: '',
-      analyzeBusy: false,
-      error: '',
-      lastAnalysis: null,
-    },
     integrationDrafts: {
       lastfm: {
         username: '',
@@ -613,6 +606,11 @@ function renderSidebar() {
         && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
       void setLibraryNavigationMode('custom-collections');
     }
+    return;
+  }
+  if (Object.hasOwn(SAVED_LIST_KINDS, state.ui.libraryNavigationMode)) {
+    renderSavedListNavigation(state.ui.libraryNavigationMode);
+    if (!state.ui?.pendingGallerySearch) releaseSearchPendingRail();
     return;
   }
   const sidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride) ? state.gallery.sidebarArtistsOverride : null;

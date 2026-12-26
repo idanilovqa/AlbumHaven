@@ -1301,6 +1301,8 @@ test('handleGalleryBootstrapClick restores the cached root browse view before re
   assert.deepEqual(JSON.parse(JSON.stringify(calls.pushBrowserViewState)), [{
     query: '',
     selected_artist: '',
+    selected_album_top: '',
+    album_top: null,
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],

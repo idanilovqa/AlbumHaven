@@ -404,10 +404,10 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
-  const analyzeLocalPlaylistButton = event.target.closest('[data-analyze-local-playlist="1"]');
-  if (analyzeLocalPlaylistButton) {
+  const importPlaylistButton = event.target.closest('[data-local-playlist-import="1"]');
+  if (importPlaylistButton) {
     event.preventDefault();
-    await runLocalPlaylistImportAnalysis();
+    choosePlaylistFiles();
     return;
   }
 
@@ -1203,14 +1203,6 @@ function renderUtilityModalContentAndRestoreProblemExclusionFocus(rowKey) {
 
 function handleUtilityBootstrapInput(event) {
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
-  const localPlaylistFileInput = event.target.closest('[data-local-playlist-import-file]');
-  if (localPlaylistFileInput) {
-    const file = Array.isArray(localPlaylistFileInput.files)
-      ? (localPlaylistFileInput.files[0] || null)
-      : (localPlaylistFileInput.files?.[0] || null);
-    handleLocalPlaylistImportFileSelection(file);
-    return;
-  }
   const lastfmInput = event.target.closest('[data-lastfm-field]');
   if (lastfmInput) {
     const field = lastfmInput.getAttribute('data-lastfm-field') || '';

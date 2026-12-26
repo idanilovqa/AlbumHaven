@@ -809,7 +809,7 @@ function currentAlbumHavenPageTitle() {
     return String(album?.display_name || album?.name || 'Album');
   }
   if (open('utility-modal')) return 'Settings';
-  if (open('non-album-modal')) return String(state.ui?.nonAlbumCollectionName || '').trim() || 'Loose Tracks';
+  if (open('non-album-modal')) return looseTracksPageTitle(String(state.ui?.nonAlbumCollectionName || '').trim()) || 'Loose Tracks';
   const query = String(state.view?.query || '').trim();
   if (query) return `Search: ${query}`;
   return String(state.view?.selected_artist || '').trim();
@@ -1083,7 +1083,7 @@ function syncMobileAlbumHeader() {
   const identity = document.querySelector('#track-modal .mobile-album-identity');
   const albumPage = active?.kind === 'album' && usesMobilePageLayout();
   const collectionPage = active?.kind === 'non-album'
-    && Boolean(active.collectionName)
+    && Boolean(active.collectionName) && !playlistPageRef(active.collectionName)
     && usesMobilePageLayout();
   const collectionArtwork = collectionPage
     ? state.ui?.customCollectionArtworkByName?.[active.collectionName] || null

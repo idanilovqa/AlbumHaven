@@ -108,6 +108,11 @@ function appendPlaylistStateParams(params, view, resolvedSurface) {
   }
 }
 
+// An Album Top's gallery belongs to unsearched, artist-less browsing.
+function resolveViewAlbumTop(view = {}) {
+  return view.query || view.selected_artist || view.all_artists_active ? '' : String(view.selected_album_top || '').trim();
+}
+
 function buildUrl(view) {
   const params = new URLSearchParams();
   const resolvedSurface = resolveViewSurface(view);
@@ -121,6 +126,7 @@ function buildUrl(view) {
   if (view.query) params.set('q', view.query);
   if (view.selected_artist) params.set('artist', view.selected_artist);
   if (view.all_artists_active) params.set('all_artists', '1');
+  if (resolveViewAlbumTop(view)) params.set('album_top', resolveViewAlbumTop(view));
   if (view.gallery_scope) params.set('gallery_scope', view.gallery_scope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
@@ -194,6 +200,11 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
+  // An Album Top is one whole view: never paged, tiered, anchored or filtered like artists.
+  if (resolvedSurface === 'albums' && resolveViewAlbumTop(view)) {
+    params.set('album_top', resolveViewAlbumTop(view));
+    return `/view-data?${params}`;
+  }
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -238,6 +249,7 @@ function parseUrlStateFromUrl(url, baseOrigin) {
     playlist_id: u.searchParams.get('playlist_id') || '',
     query: u.searchParams.get('q') || '',
     selected_artist: u.searchParams.get('artist') || '',
+    selected_album_top: u.searchParams.get('album_top') || '',
     all_artists_active: ['1', 'true', 'yes', 'on'].includes((u.searchParams.get('all_artists') || '').toLowerCase()),
     gallery_scope: u.searchParams.get('gallery_scope') || 'all',
     gallery_display_mode: normalizeGalleryDisplayMode(u.searchParams.get('gallery_display')),

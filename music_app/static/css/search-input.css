@@ -95,3 +95,5 @@
 :root .search-field-control .search-field-button.trigger-anchor-open {
   border-width: 0 !important;
 }
+/* In a dialog form the field takes the full row. */
+.saved-list-form .search-field { width: 100%; max-width: none; margin: 0; }

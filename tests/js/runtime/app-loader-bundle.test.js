@@ -76,6 +76,7 @@ const expectedRuntimeOrder = [
   'player-streaming-engine.js',
   'player-streaming-quality-switch.js',
   'shell-navigation-drawer.js',
+  'saved-lists.js',
   'account-menu.js',
   'client-preferences-helpers.js',
   'gallery-display-preference-helpers.js',

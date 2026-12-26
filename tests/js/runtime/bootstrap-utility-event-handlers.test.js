@@ -246,7 +246,6 @@ function createContext(stateOverrides = {}) {
     handleLibrarySettingsIntegrationSelection() {
       return false;
     },
-    handleLocalPlaylistImportFileSelection() {},
     hideRepairAlert() {},
     exportBrowserLogHistory() {},
     loadProblematicFiles() {},
@@ -286,7 +285,7 @@ function createContext(stateOverrides = {}) {
     scheduleProblematicServerSearch() {
       calls.serverQueries += 1;
     },
-    runLocalPlaylistImportAnalysis() {},
+    choosePlaylistFiles() {},
     saveLastfmIntegration() {},
     saveLastfmTimeZone() {},
     scheduleBrowserTimeout(callback) {
@@ -1135,24 +1134,24 @@ test('clicking a non-library integration still selects it when the library helpe
   assert.equal(calls.filterRenders, 1, 'outside dismissal refreshes only the filter controls');
 });
 
-test('clicking analyze on the local playlist import surface runs the analyze action', async () => {
+test('Import on the local playlist surface opens the file choice', async () => {
   const { context } = createContext({
     selectedIntegrationKey: 'local_playlist_import',
   });
-  let analyzeCalls = 0;
-  context.runLocalPlaylistImportAnalysis = async () => {
-    analyzeCalls += 1;
+  let choices = 0;
+  context.choosePlaylistFiles = () => {
+    choices += 1;
   };
   const { event, wasPrevented } = createEvent({
-    '[data-analyze-local-playlist="1"]': createElement({
-      'data-analyze-local-playlist': '1',
+    '[data-local-playlist-import="1"]': createElement({
+      'data-local-playlist-import': '1',
     }),
   });
 
   await context.handleUtilityBootstrapClick(event);
 
   assert.equal(wasPrevented(), true);
-  assert.equal(analyzeCalls, 1);
+  assert.equal(choices, 1);
 });
 
 test('applying the base incomplete-order filter preserves a selection after detail hydration', () => {
@@ -1523,34 +1522,6 @@ test('keyboard activation opens a cover lookup task while unrelated page text re
   assert.equal(wasPrevented(), true);
   assert.equal(context.state.coverLookup.drawerOpen, true);
   assert.equal(modalOpenCount, 1);
-});
-
-test('changing the local playlist import file input stores the selected file through the feature helper', () => {
-  const { context } = createContext();
-  let receivedFile = null;
-  context.handleLocalPlaylistImportFileSelection = (file) => {
-    receivedFile = file;
-  };
-  const playlistFile = { name: '2026.fpl', size: 3 };
-
-  context.handleUtilityBootstrapInput({
-    target: {
-      closest(selector) {
-        if (selector !== '[data-local-playlist-import-file]') {
-          return null;
-        }
-        return {
-          files: [playlistFile],
-          value: 'C:\\\\temp\\\\2026.fpl',
-          getAttribute() {
-            return '';
-          },
-        };
-      },
-    },
-  });
-
-  assert.equal(receivedFile, playlistFile);
 });
 
 test('clicking Export displayed logs invokes the scoped snapshot download action', async () => {

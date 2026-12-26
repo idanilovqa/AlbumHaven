@@ -710,9 +710,11 @@ function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
+  // An Album Top's gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
-    && !String(view?.selected_artist || '').trim();
+    && !String(view?.selected_artist || '').trim()
+    && !String(view?.selected_album_top || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {
@@ -888,6 +890,17 @@ function resolveMainGalleryCategorySelection(fallbackCategories = null) {
   );
 }
 
+// An Album Top's view comes only with its own payload: any other view the server sends clears it, while local
+// patches of the current view keep it.
+function resolveRuntimeAlbumTopFields(source, base) {
+  const owns = (key) => Object.prototype.hasOwnProperty.call(source, key);
+  const from = owns('selected_album_top') ? source : ['artist_groups', 'selected_artist', 'query'].some(owns) ? {} : base;
+  return {
+    selected_album_top: normalizeRuntimeString(from.selected_album_top, ''),
+    album_top: isRuntimePlainObject(from.album_top) ? { ...from.album_top } : null,
+  };
+}
+
 function normalizeViewPayload(payload, fallbackView = null) {
   const defaults = typeof appBootstrap?.getInitialView === 'function'
     ? appBootstrap.getInitialView()
@@ -1028,6 +1041,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
       initialViewPartialFallback,
     ),
     gallery_page: isRuntimePlainObject(source.gallery_page) ? { ...source.gallery_page } : null,
+    ...resolveRuntimeAlbumTopFields(source, base),
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };

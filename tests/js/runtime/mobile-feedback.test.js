@@ -12,6 +12,8 @@ function load(name, globals = {}) {
     state: { coverLookup: {}, ui: {} },
     URL,
     clearBrowserTimeout() {},
+    looseTracksPageTitle: name => name,
+    playlistPageRef: () => '',
     parseBrowserUrlState: url => ({ query: new URL(url, 'https://example.test').searchParams.get('q') || '' }),
     buildUrl: view => `/?q=${encodeURIComponent(view?.query || '')}&artist=${encodeURIComponent(view?.selected_artist || '')}`,
     ...globals,

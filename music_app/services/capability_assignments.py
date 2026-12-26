@@ -22,6 +22,7 @@ LEGACY_CAPABILITY_KEYS = frozenset({
     "library.discovery.read", "library.virtual_discography.read",
     "library.opinions.read", "library.resources.read", "library.playlists.create",
     "library.playlists.manage", "library.playlists.items.manage",
+    "library.album_tops.create", "library.album_tops.manage", "library.album_tops.items.manage",
     "library.track_preferences.manage", "library.album_preferences.manage",
     "integration.lastfm.scrobbles.submit", "integration.lastfm.history.import",
 })

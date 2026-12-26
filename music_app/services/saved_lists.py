@@ -1,0 +1,302 @@
+"""An account's playlists and Album Tops, in Postgres (migration 0790).
+
+A playlist's entry is a song; an Album Top's entry is one song of an album, and the album is the one that song is on
+now. Every write notes itself on the live change feed in the same transaction. The caller commits.
+"""
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+PLAYLIST, ALBUM_TOP = "playlist", "album_top"
+KINDS = (PLAYLIST, ALBUM_TOP)
+MAX_TITLE = 100
+PAGE_SIZE = 200
+# A read file waits this long for its owner's answer.
+_IMPORT_KEPT = "1 day"
+_FOUND_LIMIT = 40
+
+# A song that can play: its first working file.
+_WORKING_FILE = """
+  join lateral (
+    select files.private_path from library.local_track_files files
+    where files.track_id = tracks.id and files.scan_cache_stale is false
+    order by files.id limit 1
+  ) file on true"""
+
+
+class SavedListError(ValueError):
+    """The request cannot be done; the message is for the page."""
+
+
+def clean_title(value: object) -> str:
+    return " ".join(str(value or "").split())[:MAX_TITLE].strip()
+
+
+def _title(value: object) -> str:
+    title = clean_title(value)
+    if not title:
+        raise SavedListError("Enter a name.")
+    return title
+
+
+def read_lists(connection: Any, account_id: int, library_id: int, kind: str) -> list[dict[str, object]]:
+    return [dict(row) for row in connection.execute(
+        """select ref::text, title, entry_count as count from app.saved_lists
+           where account_id = %s and library_id = %s and kind = %s order by lower(title), id""",
+        (account_id, library_id, kind))]
+
+
+def find_list(connection: Any, account_id: int, library_id: int, kind: str, ref: object, *,
+              lock: bool = False) -> dict[str, Any] | None:
+    """The account's own list, or None: another account's list does not exist for this one."""
+    try:
+        key = uuid.UUID(str(ref))
+    except ValueError:
+        return None
+    return connection.execute(
+        f"""select id, ref::text, title, entry_count as count, account_id, library_id, kind from app.saved_lists
+            where ref = %s and account_id = %s and library_id = %s and kind = %s {"for update" if lock else ""}""",
+        (key, account_id, library_id, kind)).fetchone()
+
+
+def create_list(connection: Any, account_id: int, library_id: int, kind: str, title: object) -> dict[str, Any]:
+    row = connection.execute(
+        """insert into app.saved_lists (account_id, library_id, kind, title) values (%s, %s, %s, %s)
+           returning id, ref::text, title, entry_count as count, account_id, library_id, kind""",
+        (account_id, library_id, kind, _title(title))).fetchone()
+    _note(connection, row, "updated")
+    return row
+
+
+def rename_list(connection: Any, saved: Mapping[str, Any], title: object) -> None:
+    connection.execute("update app.saved_lists set title = %s, updated_at = now() where id = %s",
+                       (_title(title), saved["id"]))
+    _note(connection, saved, "updated")
+
+
+def delete_list(connection: Any, saved: Mapping[str, Any]) -> None:
+    connection.execute("delete from app.saved_lists where id = %s", (saved["id"],))
+    _note(connection, saved, "removed")
+
+
+def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int]) -> int:
+    """Adds songs at the end in the order given, each once; an Album Top takes the albums they are on. Says how many
+    entries were added. The caller holds the list's row lock."""
+    if saved["kind"] == ALBUM_TOP:
+        added = connection.execute(
+            """insert into app.saved_list_items (list_id, position, track_id, artist, album)
+               select %(list)s, last.position + row_number() over (order by listed.first), listed.track_id,
+                      coalesce(artists.name, ''), albums.title
+               from (select distinct on (tracks.album_id) tracks.album_id, tracks.id as track_id, sent.number as first
+                     from unnest(%(songs)s::bigint[]) with ordinality as sent(track_id, number)
+                     join library.local_tracks tracks on tracks.id = sent.track_id
+                     where tracks.library_id = %(library)s and tracks.album_id is not null
+                     order by tracks.album_id, sent.number) listed
+               join library.local_albums albums on albums.id = listed.album_id
+               left join library.local_artists artists on artists.id = albums.artist_id
+               cross join (select coalesce(max(position), 0) as position
+                           from app.saved_list_items where list_id = %(list)s) last
+               where not exists (select 1 from app.saved_list_items items
+                                 join library.local_tracks held on held.id = items.track_id
+                                 where items.list_id = %(list)s and held.album_id = listed.album_id)
+               on conflict (list_id, track_id) do nothing""",
+            {"list": saved["id"], "library": saved["library_id"], "songs": list(track_ids)}).rowcount
+    else:
+        added = connection.execute(
+            """insert into app.saved_list_items (list_id, position, track_id, artist, album, title)
+               select %(list)s, last.position + row_number() over (order by listed.first), tracks.id,
+                      coalesce(tracks.metadata ->> 'artist', artists.name, ''), coalesce(albums.title, ''), tracks.title
+               from (select track_id, min(number) as first
+                     from unnest(%(songs)s::bigint[]) with ordinality as sent(track_id, number)
+                     group by track_id) listed
+               join library.local_tracks tracks on tracks.id = listed.track_id and tracks.library_id = %(library)s
+               left join library.local_albums albums on albums.id = tracks.album_id
+               left join library.local_artists artists on artists.id = tracks.artist_id
+               cross join (select coalesce(max(position), 0) as position
+                           from app.saved_list_items where list_id = %(list)s) last
+               on conflict (list_id, track_id) do nothing""",
+            {"list": saved["id"], "library": saved["library_id"], "songs": list(track_ids)}).rowcount
+    _changed(connection, saved)
+    return added
+
+
+def remove_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int]) -> int:
+    """Removes songs, or from an Album Top the albums they are on."""
+    removed = connection.execute(
+        """delete from app.saved_list_items items using library.local_tracks tracks
+           where items.list_id = %s and tracks.id = items.track_id and tracks.album_id in (
+             select album_id from library.local_tracks where id = any(%s))""" if saved["kind"] == ALBUM_TOP else
+        "delete from app.saved_list_items where list_id = %s and track_id = any(%s)",
+        (saved["id"], list(track_ids))).rowcount
+    _changed(connection, saved)
+    return removed
+
+
+def songs_of_albums(connection: Any, library_id: int, album_ids: Sequence[int]) -> list[int]:
+    """The albums' songs in the order given, each album in its own order."""
+    return [row["id"] for row in connection.execute(
+        """select tracks.id from unnest(%s::bigint[]) with ordinality as sent(album_id, number)
+           join library.local_tracks tracks on tracks.album_id = sent.album_id and tracks.library_id = %s
+           order by sent.number, tracks.disc_number nulls first, tracks.track_number nulls last, tracks.id""",
+        (list(album_ids), library_id))]
+
+
+def read_songs(connection: Any, saved: Mapping[str, Any], *, after: int = 0,
+               limit: int = PAGE_SIZE) -> tuple[list[dict[str, object]], int | None]:
+    """One page of a playlist's songs in its order, and where the next page starts (None at the end)."""
+    rows = connection.execute(
+        """select id, position, track_id from app.saved_list_items
+           where list_id = %s and position > %s order by position limit %s""",
+        (saved["id"], after, limit + 1)).fetchall()
+    more, rows = len(rows) > limit, rows[:limit]
+    songs = {row["track_id"]: dict(row) for row in connection.execute(
+        f"""select tracks.id as track_id, file.private_path as path, tracks.title, tracks.track_number,
+                   tracks.disc_number, tracks.duration_seconds::float8 as duration_seconds,
+                   coalesce(tracks.metadata ->> 'artist', artists.name, '') as artist,
+                   coalesce(owners.name, '') as album_artist, coalesce(albums.title, '') as album,
+                   albums.release_year as year, albums.cover_path
+            from unnest(%s::bigint[]) as listed(track_id)
+            join library.local_tracks tracks on tracks.id = listed.track_id {_WORKING_FILE}
+            left join library.local_albums albums on albums.id = tracks.album_id
+            left join library.local_artists artists on artists.id = tracks.artist_id
+            left join library.local_artists owners on owners.id = albums.artist_id""",
+        ([row["track_id"] for row in rows if row["track_id"]],))}
+    page = [songs[row["track_id"]] for row in rows if row["track_id"] in songs]
+    return page, rows[-1]["position"] if more else None
+
+
+def playing_seconds(connection: Any, saved: Mapping[str, Any]) -> float:
+    """How long the whole playlist plays, whichever page of it is shown."""
+    return connection.execute(
+        f"""select coalesce(sum(tracks.duration_seconds), 0)::float8 as seconds from app.saved_list_items items
+            join library.local_tracks tracks on tracks.id = items.track_id {_WORKING_FILE}
+            where items.list_id = %s""", (saved["id"],)).fetchone()["seconds"]
+
+
+def album_ids(connection: Any, saved: Mapping[str, Any]) -> list[int]:
+    """An Album Top's albums in its order; two entries whose albums became one are that album once."""
+    return list(dict.fromkeys(row["album_id"] for row in connection.execute(
+        """select tracks.album_id from app.saved_list_items items
+           join library.local_tracks tracks on tracks.id = items.track_id
+           where items.list_id = %s and tracks.album_id is not null order by items.position""", (saved["id"],))))
+
+
+def lost_items(connection: Any, list_id: int) -> list[dict[str, Any]]:
+    return connection.execute(
+        "select id, artist, album, title from app.saved_list_items where list_id = %s and track_id is null",
+        (list_id,)).fetchall()
+
+
+def link_items(connection: Any, list_id: int, songs: Mapping[int, int]) -> None:
+    """Gives entries their songs back; one whose song the list already holds stays as it is."""
+    connection.execute(
+        """update app.saved_list_items items set track_id = sent.track_id
+           from (select distinct on (track_id) id, track_id
+                 from unnest(%s::bigint[], %s::bigint[]) as found(id, track_id) order by track_id, id) sent
+           where items.id = sent.id and items.list_id = %s
+             and not exists (select 1 from app.saved_list_items held
+                             where held.list_id = %s and held.track_id = sent.track_id)""",
+        (list(songs), list(songs.values()), list_id, list_id))
+
+
+def keep_import(connection: Any, account_id: int, library_id: int, title: str, counts: Mapping[str, object],
+                track_ids: Sequence[int]) -> str:
+    """Keeps a read file's songs until its owner answers; drops the account's unanswered older ones."""
+    from psycopg.types.json import Jsonb
+
+    connection.execute(
+        "delete from app.playlist_imports where account_id = %s and created_at < now() - %s::interval",
+        (account_id, _IMPORT_KEPT))
+    row = connection.execute(
+        """insert into app.playlist_imports (account_id, library_id, title, counts) values (%s, %s, %s, %s)
+           returning id, ref::text""", (account_id, library_id, title, Jsonb(dict(counts)))).fetchone()
+    connection.execute(
+        """insert into app.playlist_import_items (import_id, position, track_id)
+           select %s, number, track_id from unnest(%s::bigint[]) with ordinality as sent(track_id, number)""",
+        (row["id"], list(track_ids)))
+    return row["ref"]
+
+
+def finish_import(connection: Any, account_id: int, library_id: int, ref: object, kind: str,
+                  title: object) -> dict[str, Any]:
+    """Makes the list of a read file. The file is answered once: a repeated request finds nothing."""
+    try:
+        key = uuid.UUID(str(ref))
+    except ValueError:
+        key = None
+    waiting = connection.execute(
+        """select id, title from app.playlist_imports
+           where ref = %s and account_id = %s and library_id = %s for update""", (key, account_id, library_id)).fetchone()
+    if waiting is None:
+        raise SavedListError("This import is no longer waiting. Choose the file again.")
+    songs = [row["track_id"] for row in connection.execute(
+        "select track_id from app.playlist_import_items where import_id = %s order by position", (waiting["id"],))]
+    saved = create_list(connection, account_id, library_id, kind, title or waiting["title"])
+    added = add_songs(connection, saved, songs)
+    if not added:
+        raise SavedListError("None of these songs is on an album.")
+    connection.execute("delete from app.playlist_imports where id = %s", (waiting["id"],))
+    return {**saved, "count": added}
+
+
+def search_library(connection: Any, library_id: int, query: object, kind: str) -> list[dict[str, object]]:
+    """Library albums, or songs, whose title or artist holds the words, for adding to a list."""
+    words = " ".join(str(query or "").lower().split())
+    if len(words) < 2:
+        return []
+    pattern = "%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    parameters = {"pattern": pattern, "library": library_id, "limit": _FOUND_LIMIT, "words": words}
+    # Each index names its rows first; the names are joined to those rows only.
+    if kind == ALBUM_TOP:
+        rows = connection.execute(
+            """with found as (
+                 (select id from library.local_albums
+                  where lower(btrim(coalesce(title, ''))) like %(pattern)s and library_id = %(library)s limit 400)
+                 union
+                 (select albums.id from library.local_artists artists
+                  join library.local_albums albums on albums.artist_id = artists.id
+                  where lower(btrim(coalesce(artists.name, ''))) like %(pattern)s
+                    and artists.library_id = %(library)s limit 400))
+               select albums.id, albums.title, coalesce(artists.name, '') as artist, albums.release_year as year,
+                      albums.cover_path
+               from found join library.local_albums albums on albums.id = found.id
+               left join library.local_artists artists on artists.id = albums.artist_id
+               where exists (select 1 from library.local_tracks tracks where tracks.album_id = albums.id)
+               order by lower(albums.title) <> %(words)s, lower(coalesce(artists.name, '')) <> %(words)s,
+                        lower(coalesce(artists.name, '')), albums.release_year nulls last, albums.id
+               limit %(limit)s""", parameters)
+    else:
+        rows = connection.execute(
+            """with found as (
+                 (select id from library.local_tracks
+                  where lower(btrim(coalesce(title, ''))) like %(pattern)s and library_id = %(library)s limit 400)
+                 union
+                 (select tracks.id from library.local_artists artists
+                  join library.local_tracks tracks on tracks.artist_id = artists.id
+                  where lower(btrim(coalesce(artists.name, ''))) like %(pattern)s
+                    and artists.library_id = %(library)s limit 400))
+               select tracks.id, tracks.title, coalesce(tracks.metadata ->> 'artist', artists.name, '') as artist,
+                      coalesce(albums.title, '') as album, albums.cover_path
+               from found join library.local_tracks tracks on tracks.id = found.id
+               left join library.local_artists artists on artists.id = tracks.artist_id
+               left join library.local_albums albums on albums.id = tracks.album_id
+               where exists (select 1 from library.local_track_files files
+                             where files.track_id = tracks.id and files.scan_cache_stale is false)
+               order by lower(tracks.title) <> %(words)s, lower(tracks.title), 3, tracks.id
+               limit %(limit)s""", parameters)
+    return [dict(row) for row in rows]
+
+
+def _changed(connection: Any, saved: Mapping[str, Any]) -> None:
+    connection.execute(
+        """update app.saved_lists set updated_at = now(),
+             entry_count = (select count(*) from app.saved_list_items where list_id = %(list)s)
+           where id = %(list)s""", {"list": saved["id"]})
+    _note(connection, saved, "updated")
+
+
+def _note(connection: Any, saved: Mapping[str, Any], what: str) -> None:
+    connection.execute("select library.note_change(%s, %s, %s, 'saved_lists', array[%s])", (
+        saved["library_id"], saved["account_id"], f"{saved['kind']}.{what}", saved["ref"]))

@@ -75,6 +75,7 @@ function loadGallery(artistCount) {
     ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     console,
     escapeHtml: value => String(value ?? ''),
+    resolveViewAlbumTop: () => '',
     cssEscape: value => String(value),
     state: {
       gallery: {},

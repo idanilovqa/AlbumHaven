@@ -1,0 +1,186 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+
+const source = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/saved-lists.js'), 'utf8');
+const LIST = { ref: 'p1', title: 'Late night', count: 3 };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function node(overrides = {}) {
+  const listeners = {};
+  return {
+    dataset: {}, value: '', innerHTML: '', listeners,
+    addEventListener(type, listener) { listeners[type] = listener; },
+    focus() {}, before() {}, remove() {}, click() {},
+    ...overrides,
+  };
+}
+
+function load({ songs = 3 } = {}) {
+  const capture = createRequestCapture((url) => {
+    if (url.includes('/songs')) {
+      const after = Number(new URL(url, 'http://lists.test').searchParams.get('after'));
+      const rows = Array.from({ length: Math.min(200, songs - after) }, (_, index) => ({ track_id: after + index + 1 }));
+      return jsonResponse({ ok: true, list: LIST, library_non_album_tracks: rows, after: after + 200 < songs ? after + 200 : null });
+    }
+    return jsonResponse({ ok: true, list: LIST, lists: [LIST], found: [] });
+  });
+  const elements = {};
+  const timers = new Map();
+  const context = {
+    URLSearchParams, console, fetch: capture.fetch,
+    escapeHtml: value => String(value ?? ''),
+    state: { ui: { libraryNavigationMode: 'playlists', nonAlbumCollectionName: '@playlist:p1' }, view: {} },
+    playlistPageRef: key => (String(key || '').startsWith('@playlist:') ? key.slice(10) : ''),
+    libraryLooseTracksPageOpen: () => true,
+    resolveViewAlbumTop: () => '',
+    buildUrl: view => `/albums?album_top=${view.selected_album_top}`,
+    fetchAndRender: url => capture.fetch(url),
+    getNonAlbumModalElements: () => ({ overlay: null }),
+    ButtonComponent: { renderButton: () => '<button></button>', renderActionButton: () => '<button></button>' },
+    document: {
+      getElementById: id => (elements[id] ||= node()),
+      createElement: () => node({ firstElementChild: node() }),
+    },
+    setTimeout(callback) { timers.set(timers.size + 1, callback); return timers.size; },
+    clearTimeout: id => timers.delete(id),
+    window: {
+      NavigationTree: {
+        renderItem: ({ label, count, selected }) => `[${label}${count === undefined ? '' : ` ${count}`}${selected ? ' open' : ''}]`,
+        renderSeparator: () => '', renderSkeleton: () => '[loading]', renderEmpty: ({ text }) => `[${text}]`,
+      },
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  return { context, capture, elements, runTimers() { const due = [...timers.values()]; timers.clear(); due.forEach(run => run()); } };
+}
+
+const since = (capture, from) => capture.requests.slice(from).map(({ url, options }) => ({ url, method: options.method }));
+
+test('request capture: the shared list request asks the server once', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#requestSavedLists', {
+    setup: () => load(),
+    async act({ capture, context }) {
+      const from = capture.requests.length;
+      await context.loadPlaylistPage('@playlist:p1');
+      return { requests: since(capture, from) };
+    },
+  });
+});
+
+test('request capture: the side bar reads the lists once, however often it is redrawn', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#loadSavedLists', {
+    setup: redraws => ({ ...load(), redraws }),
+    async act({ capture, context, elements, redraws }) {
+      const from = capture.requests.length;
+      await Promise.all(Array.from({ length: redraws }, () => context.showSavedListNavigation('playlists')));
+      assert.equal(elements['sidebar-list'].innerHTML, '[New Playlist][Late night 3 open]');
+      return { requests: since(capture, from) };
+    },
+  });
+});
+
+test('request capture: each change to a list is one request, whatever its length', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#changeSavedList', {
+    setup: length => ({ ...load(), length }),
+    async act({ capture, context, length }) {
+      const from = capture.requests.length;
+      const track_ids = Array.from({ length }, (_, index) => index + 1);
+      await context.changeSavedList('playlists', 'POST', '', { title: 'Late night' });
+      await context.changeSavedList('playlists', 'PATCH', 'p1', { title: 'Night' });
+      await context.changeSavedList('playlists', 'POST', 'p1/items', { track_ids });
+      await context.changeSavedList('album-tops', 'DELETE', 't1/items', { album_ids: track_ids });
+      await context.changeSavedList('album-tops', 'DELETE', 't1');
+      const requests = since(capture, from);
+      assert.deepEqual(requests.map(({ url, method }) => `${method} ${url}`), ['POST /playlists', 'PATCH /playlists/p1',
+        'POST /playlists/p1/items', 'DELETE /album-tops/t1/items', 'DELETE /album-tops/t1']);
+      return { requests };
+    },
+  });
+});
+
+test("request capture: the end of a playlist's rows reads one next page", async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#observePlaylistPageEnd', {
+    async setup(songs) {
+      const loaded = load({ songs });
+      const added = [];
+      const observers = [];
+      Object.assign(loaded.context, {
+        appendNonAlbumTrackChunk: (_table, _plan, chunk) => added.push(chunk),
+        attachSharedPlayer() {}, nonAlbumTrackSelectionController: null,
+        IntersectionObserver: class {
+          constructor(callback) { this.callback = callback; observers.push(this); }
+          observe() { this.live = true; }
+          disconnect() { this.live = false; }
+        },
+      });
+      const table = { querySelector: () => ({ lastElementChild: { isConnected: true } }) };
+      await loaded.context.loadPlaylistPage('@playlist:p1');
+      loaded.context.observePlaylistPageEnd(table, {}, '@playlist:p1');
+      return { ...loaded, added, observers };
+    },
+    async act({ added, capture, observers }) {
+      const from = capture.requests.length;
+      const reach = () => observers.filter(({ live }) => live).forEach(observer => observer.callback([{ isIntersecting: true }]));
+      reach();
+      reach();
+      await settle();
+      const requests = since(capture, from);
+      if (requests.length) assert.equal(added.at(-1).rowOffset, Number(requests[0].url.split('after=')[1]));
+      return { requests };
+    },
+  });
+});
+
+test('request capture: a search in the list window is one request once typing pauses', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#openSavedListDialog', {
+    setup(letters) {
+      const loaded = load();
+      const fields = {};
+      loaded.context.showAppFormDialog = ({ onMount }) => {
+        onMount({ querySelector: selector => (fields[selector] ||= node()) }, { setSubmitEnabled() {} });
+        return new Promise(() => {});
+      };
+      loaded.context.openSavedListDialog('playlists');
+      return { ...loaded, letters, search: fields['input[type="search"]'] };
+    },
+    async act({ capture, letters, runTimers, search }) {
+      const from = capture.requests.length;
+      for (let length = 1; length <= letters; length += 1) search.listeners.input({ target: { value: 'x'.repeat(length) } });
+      runTimers();
+      await settle();
+      return { requests: since(capture, from) };
+    },
+  });
+});
+
+test('request capture: an Album Top opens with one gallery request', async () => {
+  await measureInteractionContract('js:runtime/saved-lists.js#showAlbumTopGallery', {
+    setup: () => load(),
+    async act({ capture, context }) {
+      const from = capture.requests.length;
+      context.openSavedList('album-tops', 't1');
+      assert.equal(capture.requests.at(-1).url, '/albums?album_top=t1');
+      return { requests: since(capture, from) };
+    },
+  });
+});
+
+test('a list that could not be read says so in the side bar, and an account that may not make lists sees no New row', async () => {
+  const { context, elements } = load();
+  context.fetch = async () => jsonResponse({ ok: false, error: 'The library is offline.' }, { status: 503 });
+  context.window.AlbumHavenCapabilities = { allows: () => false };
+  await context.showSavedListNavigation('playlists');
+  assert.equal(elements['sidebar-list'].innerHTML, '[The library is offline.]');
+});
+
+test('an import names repeats for a playlist only, since an Album Top holds each album once', () => {
+  const { context } = load();
+  const preview = { songs: 1, albums: 31, repeated: 2, missing: 4 };
+  assert.equal(context.playlistImportSummary(preview, 'playlist'), '1 song found · 2 repeats removed · 4 songs not in your library');
+  assert.equal(context.playlistImportSummary(preview, 'album_top'), '31 albums found · 4 songs not in your library');
+});

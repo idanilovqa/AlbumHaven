@@ -104,7 +104,8 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings',
+  'playlist.updated', 'playlist.removed', 'album_top.updated', 'album_top.removed']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -129,6 +130,8 @@ function flushLibraryLiveEvents() {
   if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
     refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
   }
+  if (kinds.has('playlist.updated') || kinds.has('playlist.removed') || resync) refreshSavedLists('playlists');
+  if (kinds.has('album_top.updated') || kinds.has('album_top.removed') || resync) refreshSavedLists('album-tops');
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
   if (kinds.has('appearance') || resync) {

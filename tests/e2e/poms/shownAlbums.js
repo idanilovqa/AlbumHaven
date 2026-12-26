@@ -25,8 +25,8 @@ export class ShownAlbums {
     return card.locator('.gallery-card__edition');
   }
 
-  /** Where a card's title and edition stand: the title's box, the title's last line, each line the edition takes,
-   * and the width the edition and a space need on one line. */
+  /** Where a card's title and edition stand: the title's box, the lines of the title's name that show and how many
+   * lines the whole name needs, each line the edition takes, and the width the edition and a space need on one line. */
   cardEditionPlacement(card) {
     // parity-check: allow-read-only-measurement-evaluate -- read the boxes of a card's title and edition
     return card.locator('.album-title-button').evaluate((button) => {
@@ -34,9 +34,22 @@ export class ShownAlbums {
       const edition = button.querySelector('.gallery-card__edition');
       const rect = ({ left, right, top, bottom }) => ({ left, right, top, bottom });
       const editionLines = [...edition.getClientRects()].map(rect);
+      // The name's text line by line; a name cut at two lines keeps its further lines laid out under the cut.
+      const text = document.createRange();
+      text.selectNodeContents(name);
+      const lines = [];
+      for (const piece of text.getClientRects()) {
+        const line = lines.find((known) => Math.abs(known.top - piece.top) < 2);
+        if (line) [line.left, line.right] = [Math.min(line.left, piece.left), Math.max(line.right, piece.right)];
+        else lines.push(rect(piece));
+      }
+      const cut = Math.min(name.getBoundingClientRect().bottom, button.getBoundingClientRect().bottom);
+      const nameLines = lines.filter((line) => line.top < cut - 2);
       return {
         title: rect(button.getBoundingClientRect()),
-        nameLastLine: rect([...name.getClientRects()].at(-1)),
+        nameLines,
+        nameLineCount: lines.length,
+        nameLastLine: nameLines.at(-1),
         editionLines,
         // Its pieces' widths together; a space is about three tenths of the font's size.
         editionWidth: editionLines.reduce((width, line) => width + line.right - line.left, 0),

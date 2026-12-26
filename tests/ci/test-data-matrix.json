@@ -84765,6 +84765,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryCardEditionLine.spec.js",
+    "case": "a card keeps its title's two lines and shows the edition whole: after the title, on the next line, or on a third",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "card-edition-whole-after-next-line-or-third-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardEditionLine.spec.js",
+    "case": "a card whose width changes places its edition again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "card-edition-placed-again-when-the-card-width-changes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/looseTracksPerformance.spec.js",
     "case": "large loose-track sections stay responsive and stable at 390px",
     "profile": null,

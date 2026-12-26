@@ -79,6 +79,7 @@ class _Both:
         rows = cursor.fetchall()
         self._connection.execute("set local plan_cache_mode = force_custom_plan")
         assert rows == self._connection.execute(statement, params, prepare=False).fetchall()
+        self._connection.execute("set local plan_cache_mode = force_generic_plan")
         self.compared += 1
         return type("Rows", (), {"fetchall": staticmethod(lambda: rows)})
 
@@ -118,8 +119,9 @@ def test_live_each_kind_of_album_gives_the_same_rows_on_the_kept_plans(library):
                 assert {row["album_id"] for row in rows} == {albums[kind]}, kind
                 assert _shown(browse._album_musicbrainz_detail(both, albums[kind], credit_keys=["other"])) == expected, kind
         assert both.compared == 4 * len(KINDS)
-        assert connection.execute("select current_setting('plan_cache_mode') as mode").fetchone()["mode"] != \
-            "force_generic_plan"
+        connection.commit()
+        assert connection.execute("select current_setting('plan_cache_mode') as mode").fetchone()["mode"] == "auto", \
+            "the setting outlived the page's transaction"
         plans = connection.execute("select generic_plans, custom_plans from pg_prepared_statements"
                                    " where statement like '%%split_album_groups%%'", prepare=False).fetchall()
     # One plan per statement, never one per album.

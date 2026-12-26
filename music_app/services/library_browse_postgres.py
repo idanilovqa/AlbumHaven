@@ -4703,8 +4703,11 @@ class PostgresLibraryBrowseRepository:
                 ") as file_mixed_album_folder",
                 1,
             )
-            cursor = execute_on_one_plan(active_connection, sql, {"album_key": album_key})
-            return list(cursor.fetchall())
+            # This statement and the MusicBrainz one after it take longer to plan than to run: one setting, which
+            # ends with the page's transaction, keeps the plan the connection makes of each (execute_on_one_plan
+            # sets and resets it around one statement).
+            active_connection.execute("set local plan_cache_mode = force_generic_plan")
+            return list(active_connection.execute(sql, {"album_key": album_key}, prepare=True).fetchall())
 
         if connection is not None:
             return load_rows(connection)
@@ -11745,13 +11748,13 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
-    release's one-artist track credits), by artist key."""
+    release's one-artist track credits), by artist key. Kept on one plan by the setting ``_load_album_detail_rows``
+    makes for the page's transaction."""
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
         return {}
-    rows = execute_on_one_plan(
-        connection,
+    rows = connection.execute(
         "with " + _split_album_groups_cte_sql(
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="
@@ -11769,6 +11772,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                        detail.credit_galleries, detail.discogs) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
+        prepare=True,
     ).fetchall()
     return {key: _json_value(value) for key, value in _row_mapping(rows[0]).items()} if rows else {}
 

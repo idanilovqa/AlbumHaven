@@ -26,3 +26,25 @@ def test_album_details_read_the_release_decision_and_the_loose_tracks_rule_once(
     assert (decisions, statement.count("library.local_album_musicbrainz_releases main_decision")) == (2, 1)
     # The rule for an album of loose tracks alone asks for one such file and for no other file.
     assert statement.count("decision.decision_source = 'automatic'") == 1
+
+
+def test_one_setting_keeps_the_plans_of_both_large_statements(monkeypatch):
+    """Postgres plans them longer than it runs them. The setting ends with the page's transaction: no second one, and
+    none to take it back."""
+    from contextlib import nullcontext
+
+    sent = []
+
+    class Connection:
+        def execute(self, statement, params=None, *, prepare=None):
+            sent.append((statement, prepare))
+            return type("Rows", (), {"fetchall": staticmethod(list)})
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: nullcontext(Connection()))
+    repository.plan_album_detail_statements()
+
+    assert len(sent) == 3, [statement[:60] for statement, _prepare in sent]
+    assert sent[0][0] == "set local plan_cache_mode = force_generic_plan"
+    assert "file_mixed_album_folder" in sent[1][0] and "album_decision" in sent[2][0]
+    assert [prepare for _statement, prepare in sent[1:]] == [True, True]

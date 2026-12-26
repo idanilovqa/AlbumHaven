@@ -1813,6 +1813,7 @@ class PostgresScanCacheAdapter:
                 return {}, 0.0, {}, 0.0, None
             # Each page walks the private-path index from where the last one stopped.
             connection.execute("set local enable_seqscan = off")
+            connection.execute("set local enable_sort = off")
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
             started, pages, paused = perf_counter(), 0, 0.0
@@ -1824,11 +1825,13 @@ class PostgresScanCacheAdapter:
                 }).fetchall()
                 for row in rows:
                     mapped = _row_mapping(row)
+                    if mapped["private_path"] is None:
+                        continue  # the walk met it; the read leaves it out
                     if (hydrated := _hydrated_file_entry(mapped)) is not None:
                         file_cache[hydrated[0]] = hydrated[1]
                 if len(rows) < _SNAPSHOT_PAGE_ROWS:
                     break
-                after = str(_row_mapping(rows[-1]).get("private_path") or "")
+                after = _row_mapping(rows[-1])["walked_path"]
                 paused += foreground_requests.step_aside()
                 if stop_requested is not None and stop_requested():
                     raise ScanCacheReadStopped()
@@ -10789,26 +10792,36 @@ def _targeted_membership_context_sql() -> str:
 
 
 def _load_file_entry_page_sql() -> str:
-    """One keyed page of the full scan cache, after %(after)s in private-path order.
+    """One keyed page of the full scan cache: %(limit)s files after %(after)s in private-path order.
 
-    The walk names the path alone, and each file is then read by its id in a lateral subquery that cannot be
-    flattened (offset 0), so a page ends at its last row. With the conditions on the stored details in one join
-    with the walk, the planner expected fewer rows than a page holds, whatever the statistics: every page read
-    all files of the roots and sorted what was left of them."""
+    The page's limit stands on the walk along the path's index, not on the joined rows: a file the read leaves
+    out is one row without its columns, so its page reads no further for it. Each file, and then its track, is
+    read in a subquery that cannot be flattened (offset 0) and knows only its id. Left to the planner, a page
+    read all files of the roots, whatever the statistics."""
     sql = _load_file_entries_sql()
     select_start = sql.index("        select\n")
     order_start = sql.index("        order by library.local_track_files.private_path;")
+    joined = """from library.local_track_files
+        join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
+"""
+    stored = sql[select_start:order_start]
+    assert joined in stored
+    stored = stored.replace(joined, """from (
+          select * from library.local_track_files where id = walked.id offset 0
+        ) local_track_files cross join lateral (
+          select * from library.local_tracks where id = local_track_files.track_id offset 0
+        ) local_tracks
+""").replace("library.local_track_files.", "local_track_files.").replace("library.local_tracks.", "local_tracks.")
     return (
         sql[:select_start].replace("with bootstrap_context as (", "with bootstrap_context as materialized (")
-        + """        select paged.* from (
+        + """        select walked.private_path as walked_path, stored.* from (
           select id, private_path from library.local_track_files
-          where private_path > %(after)s order by private_path offset 0
-        ) walked cross join lateral (
+          where private_path > %(after)s order by private_path limit %(limit)s
+        ) walked left join lateral (
 """
-        + sql[select_start:order_start]
-        + """          and library.local_track_files.id = walked.id
-        offset 0) paged
-        order by walked.private_path limit %(limit)s;
+        + stored
+        + """        offset 0) stored on true
+        order by walked.private_path;
 """
     )
 

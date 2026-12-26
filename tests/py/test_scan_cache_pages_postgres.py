@@ -16,22 +16,22 @@ PAGE_ROWS = 100
 
 
 class _CountingPages:
-    """The read's own connection; notes the stored file rows each page statement reads."""
+    """The read's own connection; notes the file and track rows each page statement reads."""
 
     def __init__(self, connection, pages):
         self._connection, self._pages = connection, pages
 
-    def _files_read(self) -> int:
-        return self._connection.execute(
-            "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows from pg_stat_xact_user_tables"
-            " where relid = 'library.local_track_files'::regclass").fetchone()["rows"]
+    def _rows_read(self) -> dict[str, int]:
+        return {row["relname"]: row["rows"] for row in self._connection.execute(
+            "select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows from pg_stat_xact_user_tables"
+            " where relid in ('library.local_track_files'::regclass, 'library.local_tracks'::regclass)").fetchall()}
 
     def execute(self, sql, params=None):
         if "private_path > %(after)s" not in str(sql):
             return self._connection.execute(sql, params)
-        before = self._files_read()
+        before = self._rows_read()
         cursor = self._connection.execute(sql, params)
-        self._pages.append(self._files_read() - before)
+        self._pages.append({table: rows - before[table] for table, rows in self._rows_read().items()})
         return cursor
 
     def __getattr__(self, name):
@@ -65,7 +65,7 @@ def test_live_a_page_of_the_stored_files_reads_its_own_rows_at_two_library_sizes
             connection.autocommit = True
             connection.execute("vacuum (analyze) library.local_track_files")
 
-    pages: list[int] = []
+    pages: list[dict[str, int]] = []
 
     @contextmanager
     def connect(url):
@@ -82,7 +82,9 @@ def test_live_a_page_of_the_stored_files_reads_its_own_rows_at_two_library_sizes
         in_order = [row["private_path"] for row in connection.execute(
             "select private_path from library.local_track_files order by private_path").fetchall()]
     assert list(stored) == [path for path in in_order if path not in left_out], "every file once, in path order"
-    print(f"stored file rows read by each page of {PAGE_ROWS}, {files} files: {pages}")
-    assert len(pages) == (files - len(left_out)) // PAGE_ROWS + 1
-    # A row is met in the walk and read once by its id.
-    assert max(pages) <= 2 * (PAGE_ROWS + len(left_out)) + 2
+    assert len(pages) == files // PAGE_ROWS + 1
+    # A file is met in the walk and read once by its id; its track is read once. The few rows more are the
+    # planner's own: it looks at the ends of the path's index to price the walk.
+    planner_rows = 10
+    assert max(page["local_track_files"] for page in pages) <= 2 * PAGE_ROWS + planner_rows, pages
+    assert max(page["local_tracks"] for page in pages) <= PAGE_ROWS + planner_rows, pages

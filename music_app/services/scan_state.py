@@ -25,6 +25,8 @@ from music_app.services.scan_cache_persistence import (
     ScanCacheInventorySuperseded,
     ScanCachePublicationSuperseded,
     select_scan_cache_adapter,
+    ScanCacheReadStopped,
+    stoppable_snapshot_read,
 )
 from music_app.services.separate_releases import load_separate_release_keys
 
@@ -444,9 +446,13 @@ def refresh_library_state(
     )
     relations_refreshed_from_disk = False
     snapshot_started_at = time.perf_counter()
-    file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = scan_cache_adapter.load_snapshot(
-        root_identity,
-    )
+    try:
+        # A scan cancelled during this read (a Cancel, a stopping worker) leaves it between two pages.
+        with stoppable_snapshot_read(lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
+            file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = (
+                scan_cache_adapter.load_snapshot(root_identity))
+    except ScanCacheReadStopped:
+        return  # as the generation check below returns once the read is over
     logger.info("Library scan cache loaded file_count=%d elapsed_ms=%.1f", len(file_cache or {}),
                 (time.perf_counter() - snapshot_started_at) * 1000)
     if disk_error:

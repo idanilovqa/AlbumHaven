@@ -894,6 +894,12 @@ def _queue(config, key, action, *, trailing=False, allow_shared=False):
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared) or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
         return None
     from music_app.services.cache import _CACHE_WRITE_EXECUTOR
+    from music_app.services.runtime_shutdown import runtime_shutdown_requested
+    if runtime_shutdown_requested():
+        # The executor takes no work once the app stops (a cover run in flight ends by queueing its drain). No
+        # slot is taken and nothing is lost: the albums stay journaled and the next start replays the journal.
+        _LOGGER.info("Gallery projection %s not queued: the app is stopping; the journal keeps its albums", key)
+        return None
     identity = (config["ALBUM_HAVEN_APP_DATABASE_URL"], key)
     with _PENDING_LOCK:
         if identity in _PENDING:
@@ -923,7 +929,7 @@ def _queue(config, key, action, *, trailing=False, allow_shared=False):
     return future
 
 
-def queue_journaled_relation_drain(config, *, connect=None):
+def queue_journaled_relation_drain(config, *, connect=None, replay_connect=None):
     """The owner of a committed write's journaled albums (library.local_relation_dirty_albums) outside a scan,
     the watcher and startup: the keyed incremental drain, queued off the response path. It also retries the
     catch-up of any verified save whose back-off has run out (owner's rule, 2026-11-23)."""
@@ -932,6 +938,8 @@ def queue_journaled_relation_drain(config, *, connect=None):
     retry_waiting_catch_ups()
     # A writer on its own connection factory (the structural save) passes it; the others use the default.
     options = {} if connect is None else {"connect": connect}
+    if replay_connect is not None:
+        options["replay_connect"] = replay_connect
     return _schedule_gallery_projection_refresh(config, incremental_membership=True, **options)
 
 
@@ -943,7 +951,7 @@ def schedule_full_gallery_projection_refresh(config, *, connect=None):
     return _schedule_gallery_projection_refresh(config, connect=connect)
 
 
-def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_membership=False):
+def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_membership=False, replay_connect=None):
     # The journal drain and the full refresh are separate single-flight slots: a trailing one never replaces
     # the other's queued run.
     key = "drain" if incremental_membership else "refresh"
@@ -952,21 +960,23 @@ def _schedule_gallery_projection_refresh(config, *, connect=None, incremental_me
     def build():
         if not incremental_membership:
             return ensure_gallery_projection_ready(config, **options)
-        return drain_journaled_relations(config, connect=connect)
+        return drain_journaled_relations(config, connect=connect, replay_connect=replay_connect)
 
     return _queue(config, key, build, trailing=True, allow_shared=incremental_membership)
 
 
-def drain_journaled_relations(config, *, connect=None, progress=None):
+def drain_journaled_relations(config, *, connect=None, progress=None, replay_connect=None):
     """The keyed incremental drain of the journaled albums, on the caller's thread: the queued drain's body,
-    and a quick scan's end, which reports the scan finished only once its albums' relations are published."""
+    and a quick scan's end, which reports the scan finished only once its albums' relations are published.
+    The replay holds one connection for all its batches: `replay_connect` opens it when it is not `connect`'s."""
     from music_app.services.relation_projection_postgres import RelationReconciliationRequired
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
 
     try:
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
-        result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)
+        result = ensure_pending_relation_projection_ready(
+            config, connect=replay_connect or connect, keyed_only=True, progress=progress)
     except RelationReconciliationRequired as refusal:
         _LOGGER.warning("Journaled relation changes handed to the reconciliation owner: %s", refusal)
         request_relation_reconciliation(config)

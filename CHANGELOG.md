@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.12.221 - 2026-12-25
+
+- Artist Info: when the gallery draws its rows again while an artist's panel is open (an album was added, or the window got narrower), the panel stays joined to its "i" button. Before, the button looked closed until the next scroll or resize.
+- CI: the full check, the heavy gates and the coverage run use PostgreSQL 18, started beside the installation of the dependencies.
+- CI: a heavy gates run takes over ordinary functional cases and Python contracts that passed on their first attempt in the full check of exactly the same code, and names each one. Measured targets and everything that checks a time always run.
+- Tests: the bounded-interaction guard for changed paths says which contracts each path selected or why none, refuses a file that is not a list of paths, and follows changed SQL text to the modules that run it.
+
+## 0.12.220 - 2026-12-25
+
+- Artist tree: a rebuild of the tree waits while a row is pressed, so the press still opens its artist.
+- Artist view: an answer dropped because of an edit made during its load is asked for once more, so a click on an artist is not lost.
+- Album details: the buttons over the cover stay in place when a save redraws the open album, so a press held on one still works.
+- Offline copy: an address that was never kept shows that the server cannot be reached instead of another address's kept library, also when the copy's own script did not run.
+- Server start: building the Loose Tracks store and replaying waiting library changes use database connections of their own, so the start-up warm-up no longer waits up to 10 s for one. The cover source lookup takes a connection only while it works and tries again when that fails at the start.
+- Stopping the server: background work queued during the stop ends with one log line instead of an error; the next start picks the changes up.
+- Tests: a component run whose cases all passed no longer fails because a leftover Chrome helper process was not recognised.
+
+## 0.12.219 - 2026-12-25
+
+- Stopping or cancelling a scan: a scan that is already saving its result stops between the steps of that save and has its running database statement cancelled, instead of holding the stop until the whole save has finished. A cancelled save writes nothing. A scan cancelled or stopped while it is still reading its saved file list leaves that read between two pages instead of finishing it.
+- No other change while the app runs its background work in the server, which is the default. The next three changes apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: after a full rescan the library watcher is re-armed by the worker that runs it, and "Library watcher needs attention" clears only once that watcher runs again. Before, the message cleared while the worker's watcher was told nothing. Where no watcher is configured, the scan clears the message itself, as before.
+- Background worker: a change too large for one message from the worker to the server (a scan or cover update naming very many albums or paths) is sent in parts and applied whole. Before, such a message was refused and the server did not hear of the change.
+- Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and a run fails when the test app had to kill its worker at its stop. The existing search-during-scan case now also records how long a simple request takes during the scan. A scan-job test no longer depends on another test having set up the log level first.
+
 ## 0.12.218 - 2026-12-25
 
 - Library menu: an open menu keeps the rows it opened with until it closes, so a status update no longer changes a row under a click already on its way ("Go to Library Status Page" could become Full Rescan). A reopened menu shows the current state.

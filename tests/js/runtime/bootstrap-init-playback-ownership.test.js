@@ -1673,6 +1673,57 @@ test('request capture: startup hydration requests its own view endpoint once', a
   });
 });
 
+// The page learns that its address was never kept from the copy marker the worker wrote into the document
+// (app-copy-worker.js, standInCopy). app-copy.js reads the same marker, but it is a request of its own and
+// can fail alone: the unreachable view must not depend on it.
+function startAtAddress({ marker, appCopy }) {
+  const href = 'http://localhost:5000/?artist=Broadcast';
+  const applied = [];
+  const asked = [];
+  createDelayedStartupHydrationHarness({
+    prepare(context) {
+      const { pathname, search, origin } = new URL(href);
+      Object.assign(context.window.location, { href, pathname, search, origin });
+      if (appCopy) context.window.AlbumHavenAppCopy = appCopy;
+      context.document.querySelector = selector => (
+        marker && selector === 'meta[name="album-haven-app-copy"]'
+          ? { getAttribute: name => (name in marker ? marker[name] : null) } : null);
+      context.applyUnreachableView = url => applied.push(url);
+      context.fetchAndRender = (address) => { asked.push(address); return Promise.resolve(); };
+    },
+  });
+  return { href, applied, asked: asked.filter(address => address === '/?artist=Broadcast') };
+}
+
+test('a page marked as standing in for an address never kept shows the unreachable view without app-copy.js', () => {
+  const { href, applied, asked } = startAtAddress({ marker: { content: 'cache', 'data-view-missing': '1' } });
+
+  assert.deepEqual(applied, [href]);
+  assert.equal(asked.length, 1);
+});
+
+test('app-copy.js saying the address was never kept still shows the unreachable view', () => {
+  const { href, applied, asked } = startAtAddress({ appCopy: { viewMissing: true, onServerAnswer() {} } });
+
+  assert.deepEqual(applied, [href]);
+  assert.equal(asked.length, 1);
+});
+
+for (const [name, marker] of [
+  ['no copy marker', null],
+  ['a kept copy of this address', { content: 'cache' }],
+  ['the server\'s own page', { content: 'network', 'data-view-missing': '1' }],
+]) {
+  test(`a page with ${name} applies no unreachable view`, () => {
+    for (const appCopy of [null, { viewMissing: false, onServerAnswer() {} }]) {
+      const { applied, asked } = startAtAddress({ marker, appCopy });
+
+      assert.deepEqual(applied, []);
+      assert.equal(asked.length, 0);
+    }
+  });
+}
+
 test('request capture: a page started offline for an address never kept asks for its own view once', async () => {
   const id = 'js:runtime/bootstrap-init.js#<top-level>#viewMissing';
   const runtimeDir = path.dirname(helperPath);

@@ -3672,6 +3672,46 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-022 a song tagged with a placeholder shows its release's title",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-025 cards name the edition where the library holds two editions of an album",
+      "area": "gallery-search",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
       "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
       "area": "gallery-search",

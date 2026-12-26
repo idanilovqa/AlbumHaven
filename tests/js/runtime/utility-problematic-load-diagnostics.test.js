@@ -637,6 +637,67 @@ test('a search before the complete list arrives adds the server matches beyond t
   assert.equal(calls.renders, 1);
 });
 
+function loadFilterHelper(items) {
+  const helper = loadSearchHelper({ has_more: false, items });
+  vm.runInContext(listBuilderSource.slice(
+    listBuilderSource.indexOf('function normalizeProblemFilterReason('),
+    listBuilderSource.indexOf('function getProblematicAlbumIssueLabel('),
+  ), helper.context, { filename: listBuilderPath });
+  const filterBy = async (reasons) => {
+    helper.context.state.utility.selectedProblemFilters = reasons;
+    helper.context.scheduleProblematicServerSearch();
+    await helper.runTimers();
+  };
+  const shown = () => Array.from(helper.context.getFilteredProblematicAlbums(), (item) => (
+    [item.key, Array.from(item.problem_reasons).join(), item.detail_loaded === true]));
+  return { ...helper, filterBy, shown };
+}
+
+test('a filter answer replaces the rows loaded before it, so an album whose problem changed is listed', async () => {
+  const gone = { key: 'gone', name: 'Gone Album', problem_reasons: ['Album not found'], detail_loaded: false };
+  const { context, filterBy, shown } = loadFilterHelper([gone]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...gone, problem_reasons: ['Missing cover art'], detail_loaded: true },
+    { key: 'other', name: 'Other Album', problem_reasons: ['Missing cover art'] },
+  ];
+  await filterBy(['Album not found']);
+  assert.deepEqual(shown(), [['gone', 'Album not found', false]]);
+  await filterBy([]);
+  assert.deepEqual(shown(), [['gone', 'Album not found', false], ['other', 'Missing cover art', false]],
+    'the cleared filter shows the newer row too');
+
+  // Read again since: the list's row is the newer one until the search answers again.
+  await filterBy(['Album not found']);
+  utility.problematicFiles = [{ ...gone, problem_reasons: ['Missing cover art'] }];
+  assert.deepEqual(shown(), []);
+});
+
+test('a filter answer keeps an open detail with the same problems and the album a running save makes', async () => {
+  const row = (key, reason) => ({ key, name: key, problem_reasons: [reason], detail_loaded: false });
+  const { context, filterBy, shown } = loadFilterHelper([row('open', 'Album not found'), row('saving', 'Album not found')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...row('open', 'Album not found'), detail_loaded: true }, row('saving', 'Year mismatch'),
+  ];
+  utility.pendingProblematicSaveTasks = { 7: { optimisticAlbums: [{ key: 'saving' }] } };
+  await filterBy(['Album not found']);
+  assert.deepEqual(shown(), [['open', 'Album not found', true]]);
+});
+
+test('a later page of a filter answer replaces older loaded rows too', async () => {
+  const { context, filterBy, shown } = loadFilterHelper([]);
+  const { utility } = context.state;
+  utility.problematicFiles = [{ key: 'late', name: 'Late', problem_reasons: ['Missing cover art'] }];
+  await filterBy(['Album not found']);
+  utility.problematicServerSearchHasMore = true;
+  context.fetch = async () => ({ ok: true, async json() {
+    return { items: [{ key: 'late', name: 'Late', problem_reasons: ['Album not found'] }] };
+  } });
+  await context.loadNextProblematicServerSearchPage();
+  assert.deepEqual(shown(), [['late', 'Album not found', false]]);
+});
+
 test('a settled zero-result server search stops the pending state', async () => {
   const { context, calls, runTimers } = loadSearchHelper({
     complete: true,

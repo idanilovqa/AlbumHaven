@@ -124,7 +124,8 @@ test('FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain dis
   await expect(ui.detail).toContainText('Partial plays');
   await expect(ui.detail).toContainText('Total listening time');
   await ui.navigation('Foobar2000').click();
-  await expect(ui.importButton).toBeDisabled();
+  await expect(ui.foobarLocation).toBeVisible();
+  await expect(ui.foobarRead).toBeVisible();
   await ui.instructions.click();
   await expect(ui.guide).toBeVisible();
   await expect(ui.guideButtons).toHaveCount(1);

@@ -279,6 +279,7 @@ function createContext(stateOverrides = {}) {
     persistPlayerAppearance() {},
     renderCoverLookupDrawer() {},
     renderTagEditor() {},
+    loadFoobarSource() {},
     renderUtilityModalContent() {
       calls.renders += 1;
     },

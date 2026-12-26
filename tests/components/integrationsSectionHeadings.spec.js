@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { applyFixtureAppearance } = require('./appearanceFixture');
@@ -10,7 +11,7 @@ const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
   library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
   lastfm: { headings: ['Scrobbling', 'Playback statistics', 'Listening history and loved songs'], labels: [] },
-  foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
+  foobar: { headings: ['Foobar2000', 'Setup'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };
 const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.'];
@@ -27,7 +28,7 @@ async function mountIntegrations(page, width, palette) {
   for (const name of STYLES) await page.addStyleTag({ path: path.join(staticRoot, 'css', name) });
   await page.evaluate(() => {
     window.state = { utility: {
-      foobarFormat: 'Playback Statistics XML', integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
+      integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
       librarySettings: { loaded: true, settings: { main_library_roots: [{ id: 'm1', path: 'Music' }] }, draft: null, error: '', allowedActions: { 'library.settings.manage': true } },
     } };
     window.getDetectedBrowserTimeZone = () => 'UTC';
@@ -205,3 +206,68 @@ test('subsection label gold keeps 4.5:1 on light Settings and gallery surfaces a
     }
   }
 });
+
+for (const width of [1100, 390]) {
+  test(`a long library path stays inside its closed destination dropdown at ${width}px`, async ({ page }) => {
+    await mountIntegrations(page, width, 'midnight');
+    const longPath = `D:/${'a-long-library-folder-name/'.repeat(8)}media`;
+    await page.evaluate((path) => {
+      const owner = window.state.utility.librarySettings;
+      owner.settings.main_library_roots = [{ id: 'm1', path }, { id: 'm2', path: 'Music' }];
+      owner.moveAutomationDraft = { preferred_main_write_root: true };
+    }, longPath);
+    await renderTab(page, 'library');
+    const trigger = page.getByRole('button', { name: 'Library destination', exact: true });
+    await expect(trigger).toHaveText(longPath);
+    const seen = await trigger.evaluate((button) => {
+      const label = button.querySelector('.ui-button__content');
+      const style = getComputedStyle(label);
+      return { button: button.getBoundingClientRect().right, label: label.getBoundingClientRect().right,
+        longer: label.scrollWidth > label.clientWidth, x: style.overflowX, y: style.overflowY, end: style.textOverflow };
+    });
+    expect(seen.label, 'the path ends before the button does').toBeLessThan(seen.button);
+    expect(seen).toMatchObject({ longer: true, x: 'clip', y: 'visible', end: 'ellipsis' });
+  });
+}
+
+for (const width of [1100, 390]) {
+  test(`Browse fills in the chosen foobar2000 folder at ${width}px`, async ({ page }) => {
+    await mountIntegrations(page, width, 'midnight');
+    for (const name of ['runtime/browser-dialog-helpers.js', 'runtime/bootstrap-utility-event-handlers.js']) {
+      await page.addScriptTag({ path: path.join(staticRoot, 'js', name) });
+    }
+    await page.addStyleTag({ path: path.join(staticRoot, 'css/dialog-component.css') });
+    const dialogMarkup = fs.readFileSync(path.resolve(staticRoot, '../templates/partials/app-form-modal.html'), 'utf8').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
+    await page.evaluate((markup) => {
+      document.body.insertAdjacentHTML('beforeend', markup);
+      window.state.coverLookup = {};
+      for (const name of ['closeTagEditorExceptionMenu', 'closeUtilityLoopSettingMenu']) window[name] = () => {};
+      window.state.utility.foobarSource = { status: { phase: 'not_chosen', can_manage: true, can_browse: true } };
+      const folders = {
+        '': { path: '', parent_path: null, entries: [{ name: 'Apps', path: 'C:\\Apps' }] },
+        'C:\\Apps': { path: 'C:\\Apps', parent_path: null, entries: [{ name: 'foobar2000', path: 'C:\\Apps\\foobar2000' }] },
+        'C:\\Apps\\foobar2000': { path: 'C:\\Apps\\foobar2000', parent_path: 'C:\\Apps', entries: [] },
+      };
+      window.fetch = async url => Response.json({ ok: true, ...folders[new URL(url, 'http://app.test').searchParams.get('path')] });
+      document.addEventListener('click', event => window.handleUtilityBootstrapClick(event));
+    }, dialogMarkup);
+    await renderTab(page, 'foobar');
+    const location = page.getByRole('textbox', { name: 'Folder or export file' });
+    const zone = page.getByRole('textbox', { name: 'Time zone of that computer' });
+    await zone.fill('Europe/Riga');
+    const browse = page.getByRole('button', { name: 'Browse for the foobar2000 folder' });
+    await browse.click();
+    const dialog = page.getByRole('dialog', { name: 'Choose the foobar2000 folder' });
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(location).toHaveValue('');
+    await browse.click();
+    await dialog.getByRole('button', { name: 'Apps' }).click();
+    await dialog.getByRole('button', { name: 'foobar2000' }).click();
+    await expect(dialog.getByText('C:\\Apps\\foobar2000', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Choose folder' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(location).toHaveValue('C:\\Apps\\foobar2000');
+    await expect(zone).toHaveValue('Europe/Riga');
+    expect(await page.locator('#detail').evaluate(detail => detail.scrollWidth - detail.clientWidth)).toBeLessThanOrEqual(1);
+  });
+}

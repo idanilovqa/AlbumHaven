@@ -165,7 +165,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     { content: String(column.cell(track, index) || '') },
   ]));
   const preferenceCells = config.preferences ? {
-    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
+    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
     love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
@@ -189,14 +189,26 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   };
 }
 
-// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+// A song's plays, with a hover that says what each source counted. Plays of a title the artist used on several
+// albums are divided between them, and say so.
 function buildTrackPlaysHtml(stats) {
   const plays = Number(stats?.scrobble_count) || 0;
   if (!plays) return '';
-  const estimate = stats.estimated
-    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
-    : '';
-  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+  const count = (value, noun = 'play') => `${Number(value).toLocaleString('en-US')} ${noun}${Number(value) === 1 ? '' : 's'}`;
+  const sources = stats.play_sources;
+  const lines = [];
+  if (sources) {
+    if (sources.lastfm != null) lines.push(`Last.fm: ${count(sources.lastfm)}`);
+    const undated = Number(sources.undated) ? ` (${Number(sources.undated).toLocaleString('en-US')} without an exact time)` : '';
+    lines.push(`foobar2000: ${count(sources.foobar)}${undated}`);
+    if (sources.album_haven) lines.push(`Album Haven: ${count(sources.album_haven)}`);
+    const seenTwice = (Number(sources.lastfm) || 0) + Number(sources.foobar) + Number(sources.album_haven) - plays;
+    if (seenTwice > 0) lines.push(`${count(seenTwice)} seen by more than one of them, counted once.`);
+    if (Number(sources.uncertain)) lines.push(`${count(sources.uncertain)} matched by a looser time, counted once.`);
+  }
+  if (stats.estimated) lines.push('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.');
+  const title = lines.length ? ` title="${escapeHtml(lines.join('\n'))}"` : '';
+  return `<span class="album-track-table__plays"${title}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {

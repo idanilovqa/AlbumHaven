@@ -1742,6 +1742,44 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   }
 }
 
+// The foobar2000 section, read from the source's row while the section is on screen. A first read runs for a
+// while, so the section follows it. `action` posts one of the section's actions first.
+async function loadFoobarSource({ action = '', body = {} } = {}) {
+  const owner = state.utility.foobarSource = state.utility.foobarSource || {};
+  const section = () => document.querySelector('#utility-modal [data-foobar-source]');
+  const show = () => {
+    if (section()) section().outerHTML = buildFoobarSourceSection();
+  };
+  clearTimeout(owner.timer);
+  if (!section()) return;
+  if (action) {
+    owner.busy = true;
+    show();
+  }
+  const path = `/utilities/integrations/foobar/source${{ choose: '', import: '/import', sync: '/sync', remove: '/remove' }[action] || ''}`;
+  try {
+    const response = await fetch(path, action ? {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    } : { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the foobar2000 import.');
+    owner.status = data;
+    if (action === 'remove') owner.draft = {};
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to read the foobar2000 import.', error);
+    owner.status = { ...(owner.status || { phase: 'not_chosen', can_manage: true }), error: String(error.message || error) };
+  }
+  owner.busy = false;
+  show();
+  const status = owner.status;
+  const working = ['reading', 'removing'].includes(status.phase) || (status.phase === 'preview' && status.imported);
+  if (section()?.offsetParent && (working || Number(status.write_back_waiting))) {
+    owner.timer = setTimeout(loadFoobarSource, working ? 2000 : 30000);
+  }
+}
+
 async function loadUtilityIntegrations(force = false) {
   if (state.utility.integrationsLoading) return state.utility.integrationsLoadPromise;
   if (state.utility.integrationsLoaded && !force) {
@@ -1749,6 +1787,7 @@ async function loadUtilityIntegrations(force = false) {
     const lastfm = state.utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
     void loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
     if (lastfm?.connected) void loadLastfmHistoryImport();
+    void loadFoobarSource();
     return;
   }
   state.utility.integrationsLoading = true;
@@ -1768,6 +1807,7 @@ async function loadUtilityIntegrations(force = false) {
       renderUtilityModalContent();
       void loadLastfmScrobbleSummary(lastfm);
       if (lastfm?.connected) void loadLastfmHistoryImport();
+      void loadFoobarSource();
     } catch (error) {
       console.error('[AlbumHaven][Integrations] Failed to load integrations.', error);
       state.utility.integrations = [];
@@ -2303,6 +2343,8 @@ async function disconnectLastfmIntegration() {
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
     clearTimeout(state.utility.lastfmHistory?.timer);
     state.utility.lastfmHistory = {};
+    clearTimeout(state.utility.foobarSource?.timer);
+    state.utility.foobarSource = {};
     invalidateLastfmScrobbleSummary();
     renderUtilityModalContent();
     showToast('Last.fm disconnected.', 'success', 2600);

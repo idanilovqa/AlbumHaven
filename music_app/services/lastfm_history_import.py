@@ -119,6 +119,11 @@ def run_import_job(context) -> None:
                 _read_loves(context, connection, state, session)
                 _match(context, connection, account_id)
                 store.save_state(connection, account_id, last_error=None, plays_counted_at=read_at)
+                # Shown together with the comparison, so no play foobar2000 also has is ever counted twice.
+                from music_app.services.foobar_import import compare_with_lastfm
+                compare_with_lastfm(connection, account_id)
+                # Last: it holds the songs' preferences, which the account may be changing, until the commit.
+                apply_new_loves(connection, account_id, state["library_id"])
                 connection.commit()
                 delay = REFRESH_SECONDS
         except JobStopped:
@@ -211,6 +216,7 @@ def _read_loves(context, connection: Any, state: dict[str, Any], session: Lastfm
 
 
 def _match(context, connection: Any, account_id: int) -> None:
+    """Matches the plays and loves not matched yet; the caller applies the loves and commits."""
     state = store.load_state(connection, account_id)
     library_id, started = state["library_id"], datetime.now(timezone.utc)
     if state["matched_at"] is None:
@@ -230,8 +236,6 @@ def _match(context, connection: Any, account_id: int) -> None:
         rematch_artists(connection, account_id, library_id, store.unmatched_artist_keys(connection, account_id),
                         [artist_id for artist_id, _name in added])
         store.save_state(connection, account_id, library_seen_at=started)
-    apply_new_loves(connection, account_id, library_id)
-    connection.commit()
 
 
 def rematch_artists(connection: Any, account_id: int, library_id: int, artist_keys: Sequence[str],

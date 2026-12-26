@@ -252,8 +252,6 @@ function handleLibrarySettingsClick(event) {
   if (browse) { event.preventDefault(); browseLibraryRootDraft(browse.getAttribute('data-browse-library-root'), Number(browse.getAttribute('data-library-root-index'))); return true; }
   const foobarHelp = event.target.closest('[data-foobar-help]');
   if (foobarHelp) { event.preventDefault(); openUtilityFoobarGuide(); return true; }
-  const foobarFormat = event.target.closest('[data-foobar-format-trigger]');
-  if (foobarFormat) { event.preventDefault(); openUtilityFoobarFormats(foobarFormat); return true; }
   const addLibraryRootButton = event.target.closest('[data-add-library-root]');
   if (addLibraryRootButton) {
     event.preventDefault();
@@ -420,7 +418,7 @@ function buildLibrarySettingsPolicyButton(field, roots, selectedId, label) {
   if (choices.length <= 1) return `<span data-library-policy-value="${field}">${escapeHtml(choices[0]?.label || 'No library path configured')}</span>`;
   const selectedLabel = choices.find(choice => choice.value === selectedId)?.label || choices[0]?.label;
   return window.ButtonComponent.renderButton({
-    label: selectedLabel,
+    label: selectedLabel, truncate: true,
     ariaLabel: label, disabled: librarySettingsReadOnlyClient() || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true,
     attributes: { 'data-library-policy-trigger': field, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
   });
@@ -592,13 +590,6 @@ async function openUtilityFoobarGuide() {
 
 let utilityFoobarFormatCleanup = null;
 let utilityChoiceTrigger = null;
-function openUtilityFoobarFormats(trigger) {
-  return openUtilityChoiceDropdown(trigger, {
-    formats: ['Playback Statistics XML', 'Text Tools — standard', 'Text Tools — enhanced'],
-    selected: state.utility.foobarFormat || 'Playback Statistics XML', label: 'Foobar export format',
-    onSelect: value => { state.utility.foobarFormat = value; },
-  });
-}
 function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, viewportBottom) {
   const gap = 4;
   const height = Math.max(80, Number(menuHeight) || 0);

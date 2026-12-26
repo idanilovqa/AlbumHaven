@@ -40,6 +40,8 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
    has no label to trim and keeps its centred content box, so its icon does not move. */
 .ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
 .ui-button:not(.action-button) > .ui-button__content { display: block; text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+/* A long label, such as a folder path, ends in an ellipsis inside the button. Only its width clips, so letters keep their tails. */
+.ui-button--truncate > .ui-button__content { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 /* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
    text, so that button lays out as a block, which a native button centres vertically by itself. Only the
    fixed-height sizes do, so trimming never changes a button's height. */

@@ -81,7 +81,7 @@ def effective_capability_keys(keys: Iterable[str]) -> tuple[str, ...]:
 # mapping; they must not accidentally become part of Listener or Musician.
 _OWNER_ADDITIONAL_ACTIONS = frozenset({
     "catalogue.enrichment.request", "library.metadata_matches.review",
-    "integration.settings.read", "integration.foobar.read",
+    "integration.settings.read", "integration.foobar.read", "integration.foobar.manage",
     "integration.lastfm.manage", "integration.lastfm.scrobbles.submit", "integration.lastfm.history.import",
     "integration.local_playlists.analyze", "integration.local_playlists.import",
     "library.discovery.read", "library.discovery.lookup",

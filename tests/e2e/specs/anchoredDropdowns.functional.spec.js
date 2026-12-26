@@ -88,14 +88,23 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
         await actions.closePeriod();
       });
 
-      await stepLogger.step('Settings choice dropdown: Integrations, Foobar2000 import format', async () => {
+      await stepLogger.step('Settings choice dropdown: Integrations, Library destination', async () => {
         await utilityTabBarActions.openTab('integrations');
         await utilityIntegrationsActions.waitForReady();
-        await new SettingsIntegrations(page).navigation('Foobar2000').click();
-        await actions.toggleFoobarFormat();
+        const integrations = new SettingsIntegrations(page);
+        await integrations.navigation('Library').click();
+        // The destination is a choice only with a second Main Library folder and Auto Move on. A third keeps
+        // the side line in the open colour over the 12 px the join is measured on: its fade is a share of the
+        // list's height. None of this is saved.
+        for (const folder of ['Unsaved second Main Library folder', 'Unsaved third Main Library folder']) {
+          await integrations.add('Main Library');
+          await integrations.roots('Main Library').last().fill(folder);
+        }
+        await integrations.setMovePolicyEnabled('Library destination', true);
+        await actions.toggleSettingsChoice();
         await expectJoinedOutline(page,
-          { name: 'Foobar2000 import format', trigger: dropdowns.foobarFormatTrigger, surface: dropdowns.foobarFormatMenu }, label);
-        await actions.toggleFoobarFormat();
+          { name: 'Library destination', trigger: dropdowns.settingsChoiceTrigger, surface: dropdowns.settingsChoiceMenu }, label);
+        await actions.toggleSettingsChoice();
       });
 
       await utilityTabBarActions.openTab('problematic-files');

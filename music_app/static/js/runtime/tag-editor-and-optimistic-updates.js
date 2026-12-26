@@ -3391,6 +3391,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
         trackStats: trackRow?.track_stats || {},
+        foobarTaste: trackRow?.foobar_taste || null,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });

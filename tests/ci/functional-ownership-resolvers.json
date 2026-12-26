@@ -885,6 +885,27 @@
           "track"
         ]
       ]
+    },
+    "integration.foobar_loves": {
+      "account": "account_id"
+    },
+    "integration.foobar_plays": {
+      "account": "account_id"
+    },
+    "integration.foobar_records": {
+      "account": "account_id"
+    },
+    "integration.foobar_sources": {
+      "account": "account_id"
+    },
+    "integration.foobar_track_plays": {
+      "account": "account_id"
+    },
+    "integration.foobar_track_taste": {
+      "account": "account_id"
+    },
+    "integration.foobar_write_back": {
+      "account": "account_id"
     }
   }
 }

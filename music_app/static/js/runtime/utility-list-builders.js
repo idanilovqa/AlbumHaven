@@ -228,6 +228,68 @@ function buildLastfmHistoryImportSection() {
     })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
 }
 
+// The foobar2000 source as its section shows it: choose a folder or export, check the preview, import, then sync.
+function buildFoobarSourceSection() {
+  const owner = state.utility.foobarSource || {};
+  const status = owner.status;
+  const button = options => window.ButtonComponent.renderButton(options);
+  const count = value => Number(value || 0).toLocaleString('en-US');
+  const heading = buildUtilitySectionHeading('Foobar2000');
+  const wrap = body => `<section class="library-settings-section settings-playback-statistics" data-foobar-source>${heading}${body}</section>`;
+  if (!status) return wrap('<p data-foobar-source-status>Checking the import...</p>');
+  const locked = Boolean(owner.busy) || status.can_manage !== true;
+  const error = status.error ? `<p class="utility-rule-album-meta" data-foobar-source-error>${escapeHtml(status.error)}</p>` : '';
+  const remove = label => button({ label, disabled: locked, attributes: { 'data-foobar-source-remove': '1' } });
+  if (status.phase === 'not_chosen') {
+    const draft = owner.draft || {};
+    const zone = draft.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+    return wrap(`<p data-foobar-source-status>Give the foobar2000 folder (the one that holds metadb.sqlite), or an export file: Playback Statistics XML or a Text Tools text file. The folder holds the most: every exact play time foobar2000 kept.</p>
+      <label class="lastfm-inline-field"><span>Folder or export file</span>${window.AlbumHavenPathInput.render({
+        value: draft.location, ariaLabel: 'Folder or export file', placeholder: 'Path on the server', disabled: locked,
+        canBrowse: status.can_browse === true, browseLabel: 'Browse for the foobar2000 folder',
+        inputAttributes: { 'data-foobar-source-field': 'location' }, browseAttributes: { 'data-foobar-source-browse': true },
+      })}</label>
+      <label class="lastfm-inline-field"><span>Time zone of that computer</span><input class="utility-search-input" type="text" value="${escapeHtml(zone)}" data-foobar-source-field="zone" autocomplete="off" placeholder="Europe/Riga" ${locked ? 'disabled' : ''}></label>
+      ${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Reading...' : 'Read', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-choose': '1' } })}</div>`);
+  }
+  const preview = status.preview || {};
+  const source = `<p class="utility-rule-album-meta" data-foobar-source-location>${escapeHtml(status.location || '')}</p>`;
+  if (status.phase === 'removing') return wrap(`${source}<p data-foobar-source-status>Removing the import...</p>`);
+  if (preview.songs == null) {
+    const text = status.phase === 'failed' ? 'The source could not be read.'
+      : 'Reading foobar2000, matching its songs to your library and comparing plays with your other sources...';
+    return wrap(`${source}<p data-foobar-source-status>${escapeHtml(text)}</p>${error}<div class="settings-integration-actions">${remove('Cancel')}</div>`);
+  }
+  const corrected = Number(preview.corrected) ? `<div><dt>Play times corrected by an hour</dt><dd>${count(preview.corrected)}</dd></div>` : '';
+  const numbers = `<dl data-foobar-source-preview>
+      <div><dt>Songs in foobar2000</dt><dd>${count(preview.songs)}</dd></div>
+      <div><dt>Found in your library</dt><dd>${count(preview.matched)}</dd></div>
+      <div><dt>Plays</dt><dd>${count(preview.plays)}</dd></div>
+      <div><dt>Plays with an exact time</dt><dd>${count(preview.exact_times)}</dd></div>
+      <div><dt>Same play in another source, counted once</dt><dd>${count(preview.shared)}</dd></div>
+      <div><dt>Plays only foobar2000 has</dt><dd>${count(preview.only_foobar)}</dd></div>
+      <div><dt>Rated songs</dt><dd>${count(preview.rated)}</dd></div>${corrected}</dl>`;
+  if (!status.imported) {
+    return wrap(`${source}<p data-foobar-source-status>Nothing is changed yet. Import adds these plays to your counts and applies ratings and loved songs where you have not set your own.</p>
+      ${numbers}${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Importing...' : 'Import', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-import': '1' } })}${remove('Cancel')}</div>`);
+  }
+  const folder = status.kind === 'folder';
+  const waiting = Number(status.write_back_waiting) || 0;
+  const backward = `<label class="settings-foobar-backward ${status.sync_enabled && folder ? '' : 'is-disabled'}">
+      <input type="checkbox" data-foobar-source-backward ${status.write_back_enabled ? 'checked' : ''} ${locked || !status.sync_enabled || !folder ? 'disabled' : ''}>
+      <span>Backward sync</span></label>
+    <p class="utility-rule-album-meta" data-foobar-backward-note>${folder
+      ? 'Plays you listen to in Album Haven from now on are written into foobar2000: the play count, last played and the exact time. Album Haven writes only while foobar2000 is closed, keeps a backup of its database first, and never counts such a play twice.'
+      : 'Backward sync needs the foobar2000 folder; an export file cannot be written to.'}${status.write_back_error ? ` <span data-foobar-backward-error>${escapeHtml(status.write_back_error)}</span>` : ''}${waiting ? ` <span data-foobar-backward-waiting>${count(waiting)} ${waiting === 1 ? 'play is' : 'plays are'} waiting for foobar2000 to close.</span>` : ''}</p>`;
+  return wrap(`${source}<p data-foobar-source-status>${escapeHtml(status.sync_enabled
+    ? (folder ? 'Imported. Album Haven looks for changes in foobar2000 about every minute.' : 'Imported. Album Haven watches the export\'s folder for a newer export.')
+    : 'Imported. Turn Sync on to keep following foobar2000.')}</p>
+    ${numbers}${error}
+    <div class="library-settings-move-policy-row">${buildGallerySwitchHtml({ id: 'foobar-source-sync', label: 'Sync', checked: status.sync_enabled, disabled: locked })}
+    ${backward}</div>
+    <div class="settings-integration-actions">${remove('Remove import')}</div>`);
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -235,14 +297,8 @@ function buildUtilityIntegrationDetail(item) {
     return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
-    const format = state.utility.foobarFormat || 'Playback Statistics XML';
-    return `<div class="utility-rule-detail">
-      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
-      <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
-      <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
-      ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
-      ${button({ label: 'Import', disabled: true, attributes: { 'data-foobar-import': '1' } })}</div>
-      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p>
+    return `<div class="utility-rule-detail">${buildFoobarSourceSection()}
+      <section class="library-settings-section">${buildUtilitySectionHeading('Setup')}
       <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';

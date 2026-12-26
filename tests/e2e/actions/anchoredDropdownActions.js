@@ -81,6 +81,13 @@ export class AnchoredDropdownActions {
     await expect(this.dropdowns.periodDialog).toBeHidden();
   }
 
+  async toggleSettingsChoice() {
+    const wasOpen = await this.dropdowns.settingsChoiceMenu.isVisible();
+    await this.dropdowns.settingsChoiceTrigger.click();
+    if (wasOpen) await expect(this.dropdowns.settingsChoiceMenu).toHaveCount(0);
+    else await expect(this.dropdowns.settingsChoiceMenu).toBeVisible();
+  }
+
   async toggleCalendar(field) {
     const trigger = this.dropdowns.calendarTrigger(field);
     const wasOpen = await this.dropdowns.calendar.isVisible();
@@ -89,12 +96,6 @@ export class AnchoredDropdownActions {
     else await expect(this.dropdowns.calendar).toBeVisible();
   }
 
-  async toggleFoobarFormat() {
-    const wasOpen = await this.dropdowns.foobarFormatMenu.isVisible();
-    await this.dropdowns.foobarFormatTrigger.click();
-    if (wasOpen) await expect(this.dropdowns.foobarFormatMenu).toHaveCount(0);
-    else await expect(this.dropdowns.foobarFormatMenu).toBeVisible();
-  }
 
   async toggleSectionPicker() {
     const wasOpen = await this.dropdowns.sectionPickerMenu.isVisible();

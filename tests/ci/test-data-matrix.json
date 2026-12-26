@@ -96198,6 +96198,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "a long library path stays inside its closed destination dropdown at 1100px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "long-library-path-stays-inside-its-closed-dropdown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "a long library path stays inside its closed destination dropdown at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "long-library-path-stays-inside-its-closed-dropdown"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Browse fills in the chosen foobar2000 folder at 1100px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "browse-fills-in-the-chosen-foobar2000-folder"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/integrationsSectionHeadings.spec.js",
+    "case": "Browse fills in the chosen foobar2000 folder at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "browse-fills-in-the-chosen-foobar2000-folder"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/editTagsLayoutVisibility.spec.js",
     "case": "a desktop window shows and opens Edit Tags on Album Details",
     "profile": null,

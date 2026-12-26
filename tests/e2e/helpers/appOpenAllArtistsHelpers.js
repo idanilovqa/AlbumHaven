@@ -1,6 +1,32 @@
 import { measureActionTime } from './performanceHelpers.js';
 import { waitForLibraryStartupEntryVisible } from './realAppBenchmarkHelpers.js';
 
+/**
+ * What a selected start-up shows first, recorded by the page in the frame its gallery first shows: the names its tree
+ * holds and whether the relation projection was ready in the payload the view was built from. Started before the
+ * navigation, so nothing the page does later can enter it. A windowed root tree is never a selected start-up: null.
+ */
+export async function recordSelectedStartup(page, artistName, selectors) {
+  const recorded = await page.waitForFunction((expected) => {
+    const headings = [...document.querySelectorAll(expected.headingSelector)].map((node) => (node.textContent || '').trim());
+    if (!headings.includes(expected.artistName) || !document.querySelector(expected.albumCardSelector)) return null;
+    const { startupTiming, marks } = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};
+    if (!marks?.runtime_boot_complete || !startupTiming?.relationProjection) return null;
+    const list = document.querySelector(expected.sidebarListSelector);
+    const virtualRows = list?.getAttribute('data-sidebar-virtualized') === 'true' ? list.albumHavenSidebarArtistsSource : null;
+    const names = Array.isArray(virtualRows)
+      ? virtualRows.map((row) => row?.artist)
+      : [...document.querySelectorAll(expected.sidebarArtistSelector)].map((node) => node.getAttribute('data-sidebar-artist'));
+    return {
+      atMs: Math.round(performance.now()),
+      projectionReady: startupTiming.relationProjection.ready,
+      treeArtists: list?.albumHavenSidebarArtistList?.windowed
+        ? null : names.map((name) => String(name || '').trim()).filter(Boolean),
+    };
+  }, { ...selectors, artistName }, { timeout: 120000 });
+  return recorded.jsonValue();
+}
+
 export async function readStartupDiagnostics(page, selectors) {
   const diagnosticsHandle = await page.waitForFunction((selectors) => {
     const metrics = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};

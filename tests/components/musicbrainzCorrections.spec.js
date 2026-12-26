@@ -465,6 +465,129 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
   });
 }
 
+// The queue as its own read fills it: a stand-in server answers with `sections` ({ review, applied }, each a list of
+// [kind, albums]; an album is { album_key, album_title, artist_name, track_count, rows }) and records every change sent.
+async function readQueueFrom(page, sections) {
+  await page.evaluate(async (listed) => {
+    window.sentChanges = [];
+    const section = (kinds = []) => ({
+      kinds: kinds.map(([kind, albums]) => ({ kind, albums: albums.length, rows: albums.reduce((sum, album) => sum + album.rows.length, 0) })),
+      pages: Object.fromEntries(kinds.map(([kind, albums]) => [kind, { albums: albums.map((album) => ({ source: 'musicbrainz',
+        release_mbid: '00000000-0000-4000-8000-0000000000c2', ...album, rows: album.rows.map((row) => ({ kind, ...row })) })), next_after: null }])) });
+    window.fetch = async (url, options = {}) => {
+      const path = String(url).split('?')[0];
+      if (options.method === 'POST') window.sentChanges.push([path, JSON.parse(options.body || '{}')]);
+      const body = options.method === 'POST' ? { decided: 1 } : path === '/api/musicbrainz/lookups' ? { queued: [], queued_next: null }
+        : { write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null },
+          sections: { review: section(listed.review), applied: section(listed.applied) } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    await loadUtilityEditsQueue(true);
+  }, sections);
+}
+
+const songArtist = (track, state) => ({ field: 'artist', disc_number: 1, track_number: track, track_title: `Harbor Song ${track}`,
+  current_value: 'The Fixture Machine', proposed_value: 'Fixture Machine', state });
+const VIEWPORTS = [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]];
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`D2-05: on ${name} a change that is the same for every song of an album is one row, and its Undo takes back every song`, async ({ page }) => {
+    await mount(page, viewport);
+    await readQueueFrom(page, { applied: [['track_artist_renamed', [
+      { album_key: 'volume two', album_title: 'Fixture Volume Two', artist_name: 'The Fixture Machine', track_count: 3,
+        rows: [1, 2, 3].map((track) => songArtist(track, 'applied')) },
+      // Three of nine songs: one row for the run, never one per song.
+      { album_key: 'night ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9,
+        rows: [1, 2, 3].map((track) => songArtist(track, 'applied')) }]]] });
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('[data-edits-queue-row]')).toHaveCount(2);
+    const whole = queueRow(detail, 'Fixture Volume Two');
+    await expect(whole).toHaveCount(1);
+    await expect(whole).toContainText('all 3 tracks');
+    await expect(whole).not.toContainText('Harbor Song');
+    await expect(whole.locator('.alert-label').filter({ visible: true })).toHaveText('Fixture Machine');
+    await expect(queueRow(detail, 'Night Ferry')).toContainText('tracks 1–3');
+    if (viewport.phone) await insideScreen(page, detail);
+
+    await whole.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.sentChanges.map(([url, body]) =>
+      [url, body.section, body.rows.map((row) => [row.album_key, row.track_number])])))
+      .toEqual([['/api/musicbrainz/corrections/rows/undo', 'applied', [['volume two', 1], ['volume two', 2], ['volume two', 3]]]]);
+  });
+}
+
+// Longer than two lines of the widest change column.
+const LONG_TITLE = 'Lantern Song for the Lighthouse Keepers of the Northern Breakwater, Sung at Low Water in the Early Morning Fog, '
+  + 'with the Harbor Choir Answering from the Far Pier and the Ferry Bell Counting Every Verse until the Tide Turns Again, '
+  + 'as Heard on the Last Night of the Season before the Lamps Were Put Out (Second Evening Version, Complete)';
+
+// An old value has no line limit: on a phone it wraps inside its row, one unbroken word included (insideScreen).
+const LONG_OLD_TITLE = `Quay Dusk ${'Harborlightsandferrybells'.repeat(4)} and every verse the choir sang from the far pier that night`;
+
+for (const [name, viewport] of VIEWPORTS) {
+  test(`D2-04: on ${name} Grouped and Flat list the same changes, no row overlaps another, and a long new value takes at most two lines`, async ({ page }) => {
+    await mount(page, viewport);
+    const album = (artist, title, rows) => ({ album_key: title.toLowerCase(), album_title: title, artist_name: artist, track_count: 9, rows });
+    const change = (field, track, from, to, state) => ({ field, disc_number: track ? 1 : 0, track_number: track,
+      track_title: track ? from : null, current_value: from, proposed_value: to, state });
+    await readQueueFrom(page, {
+      review: [
+        ['album_artist_renamed', [album('Glass Orchard', 'Copper Hills', [change('album_artist', 0, 'Glass Orchard', 'Glass Orchard & Mira Vale', 'pending')]),
+          album('Harbor Lights', 'Night Ferry', [change('album_artist', 0, 'Harbor Lights', 'Harbor Lights & Quay Choir', 'approved')])]],
+        ['track_title', [album('Harbor Lights', 'Night Ferry', [change('title', 3, 'Lantern Sng', LONG_TITLE, 'pending'),
+          change('title', 5, LONG_OLD_TITLE, 'Quay at Dusk', 'pending')])]]],
+      applied: [
+        ['case', [album('Glass Orchard', 'amber field', [change('album', 0, 'amber field', 'Amber Field', 'applied'),
+          change('title', 1, 'quiet water', 'Quiet Water', 'applied')])]],
+        ['accents', [album('Paper Lamps', 'Cafe Lune', [change('title', 4, 'Cafe Lune', 'Café Lune', 'undone')])]]] });
+    const detail = page.locator('#utility-problematic-detail');
+    const controls = detail.locator('.edits-queue-controls');
+    const rows = detail.locator('[data-edits-queue-row]');
+    // What each view lists: every row's id, and how the rows and the long value's pill are drawn.
+    const shown = async () => {
+      const ids = (await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-edits-queue-row')))).sort();
+      const boxes = (await rows.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON())))
+        .sort((a, b) => a.top - b.top);
+      boxes.slice(1).forEach((box, index) => expect(box.top, 'a row starts under the row before it')
+        .toBeGreaterThanOrEqual(boxes[index].bottom - 1));
+      const pill = queueRow(detail, 'Lantern Sng').locator('.alert-label').filter({ visible: true });
+      await expect(pill).toHaveAttribute('title', LONG_TITLE);
+      const drawn = await pill.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const edges = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, key) => sum + parseFloat(style[key]), 0);
+        const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+        return { lines: (node.getBoundingClientRect().height - edges) / line, left: node.getBoundingClientRect().left,
+          right: node.getBoundingClientRect().right, width: window.innerWidth };
+      });
+      expect(drawn.lines, 'the long value wraps').toBeGreaterThan(1.5);
+      expect(drawn.lines, 'to at most two lines').toBeLessThanOrEqual(2.1);
+      expect(drawn.left).toBeGreaterThanOrEqual(0);
+      expect(drawn.right).toBeLessThanOrEqual(drawn.width);
+      if (viewport.phone) await insideScreen(page, detail);
+      return ids;
+    };
+
+    await expect(rows).toHaveCount(7);
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(4);
+    const grouped = await shown();
+    expect(new Set(grouped).size).toBe(7);
+
+    await controls.getByRole('button', { name: 'Flat', exact: true }).click();
+    await expect(controls.getByRole('button', { name: 'Flat', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(0);
+    await expect(detail.locator('[data-edits-queue-flat-count]')).toHaveText('7 changes');
+    await expect(rows).toHaveCount(7);
+    expect(await shown(), 'Flat lists the changes Grouped lists').toEqual(grouped);
+    // Each row keeps its own state and buttons in Flat.
+    await expect(queueRow(detail, 'Café Lune').getByText('Undone', { exact: true })).toBeVisible();
+    await expect(queueRow(detail, 'Quay Choir').getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    await controls.getByRole('button', { name: 'Grouped', exact: true }).click();
+    await expect(detail.locator('[data-edits-queue-kind-group]')).toHaveCount(4);
+    expect(await shown()).toEqual(grouped);
+  });
+}
+
 test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
   await mount(page);
   await showQueue(page, { sections: ['review'], lookups: false });

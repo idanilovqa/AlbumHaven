@@ -67,6 +67,26 @@ test('begin and end pairs count like complete events, and an event without proce
   assert.equal(task.verdict, 'undecided');
 });
 
+test('a decoded or painted picture is named by its size and by who asked for it, never by its file', () => {
+  const key = 'frame_key[content_id: 4]\nsrc_rect[0,0 2600x2600]\ntarget_size[360x360]\nhash[1]';
+  const decode = (at, asked) => [
+    event('SoftwareImageDecodeTaskImpl::RunOnWorkerThread', at, 80, 80, { mode: 'software', source_prepare_tiles_id: asked }, { pid: 7, tid: 2 }),
+    event('SoftwareImageDecodeCache::DecodeImageInTask', at + 1, 78, 78, { key }, { pid: 7, tid: 2 }),
+  ];
+  const paint = (at, url) => event('PaintImage', at, 1, 1, { data: { nodeId: 5, srcWidth: 2600, srcHeight: 2600, width: 360, height: 360, url } });
+  const window = summary([
+    ...decode(120, 0), ...decode(220, 9),
+    paint(210, 'http://h/cover?path=private.jpg&size=480'), paint(230, 'http://h/cover?path=private.jpg&size=480'), paint(240, 'blob:http://h/private'),
+  ]);
+  assert.deepEqual(window.pictures, [
+    '20 decode 80 ms, 2600x2600 to 360x360, asked by decode()',
+    '110 paint element 5, 2600x2600 on 360x360, /cover size 480',
+    '120 decode 80 ms, 2600x2600 to 360x360, asked by drawing',
+    '140 paint element 5, 2600x2600 on 360x360, blob',
+  ]);
+  assert.doesNotMatch(JSON.stringify(window), /private/u);
+});
+
 test('nothing private reaches the summary: no path, no query, no title', () => {
   const text = JSON.stringify(summary([
     event('RunTask', 120, 200, 200, { src_file: 'D:/a/secret/place.cc' }),

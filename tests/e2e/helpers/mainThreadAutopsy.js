@@ -108,6 +108,39 @@ function requestsOf(events, from, to) {
   return found.slice(0, 24);
 }
 
+const DECODES = /^(?:Software|Gpu)ImageDecodeTaskImpl::RunOnWorkerThread$/u;
+const addressOf = (url) => {
+  if (!/^https?:/u.test(url || '')) return String(url || 'no address').split(':')[0];
+  const { pathname, searchParams } = new URL(url);
+  const size = Number(searchParams.get('size'));
+  return `/${pathname.split('/')[1]}${size ? ` size ${size}` : ''}`;
+};
+// Every picture decoded in the window and the first time each was painted there. `source_prepare_tiles_id` 0 is a
+// script's decode(); any other number is a drawing that needed the picture.
+function picturesOf(trees, from, to) {
+  const found = [];
+  const painted = new Set();
+  const look = (node) => walk(node, (item) => {
+    if (overlap(item, from, to) <= 0) return;
+    if (DECODES.test(item.name)) {
+      let key = '';
+      walk(item, (child) => { key ||= String(child.args?.key || ''); });
+      const source = /src_rect\[\S+ (\d+x\d+)\]/u.exec(key)?.[1] ?? '?';
+      const target = /target_size\[(\d+x\d+)\]/u.exec(key)?.[1] ?? '?';
+      const asked = item.args?.source_prepare_tiles_id ? 'drawing' : 'decode()';
+      found.push([item.ts, `${rounded(item.ts - from)} decode ${rounded(item.dur)} ms, ${source} to ${target}, asked by ${asked}`]);
+    }
+    const data = item.name === 'PaintImage' && item.args?.data;
+    if (!data) return;
+    const text = `paint element ${data.nodeId}, ${data.srcWidth}x${data.srcHeight} on ${Math.round(data.width)}x${Math.round(data.height)}, ${addressOf(data.url)}`;
+    if (painted.has(text)) return;
+    painted.add(text);
+    found.push([item.ts, `${rounded(item.ts - from)} ${text}`]);
+  });
+  for (const roots of trees.values()) roots.forEach(look);
+  return found.sort((a, b) => a[0] - b[0]).map(([, text]) => text).slice(0, 60);
+}
+
 function machineDuring(samples, from, to) {
   const near = samples.filter(({ atUs, gapMs }) => atUs >= from && atUs - gapMs * 1000 <= to);
   if (!near.length) return { idle: null, lateMs: null };
@@ -194,6 +227,7 @@ export function summarizeMainThread(events, { mark = MARK, windows, samples }) {
         longTasks: inside.filter((node) => node.dur >= LONG_TASK_MS * 1000).map(task),
         shortTasks: inside.filter((node) => node.dur >= 5000 && node.dur < LONG_TASK_MS * 1000).slice(0, 30).map(task),
         otherThreads,
+        pictures: picturesOf(trees, startUs, endUs),
         requests: requestsOf(requests, startUs, endUs),
       };
     }),
@@ -275,6 +309,7 @@ function print(summary, { before, after, events }) {
     window.longTasks.forEach((item) => task('LONG TASK', item));
     window.shortTasks.forEach((item) => task('task', item));
     if (window.requests.length) say(`  requests: ${window.requests.join('; ')}`);
+    window.pictures.forEach((picture) => say(`  picture at ${picture}`));
     for (const thread of window.otherThreads) say(`  other thread ${thread.thread} ${thread.ms}: ${thread.top.join(', ')}`);
   }
 }

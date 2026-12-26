@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { startAutopsy } from '../helpers/mainThreadAutopsy.js';
 import {
   DDT_ARTIST,
   REMIXES_ALBUM,
@@ -182,6 +183,8 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
 
     const searchAndMeasure = async (query, key, waitForResult) => {
       let submittedAt = 0;
+      const autopsy = await startAutopsy(page);
+      autopsy.note(key);
       startClock();
       await searchToolbarActions.search(query, {
         recordSubmissionBoundary() {
@@ -193,6 +196,8 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
       expect(submittedAt, 'Search submission boundary must be recorded.').toBeGreaterThan(0);
       const readyMs = record(key, performance.now() - submittedAt);
       await stopClock();
+      autopsy.end(key);
+      await autopsy.finish();
       return readyMs;
     };
     const searchUnrelatedArtist = () => searchAndMeasure(

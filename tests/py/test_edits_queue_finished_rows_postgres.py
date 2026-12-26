@@ -52,7 +52,7 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
     service = MusicBrainzCorrectionService(repository, now=clock)
     repository.refresh(observed_at=NOW)
     shown, waiting = _listed(service, "applied"), _listed(service, "review")
-    assert shown and waiting == {"album_title": (1, 1), "track_artist_joined": (1, 1)}
+    assert shown and waiting == {"small_edit": (1, 1), "track_artist_joined": (1, 1)}
     to_write = service.write_count()
 
     # Three days on the albums are compared again: the changes are the same ones.

@@ -10,8 +10,9 @@ from typing import Iterable
 
 QUERY_MAX_LENGTH = 200
 QUERY_MAX_WORDS = 8
-# The changes a search reads at most; with more, the page says the search found more than it shows.
-SEARCH_ROW_LIMIT = 2000
+# The changes a search reads at most, of the queue and of the finished file changes each; with more, the page says
+# the search found more than it shows. A search lists everything it read at once.
+SEARCH_ROW_LIMIT = 200
 
 
 def _key(value: object) -> str:

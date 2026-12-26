@@ -1002,13 +1002,14 @@ async function readEditsQueueLookups() {
   return { ...first, queued };
 }
 
-// The page's address: both sections at once; collapsed kinds' first pages wait until they are opened.
+// The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
+// brings everything it found, whichever kinds are closed.
 function editsQueueSectionUrl(collapsedKinds) {
-  const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
+  const collapsed = collapsedKinds.length && !editsQueue.query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
   return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
 }
 
-// A read while the search box holds something asks for the changes it finds.
+// A read while the search box holds something asks for the changes it finds; they come whole, with no further page.
 const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
@@ -1413,7 +1414,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
-    through ? `&through=${encodeURIComponent(through)}` : editsQueueQueryParam()}`)
+    through ? `&through=${encodeURIComponent(through)}` : ''}`)
     .then((payload) => {
       // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
       if ((editsQueue.pages[key] || null) !== previous) return;

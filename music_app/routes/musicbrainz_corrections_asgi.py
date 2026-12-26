@@ -92,7 +92,8 @@ async def list_correction_albums(request: Request, offset: int = 0, limit: int =
 async def get_edits_queue(request: Request, section: str = "applied", collapsed: str = "", query: str = ""):
     """The Edits Queue's Data Correction tab in one read: each kind with its album and row counts, and the
     first page of each kind not ``collapsed`` (comma-separated kinds; those load when opened). With a ``query``
-    (the search box), only the changes it finds, and ``partial`` when it found more than it reads."""
+    (the search box), only the changes it finds, every one of them in this read whatever is ``collapsed``, and
+    ``partial`` when it found more than it reads."""
     await _require_current_library_owner(request)
     hidden = frozenset(kind for kind in collapsed.split(",") if kind) if len(collapsed) <= 1024 else None
     if (section not in SECTIONS and section != "all") or hidden is None or not _is_query(query):
@@ -205,18 +206,17 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
-                               limit: int = 50, through: str = "", query: str = ""):
+                               limit: int = 50, through: str = ""):
     """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
     the previous page's ``next_after``. Read through an album (``through``, its key: the queue opened at its row),
     the page says whether it ``reached`` it, so no read goes past it."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
     if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
-            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)) \
-            or not _is_query(query) or (through and query.strip()):
+            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
     page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit,
-                       **({"through": through} if through else {}), **({"query": query} if query.strip() else {}))
+                       **({"through": through} if through else {}))
     return {**_queue_page(page), **({"reached": page["reached"] is True} if through else {})}
 
 

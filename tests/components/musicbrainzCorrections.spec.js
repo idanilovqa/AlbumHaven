@@ -1837,11 +1837,12 @@ function pinnedControls(page) {
 
 const searchBox = (page) => page.getByRole('searchbox', { name: 'Search changes' });
 const selectedCount = (page) => page.locator('.edits-queue-selected-count');
-// Selects the first `count` listed rows: a hold selects the first, a click adds each further one.
-async function selectRows(page, count) {
+// Selects the first `count` listed rows, `have` of them selected already: a hold selects the first, a click adds
+// each further one.
+async function selectRows(page, count, have = 0) {
   const rows = page.locator('#utility-problematic-detail [data-edits-queue-row]');
-  await holdRow(page, rows.nth(0));
-  for (let index = 1; index < count; index += 1) {
+  if (!have) await holdRow(page, rows.nth(0));
+  for (let index = Math.max(1, have); index < count; index += 1) {
     await rows.nth(index).locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first().click({ position: { x: 4, y: 8 } });
   }
   await expect(selectedCount(page)).toHaveText(`${count} selected`);
@@ -1858,7 +1859,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await record('nothing selected');
     await selectRows(page, 1);
     await record('one selected');
-    await selectRows(page, 3);
+    await selectRows(page, 3, 1);
     await record('several selected');
     await page.locator('[data-edits-queue-clear-selection]').click();
     await expect(selectedCount(page)).toHaveCount(0);

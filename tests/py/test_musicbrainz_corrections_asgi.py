@@ -100,10 +100,9 @@ class Corrections:
                 **({} if query is None else {"partial": query == "the"}),
                 "write_count": 9, "settings": {"auto_submit_bulks": True, "next_run_at": NOW.isoformat(), "changed_by": 7}}
 
-    def edits_queue_page(self, *, section, kind, after, limit, through=None, query=None):
+    def edits_queue_page(self, *, section, kind, after, limit, through=None):
         self.calls.append(("edits_queue_page", {"section": section, "kind": kind, "after": after, "limit": limit,
-                                                **({"through": through} if through else {}),
-                                                **({} if query is None else {"query": query})}))
+                                                **({"through": through} if through else {})}))
         page = self._page(after, limit)
         listed = [album["album_key"] for album in page["albums"]]
         return {**page, "reached": not page["more"] or through is None or through <= listed[-1]}
@@ -356,15 +355,14 @@ def test_the_search_box_query_reaches_the_queues_reads_and_an_empty_box_asks_for
     status, found = request(app(corrections=corrections), "GET",
                             "/api/musicbrainz/corrections/edits?section=all&query=Harbor%20bells")
     _status, many = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits?section=all&query=the")
-    _status, page = request(app(corrections=corrections), "GET",
-                            "/api/musicbrainz/corrections/edits/case?section=review&limit=1&query=harbor")
+    _status, one = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits?section=review&query=the")
     _status, whole = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/edits?section=all&query=%20")
 
     assert status == 200 and found["partial"] is False and many["partial"] is True
     assert corrections.calls[0] == ("edits_queue_sections", {"collapsed": frozenset(), "query": "Harbor bells"})
-    assert corrections.calls[2] == ("edits_queue_page", {"section": "review", "kind": "case", "after": None, "limit": 1,
-                                                         "query": "harbor"})
-    assert [album["album_key"] for album in page["albums"]] == ["album-0"]
+    assert corrections.calls[2] == ("edits_queue", {"section": "review", "collapsed": frozenset(), "query": "the"})
+    assert "private" not in found["sections"]["review"]["pages"]["case"]["albums"][0]["rows"][0]
+    assert one["kinds"] and "sections" not in one
     # An empty box is the whole queue: no search is asked, and nothing says how much a search found.
     assert corrections.calls[3] == ("edits_queue_sections", {"collapsed": frozenset()}) and "partial" not in whole
 
@@ -373,9 +371,7 @@ def test_the_search_box_query_reaches_the_queues_reads_and_an_empty_box_asks_for
     f"/api/musicbrainz/corrections/edits?section=all&query={'x' * 201}",
     f"/api/musicbrainz/corrections/edits?section=all&query={'%20'.join(f'w{number}' for number in range(9))}",
     "/api/musicbrainz/corrections/edits?section=all&query=a%00b",
-    f"/api/musicbrainz/corrections/edits/case?section=review&query={'x' * 201}",
-    # A row is opened in the whole queue: a page read through an album takes no search.
-    "/api/musicbrainz/corrections/edits/case?section=review&through=album-1&query=harbor",
+    f"/api/musicbrainz/corrections/edits?section=review&query={'x' * 201}",
 ])
 def test_a_query_the_search_box_cannot_send_is_refused_and_nothing_is_read(path):
     corrections = Corrections()

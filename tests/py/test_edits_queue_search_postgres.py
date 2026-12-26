@@ -73,17 +73,27 @@ def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):
     assert queue["write_count"] == service.edits_queue_sections()["write_count"]
 
 
-def test_a_searchs_page_holds_only_the_found_rows_of_its_albums(monkeypatch):
+def test_a_search_brings_everything_it_found_whatever_is_closed_and_says_when_it_read_only_a_part(monkeypatch):
     _setup_url, service = _searched(monkeypatch)
-    whole, _counts, _queue_read = _queue(service)
-    section, kind = next((row[0], row[1]) for row in whole if row[2] == "rel-cedar" and row[5] == 1)
+    whole, counts, _queue_read = _queue(service)
+    closed = frozenset(kind for _section, kind in counts)
 
-    page = service.edits_queue_page(section=section, kind=kind, after=None, limit=1, query="wander")
-    other = service.edits_queue_page(section=section, kind=kind, after=None, limit=1, query="lighthouse")
+    found = service.edits_queue_sections(query="amberline", collapsed=closed)
 
-    assert [album["album_key"] for album in page["albums"]] == ["rel-cedar"] and page["more"] is False
-    assert {row["track_number"] for row in page["albums"][0]["rows"]} == {1}
-    assert other == {"albums": [], "more": False}
+    listed = {(section, kind) for section, part in found["sections"].items() for kind in part["pages"]}
+    assert listed == set(counts), "a closed kind's found rows come with the search: it has no further page"
+    assert all(page["more"] is False for part in found["sections"].values() for page in part["pages"].values())
+    assert found["partial"] is False
+    # One section alone lists that section's part of the same search.
+    one = service.edits_queue(section="review", query="amberline")
+    assert one["kinds"] == found["sections"]["review"]["kinds"]
+
+    # With more changes than a search reads, it lists the albums of those it read and says it is a part.
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections.SEARCH_ROW_LIMIT", 1)
+    part = service.edits_queue_sections(query="amberline")
+    shown = {album["album_key"] for section in part["sections"].values() for page in section["pages"].values()
+             for album in page["albums"]}
+    assert part["partial"] is True and shown and shown <= {row[2] for row in whole}
 
 
 def test_a_finished_file_change_keeps_the_search_text_of_its_queue_row(monkeypatch):

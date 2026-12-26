@@ -1085,7 +1085,7 @@ test('focused search browse measures first-use and repeated artist readiness fro
 
 test('direct Artist Tree timing anchors highlight and gallery readiness to the click and measures covers separately', () => {
   const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js');
-  const measurementStart = spec.indexOf('const selectedArtistStartedAt = performance.now();');
+  const measurementStart = spec.indexOf('const selectedArtistStartedAt = startClock();');
   const click = spec.indexOf('await selectSidebarArtistAtAndVerify(', measurementStart);
   const highlightWait = spec.indexOf('await navigationPanelActions.waitForSidebarSelection(', click);
   const highlightTiming = spec.indexOf('selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;', highlightWait);

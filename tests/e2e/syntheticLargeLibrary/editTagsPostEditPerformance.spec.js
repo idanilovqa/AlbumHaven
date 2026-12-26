@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import { restoreDdtStudioRecordsFixture } from '../helpers/ddtStudioRecordsFixture.js';
 import {
   authenticatedPageGet,
@@ -250,14 +251,15 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
         const typoSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
         expect(typoSummary.trackRows).toBe(TYPO_TRACK_FILENAMES.length);
-        const editOpenStartedAt = performance.now();
+        const editOpenStartedAt = startClock();
         await trackModalActions.openTagEditor();
         await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
         editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        await stopClock();
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
         await tagEditorActions.setAlbumArtist(CORRECTED_ARTIST);
-        const startedAt = performance.now();
+        const startedAt = startClock();
         let exactIncidentProbes = [];
         const exactIncident = await observeEditTagPosts(page, () => (
           tagEditorActions.applyAndWaitForTerminalSavedResponse({
@@ -275,6 +277,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         expect(exactIncident.posts).toHaveLength(1);
         const result = exactIncident.result;
         const saveTimingMs = performance.now() - startedAt;
+        await stopClock();
         saveTimingsMs.push(saveTimingMs);
         await editTagsPostEditLocalReport.recordTimingCheckpoint({
           key: 'edit-tags-typo-artist-concurrent-probe-diagnostic',
@@ -457,17 +460,19 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       ].entries()) {
         await stepLogger.step(`Save Edit Tags transition ${index + 1}`, async () => {
           await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
-          const editOpenStartedAt = performance.now();
+          const editOpenStartedAt = startClock();
           await trackModalActions.openTagEditor();
           await tagEditorActions.waitForOpen();
           editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+          await stopClock();
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
-          const startedAt = performance.now();
+          const startedAt = startClock();
           const result = await tagEditorActions.applyAndWaitForTerminalSavedResponse({
             timeout: 60000,
           });
           const saveTimingMs = performance.now() - startedAt;
+          await stopClock();
           saveTimingsMs.push(saveTimingMs);
           const successMessages = new Set(
             result.notificationSamples
@@ -628,6 +633,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       });
 
       let searchSubmittedAt = 0;
+      startClock();
       metrics.searchGalleryReadyMs = await stepLogger.step(
         'Measure post-edit search to the restored visible album',
         async () => {
@@ -658,6 +664,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       );
       await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60000 });
       metrics.searchCoverReadyMs = performance.now() - searchSubmittedAt;
+      await stopClock();
 
       await stepLogger.step('Filter the Artist Tree to a deterministic covered artist', async () => {
         await searchToolbarActions.search(TREE_FILTER_QUERY);
@@ -669,7 +676,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         treeArtist = TREE_ARTIST;
       });
 
-      const treeSelectedAt = performance.now();
+      const treeSelectedAt = startClock();
       await navigationPanelActions.selectSidebarArtistByName(treeArtist);
       await navigationPanelActions.waitForSidebarSelection(treeArtist, { timeout: 60000 });
       metrics.treeHighlightMs = performance.now() - treeSelectedAt;
@@ -677,12 +684,13 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       metrics.treeGalleryReadyMs = performance.now() - treeSelectedAt;
       await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60000 });
       metrics.treeCoverReadyMs = performance.now() - treeSelectedAt;
+      await stopClock();
 
       const treeView = await readRuntimeView(page);
       const treeAlbums = flattenAlbums(effectiveArtistGroups(treeView));
       treeAlbum = String(treeAlbums[0]?.name || '').trim();
       expect(treeAlbum, 'Expected the selected Artist Tree gallery to expose an album.').not.toBe('');
-      const albumDetailsStartedAt = performance.now();
+      const albumDetailsStartedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(treeAlbum);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
       metrics.albumDetailsShellMs = performance.now() - albumDetailsStartedAt;
@@ -691,6 +699,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       expect(trackSummary.trackRows).toBeGreaterThan(0);
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 60000 });
       metrics.albumDetailsCoverMs = performance.now() - albumDetailsStartedAt;
+      await stopClock();
       await trackModalActions.close();
 
       await stepLogger.step('Measure direct artist jump after the long session', async () => {
@@ -701,12 +710,13 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await galleryRegressions.openArtistTreeContextMenu(TREE_ARTIST);
         await expect(galleryRegressions.scrollToArtistAction).toBeVisible();
 
-        const jumpStartedAt = performance.now();
+        const jumpStartedAt = startClock();
         await galleryRegressions.scrollToArtistAction.click();
         await expect.poll(async () => (
           Object.values(await galleryRegressions.readArtistJumpPlacement(TREE_ARTIST)).every(Boolean)
         ), { timeout: 60000 }).toBe(true);
         metrics.artistJumpAlignedMs = performance.now() - jumpStartedAt;
+        await stopClock();
       });
 
       await stepLogger.step('Measure root pagination after the long session', async () => {
@@ -757,6 +767,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           .map((album) => album.key)
           .find((key) => key && !initialAlbumKeys.has(key));
         expect(appendedAlbumKey, 'Post-edit root continuation must append a new album.').toBeTruthy();
+        startClock();
         // parity-check: allow-read-only-measurement-evaluate -- observe the committed continuation in runtime state.
         await expect.poll(() => page.evaluate((key) => (
           (state.view.artist_groups || []).some((group) => (
@@ -765,6 +776,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         ), appendedAlbumKey), { timeout: 3000 }).toBe(true);
         metrics.rootContinuationCommittedMs = Date.now()
           - continuationResponse.request().timing().startTime;
+        await stopClock();
       });
     } finally {
       try {

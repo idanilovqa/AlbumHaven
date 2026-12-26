@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { expect } from './clockExpect.js';
+import { whileClockRuns } from './clockScope.js';
 
 const POSTGRES_LIBRARY_BROWSE_SOURCE_FIELDS = [
   'view_data_source',
@@ -44,8 +45,14 @@ export async function collectJsonResponsesDuringAction(page, matchesRequest, act
  * page or the wait was late. For `controlSelector` it notes, frame by frame, each change of that control: another
  * element in its place, a moved or resized box, or something else under its centre. Those are what Playwright's
  * click waits for (attached, stable, receives events), so a click that pressed late shows which one it waited on.
+ *
+ * With `sidebarSelectors`, it notes at the first press where the start-up hydration follow-up stood: `pending` (its
+ * timer still runs), `sent`, `applied` (the tree holds more than the selected artist) or `dropped`.
  */
-export async function observeInteractionBreakdown(page, { hiddenSelector = '', controlSelector = '' } = {}) {
+export async function observeInteractionBreakdown(
+  page,
+  { hiddenSelector = '', controlSelector = '', sidebarSelectors = null } = {},
+) {
   const startedAt = Date.now();
   const requests = [];
   const record = (request, failure = '') => {
@@ -67,7 +74,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
-  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control }) => {
+  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control, sidebarSelectors: sidebar }) => {
     const observe = (type, sink, options = {}) => {
       if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
       const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
@@ -84,7 +91,18 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       : null;
     hiddenObserver?.observe(watched, { attributes: true, attributeFilter: ['hidden'] });
     const pointerEvents = [];
-    const onPointerEvent = (event) => pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
+    const followup = { atPress: null };
+    const readFollowup = () => {
+      if (state.ui.pendingStartupHydrationFollowup) return 'pending';
+      const list = document.querySelector(sidebar.sidebarListSelector);
+      const rows = list?.albumHavenSidebarArtistsSource?.length ?? document.querySelectorAll(sidebar.sidebarArtistSelector).length;
+      if (list?.albumHavenSidebarArtistList?.windowed || rows > 1) return 'applied';
+      return state.awaitingInitialDataRefresh || state.busy ? 'sent' : 'dropped';
+    };
+    const onPointerEvent = (event) => {
+      pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
+      if (sidebar) followup.atPress ??= readFollowup();
+    };
     const pointerEventTypes = ['mousedown', 'click'];
     pointerEventTypes.forEach((type) => window.addEventListener(type, onPointerEvent, { capture: true, passive: true }));
     const controlFrames = [];
@@ -116,6 +134,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       hiddenChanges,
       hiddenObserver,
       pointerEvents,
+      followup,
       stopPointerEvents: () => pointerEventTypes.forEach((type) => window.removeEventListener(type, onPointerEvent, { capture: true })),
       controlFrames,
       controlWatch,
@@ -126,7 +145,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
       startedAt: performance.now(),
       startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
-  }, { watchedSelector: hiddenSelector, controlSelector });
+  }, { watchedSelector: hiddenSelector, controlSelector, sidebarSelectors });
   return {
     async stop() {
       page.off('requestfinished', onFinished);
@@ -157,6 +176,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '', c
                 durationMs: Math.round(input.duration),
               })),
             pointerEvents: sample.pointerEvents.map((event) => ({ type: event.type, sentMs: since(event.sentAt), atMs: since(event.at) })),
+            ...(sample.followup.atPress ? { startupFollowupAtPress: sample.followup.atPress } : {}),
             hiddenChanges: sample.hiddenChanges.map((change) => ({ atMs: since(change.at), hidden: change.hidden })),
             controlFrames: sample.controlFrames.map(({ at, ...frame }) => ({ atMs: since(at), ...frame })),
             controlFramesSeen: sample.controlWatch.frames,
@@ -408,11 +428,13 @@ export async function sampleMemoryPoint(page) {
 
 export async function measureActionTime(action, readyCheck = null) {
   const startedAt = Date.now();
-  await action();
-  if (readyCheck) {
-    await readyCheck();
-  }
-  return Date.now() - startedAt;
+  const { end } = await whileClockRuns(async () => {
+    await action();
+    if (readyCheck) {
+      await readyCheck();
+    }
+  }, Date.now);
+  return end - startedAt;
 }
 
 /**
@@ -445,62 +467,66 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
     };
   });
   try {
-    await action();
-    if (readyCheck) await readyCheck();
-    let durationMs = null;
-    if (settle) {
-      // parity-check: allow-read-only-measurement-evaluate -- take the ready time after two paint opportunities
-      durationMs = await measurement.evaluate(sample => new Promise((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - sample.startedAt)));
-      }));
-      await settle();
-    }
-    // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
-    return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        const taskEntries = [...sample.samples, ...(sample.observer?.takeRecords() || [])];
-        const longTasks = taskEntries.map(entry => entry.duration);
-        const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
-        const durationMs = readyMs ?? performance.now() - sample.startedAt;
-        // Diagnostics only, built after the time is taken: offsets are from the measurement start (tasks, frames)
-        // or from the frame's own start (its phases), and null when the browser did not report that phase.
-        const since = (origin, time) => (time ? Math.round(time - origin) : null);
-        resolve({
-          durationMs,
-          longTaskCount: longTasks.length,
-          maxLongTaskMs: Math.max(0, ...longTasks),
-          longTasks: [...taskEntries]
-            .sort((a, b) => b.duration - a.duration)
-            .slice(0, 3)
-            .map(task => ({
-              startMs: since(sample.startedAt, task.startTime),
-              durationMs: Math.round(task.duration),
-              name: task.name || null,
-              container: task.attribution?.[0]?.containerType || null,
-            })),
-          longFrames: frames
-            .sort((a, b) => b.duration - a.duration)
-            .slice(0, 3)
-            .map(frame => ({
-              durationMs: Math.round(frame.duration),
-              renderMs: frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : 0,
-              startMs: since(sample.startedAt, frame.startTime),
-              blockingDurationMs: Number.isFinite(frame.blockingDuration) ? Math.round(frame.blockingDuration) : null,
-              firstUIEventMs: since(frame.startTime, frame.firstUIEventTimestamp),
-              renderStartMs: since(frame.startTime, frame.renderStart),
-              styleAndLayoutStartMs: since(frame.startTime, frame.styleAndLayoutStart),
-              scriptCount: (frame.scripts || []).length,
-              scriptMs: Math.round((frame.scripts || []).reduce((total, script) => total + script.duration, 0)),
-              scripts: [...(frame.scripts || [])]
-                .sort((a, b) => b.duration - a.duration)
-                .slice(0, 5)
-                .map(script => `${Math.round(script.duration)} ms ${script.invokerType} ${script.invoker}`
-                  + ` ${script.sourceFunctionName || '(anonymous)'} ${String(script.sourceURL || '').split('/').pop()}`
-                  + `:${script.sourceCharPosition} forced layout ${Math.round(script.forcedStyleAndLayoutDuration || 0)} ms`),
-            })),
-        });
-      }));
-    }), durationMs);
+    const { end } = await whileClockRuns(async () => {
+      await action();
+      if (readyCheck) await readyCheck();
+    }, async () => {
+      let durationMs = null;
+      if (settle) {
+        // parity-check: allow-read-only-measurement-evaluate -- take the ready time after two paint opportunities
+        durationMs = await measurement.evaluate(sample => new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - sample.startedAt)));
+        }));
+        await settle();
+      }
+      // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
+      return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const taskEntries = [...sample.samples, ...(sample.observer?.takeRecords() || [])];
+          const longTasks = taskEntries.map(entry => entry.duration);
+          const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
+          const durationMs = readyMs ?? performance.now() - sample.startedAt;
+          // Diagnostics only, built after the time is taken: offsets are from the measurement start (tasks, frames)
+          // or from the frame's own start (its phases), and null when the browser did not report that phase.
+          const since = (origin, time) => (time ? Math.round(time - origin) : null);
+          resolve({
+            durationMs,
+            longTaskCount: longTasks.length,
+            maxLongTaskMs: Math.max(0, ...longTasks),
+            longTasks: [...taskEntries]
+              .sort((a, b) => b.duration - a.duration)
+              .slice(0, 3)
+              .map(task => ({
+                startMs: since(sample.startedAt, task.startTime),
+                durationMs: Math.round(task.duration),
+                name: task.name || null,
+                container: task.attribution?.[0]?.containerType || null,
+              })),
+            longFrames: frames
+              .sort((a, b) => b.duration - a.duration)
+              .slice(0, 3)
+              .map(frame => ({
+                durationMs: Math.round(frame.duration),
+                renderMs: frame.renderStart ? Math.round(frame.startTime + frame.duration - frame.renderStart) : 0,
+                startMs: since(sample.startedAt, frame.startTime),
+                blockingDurationMs: Number.isFinite(frame.blockingDuration) ? Math.round(frame.blockingDuration) : null,
+                firstUIEventMs: since(frame.startTime, frame.firstUIEventTimestamp),
+                renderStartMs: since(frame.startTime, frame.renderStart),
+                styleAndLayoutStartMs: since(frame.startTime, frame.styleAndLayoutStart),
+                scriptCount: (frame.scripts || []).length,
+                scriptMs: Math.round((frame.scripts || []).reduce((total, script) => total + script.duration, 0)),
+                scripts: [...(frame.scripts || [])]
+                  .sort((a, b) => b.duration - a.duration)
+                  .slice(0, 5)
+                  .map(script => `${Math.round(script.duration)} ms ${script.invokerType} ${script.invoker}`
+                    + ` ${script.sourceFunctionName || '(anonymous)'} ${String(script.sourceURL || '').split('/').pop()}`
+                    + `:${script.sourceCharPosition} forced layout ${Math.round(script.forcedStyleAndLayoutDuration || 0)} ms`),
+              })),
+          });
+        }));
+      }), durationMs);
+    });
+    return end;
   } finally {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- release only this measurement's observer

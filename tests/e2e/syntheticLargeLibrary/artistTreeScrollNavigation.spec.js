@@ -1,4 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import {
   waitForLibraryStartupEntryVisible,
@@ -28,7 +29,7 @@ async function jumpToArtist(ui, artist, { expectLoader = null } = {}) {
   const loaderObservation = expectLoader === false ? await ui.observeLoaderVisibility() : null;
   await openContextMenuForArtist(ui, artist);
   const jumpStartedEpoch = await ui.readBrowserEpoch();
-  const jumpStartedAt = performance.now();
+  const jumpStartedAt = startClock();
   await ui.scrollToArtistAction.click();
   await expect.poll(
     () => ui.readArtistJumpPlacement(artist),
@@ -51,6 +52,7 @@ async function jumpToArtist(ui, artist, { expectLoader = null } = {}) {
     throw error;
   });
   const timing = evaluateTimingBudget(performance.now() - jumpStartedAt, JUMP_ALIGNED_BUDGET);
+  await stopClock();
   const resourceTimings = await ui.readArtistJumpResourceTimings(artist, jumpStartedEpoch);
   await test.info().attach('artist-jump-timing', {
     body: JSON.stringify({ artist, ...timing, resourceTimings }, null, 2),
@@ -310,11 +312,13 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
           .map(album => album.key)
           .find(key => key && !initialAlbumKeys.has(key));
         expect(appendedAlbumKey, 'continuation must return a new album').toBeTruthy();
+        startClock();
         // parity-check: allow-read-only-measurement-evaluate -- time production application of the page, not response headers
         await expect.poll(() => page.evaluate(key => (
           (state.view.artist_groups || []).some(group => (group.albums || []).some(album => album.key === key))
         ), appendedAlbumKey), { timeout: 3000 }).toBe(true);
         continuationDuration = performance.now() - continuationStartedAt;
+        await stopClock();
       })().catch(error => { continuationError = error; }).finally(() => { continuationPending = false; });
     });
     for (let step = 0; step < 30; step += 1) {

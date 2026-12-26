@@ -1,5 +1,5 @@
 import { readNavigationSelectionPaint } from '../poms/components/navigationTree.js';
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 
 export class UtilityAppearanceActions {
   constructor(utilityAppearanceTab) {

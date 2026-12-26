@@ -6887,9 +6887,10 @@ test('global album absence traverses real root page boundaries within the origin
 
 test('gallery visibility preserves its caller deadline through partial inventory traversal', async () => {
   const { GalleryActions, classifyGalleryAlbumTargetState } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href);
+  const { startLooks } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/helpers/clockScope.js')).href);
   const method = require('node:vm').runInNewContext(
     `(async function ${GalleryActions.prototype.waitForAlbumVisibleUnderHeading.toString().replace(/^async\s+/u, '')})`,
-    { Date: { now: () => 1000 }, classifyGalleryAlbumTargetState },
+    { Date: { now: () => 1000 }, classifyGalleryAlbumTargetState, startLooks },
   );
   let traversed = false;
   await method.call({
@@ -6910,9 +6911,10 @@ test('gallery visibility preserves its caller deadline through partial inventory
 for (const canonicalMatch of [true, false]) {
   test(`partial gallery traversal rechecks canonical membership before success (match: ${canonicalMatch})`, async () => {
     const { GalleryActions, classifyGalleryAlbumTargetState } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href);
+    const { startLooks } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/helpers/clockScope.js')).href);
     const method = require('node:vm').runInNewContext(
       `(async function ${GalleryActions.prototype.waitForAlbumVisibleUnderHeading.toString().replace(/^async\s+/u, '')})`,
-      { Date: { now: () => 1000 }, classifyGalleryAlbumTargetState },
+      { Date: { now: () => 1000 }, classifyGalleryAlbumTargetState, startLooks },
     );
     let reads = 0;
     let traversals = 0;

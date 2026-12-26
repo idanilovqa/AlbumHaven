@@ -37,10 +37,12 @@ test('a clock covers everything it awaits, and nothing beside or after it', asyn
 test('inside a clock the wait looks again at each next frame and ends at the first that holds', async () => {
   const { waitAtEachFrame } = await load('helpers/clockScope.js');
   const { page, locator, seen } = paintedPage({ visibleFrom: 7 });
+  const from = performance.now();
   const wait = await waitAtEachFrame(page, () => locator.isVisible(), { timeout: 5000, message: 'the dialog' });
+  const tookMs = performance.now() - from;
   assert.deepEqual([seen.frames, seen.looks], [7, 8]);
   assert.deepEqual([wait.what, wait.looks], ['the dialog', 8]);
-  assert.ok(wait.latestMs > 0 && wait.latestMs < 1000, String(wait.latestMs));
+  assert.ok(wait.latestMs > 0 && wait.latestMs < tookMs, JSON.stringify({ wait, tookMs }));
 
   const ready = paintedPage({ visibleFrom: 0 });
   assert.equal((await waitAtEachFrame(ready.page, () => ready.locator.isVisible(), { timeout: 5000 })).latestMs, 0);
@@ -113,10 +115,11 @@ test('a verdict is awaited after the end is read, and one that disagrees fails t
 test('a clock read by hand runs from its start to its stop, and does not leak into the caller', async () => {
   const { clockIsRunning, startClock, stopClock } = await load('helpers/clockScope.js');
   const step = async () => {
+    const before = performance.now();
     const startedAt = startClock();
+    assert.ok(startedAt >= before && startedAt <= performance.now(), 'the start is read when the clock starts');
     await null;
     assert.equal(clockIsRunning(), true);
-    assert.ok(performance.now() - startedAt < 1000);
     assert.deepEqual(await stopClock(), []);
     assert.equal(clockIsRunning(), false);
   };
@@ -139,19 +142,24 @@ test('a timed action inside another running clock leaves its verdicts and waits 
   assert.deepEqual((await stopClock()).map((wait) => wait.what), ['inner']);
 });
 
-test('a wait on the server alone looks again after one frame\'s time in a clock, and after its own pause outside', async () => {
+test('a wait on the server alone looks again after one frame\'s time in a clock, and after its own pause outside', async (t) => {
   const { startLooks, whileClockRuns } = await load('helpers/clockScope.js');
+  // The pauses it asks for, not how long a busy machine makes them.
+  const pauses = [];
+  const { setTimeout: startTimer } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (then, ms) => { pauses.push(ms); return startTimer(then, 1); });
   const threeLooks = async () => {
-    const looks = startLooks(null, 'the save task');
+    pauses.length = 0;
     const from = performance.now();
+    const looks = startLooks(null, 'the save task');
     await looks.next(120);
     await looks.next(120);
-    return { ...looks.held(), tookMs: performance.now() - from };
+    return { ...looks.held(), pauses: [...pauses], tookMs: performance.now() - from };
   };
   const outside = await threeLooks();
   let inside;
   const { waits } = await whileClockRuns(async () => { inside = await threeLooks(); });
-  assert.ok(outside.tookMs >= 230 && inside.tookMs < 230, JSON.stringify({ outside, inside }));
+  assert.deepEqual([outside.pauses, inside.pauses], [[120, 120], [16, 16]]);
   assert.deepEqual([inside.looks, waits.length], [3, 1]);
   assert.ok(inside.latestMs > 0 && inside.latestMs <= inside.tookMs);
 });

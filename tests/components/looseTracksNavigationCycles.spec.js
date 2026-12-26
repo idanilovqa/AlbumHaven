@@ -21,6 +21,16 @@ const indexStylesheets = () => [...new Set(fs.readFileSync(path.resolve(__dirnam
 const settled = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(
   () => requestAnimationFrame(() => setTimeout(resolve, 0))))));
 
+// Waits for the CSS transitions running now, and fails with their names when one does not end.
+const transitionsEnded = page => page.evaluate((limitMs) => {
+  const running = document.getAnimations().filter(animation => animation instanceof CSSTransition);
+  return Promise.race([
+    Promise.allSettled(running.map(animation => animation.finished)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`Transitions still running after ${limitMs} ms, before the opening: ${
+      running.filter(animation => animation.playState !== 'finished').map(animation => animation.transitionProperty).join(', ')}`)), limitMs)),
+  ]).then(() => {});
+}, 5000);
+
 // Counts what outlives a cycle: listeners on window/document/media queries (node listeners die with their
 // nodes), connected observers, pending timers and requestAnimationFrame callbacks per idle second.
 const probeScript = () => {
@@ -178,7 +188,9 @@ page errors: ${errors.join(' | ')}`); });
 
 // One opening restyles the gallery's cards whole once, as the page takes their place. Its other style passes reach a
 // few named parts of a card at most: a ":has() ... *" rule makes each of them restyle every element of every card.
-// Counted in elements, so a busy machine changes nothing; 100 rows are drawn in one piece, so none arrive later. Without genres or Latin titles on the cards the opening restyled 2132 elements.
+// Counted in elements, not time; 100 rows are drawn in one piece, so none arrive later. Adding the stylesheets moves
+// --player-height, which :root animates and every element inherits: each frame of that restyles the whole page, and a
+// fast machine opened Loose Tracks before it was over (7143 elements). So what runs before the opening ends first. Without genres or Latin titles on the cards the opening restyled 2132 elements.
 const RESTYLED_AT_MOST = 2150;
 test('opening Loose Tracks on a phone restyles whole gallery cards once', async ({ page, browser }) => {
   await page.setViewportSize(MOBILE);
@@ -196,6 +208,7 @@ test('opening Loose Tracks on a phone restyles whole gallery cards once', async 
         sourceCategories: ['main'], displayMode: 'cards', artboxHtml: '<div class="album-artbox"><span></span></div>' })).join('');
       return gallery.querySelectorAll('*').length;
     }, cards);
+    await transitionsEnded(page);
     await settled(page);
     await browser.startTracing(page, { categories: ['disabled-by-default-devtools.timeline', 'devtools.timeline'] });
     await page.evaluate(() => openNonAlbumModal({ libraryWide: true }));

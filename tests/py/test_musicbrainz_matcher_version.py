@@ -15,8 +15,9 @@ from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOP
 
 PINNED_VERSION = 15
 # Same version: the cover credits (0762) moved the track pairing into paired_release_tracks and added a
-# display-only read beside it; no decision changes.
-PINNED_FINGERPRINT = "7928f2f6ce536ed9b0e6a0f14d720f6136bea71d9e20f224eaa66d8a02a71c6f"
+# display-only read beside it; no decision changes. Joined bonus albums (0484) are set aside and put back: an album
+# without one is decided as before, and none was joined before this version.
+PINNED_FINGERPRINT = "0cd6e1d007b362db52c66c3190b13b4a5c8a369a8d5d82ff31a533a56398f020"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -8,6 +8,8 @@ go through the shared Log History append; recording one never fails a write.
 """
 from __future__ import annotations
 
+import json
+
 import logging
 import ntpath
 from collections.abc import Iterable, Mapping
@@ -29,6 +31,9 @@ EVENTS = {
     "musicbrainz_correction_undo": "MusicBrainz tags put back",
     "file_rename_undo": "MusicBrainz file names put back",
     "file_move_undo": "MusicBrainz files moved back",
+    "album_bonus_join": "Bonus songs joined to album",
+    "album_bonus_join_ended": "Bonus songs no longer joined",
+    "album_bonus_join_undo": "Bonus songs put back on their album",
 }
 # A field as its change reads in the entry.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
@@ -52,6 +57,15 @@ def change_text(rows: Iterable[Mapping[str, object]]) -> str:
         parts.append(f"{label}: {row.get('current_value') or EMPTY} → {row.get('proposed_value') or EMPTY}")
     text = "; ".join(parts)
     return text if len(text) <= _MAX_MESSAGE else f"{text[:_MAX_MESSAGE - 1]}…"
+
+
+def shown_album_title(title: object, shown: object) -> str:
+    """The album's title as shown: an album title correction shown (applied or waiting), else its tag."""
+    rows = json.loads(shown) if isinstance(shown, str) else list(shown or [])
+    for row in rows:
+        if row.get("field") == "album" and not row.get("track_number") and row.get("proposed_value"):
+            return str(row["proposed_value"])
+    return str(title or "")
 
 
 def _name(path: object) -> str:

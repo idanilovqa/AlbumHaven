@@ -1,0 +1,346 @@
+"""The separation pass applies a stored bonus-only join on real isolated PostgreSQL (album_bonus_join_apply): the
+bonus songs move onto the main album in one change, no file moves, the empty bonus album's row is kept and one
+Log History entry names the join for Undo; while user choices differ the join stays decided and not applied; a
+join whose main album is gone ends, and an applied one puts its songs back; a join the user took apart puts
+its songs back on their own album, the matcher's next decision does not join them again, and the pass never
+overwrites it. The bonus album keeps its row, id and key throughout, and an album rating carried to a main album
+that held none goes back with it unless it was changed since."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from psycopg.types.json import Jsonb
+
+from music_app.services import album_separation_drain as separation
+from music_app.services.album_bonus_join_apply import apply_bonus_joins
+from music_app.services.album_bonus_joins import songs_signature
+from tests.e2e.support import isolatedPostgres
+
+OFF = {"MUSICBRAINZ_ENRICHMENT_ENABLED": False}
+
+
+@pytest.fixture
+def pair():
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs not configured.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    token = "bonus-join-" + uuid4().hex
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("""select libraries.id from app.bootstrap_owners owners
+            join library.libraries libraries on libraries.owner_account_id=owners.account_id
+            where owners.owner_key='local-bootstrap-owner' and libraries.name='Local Library'
+              and libraries.library_kind='local'""").fetchone()["id"]
+        root_id = connection.execute("""insert into library.library_roots (library_id,root_path,root_kind,is_active)
+            values(%s,%s,'main_library',true) returning id""", (library_id, "/" + token)).fetchone()["id"]
+        artist_id = connection.execute("""insert into library.local_artists (library_id,artist_key,name)
+            values(%s,%s,'Vessel Choir') returning id""", (library_id, token)).fetchone()["id"]
+        albums = {}
+        for name, count in (("Solenium", 3), ("Solenium Extras", 2)):
+            row = dict(connection.execute("""insert into library.local_albums (library_id,artist_id,album_key,title)
+                values(%s,%s,%s,%s) returning id, album_key""",
+                (library_id, artist_id, f"{token}::{name.casefold()}", name)).fetchone())
+            row["track_ids"] = []
+            for number in range(1, count + 1):
+                track_id = connection.execute("""insert into library.local_tracks
+                    (library_id,album_id,artist_id,track_key,title,disc_number,track_number,duration_seconds)
+                    values(%s,%s,%s,%s,%s,1,%s,200) returning id""",
+                    (library_id, row["id"], artist_id, f"{token}-{name}-{number}", f"{name} {number}",
+                     number)).fetchone()["id"]
+                connection.execute("""insert into library.local_track_files (track_id,library_root_id,private_path,metadata)
+                    values(%s,%s,%s,%s)""", (track_id, root_id, f"/{token}/{name}/{number:02d}.flac",
+                                             Jsonb({"scan_cache": {}})))
+                row["track_ids"].append(track_id)
+            albums[name] = row
+        connection.commit()
+    yield setup_url, library_id, albums["Solenium"], albums["Solenium Extras"]
+
+
+def _songs(connection, track_ids):
+    return [dict(row) for row in connection.execute(
+        "select id, title, disc_number, track_number, duration_seconds from library.local_tracks"
+        " where id = any(%s) order by id", (track_ids,)).fetchall()]
+
+
+def _record(connection, library_id, main, bonus, **changes):
+    values = {"state": "joined", "reason": None, "main_album_key": main["album_key"],
+              "release_mbid": str(uuid4()), "main_signature": songs_signature(_songs(connection, main["track_ids"])),
+              **changes}
+    connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason,
+          main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature)
+        values (%(library_id)s, %(bonus)s, %(state)s, %(reason)s, %(main_album_key)s, %(release_mbid)s, %(ids)s,
+                %(bonus_signature)s, %(main_signature)s)""",
+        {**values, "library_id": library_id, "bonus": bonus["album_key"], "ids": bonus["track_ids"],
+         "bonus_signature": songs_signature(_songs(connection, bonus["track_ids"]))})
+
+
+def _on(connection, track_ids):
+    return {row["album_key"] for row in connection.execute(
+        "select albums.album_key from library.local_tracks tracks join library.local_albums albums"
+        " on albums.id = tracks.album_id where tracks.id = any(%s)", (track_ids,)).fetchall()}
+
+
+def _album(connection, library_id, key):
+    return connection.execute("select id, title from library.local_albums where library_id = %s and album_key = %s",
+                              (library_id, key)).fetchone()
+
+
+def _stored(connection, library_id, bonus):
+    return connection.execute("select * from library.album_bonus_joins where library_id = %s and bonus_album_key = %s",
+                              (library_id, bonus["album_key"])).fetchone()
+
+
+def _logged(connection, library_id, event_type):
+    return [row["payload"] for row in connection.execute(
+        "select payload from ops.log_history_events where library_id = %s and payload ->> 'event_type' = %s",
+        (library_id, event_type)).fetchall()]
+
+
+def test_live_a_stored_join_moves_the_bonus_songs_onto_the_main_album_in_one_change(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        connection.commit()
+        due = {row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
+        assert {main["id"], bonus["id"]} <= due, "the written decision queues both albums for the pass"
+
+        changed = apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert main["album_key"] in changed
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _on(connection, main["track_ids"]) == {main["album_key"]}
+        assert _album(connection, library_id, bonus["album_key"])["id"] == bonus["id"], "the bonus album row stays"
+        assert _album(connection, library_id, main["album_key"])["title"] == "Solenium"
+        stored = _stored(connection, library_id, bonus)
+        assert stored["state"] == "joined"
+        (entry,) = _logged(connection, library_id, "album_bonus_join")
+        assert entry["album"] == "Solenium" and entry["count"] == 2
+        assert entry["undo_ref"] == f"bonus_join:{stored['id']}"
+        assert entry["file_names"] == ["01.flac", "02.flac"], "names only, never a folder"
+        assert apply_bonus_joins(connection, library_id, [main["id"]]) == (), "applied once"
+        connection.rollback()
+
+
+def _account(connection):
+    return connection.execute("select account_id from app.bootstrap_owners"
+                              " where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]
+
+
+def _rate(connection, library_id, album, rating):
+    connection.execute("""insert into app.album_ratings (library_id, album_key, account_id, rating, provenance)
+        values (%s, %s, %s, %s, 'user') on conflict (account_id, library_id, album_key)
+        do update set rating = excluded.rating, updated_at = clock_timestamp()""",
+        (library_id, album["album_key"], _account(connection), rating))
+
+
+def _rating(connection, library_id, album):
+    row = connection.execute("select rating from app.album_ratings where library_id = %s and album_key = %s",
+                             (library_id, album["album_key"])).fetchone()
+    return None if row is None else row["rating"]
+
+
+def _take_apart(connection, library_id, bonus):
+    connection.execute("update library.album_bonus_joins set state = 'apart', reason = 'user_apart'"
+                       " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+    return apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+
+def test_live_differing_ratings_keep_the_albums_apart(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _rate(connection, library_id, main, 6)
+        _rate(connection, library_id, bonus, 8)
+        _record(connection, library_id, main, bonus)
+
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) == ()
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["applied_at"]) == ("joined", None), "decided, and not applied"
+
+        # The differing rating gone, the pass applies the join the next time it sees the albums.
+        connection.execute("delete from app.album_ratings where library_id = %s and album_key = %s",
+                           (library_id, bonus["album_key"]))
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        connection.rollback()
+
+
+def test_live_a_join_decided_again_while_not_applied_queues_its_albums_for_the_pass(pair):
+    """The matcher's next decision of a join the pass could not apply makes the pass look again (0484); the pass's
+    own record of applying one does not."""
+    setup_url, library_id, main, bonus = pair
+
+    def queued(connection):
+        return {row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s and album_id = any(%s)",
+            (library_id, [main["id"], bonus["id"]])).fetchall()}
+
+    def clear(connection):
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        assert queued(connection) == {main["id"], bonus["id"]}, "a new decision"
+        clear(connection)
+        connection.execute("update library.album_bonus_joins set decided_at = now() + interval '1 minute'"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        assert queued(connection) == {main["id"], bonus["id"]}, "decided again, still not applied"
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        clear(connection)
+        connection.execute("update library.album_bonus_joins set carried = null"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        assert queued(connection) == set(), "the pass's own bookkeeping queues nothing"
+        connection.rollback()
+
+
+def test_live_a_rating_only_the_bonus_album_holds_is_carried_and_goes_back_unless_changed(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _rate(connection, library_id, bonus, 8)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert _rating(connection, library_id, main) == 8, "carried to the main album, which held none"
+        assert _rating(connection, library_id, bonus) == 8, "the bonus album keeps its own"
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _rating(connection, library_id, main) is None, "unchanged since, it leaves the main album"
+        assert _rating(connection, library_id, bonus) == 8
+        connection.rollback()
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _rate(connection, library_id, bonus, 8)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        _rate(connection, library_id, main, 9)
+
+        _take_apart(connection, library_id, bonus)
+
+        assert _rating(connection, library_id, main) == 9, "changed on the joined album, it stays there"
+        assert _rating(connection, library_id, bonus) == 8
+        connection.rollback()
+
+
+def test_live_a_join_whose_main_album_is_gone_ends(pair):
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        connection.execute("update library.local_albums set album_key = album_key || ' (remaster)' where id = %s",
+                           (main["id"],))
+
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
+        connection.rollback()
+
+
+def test_live_an_applied_join_whose_main_album_takes_another_key_puts_the_songs_back(pair):
+    """The main album re-keyed in place (a scan adopting another key): the change queues the bonus album (0484),
+    the join ends, the songs are on the same bonus album again and one Log History line says why."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("update library.local_albums set album_key = album_key || ' (remaster)' where id = %s",
+                           (main["id"],))
+        assert connection.execute("select count(*) as count from library.album_separation_due"
+                                  " where library_id = %s and album_id = %s",
+                                  (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the new key"
+
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _album(connection, library_id, bonus["album_key"])["id"] == bonus["id"], "the same album"
+        assert _on(connection, main["track_ids"]) == {main["album_key"] + " (remaster)"}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert ended["message"] == ("The bonus songs of Solenium Extras are on their own album again: "
+                                    "its main album was renamed or removed. No file was moved.")
+        connection.rollback()
+
+
+def test_live_the_pass_never_overwrites_a_join_the_user_takes_apart_meanwhile(pair):
+    """Undo records user_apart in its own transaction while a write's pass reads the record: the pass waits for
+    the record, reads it as committed, and leaves the user's decision."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        connection.execute("update library.local_albums set album_key = album_key || ' (remaster)' where id = %s",
+                           (main["id"],))
+        connection.commit()  # joined, never applied, its main album gone: the pass would record it apart
+
+    def pass_step():
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("set local lock_timeout = '30s'")
+            changed = apply_bonus_joins(connection, library_id, [bonus["id"]])
+            connection.commit()
+            return changed
+
+    with isolatedPostgres._connect(setup_url) as undo, ThreadPoolExecutor(max_workers=1) as pool:
+        undo.execute("update library.album_bonus_joins set state = 'apart', reason = 'user_apart'"
+                     " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        waiting = pool.submit(pass_step)
+        assert not waiting.done() and _waits_for_a_lock(setup_url), "the pass waits for the record"
+        undo.commit()
+        assert waiting.result(timeout=60) == ()
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        connection.execute("delete from library.album_bonus_joins where library_id = %s and bonus_album_key = %s",
+                           (library_id, bonus["album_key"]))
+        connection.commit()
+
+
+def _waits_for_a_lock(setup_url, seconds=20):
+    import time
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.autocommit = True
+        for _attempt in range(seconds * 10):
+            if connection.execute("select count(*) as count from pg_locks where not granted").fetchone()["count"]:
+                return True
+            time.sleep(0.1)
+    return False
+
+
+def test_live_a_join_taken_apart_puts_the_songs_back_and_the_matcher_does_not_join_it_again(pair):
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        connection.execute("update library.album_bonus_joins set state = 'apart', reason = 'user_apart'"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        connection.commit()
+        while separation.drain_batch(connection, OFF, limit=50, publish=lambda _c, **_values: None) is not None:
+            pass
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        remade = _album(connection, library_id, bonus["album_key"])
+        assert remade["id"] == bonus["id"] and remade["title"] == "Solenium Extras", "the same album"
+        assert _on(connection, main["track_ids"]) == {main["album_key"]}
+
+        decided = {"state": "joined", "reason": None, "bonus_album_id": remade["id"], "main_album_id": main["id"],
+                   "release_mbid": str(uuid4()), "bonus_track_ids": bonus["track_ids"],
+                   "bonus_signature": songs_signature(_songs(connection, bonus["track_ids"])),
+                   "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+        _store_bonus_joins(connection, [{"bonus_joins": [decided]}], [remade["id"], main["id"]],
+                           datetime.now(timezone.utc))
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        assert apply_bonus_joins(connection, library_id, [remade["id"]]) == ()
+        connection.rollback()

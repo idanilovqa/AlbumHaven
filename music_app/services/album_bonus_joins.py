@@ -140,3 +140,40 @@ def songs_signature(tracks) -> str:
 
 def _whole(value: object) -> int | None:
     return None if value is None else int(value)
+
+
+def set_joined_aside(albums: list[dict[str, object]]) -> dict[object, tuple[list[dict[str, object]], list]]:
+    """Each main album's joined bonus songs (its ``bonus_joins`` records), taken out of its tracks so that they
+    take no part in choosing its edition; by album id, the songs and the records. ``put_joined_back`` returns
+    them once the edition is chosen. An album left with none of its own songs keeps them: no album is matched
+    without tracks, and the pass ends such a join (album_bonus_join_apply)."""
+    aside = {}
+    for album in albums:
+        records = [record for record in album.get("bonus_joins") or [] if isinstance(record, Mapping)]
+        ids = {int(track_id) for record in records for track_id in record.get("track_ids") or []}
+        songs = [track for track in album.get("tracks") or [] if int(track.get("id") or 0) in ids]
+        if songs and len(songs) < len(album["tracks"]):
+            album["tracks"] = [track for track in album["tracks"] if int(track.get("id") or 0) not in ids]
+            aside[album.get("id")] = (songs, records)
+    return aside
+
+
+def joined_leftovers(entries: list[dict[str, object]], songs: list[dict[str, object]], records,
+                     release: Mapping[str, object]) -> list[dict[str, object]]:
+    """The album's leftover sets with its joined bonus songs as their records name them: the songs its edition
+    lacks, each record's, are BONUS FROM ANOTHER EDITION on the record's edition; a song the edition lists is
+    no leftover. A record whose edition does not hold its songs keeps the sets as found."""
+    from music_app.services.musicbrainz_leftovers import edition_set
+
+    left = {int(track_id) for entry in entries for track_id in entry.get("track_ids") or []}
+    labelled, taken = [], set()
+    for record in records:
+        ids = {int(track_id) for track_id in record.get("track_ids") or []}
+        lacking = [song for song in songs if int(song["id"]) in ids & left]
+        found = edition_set(lacking, dict(release), dict(record["edition"])) if lacking and record.get("edition") else None
+        if found is not None:
+            labelled.append(found)
+            taken |= set(found["track_ids"])
+    kept = [{**entry, "track_ids": [track_id for track_id in entry["track_ids"] if int(track_id) not in taken]}
+            for entry in entries]
+    return [entry for entry in kept if entry["track_ids"]] + labelled

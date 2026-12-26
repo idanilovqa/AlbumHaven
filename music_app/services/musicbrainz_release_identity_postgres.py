@@ -260,6 +260,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'stored_state', """ + stored_state_sql("decision") + """,
                      'stored_release', coalesce(decision.state = 'release' and decision.decision_source = 'automatic', false),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
+                     'bonus_joins', bonus_joins.records,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
@@ -361,6 +362,20 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               left join integration.discogs_release_musicbrainz_releases links on links.discogs_release_id = found.id
               where found.id = coalesce(lookups.discogs_release_id, kept.discogs_release_id)
             ) discogs_found on true
+            -- The bonus-only joins that made this album the main one (0476): their songs take no part in choosing
+            -- its edition, and those it lacks are bonus songs of the record's edition (album_bonus_joins).
+            left join lateral (
+              select json_agg(json_build_object(
+                       'release_mbid', joins.release_mbid, 'track_ids', joins.bonus_track_ids,
+                       'edition', case when editions.mbid is not null then json_build_object(
+                         'id', editions.mbid, 'release_group_id', editions.release_group_mbid,
+                         'media', editions.media) end)
+                       order by joins.bonus_album_key) as records
+              from library.album_bonus_joins joins
+              left join integration.musicbrainz_releases editions on editions.mbid = joins.release_mbid
+              where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key
+                and joins.state = 'joined'
+            ) bonus_joins on true
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
@@ -1559,8 +1574,8 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 """
 
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
-# album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the
-# job, so its decision stays.
+# album that now has none (no larger album in its group) goes. A joined bonus album, emptied, is not in the
+# job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed.
 _STORE_BONUS_JOINS = """
     with incoming as (
       select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*
@@ -1580,12 +1595,15 @@ _STORE_BONUS_JOINS = """
           main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
           bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
           main_signature = excluded.main_signature, decided_at = excluded.decided_at
+      -- A join the user took apart stays apart: only the user joins it again.
+      where album_bonus_joins.reason is distinct from 'user_apart'
       returning bonus_album_key
     )
     delete from library.album_bonus_joins joins
     using library.local_albums albums
     where albums.id = any(%(album_ids)s::bigint[]) and joins.library_id = albums.library_id
       and joins.bonus_album_key = albums.album_key and joins.source = 'musicbrainz'
+      and joins.reason is distinct from 'user_apart'
       and not exists (select 1 from incoming where incoming.bonus_album_key = albums.album_key)
 """
 

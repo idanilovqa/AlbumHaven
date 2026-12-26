@@ -48,7 +48,7 @@ from music_app.services.storage_devices import own_new_name
 
 _LOGGER = logging.getLogger(__name__)
 
-_REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
+_REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags|bonus_join):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
 # The Edit Tags fields a tag write records, as Log History names them.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
@@ -59,12 +59,18 @@ _RENAMED = frozenset({"rename", "move"})
 _RELOCATED = "relocate"
 
 NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
+ALREADY_APART = "These bonus songs are already back on their own album."
+LIBRARY_BUSY = "The library is being updated. Try again in a moment."
 
 
 def parse_ref(value: object) -> tuple[str, list[int]] | None:
     """An entry's ``undo_ref`` as (kind, record ids), or None when it names none."""
     match = _REF.match(value) if isinstance(value, str) else None
-    return (match.group(1), [int(part) for part in match.group(2).split(",")]) if match else None
+    if not match:
+        return None
+    ids = [int(part) for part in match.group(2).split(",")]
+    # A bonus-only join is one record.
+    return None if match.group(1) == "bonus_join" and len(ids) != 1 else (match.group(1), ids)
 
 
 def ref(kind: str, ids) -> str | None:
@@ -262,12 +268,36 @@ _CUE_TAGS_SQL = _active_library_cte() + f"""
     where sheet.id = any(%(ids)s::bigint[])
     order by sheet.id
 """
+# A bonus-only join (album_bonus_joins, applied by the separation pass) by its record's id; its album is the bonus
+# album, whose row the join keeps.
+_BONUS_JOIN_SQL = _active_library_cte() + f"""
+    select joins.id, joins.library_id, joins.bonus_album_key as album_key, joins.state, joins.reason,
+           joins.applied_at is not null as applied, {_album_sql("joined")}
+    from library.album_bonus_joins joins
+    join active_library on active_library.library_id = joins.library_id
+    cross join lateral (select joins.library_id, joins.bonus_album_key as album_key) joined
+    where joins.id = %(ids)s[1]
+"""
 # The undo's Log History entry and its undone mark, in one statement: no undo without its entry.
 _UNDONE_SQL = f"""
     with {APPEND_CTE}
     insert into library.musicbrainz_undone_writes (library_id, undo_ref, undone_at, undone_by_account_id)
     values (%(library_id)s, %(undo_ref)s, now(), %(actor)s)
     on conflict (library_id, undo_ref) do nothing
+"""
+# The join taken apart by the user, if still applied: the ids of its two albums and its songs' files.
+_TAKE_APART_SQL = """
+    with taken as (
+      update library.album_bonus_joins set state = 'apart', reason = 'user_apart', decided_at = now()
+      where id = %(id)s and state = 'joined' and applied_at is not null
+      returning library_id, bonus_album_key, main_album_key, bonus_track_ids
+    )
+    select (select array_agg(albums.id) from library.local_albums albums
+            where albums.library_id = taken.library_id
+              and albums.album_key in (taken.bonus_album_key, taken.main_album_key)) as album_ids,
+           (select array_agg(files.private_path order by files.private_path) from library.local_track_files files
+            where files.track_id = any(taken.bonus_track_ids)) as paths
+    from taken
 """
 # The undone mark alone, beside a statement that writes the entry (the CUE sheet's undo).
 UNDONE_MARK_CTE = """undone_mark as (
@@ -331,7 +361,8 @@ class HistoryUndo:
         if parsed is None:
             return None
         kind, ids = parsed
-        sql = {"tags": _TAG_WRITE_SQL, "steps": _STEPS_SQL, "cue_sheet": _CUE_SHEET_SQL, "cue_tags": _CUE_TAGS_SQL}[kind]
+        sql = {"tags": _TAG_WRITE_SQL, "steps": _STEPS_SQL, "cue_sheet": _CUE_SHEET_SQL, "cue_tags": _CUE_TAGS_SQL,
+               "bonus_join": _BONUS_JOIN_SQL}[kind]
         with self._connect(self._database_url) as connection:
             rows = [dict(_mapping(row)) for row in connection.execute(
                 sql, {"ids": ids, "undo_ref": undo_ref}).fetchall()]
@@ -364,11 +395,21 @@ class HistoryUndo:
         if not record["rows"]:
             return {"state": "refused", "reason": NOT_RECORDED}
         planner = {"tags": self._plan_tags, "steps": self._plan_steps, "cue_sheet": self._plan_sheet,
-                   "cue_tags": self._plan_sheets}[str(record["kind"])]
+                   "cue_tags": self._plan_sheets, "bonus_join": self._plan_bonus_join}[str(record["kind"])]
         plan = planner(record)
         if plan["state"] == "ready":
             plan["token"] = _token(plan["questions"])
         return plan
+
+    def _plan_bonus_join(self, record) -> dict[str, object]:
+        """A join still applied goes back at once: its songs to their own album, which the join kept with all it
+        holds, never joined again by itself. One already taken apart is undone; one the pass ended is refused."""
+        [row] = record["rows"]
+        if row["state"] == "apart" and row["reason"] == "user_apart":
+            return {"state": "undone"}
+        if row["state"] != "joined" or not row["applied"]:
+            return {"state": "refused", "reason": ALREADY_APART}
+        return {"state": "ready", "questions": [], "work": {}}
 
     def _plan_tags(self, record) -> dict[str, object]:
         from music_app.services.metadata import read_editable_tag_values
@@ -543,6 +584,10 @@ class HistoryUndo:
                 reason = await self._put_back_tags(record, plan["work"], actor_account_id)
             elif kind == "steps":
                 reason = await run(self._move_back, record, plan["work"])
+            elif kind == "bonus_join":
+                # Its entry and undone mark commit with the change itself.
+                reason = await run(self._take_apart, record, actor_account_id)
+                return {"refused": reason} if reason else {"undone": True}
             else:
                 reason = await run(self._put_back_sheets, record, plan["work"], actor_account_id)
             if reason:
@@ -571,6 +616,52 @@ class HistoryUndo:
         with self._connect(self._database_url) as connection:
             connection.execute(_UNDONE_SQL, {"library_id": int(record["library_id"]), "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})
+
+    def _take_apart(self, record, actor_account_id) -> str | None:
+        """One transaction, under the publication locks the separation pass takes: the join recorded taken apart
+        by the user (user_apart: the matcher, the pass and a scan leave it apart), its songs back on their own
+        album (album_bonus_join_apply), the albums published, and the undo's entry and mark."""
+        from music_app.services import relation_projection_postgres as relations
+        from music_app.services.album_bonus_join_apply import apply_bonus_joins
+        from music_app.services.scoped_relation_projection import (
+            _CONTEXT, _first_row, publish_affected_relation_projection)
+
+        library_id = int(record["library_id"])
+        with self._connect(self._database_url) as connection:
+            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.relation_projection_advisory_lock_sql())
+            context = _first_row(connection.execute(_CONTEXT))
+            row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["ids"][0])}))
+            if context is None or row is None:
+                connection.rollback()
+                return LIBRARY_BUSY if context is None else ALREADY_APART
+            row = _mapping(row)
+            songs = [str(path) for path in row["paths"] or []]
+            changed = apply_bonus_joins(connection, library_id, [int(album_id) for album_id in row["album_ids"] or []])
+            try:
+                if changed:
+                    ids = [int(_mapping(found)["id"]) for found in connection.execute(
+                        "select id from library.local_albums where library_id = %(library_id)s"
+                        " and album_key = any(%(keys)s::text[])",
+                        {"library_id": library_id, "keys": list(changed)}).fetchall()]
+                    publish_affected_relation_projection(connection, album_ids=ids, album_keys=list(changed),
+                                                         reason="album_bonus_join_undo", config=self._config,
+                                                         context=context)
+            except relations.RelationReconciliationRequired:
+                connection.rollback()
+                return LIBRARY_BUSY
+            title = str(record["album"].get("album_title") or "")
+            logged = append_params(history.entry(
+                "album_bonus_join_undo", album=record["album"], files=songs, count=len(songs),
+                message=(f"1 bonus song is on {title} again, apart from the album it was joined to. It is not"
+                         " joined again by itself. No file was moved.") if len(songs) == 1 else (
+                    f"{len(songs)} bonus songs are on {title} again, apart from the album they were joined to."
+                    " They are not joined again by themselves. No file was moved.")),
+                scope=history.scope(library_id=library_id, account_id=actor_account_id))
+            connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
+                                             "actor": actor_account_id, **logged})
+            connection.commit()
+        return None
 
     async def _put_back_tags(self, record, work, actor_account_id) -> str | None:
         updates = work["updates"]

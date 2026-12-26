@@ -822,6 +822,14 @@ def test_undo_from_log_history_is_refused_while_writing_to_files_is_off(monkeypa
     assert (status, payload["detail"]) == (409, "Writing to files is turned off on this server.")
 
 
+def test_a_bonus_join_undo_writes_no_file_so_it_runs_with_writing_off_and_without_file_capabilities(monkeypatch):
+    built = _history_app(monkeypatch, enabled=False)
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                              json_body={"undo_ref": "bonus_join:7"})
+    assert (status, payload) == (200, {"undone": True})
+    assert _HistoryUndo.calls == [("undo", "bonus_join:7", 7, None, False)]
+
+
 def test_an_entrys_undo_is_read_on_select(monkeypatch):
     built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin")
     status, payload = request(built, "GET", "/api/musicbrainz/corrections/history/undo?undo_ref=tags:12")

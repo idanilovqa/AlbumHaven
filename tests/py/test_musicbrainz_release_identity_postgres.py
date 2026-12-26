@@ -2195,3 +2195,27 @@ def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(mo
     processor.queue_artist(ids["amber"])
     processor.process_next(worker_id="w")
     assert {key: row["signals"] for key, row in held().items()} == {key: row["signals"] for key, row in before.items()}
+
+
+def test_a_main_album_s_context_names_its_joined_records_with_their_edition(monkeypatch):
+    """The matcher sets a joined record's songs aside and labels them by the record's edition (0476)."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    media = [{"position": 1, "tracks": [{"position": 1, "title": "Song 1", "length": 200000}]}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media,"
+                           " refreshed_at) values (%s, %s, 'Amber Cedar', %s, %s)",
+                           (RELEASE, GROUP, json.dumps(media), NOW))
+        connection.execute(
+            "insert into library.album_bonus_joins (library_id, bonus_album_key, state, main_album_key, release_mbid,"
+            " bonus_track_ids, bonus_signature, main_signature) select library_id, 'rel-gone', 'joined', album_key,"
+            " %s, '{7,8}', 'b', 'm' from library.local_albums where id = %s", (RELEASE, albums["cedar"]))
+    assert repository.enqueue(reason="test", local_artist_id=ids["amber"], observed_at=NOW) == 1
+    job = repository.claim_due_job(worker_id="w", now=NOW, lease_duration=timedelta(minutes=10))
+    contexts = repository.load_context(job_id=job["id"], worker_id="w")
+    by_title = {album["title"]: album for context in contexts for album in context["albums"]}
+    assert by_title["Amber Cedar"]["bonus_joins"] == [{
+        "release_mbid": RELEASE, "track_ids": [7, 8],
+        "edition": {"id": RELEASE, "release_group_id": GROUP, "media": media}}]
+    assert by_title["Harbor Field"]["bonus_joins"] is None

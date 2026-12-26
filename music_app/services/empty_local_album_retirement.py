@@ -80,12 +80,19 @@ ALBUM_CHILD_TABLES = frozenset(
     }
 )
 
-# True when the row (alias `album`) has no track of any state.
-RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = """not exists (
+_NO_TRACK_SQL = """not exists (
       select 1 from library.local_tracks as track
       where track.album_id = album.id)"""
+# True when the row (alias `album`) has no track of any state and is not a bonus album whose songs a bonus-only
+# join put on its main album (album_bonus_joins, applied): that row stays, with its id, key and all it holds,
+# for the songs to go back to.
+RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = f"""{_NO_TRACK_SQL}
+    and not exists (
+      select 1 from library.album_bonus_joins as joined
+      where joined.library_id = album.library_id and joined.bonus_album_key = album.album_key
+        and joined.applied_at is not null)"""
 # True when the row (alias `album`) holds a track: only such a row keeps an album's identity.
-HOLDS_ALBUM_IDENTITY_SQL = f"not ({RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL})"
+HOLDS_ALBUM_IDENTITY_SQL = f"not ({_NO_TRACK_SQL})"
 
 
 # State a move carries to the successor row: its table, the name that says an album holds some, the columns that

@@ -613,11 +613,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: cosmicAlbumDetailsOpenMs,
     });
 
+    const cosmicAlbumClose = await trackModalActions.watchTimedClose({ targetMs: ALBUM_CLOSE_TARGET_MS });
     const cosmicAlbumDetailsCloseMs = await stepLogger.step('Close the Cosmic Cathedral album details and wait for the gallery to settle', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        cosmicAlbumClose.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -628,6 +627,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the Cosmic Cathedral album details',
       timingMs: cosmicAlbumDetailsCloseMs,
     });
+    await cosmicAlbumClose.finish('cosmicAlbumDetailsCloseMs', cosmicAlbumDetailsCloseMs);
 
     await stepLogger.step('Sample idle memory after the Cosmic Cathedral modal round-trip', async () => {
       await artistFamilyLocalReport.recordPeakMemoryCheckpoint({

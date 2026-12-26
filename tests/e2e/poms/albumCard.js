@@ -1,3 +1,4 @@
+import { waitForState } from '../helpers/clockScope.js';
 import { parseVisibleAlbumMetadata } from '../helpers/visibleAlbumMetadata.js';
 import { BasePage } from './basePage.js';
 import { SmallAlert } from './components/smallAlert.js';
@@ -404,8 +405,8 @@ export class AlbumCard extends BasePage {
 
   async waitForOpenDetailsIdentity(artistName, albumName, year, options = {}) {
     const timeout = options.timeout || 30000;
-    await this.page.locator(this.trackModalSelector).waitFor({ state: 'visible', timeout });
-    await this.page.locator(this.trackModalTrackRowSelector).first().waitFor({
+    await waitForState(this.page.locator(this.trackModalSelector), { state: 'visible', timeout });
+    await waitForState(this.page.locator(this.trackModalTrackRowSelector).first(), {
       state: 'visible',
       timeout,
     });
@@ -426,23 +427,23 @@ export class AlbumCard extends BasePage {
     const album = normalizeVisibleText(albumName);
     const normalizedYear = normalizeVisibleText(year);
     const header = this.page.locator('#track-modal .album-details-header');
-    await header.waitFor({ state: 'visible', timeout });
+    await waitForState(header, { state: 'visible', timeout });
     const layout = String(await header.getAttribute('data-album-details-layout') || '').trim();
     const title = layout === 'editorial_canvas'
       ? album
       : [artist, album, ...(layout === 'classic_bar' ? [normalizedYear] : [])].join(' • ');
-    await this.page.locator(this.trackModalTitleSelector).filter({
+    await waitForState(this.page.locator(this.trackModalTitleSelector).filter({
       hasText: exactNormalizedText(title),
-    }).waitFor({ state: 'visible', timeout });
+    }), { state: 'visible', timeout });
     if (layout !== 'classic_bar') {
-      await this.page.locator('#track-modal-subtitle').filter({
+      await waitForState(this.page.locator('#track-modal-subtitle').filter({
         hasText: new RegExp(
           layout === 'editorial_canvas'
             ? `^\\s*${normalizedTextPattern(artist)}\\s*•\\s*${normalizedTextPattern(normalizedYear)}(?:\\s*•|\\s*$)`
             : `^\\s*${normalizedTextPattern(normalizedYear)}(?:\\s*•|\\s*$)`,
           'u',
         ),
-      }).waitFor({ state: 'visible', timeout });
+      }), { state: 'visible', timeout });
     }
   }
 

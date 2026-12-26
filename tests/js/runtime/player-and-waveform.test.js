@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { playerCoverAddressSource } = require('../helpers/player-cover-address.js');
 
 const waveformPath = path.join(
   __dirname,
@@ -266,6 +267,9 @@ test('loaded track uses its resolved album cover when the track payload omits ar
     Image: LoadedImage,
     resolveAlbumForPlayerTrack: () => album,
   });
+  context.state.coverRefreshTokens = {};
+  context.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: 'start' } };
+  vm.runInContext(playerCoverAddressSource, context);
   context.getPlayerElements = () => ({ coverButton });
 
   context.setCurrentPlayerTrack({
@@ -277,10 +281,10 @@ test('loaded track uses its resolved album cover when the track payload omits ar
   imageProbe.onload();
 
   assert.equal(context.state.player.current.coverRef, album.cover_ref);
-  assert.equal(imageProbe.src, `/cover/${encodeURIComponent(album.cover_ref)}`);
+  assert.equal(imageProbe.src, `/cover/${encodeURIComponent(album.cover_ref)}?size=480&v=process-start`);
   assert.equal(
     coverButton.style.backgroundImage,
-    `url("/cover/${encodeURIComponent(album.cover_ref)}")`,
+    `url("/cover/${encodeURIComponent(album.cover_ref)}?size=480&v=process-start")`,
   );
   assert.equal(coverButton.hidden, false);
 });

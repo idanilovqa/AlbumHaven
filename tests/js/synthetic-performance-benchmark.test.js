@@ -62,7 +62,7 @@ test('shared millisecond benchmarks enforce ordinary grace limits', async () => 
     benchmark.expectations.filter((expectation) => expectation.units === 'ms')
   ));
 
-  assert.equal(timingExpectations.length, 55);
+  assert.equal(timingExpectations.length, 57);
   for (const expectation of timingExpectations) {
     assert.ok(Number.isFinite(expectation.targetMaximum), `${expectation.key} target`);
     assert.ok(expectation.graceMs >= 200 && expectation.graceMs <= 400, `${expectation.key} grace`);
@@ -106,6 +106,8 @@ test('local real-data benchmark evaluation passes when metrics stay within the d
     jumpScrollMemory: { peakBytes: 18458576 },
     jumpScrollCoversReadyMs: 2432,
     albumDetailsOpenMs: 800,
+    albumDetailsShellMs: 800,
+    albumDetailsCoverMs: 800,
     albumDetailsCloseMs: 100,
     finalMemory: { peakBytes: 35502996 },
   });
@@ -147,6 +149,8 @@ test('local real-data benchmark evaluation reports a clear failure when one metr
     jumpScrollMemory: { peakBytes: 18458576 },
     jumpScrollCoversReadyMs: 2432,
     albumDetailsOpenMs: 800,
+    albumDetailsShellMs: 800,
+    albumDetailsCoverMs: 800,
     albumDetailsCloseMs: 100,
     finalMemory: { peakBytes: 35502996 },
   });
@@ -167,7 +171,7 @@ test('shared benchmark terminal lines report target, grace, hard ceiling, and cl
   ];
   const lines = evaluations.flatMap(benchmarks.formatBenchmarkTimingResults);
 
-  assert.equal(lines.length, 55);
+  assert.equal(lines.length, 57);
   for (const line of lines) {
     assert.match(line, /^\[performance-budget\] \S+: (TARGET MET|GRACE USED|HARD FAIL):/);
     assert.match(line, /target/);
@@ -205,6 +209,8 @@ test('local real-data benchmark ignores a one-sample return-memory spike when la
     jumpScrollMemory: { peakBytes: 18458576 },
     jumpScrollCoversReadyMs: 2432,
     albumDetailsOpenMs: 800,
+    albumDetailsShellMs: 800,
+    albumDetailsCoverMs: 800,
     albumDetailsCloseMs: 100,
     finalMemory: { peakBytes: 35502996 },
   });
@@ -244,6 +250,8 @@ test('local real-data benchmark fails when return-memory stays above the ceiling
     jumpScrollMemory: { peakBytes: 18458576 },
     jumpScrollCoversReadyMs: 2432,
     albumDetailsOpenMs: 800,
+    albumDetailsShellMs: 800,
+    albumDetailsCoverMs: 800,
     albumDetailsCloseMs: 100,
     finalMemory: { peakBytes: 35502996 },
   });
@@ -284,6 +292,8 @@ test('benchmark validation payload keeps retained threshold overlay fields for a
     jumpScrollMemory: { peakBytes: 18458576 },
     jumpScrollCoversReadyMs: 2432,
     albumDetailsOpenMs: 800,
+    albumDetailsShellMs: 800,
+    albumDetailsCoverMs: 800,
     albumDetailsCloseMs: 100,
     finalMemory: { peakBytes: 35502996 },
   });

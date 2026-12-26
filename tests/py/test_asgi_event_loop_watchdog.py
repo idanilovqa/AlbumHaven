@@ -591,6 +591,8 @@ def _slow_first_reads(monkeypatch, seconds: float) -> None:
 def test_a_traceback_formatted_on_the_event_loop_fails_on_a_slow_first_read(monkeypatch):
     import logging
 
+    # Python's own records: the app's logging leaves the source lines out on the loop (test_app_logging.py).
+    monkeypatch.setattr(logging, "_logRecordFactory", logging.LogRecord)
     _slow_first_reads(monkeypatch, 0.35)
     logger = logging.getLogger("tests.watchdog.loop_traceback")
 

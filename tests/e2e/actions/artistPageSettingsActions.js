@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { trackReferenceForPath } from '../helpers/trackReferences.js';
 

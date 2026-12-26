@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { MobileLayoutPage } from './mobileLayoutPage.js';
 import { UtilityAppearanceTab } from './utilityAppearanceTab.js';
 import { waitForSettledMotion } from '../helpers/settledMotion.js';

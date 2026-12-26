@@ -77703,6 +77703,66 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "on a phone (390 px) a finished split and conversion say what became of the old file, with no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-finished-old-file-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "on desktop a finished split and conversion say what became of the old file, with no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-finished-old-file-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on a phone (390 px) a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "2b: on desktop a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-convert-row-and-dialog-fit-desktop"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "D1: a data correction entry shows its label and its changes with their status, and no Add to queue",
     "profile": null,
     "setupScope": "suite",
@@ -87656,6 +87716,59 @@
     "mutationOwnership": {
       "databaseIdentity": "case:unsaved-save-edits-queue",
       "filesystemCopy": "media/cases/unsaved-save-edits-queue"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+    "case": "FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is split by Write to files, and its songs play their new files with the album's rating kept",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "one-file-split-written",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:one-file-split-written"
+    ],
+    "filesystemScenarios": [
+      "media-copy:one-file-split-written"
+    ],
+    "expectedContracts": [
+      "split-approved-in-dialog-written-sheet-first",
+      "split-songs-play-new-files-rating-kept",
+      "split-log-history-sheet-then-split"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:one-file-split-written",
+      "filesystemCopy": "media/cases/one-file-split-written"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueOneFileSplit.spec.js",
+    "case": "FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log History and leaves the original file untouched",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "one-file-split-refused",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:one-file-split-refused"
+    ],
+    "filesystemScenarios": [
+      "media-copy:one-file-split-refused"
+    ],
+    "expectedContracts": [
+      "split-refusal-reason-in-log-history",
+      "split-refusal-leaves-original-untouched"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:one-file-split-refused",
+      "filesystemCopy": "media/cases/one-file-split-refused"
     },
     "ownerApproval": "approved"
   },

@@ -92,6 +92,32 @@ export class UtilityEditsQueueActions {
     await this.utilityEditsQueueTab.writeButton.click();
   }
 
+  // An album in one file approved from its Split dialog, as the user approves it: its row's Split opens the dialog,
+  // which lists the new files; Approve closes it and the row's Split reads pressed. Returns the listed file names.
+  async approveSplit(album) {
+    const tab = this.utilityEditsQueueTab;
+    const row = tab.kindRows('one_file_split').filter({ hasText: album });
+    await expect(row).toHaveCount(1, { timeout: 60000 });
+    await row.getByRole('button', { name: 'Split' }).click();
+    await expect(tab.splitDialog).toBeVisible();
+    await expect(tab.splitDialog).toContainText(/Split into \d+ files\?/u);
+    const files = (await tab.splitDialogFiles.allInnerTexts()).map((text) => text.trim()).filter((text) => text && text !== 'New file');
+    await tab.splitDialog.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(tab.splitDialog).toBeHidden();
+    await expect(row.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');
+    return files;
+  }
+
+  // Write to files, until its run ends: the closing toast's text.
+  async writeToFilesAndWait({ timeout = 120000 } = {}) {
+    const tab = this.utilityEditsQueueTab;
+    await expect(tab.writeButton).toBeEnabled();
+    await tab.writeButton.click();
+    const toast = tab.toasts.filter({ hasText: /^Wrote /u }).last();
+    await expect(toast).toBeVisible({ timeout });
+    return (await toast.innerText()).trim();
+  }
+
   async expectNoUnsavedSaves(options = {}) {
     await expect(this.utilityEditsQueueTab.manualEditRows).toHaveCount(0, { timeout: options.timeout || 30000 });
   }

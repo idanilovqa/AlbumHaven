@@ -79,9 +79,9 @@ class _CountedSteps(Steps):
         super().__init__()
         self.database = database
 
-    def recover(self):
+    def recover(self, **options):
         self.database.statement()
-        return super().recover()
+        return super().recover(**options)
 
 
 def _undo_store(database):
@@ -208,3 +208,44 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
     assert counts.sql_statements == 7 + 16 * albums_to_write
     assert counts.membership_rows == 0
+
+
+def _measure_idle_passes(library_app, tmp_path, monkeypatch, track_count: int) -> list[int]:
+    """The statements of the writer's passes with nothing to write and no open file step: the first pass after a
+    start (its retry of unfinished file steps is due, and the CUE sheet catch-up ends), one a minute later (no
+    retry due), and one five minutes later (the retry due again)."""
+    database, counts = _correction_library(library_app, tmp_path / f"idle-{track_count}", track_count, 1)
+    repository = _CountedRepository({}, database)
+    repository.settings = {**SWITCHED_ON, "auto_submit_bulks": False}
+    steps = _CountedSteps(database)
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
+    monkeypatch.setitem(library_app.state.config, "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", True)
+    clock = {"now": NOW}
+    writer = writer_module.MusicBrainzCorrectionsWriter(library_app, now=lambda: clock["now"])
+    measured = []
+
+    async def passes():
+        for minutes in (0, 1, 5):
+            clock["now"] += timedelta(minutes=minutes)
+            counts.sql_statements = 0
+            await writer.auto_submit_if_due()
+            await writer.write_requested()
+            measured.append(counts.sql_statements)
+
+    asyncio.run(passes())
+    assert [event[0] for event in steps.events] == ["recover", "recover"]
+    return measured
+
+
+def test_musicbrainz_corrections_writer_contract_idle_retry_pass_costs_one_statement_at_any_library_size(
+    library_app, tmp_path, monkeypatch,  # noqa: F811
+):
+    """With nothing to write and no open step, the retry of unfinished file steps adds one statement (the read of
+    the open steps by their partial index) to the pass it is due in, at 20 and at 160,000 tracks alike."""
+    small = _measure_idle_passes(library_app, tmp_path, monkeypatch, 20)
+    large = _measure_idle_passes(library_app, tmp_path, monkeypatch, 160_000)
+    assert small == large, "an idle pass grew with the library"
+    start, between, retry = small
+    assert retry - between == 1, "the retry is one statement"
+    assert (start, between, retry) == (5, 1, 2)

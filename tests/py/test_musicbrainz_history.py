@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from music_app.services import log_history as history
-from music_app.services.musicbrainz_history import EVENTS, change_text, record
+from music_app.services.musicbrainz_history import EVENTS, change_text, conversion_text, record
 from tests.py.test_log_history_postgres import log_store  # noqa: F401  (the isolated store fixture)
 
 ALBUM = {"album_title": "Harbor Lights", "artist_name": "Fixture Band"}
@@ -52,6 +52,12 @@ def test_each_type_is_an_entry_with_its_label_date_album_and_file_names_only(app
     assert datetime.fromisoformat(entry["timestamp"]) >= before - timedelta(seconds=1)
     assert (scope.library_id, scope.account_id) == (4, 7)
     assert entry.get("error") == ("The file is locked." if event_type.endswith("failed") else None)
+
+
+def test_a_conversion_is_listed_as_files_converted_and_reads_its_album_folder_count_and_format():
+    assert EVENTS["files_convert"] == "Files converted"
+    assert conversion_text("X:\\Music\\Fixture Breakwater\\Tide Tables", 3, "flac") == "Tide Tables: 3 files → FLAC"
+    assert conversion_text("/music/Fixture Breakwater/Tide Tables", 1, "mp3") == "Tide Tables: 1 file → MP3"
 
 
 def test_recording_never_fails_the_write(monkeypatch):

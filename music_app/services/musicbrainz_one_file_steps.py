@@ -5,10 +5,10 @@ Each is a recorded file step (0433's table, kinds 'cue' and 'split'), so a crash
 with its exact bytes (0459); Undo removes it only while it still holds them.
 
 A split cuts the file into the release's tracks under hidden temporary names in its folder, through the app's ffmpeg (an
-MP3's frames copied without re-encoding; a WavPack disc image, PCM or DSD, converted to FLAC or MP3: the format its
+MP3's frames copied without re-encoding; a rare lossless file, PCM or DSD, converted to FLAC or MP3: the format its
 approval kept), decodes
 each part to check its length, writes its tags through the Edit Tags tag writer, gives the parts
-their names, and only then moves the original to the Recycle Bin (or its root's trash folder). Any failure before
+their names, and only then moves the original to the Recycle Bin (replaced_files_postgres). Any failure before
 that removes the parts and leaves the original as it was. The keyed library reconcile publishes the new files.
 """
 from __future__ import annotations
@@ -19,7 +19,6 @@ import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
-from datetime import date
 from pathlib import Path, PurePath
 from uuid import uuid4
 
@@ -29,13 +28,16 @@ from music_app.services.cue_external_writer import (
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
-from music_app.services import library_file_changes
+from music_app.services import library_file_changes, replaced_files_postgres
 from music_app.services.library_file_changes import FileChange, FileChangeConflict, apply_file_change, begin_file_change
 from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
-from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
+from music_app.services.library_reachability import MISSING_DELETED, missing_reason_for_path
+from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, plan_removal, record_step
+from music_app.services.musicbrainz_file_conversion_steps import FileConversion
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
+from music_app.services.recycle_bin import IN_USE, KEPT
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
@@ -94,17 +96,13 @@ _SEGMENT_TRACKS_SQL = """
     order by segments.start_frame, segments.track_id
 """
 # A handed-off split's parts still waiting for their apply (library.track_file_handoffs, by its step).
-_PARTS_WAITING_SQL = """
+# Where a handed-off split stands, by its step's key: its parts still wait for their apply ('new' rows), or the
+# apply published them and handed off its original's path ('original' row). Neither: it was released unpublished.
+_HANDOFF_STATE_SQL = """
     select exists (select 1 from library.track_file_handoffs
-                   where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new') as waiting
-"""
-# The originals done splits keep handed off, each still on disk when its split was finished (the Recycle Bin refused
-# it): its split's done step by its key, and its path.
-_KEPT_ORIGINALS_SQL = """
-    select handoffs.library_id, handoffs.step_id, handoffs.path
-    from library.musicbrainz_file_steps steps
-    join library.track_file_handoffs handoffs on handoffs.step_id = steps.id and handoffs.kind = 'original'
-    where steps.kind = 'split' and steps.state = 'done'
+                   where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new') as waiting,
+           exists (select 1 from library.track_file_handoffs
+                   where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'original') as published
 """
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets
@@ -249,25 +247,40 @@ _NOT_CARRIED = frozenset({
 _NOT_CARRIED_PREFIXES = ("replaygain_", "musicbrainz_", "musicbrainz ", "itun")
 
 
-def album_tags(source: str) -> dict[str, list[str]]:
+# A file converted whole keeps every text tag: only what describes the old file itself stays behind. Its APEv2
+# names for a song's own tags go under the names the new file's tags take.
+_NOT_CARRIED_WHOLE = frozenset({"cuesheet", "encoder", "encodedby", "encoded by", "encodersettings", "length",
+                                "cover art (front)", "cover art (back)"})
+_SONG_TAG_NAMES = {"tracknumber": ("track",), "discnumber": ("disc",), "date": ("year",),
+                   "albumartist": ("album artist",)}
+
+
+def album_tags(source: str, *, whole_file: bool = False) -> dict[str, list[str]]:
     """The original file's tags that hold for the whole album, every value, read once: the named album tags under
-    their easy names and any other text tag under its own name (lower case); none when unreadable."""
+    their easy names and any other text tag under its own name (lower case); none when unreadable. ``whole_file``:
+    every text tag, the song's own too, for a file converted as it is."""
     try:
         from mutagen import File as MutagenFile
         from music_app.services.metadata import name_m4a_edition
 
+        from music_app.services.dsf_tag_file import DSF, EasyDsf
+
         name_m4a_edition()
         audio = MutagenFile(source, easy=True)
+        if isinstance(audio, DSF):
+            audio = EasyDsf(audio)  # Its ID3 chunk under the easy names, as an MP3's.
     except Exception:
         return {}
     tags = getattr(audio, "tags", None)
     if tags is None:
         return {}
-    aliases = {alias: name for name, names in _ALBUM_TAG_NAMES.items() for alias in names}
+    named = {**_ALBUM_TAG_NAMES, **_SONG_TAG_NAMES} if whole_file else _ALBUM_TAG_NAMES
+    aliases = {alias: name for name, names in named.items() for alias in names}
+    left, left_prefixes = (_NOT_CARRIED_WHOLE, ()) if whole_file else (_NOT_CARRIED, _NOT_CARRIED_PREFIXES)
     found: dict[str, list[str]] = {}
     for stored in list(tags.keys()):
         key = str(stored).casefold()
-        if key in _NOT_CARRIED or key.startswith(_NOT_CARRIED_PREFIXES):
+        if key in left or key.startswith(left_prefixes):
             continue
         value = tags[stored]
         if getattr(value, "kind", 0) != 0:
@@ -314,11 +327,14 @@ def part_tags(plan: Mapping[str, object], track: Mapping[str, object], discs: se
 
 
 def embedded_cover(source: str) -> bytes | None:
-    """The picture embedded in the original (a WavPack image's APEv2 front cover), for every converted part. An MP3's
-    cut parts keep its pictures (``cut_mp3``)."""
+    """The picture embedded in the original (the APEv2 front cover of a WavPack, Monkey's Audio or TTA file, a DSD
+    Stream File's ID3 picture), for every converted part. An MP3's cut parts keep its pictures (``cut_mp3``)."""
     from music_app.services.apev2_tag_file import apev2_front_cover
+    from music_app.services.dsf_tag_file import dsf_front_cover
 
     try:
+        if source.casefold().endswith(".dsf"):
+            return dsf_front_cover(Path(source))
         return apev2_front_cover(Path(source))
     except OSError:
         return None
@@ -352,15 +368,17 @@ def decoded_length(path: str) -> float:
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
-class OneFileSteps:
-    """The writer's CUE sheet and split steps for one album; run only by its own task (and Undo's route)."""
+class OneFileSteps(FileConversion):
+    """The writer's CUE sheet, split and file conversion steps for one album; run only by its own task (and Undo's
+    route)."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None, publish_cue=None,
                  begin_change=None, publish_change=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
-                 cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags, remove_original=None,
-                 today=None, stored_levels: Callable[[Path], object | None] | None = None,
-                 file_changes=None, read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
+                 cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags,
+                 old_files=replaced_files_postgres, stored_levels: Callable[[Path], object | None] | None = None,
+                 file_changes=None, recount: Callable[[str], None] | None = None,
+                 read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
                  ) -> None:
         from music_app.services.postgres_connections import leased_connection
 
@@ -381,8 +399,10 @@ class OneFileSteps:
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
         self._convert = convert or convert_album
-        self._remove_original = remove_original
-        self._today = today or date.today
+        # The published original's way to the Recycle Bin, and what became of it.
+        self._old_files = old_files
+        # The Edits Queue's counts of an album whose finished change is now listed there.
+        self._recount = recount or self._recount_album
         self._stored_levels = stored_levels
         # A split's parts handed off, proven and published as one file change (library_file_changes), each part's
         # scan entry read as the keyed reconcile reads it (read_entry: a path and its (root id, root path)).
@@ -647,12 +667,10 @@ class OneFileSteps:
                   "end": seconds[index + 1] if index + 1 < len(seconds) else None,
                   "length": (seconds[index + 1] if index + 1 < len(seconds) else total) - seconds[index]}
                  for index, target in enumerate(targets)]
-        from music_app.services.musicbrainz_file_steps import plan_removal
-
-        removal = plan_removal(source, root[1], today=self._today())
+        removal = plan_removal(source)
         move = {
             "source": source, "format": made, "parts": parts, "removal": removal, "handed_off": True,
-            "album_id": plan.get("album_id"), "root": list(root),
+            "queue_row": plan.get("queue_row"), "album_id": plan.get("album_id"), "root": list(root),
             # The converter's temporary cover file, by either picture type (``audio_conversion._cover_file``).
             "covers": [str(temp_path(conversion, 0, Path(targets[0]).with_suffix(extension)))
                        for extension in (".jpg", ".png")] if how != "copy" else [],
@@ -675,23 +693,31 @@ class OneFileSteps:
         paths = {source, *(part["temp"] for part in parts), *targets}
         reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, {source}))
         if reservation is None:
-            return self._failed(step, f"{name} is being saved, so it was not split.")
+            return self._fail_released(library_id, step, f"{name} is being saved, so it was not split.")
+        # Written, published and its original taken out under the album's reservation, the watcher's events for
+        # its files suppressed: no save or move of the album runs between them.
         try:
             with suppress_library_watch_events(paths):
                 try:
                     self._write_parts(how, made, ffmpeg, parts, tracks, plan, conversion)
                 except FileStepFailed as error:
                     _remove_parts(parts)
-                    with self._connect(self._database_url) as connection:
-                        self._file_changes.release_step(connection, library_id, step)
-                    reason = self._failed(step, str(error))
+                    reason = self._fail_released(library_id, step, str(error))
                     return ApprovalOutdated(reason) if isinstance(error, _OutdatedDuringStep) else reason
                 with self._connect(self._database_url) as connection:
                     self._file_changes.prove_handoff(connection, library_id, step)
+                self._apply_split(step, {**move, "library_id": library_id, "album_key": album_key})
         finally:
             reservation.release()
-        self._apply_split(step, {**move, "library_id": library_id, "album_key": album_key})
         return None
+
+    def _fail_released(self, library_id: int, step: int, reason: str) -> str:
+        """A split that wrote nothing it keeps: its paths released and the step failed in one transaction, so no
+        crash leaves it open with nothing handed off (which nothing could tell from a split never started)."""
+        with self._connect(self._database_url) as connection:
+            self._file_changes.release_step(connection, library_id, step)
+            finish_step(connection, step, "failed", reason)
+        return reason
 
     def sheet_needed(self, plan: Mapping[str, object]) -> str | None:
         """What the album's file needs before it is split at its sheet's songs: None when its published sheet has one
@@ -709,32 +735,34 @@ class OneFileSteps:
 
     def _apply_split(self, step: int, move: Mapping[str, object]) -> None:
         """The proven parts published in one transaction (each its track, the original's row gone), then the original
-        to the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
+        moved to the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
         finishes it. A scan that read every part first has applied it already."""
-        library_id, album_key, source = int(move["library_id"]), str(move["album_key"]), str(move["source"])
+        library_id, source = int(move["library_id"]), str(move["source"])
         root = tuple(move["root"])
         entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), root) for part in move["parts"]}
         with self._connect(self._database_url) as connection:
-            applied = self._file_changes.apply_handed_off(connection, library_id, step, entries, action="Split",
-                                                          config=self._config)
+            applied = self._file_changes.apply_handed_off(connection, library_id, step, entries,
+                                                          action=_action(move), config=self._config)
             if applied is None and self._file_changes.originals_playing(connection, library_id, {source},
                                                                         config=self._config):
                 return
-        try:
-            self._original_removed(move["removal"])
-        except FileStepFailed as refused:
-            # Never deleted: refused by the Recycle Bin (a network drive, too large), it stays where it is.
-            self._finish_split(step, move, kept=str(refused))
-            return
-        except Exception as error:  # The parts play already; recovery takes the original out again.
-            _logger.warning("The original of a split file stayed in its folder: %s.", type(error).__name__)
-            return
-        self._finish_split(step, move)
+        self._take_out(step, move)
 
-    def _finish_split(self, step: int, move: Mapping[str, object], *, kept: str | None = None) -> None:
-        """The original out: the app's sheet for it goes too, the original's paths are read again, the step done.
-        ``kept``: why the original stayed on disk; the split is complete, and its path stays handed off, so no scan
-        brings it back as an album of its own while it is there."""
+    def _take_out(self, step: int, move: Mapping[str, object]) -> None:
+        """The original of a published split moved to the Recycle Bin and the split done. One a stopped server had moved
+        is found there; the app never deletes it. While its drive does not answer the step stays open."""
+        outcome = self._old_files.move_to_bin(self._config, _original(move))
+        if outcome is None:
+            return
+        said = (f"{file_name(str(move['source']))} has been replaced by another file, so it was left where it is."
+                if outcome[0] == KEPT else None)
+        self._finish_split(step, move, *outcome, said=said)
+
+    def _finish_split(self, step: int, move: Mapping[str, object], state: str, reason: str | None = None, *,
+                      said: str | None = None) -> None:
+        """The app's sheet for the original gone, what became of the original (``state``, ``reason``) recorded and the
+        split done, but for an original in use: its step stays open and is tried again. ``said``: the warning in Log
+        History on one that was left for good."""
         library_id, album_key = int(move["library_id"]), str(move["album_key"])
         cue = move.get("cue")
         if cue:
@@ -746,15 +774,31 @@ class OneFileSteps:
             if cue:
                 connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                      "cue_path": str(cue["path"])})
-            if kept is None:
-                self._file_changes.release_originals(connection, library_id, step)
-            else:
-                append_many(connection, library_id, [{
-                    "action": "Original kept", "event_type": "file_change", "source": "library", "level": "warning",
-                    "message": f"{kept} It stays in its folder, out of the library."}])
-            finish_step(connection, step, "done")
+            listed = self._old_files.record(
+                connection, library_id=library_id, album_key=album_key,
+                kind="split" if _noun(move) == "split" else "convert", step_id=step, file=_original(move), state=state,
+                reason=reason, queue_row=move.get("queue_row"))
+            if said:
+                append_many(connection, library_id, [{"action": _action(move), "event_type": "file_change",
+                                                      "source": "library", "level": "warning", "message": said}])
+            if reason != IN_USE:
+                finish_step(connection, step, "done")
+        if listed:
+            self._recount(album_key)
         if cue:
             self._queue(str(cue["path"]))
+
+    def _recount_album(self, album_key: str) -> None:
+        """In a transaction of its own: the corrections' lock is never awaited while a step's rows are held. The step
+        is done by now, so counts that could not be stored fail nothing; the album's next change stores them."""
+        from music_app.services.musicbrainz_corrections_postgres import lock_corrections, recount_albums
+
+        try:
+            with self._connect(self._database_url) as connection:
+                lock_corrections(connection)
+                recount_albums(connection, [album_key])
+        except Exception as error:
+            logging.getLogger(__name__).warning("The Edits Queue's counts were not stored (%s).", type(error).__name__)
 
     def _library_entry(self, path: Path, root: tuple[str, str]) -> Mapping[str, object]:
         """A written part's scan entry, read as the keyed reconcile reads a changed file (its tags, then its root,
@@ -830,15 +874,6 @@ class OneFileSteps:
             except OSError as error:
                 raise FileStepFailed(f"A part of {name} could not be named: {error.strerror or error}.") from error
 
-    def _original_removed(self, removal: Mapping[str, object]) -> None:
-        """The original out of the library, never deleted for good (as a broken file goes)."""
-        if self._remove_original is not None:
-            self._remove_original(removal)
-            return
-        from music_app.services.musicbrainz_file_steps import remove_broken_file
-
-        remove_broken_file(removal, has_audio=lambda _path: False)
-
     # -- Recovery -----------------------------------------------------------------------------------------------
 
     def recover(self, step: Mapping[str, object]) -> str | None:
@@ -885,12 +920,39 @@ class OneFileSteps:
         return None
 
     def _recover_handed_off(self, step: Mapping[str, object], move: Mapping[str, object]) -> None:
-        """A split recorded with its parts handed off: put back while a part is missing (its paths released), else
-        proven and published as the step would have, its original then taken out (or already out: done)."""
+        """A split recorded with its parts handed off, by where it stands (_HANDOFF_STATE_SQL). Published: its
+        original taken out (tried again while it is there), only with every part on disk and as cut; else the
+        original stays for good, and the step says so. Still waiting: put back while a part is missing (its paths
+        released), else proven and published as the step would have. Neither (released, its failure never recorded):
+        nothing is moved. A file not there counts as gone only where its root can be read, the scans' own test; a
+        drive or share that dropped out leaves the step as it is for the next pass."""
         library_id, step_id = int(step["library_id"]), int(step["id"])
         move = {**move, "library_id": library_id, "album_key": str(step["album_key"])}
-        if os.path.lexists(str(move["source"])) and not all(
-                os.path.lexists(str(part["target"])) for part in move["parts"]):
+        source, targets = str(move["source"]), [str(part["target"]) for part in move["parts"]]
+        root_path = str(tuple(move["root"])[1])
+        there = {path: os.path.lexists(path) for path in (source, *targets)}  # Each path looked at once.
+        if any(not found and missing_reason_for_path(root_path, path) != MISSING_DELETED
+               for path, found in there.items()):
+            return None
+        with self._connect(self._database_url) as connection:
+            state = _mapping(connection.execute(
+                _HANDOFF_STATE_SQL, {"library_id": library_id, "step_id": step_id}).fetchone())
+        missing = next((path for path in targets if not there[path]), None)
+        if not state["waiting"]:
+            if not state["published"]:
+                self._finish(step_id, "cancelled")
+            elif not there[source]:
+                self._take_out(step_id, move)  # Out already: looked for in the bin, and finished.
+            else:
+                kept = (f"{file_name(missing)} of its {_noun(move)} is missing." if missing is not None
+                        else self._part_not_as_cut(move))
+                if kept:
+                    # The original holds the only whole copy of that song.
+                    self._finish_split(step_id, move, KEPT, said=f"{file_name(source)} was kept in its folder: {kept}")
+                else:
+                    self._under_reservation(move, lambda: self._take_out(step_id, move))
+            return None
+        if there[source] and missing is not None:
             for part in move["parts"]:
                 with contextlib.suppress(Exception):
                     part["named"] = abs(self._length(str(part["target"])) - float(part["length"])) \
@@ -900,49 +962,61 @@ class OneFileSteps:
                 self._file_changes.release_step(connection, library_id, step_id)
                 finish_step(connection, step_id, "cancelled")
             return None
-        if os.path.lexists(str(move["source"])):
+        if there[source]:
             # Every part named: each was written and checked before its name, so it is proven now if it was not.
             with self._connect(self._database_url) as connection:
                 self._file_changes.prove_handoff(connection, library_id, step_id)
-            self._apply_split(step_id, move)
-            return None
-        with self._connect(self._database_url) as connection:
-            waiting = bool(_mapping(connection.execute(
-                _PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step_id}).fetchone())["waiting"])
-        if not waiting:
-            self._finish_split(step_id, move)  # Applied, then its original taken out: only finished.
+            self._under_reservation(move, lambda: self._apply_split(step_id, move))
             return None
         # The original went (moved or deleted) while its parts waited for their apply.
-        missing = next((str(part["target"]) for part in move["parts"] if not os.path.lexists(str(part["target"]))),
-                       None)
         if missing is None:
             with self._connect(self._database_url) as connection:
                 self._file_changes.prove_handoff(connection, library_id, step_id)
-            entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), tuple(move["root"]))
-                       for part in move["parts"]}
+            entries = {path: self._read_entry(Path(path), tuple(move["root"])) for path in targets}
             with self._connect(self._database_url) as connection:
-                self._file_changes.apply_handed_off(connection, library_id, step_id, entries, action="Split",
-                                                    config=self._config)
-            self._finish_split(step_id, move)
+                self._file_changes.apply_handed_off(connection, library_id, step_id, entries,
+                                                    action=_action(move), config=self._config)
+            self._take_out(step_id, move)
             return None
-        reason = (f"{file_name(str(move['source']))} was gone before its split was published, and "
-                  f"{file_name(missing)} is missing, so the split was not finished.")
+        reason = (f"{file_name(source)} was gone before its {_noun(move)} was published, and "
+                  f"{file_name(missing)} is missing, so the {_noun(move)} was not finished.")
         with self._connect(self._database_url) as connection:
             self._file_changes.release_step(connection, library_id, step_id)
-            append_many(connection, library_id, [{"action": "Split not finished", "event_type": "file_change",
+            append_many(connection, library_id, [{"action": f"{_noun(move).capitalize()} not finished",
+                                                  "event_type": "file_change",
                                                   "source": "library", "level": "warning", "message": reason}])
             finish_step(connection, step_id, "failed", reason)
         return reason
 
-    def release_gone_originals(self) -> None:
-        """An original a done split kept handed off (the Recycle Bin refused it) is read by scans again once it is no
-        longer on disk (the user removed it), so such rows go with their files."""
-        with self._connect(self._database_url) as connection:
-            kept = [_mapping(row) for row in connection.execute(_KEPT_ORIGINALS_SQL).fetchall()]
-        gone = {(int(row["library_id"]), int(row["step_id"])) for row in kept if not os.path.lexists(str(row["path"]))}
-        for library_id, step_id in sorted(gone):
-            with self._connect(self._database_url) as connection:
-                self._file_changes.release_originals(connection, library_id, step_id)
+    def _part_not_as_cut(self, move: Mapping[str, object]) -> str | None:
+        """The first part that no longer plays as long as it was cut, as its line names it."""
+        for part in move["parts"]:
+            try:
+                as_cut = abs(self._length(str(part["target"])) - float(part["length"])) <= _LENGTH_TOLERANCE_SECONDS
+            except Exception:
+                as_cut = False
+            if not as_cut:
+                return (f"{file_name(str(part['target']))} of its {_noun(move)} does not play as "
+                        f"{'cut' if _noun(move) == 'split' else 'converted'}.")
+        return None
+
+    def _under_reservation(self, move: Mapping[str, object], action: Callable[[], None]) -> None:
+        """``action`` under the album's reservation, the watcher's events for the split's files suppressed; not run
+        while the album is being saved (the next pass tries again)."""
+        from music_app.services.library_watch_suppression import suppress_library_watch_events
+        from music_app.services.save_tasks import (
+            acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
+
+        source = str(move["source"])
+        reservation = acquire_structural_tag_edit_reservation(
+            structural_tag_edit_resource_keys(str(move["album_key"]), {source}))
+        if reservation is None:
+            return
+        try:
+            with suppress_library_watch_events({source, *(str(part["target"]) for part in move["parts"])}):
+                action()
+        finally:
+            reservation.release()
 
     # -- Shared -------------------------------------------------------------------------------------------------
 
@@ -1032,6 +1106,23 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config, begun=True)
+
+
+def _original(move: Mapping[str, object]) -> dict[str, object]:
+    """The split's original as ``replaced_files_postgres`` takes it."""
+    root_id, root_path = move["root"]
+    return {**move["removal"], "root_id": str(root_id), "root_path": str(root_path)}
+
+
+def _action(move: Mapping[str, object]) -> str:
+    """The Log History action of a step's own lines: a split's, or the one its move names (a conversion's)."""
+    return str(move.get("action") or "Split")
+
+
+def _noun(move: Mapping[str, object]) -> str:
+    """What a step's own lines call it: a split, or (a file converted whole, its move naming the action) a
+    conversion."""
+    return "split" if _action(move) == "Split" else "conversion"
 
 
 def _one_track_per_song(segments: list[Mapping[str, object]], tracks: list[Mapping[str, object]]) -> bool:

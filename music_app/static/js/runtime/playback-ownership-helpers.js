@@ -79,9 +79,9 @@ function takeSameTabPlaybackClaim() {
   const raw = getSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   try {
-    const { clientId, claimToken } = JSON.parse(raw || 'null') || {};
+    const { clientId, claimToken, givenBack } = JSON.parse(raw || 'null') || {};
     if (/^[0-9a-f-]{36}$/i.test(String(clientId || '')) && /^[A-Za-z0-9_-]{43}$/.test(String(claimToken || ''))) {
-      return { clientId: String(clientId), claimToken: String(claimToken) };
+      return { clientId: String(clientId), claimToken: String(claimToken), givenBack: givenBack === true };
     }
   } catch (_error) {
     // A damaged record is no identity.
@@ -89,13 +89,19 @@ function takeSameTabPlaybackClaim() {
   return null;
 }
 
-/** At unload: the claim this page holds goes to the next page of the same tab. */
+/**
+ * At unload: the claim this page holds, or whose give-back is still unanswered, goes to the next page of the
+ * same tab. A claim given back is marked: that page is the same client, so the server's row reads as its own
+ * and not as another tab's, but its Play is a new claim, which the late give-back cannot end.
+ */
 function keepPlaybackClaimForThisTab() {
   const ownership = getPlaybackOwnershipState();
-  const claim = ownership.activeClaim || ownership.unreleasedClaim || ownership.handedOver?.claim;
+  const releasing = ownership.releasingClaim;
+  const claim = ownership.activeClaim || releasing || ownership.unreleasedClaim || ownership.handedOver?.claim;
   const claimToken = claim?.claimToken;
+  const givenBack = claim === releasing || claim === ownership.unreleasedClaim || !isPlaybackClaimRenewable();
   // Playing, the leaving beacon says it; not playing, the page says now that it is silent.
-  if (claimToken && !isPlaybackClaimRenewable()) {
+  if (claimToken && claim !== releasing && !isPlaybackClaimRenewable()) {
     ownership.activeClaim = null;
     ownership.unreleasedClaim = claim;
     updatePlaybackSoundPermission();
@@ -103,7 +109,7 @@ function keepPlaybackClaimForThisTab() {
   }
   if (!claimToken || !ownership.tabId || typeof setSessionStorageItem !== 'function') return false;
   return setSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY,
-    JSON.stringify({ clientId: ownership.tabId, claimToken }));
+    JSON.stringify({ clientId: ownership.tabId, claimToken, ...(givenBack ? { givenBack } : {}) }));
 }
 
 function createPlaybackOwnershipHandoff() {
@@ -320,7 +326,7 @@ function endClaimWait() {
 
 // Sent until answered, as nothing else frees the claim: a give-back nobody answered, or the claim this
 // tab's previous page left while this page is not playing. A press never waits for it: a new claim is a new
-// token, which a late give-back cannot delete. Only the inherited token, which a press may renew, is in turn.
+// token, which a late give-back cannot delete. Only an inherited token a press may renew is in turn.
 function retryPlaybackRelease() {
   const ownership = getPlaybackOwnershipState();
   if (ownership.activeClaim || ownership.releasing) return;
@@ -346,7 +352,7 @@ function retryPlaybackRelease() {
     announcePlaybackOwnership();
     return true;
   })().finally(() => { ownership.releasing = false; });
-  if (claim === sameTabPlaybackClaim) ownership.pendingOperation = operation;
+  if (claim === sameTabPlaybackClaim && !claim.givenBack) ownership.pendingOperation = operation;
 }
 
 // The pause ends any start still waiting on the browser, and is what makes this tab silent.
@@ -793,7 +799,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
         const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
-        const inherited = !claim && !options.takeover && sameTabPlaybackClaim
+        const inherited = !claim && !options.takeover && sameTabPlaybackClaim && !sameTabPlaybackClaim.givenBack
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
         const result = inherited || (handoff
@@ -840,11 +846,14 @@ async function claimPlaybackOwnership(track, options = {}) {
   return operation;
 }
 
-/** A grant this tab will not use: given back, and again until the server answers. */
-async function discardPlaybackClaim(result) {
-  await deletePlaybackClaim(result).catch((error) => {
-    if (error?.unanswered) getPlaybackOwnershipState().unreleasedClaim = result;
+/** A claim this tab will not use: given back, and again until the server answers. */
+async function discardPlaybackClaim(claim) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.releasingClaim = claim;
+  await deletePlaybackClaim(claim).catch((error) => {
+    if (error?.unanswered) ownership.unreleasedClaim = claim;
   });
+  if (ownership.releasingClaim === claim) ownership.releasingClaim = null;
 }
 
 /**

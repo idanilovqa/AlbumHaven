@@ -262,10 +262,10 @@ _DUPLICATE_PROJECTION_KINDS = ("duplicate-absence",)
 def schedule_musicbrainz_correction_refresh(database_url: object) -> None:
     """Tags may have changed: refresh stored MusicBrainz data corrections (S4) in the
     background; only albums whose tag signature moved are compared again."""
-    from music_app.services.musicbrainz_corrections_postgres import schedule_correction_refresh
+    from music_app.services.musicbrainz_corrections_postgres import AFTER_SAVE_SECONDS, schedule_correction_refresh
 
     if str(database_url or "").strip():
-        schedule_correction_refresh(database_url)
+        schedule_correction_refresh(database_url, after_seconds=AFTER_SAVE_SECONDS)
 
 
 def refresh_postgres_utility_projections_after_edit(

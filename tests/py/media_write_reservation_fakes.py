@@ -135,6 +135,7 @@ class InProcessMediaWriteReservations:
         self,
         resource_keys: set[str] | frozenset[str],
         *,
+        caller: str = "unnamed",
         cancel_event: Event | None = None,
     ) -> InProcessReservation | None:
         granted = Event()
@@ -155,6 +156,8 @@ class InProcessMediaWriteReservations:
     async def acquire_async(
         self,
         resource_keys: set[str] | frozenset[str],
+        *,
+        caller: str = "unnamed",
     ) -> InProcessReservation:
         loop = asyncio.get_running_loop()
         granted = loop.create_future()

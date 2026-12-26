@@ -395,6 +395,70 @@ export async function createMusicBrainzIdentityFixture() {
           source = excluded.source, certainty_tier = null, genres = excluded.genres;
         commit;`);
     },
+    /** Gives one album its tagged title and edition tag (none when blank), by album key. */
+    async albumEdition(artist, albumKey, title, edition = '') {
+      await sql(`update library.local_albums set title = ${literal(title)},
+          metadata = (metadata - 'edition') || ${edition ? `jsonb_build_object('edition', ${literal(edition)})` : `'{}'::jsonb`}
+        where library_id = ${artist.library} and album_key = ${literal(albumKey)}`);
+    },
+    /** A song's stored credit line ("feat. A; feat. B": each name its own part), by track number. */
+    async trackCredit(artist, albumKey, trackNumber, credit) {
+      const changed = Number(await sql(`with updated as (update library.local_tracks tracks
+          set metadata = coalesce(tracks.metadata, '{}'::jsonb) || jsonb_build_object('secondaryCredit', ${literal(credit)})
+          from library.local_albums albums
+          where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)}
+            and tracks.album_id = albums.id and tracks.track_number = ${Number(trackNumber)} returning 1)
+        select count(*) from updated`));
+      if (changed !== 1) throw new Error(`Expected one track ${trackNumber} for ${albumKey}, changed ${changed}`);
+    },
+    /**
+     * A certain release for one album, built from the album's own songs in their order, with every song paired:
+     * ``discs`` ([[name or null, song count], …]) are the release's media, ``titles`` ({ local number: title }) the
+     * songs the release names differently. The application's own compare then stores what the album shows.
+     */
+    async certainRelease(artist, albumKey, { group, release, title, year, artistMbid, artistName, discs = null, titles = {} }) {
+      const media = discs || [[null, 100000]];
+      let first = 1;
+      const ranges = media.map(([name, count], index) => {
+        const range = { disc: index + 1, name, first, last: first + Number(count) - 1 };
+        first += Number(count);
+        return range;
+      });
+      const pick = (value) => `case ${ranges.map((range) => `when tracks.track_number <= ${range.last} then ${value(range)}`).join(' ')} end`;
+      const credit = `jsonb_build_array(jsonb_build_object('name', ${literal(artistName)}, 'artist_mbid', '${artistMbid}',
+        'artist_name', ${literal(artistName)}, 'join_phrase', ''))`;
+      const releaseTitle = Object.keys(titles).length
+        ? `case tracks.track_number ${Object.entries(titles).map(([number, name]) => `when ${Number(number)} then ${literal(name)}`).join(' ')} else tracks.title end`
+        : 'tracks.title';
+      const songs = `songs as (select tracks.track_number as number, ${releaseTitle} as title,
+          round(greatest(coalesce(tracks.duration_seconds, 1), 1) * 1000) as length,
+          ${pick((range) => range.disc)} as disc, ${pick((range) => `tracks.track_number - ${range.first - 1}`)} as position,
+          ${pick((range) => literal(range.name))} as disc_name
+        from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
+        where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)})`;
+      const named = ranges.filter((range) => range.name).map((range) => ({ position: range.disc, name: range.name }));
+      await sql(`begin;
+        insert into integration.musicbrainz_release_groups (mbid, title, primary_type, first_release_date, refreshed_at)
+          values ('${group}', ${literal(title)}, 'Album', '${Number(year)}', now()) on conflict (mbid) do nothing;
+        with ${songs}
+        insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, artist_credit, media, refreshed_at)
+          select '${release}', '${group}', ${literal(title)}, '${Number(year)}', ${credit},
+            (select jsonb_agg(jsonb_build_object('position', medium.disc, 'title', medium.disc_name,
+                'track_count', medium.track_count, 'tracks', medium.tracks) order by medium.disc)
+             from (select songs.disc, max(songs.disc_name) as disc_name, count(*) as track_count,
+                     jsonb_agg(jsonb_build_object('position', songs.position, 'title', songs.title, 'length', songs.length,
+                       'artist_credit', ${credit}) order by songs.position) as tracks
+                   from songs group by songs.disc) medium), now();
+        with ${songs}
+        insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
+            release_group_mbid, release_mbid, match_quality, track_order_differs, track_pairing, disc_names, signals,
+            decision_source, matcher_version, observed_at)
+          select ${artist.library}, ${literal(albumKey)}, 'release', '${artistMbid}', '${group}', '${release}', 'order_exact', false,
+            (select jsonb_agg(jsonb_build_object('disc_number', 1, 'track_number', songs.number,
+                'release_disc', songs.disc, 'release_position', songs.position) order by songs.number) from songs),
+            ${literal(JSON.stringify(named))}::jsonb, '{track_list,track_count}', 'automatic', ${PINNED_MATCHER_VERSION}, now();
+        commit;`);
+    },
   };
 }
 
@@ -518,6 +582,101 @@ const CASES = {
     await fixture.albumTracks(artist, artist.keys[scenes.pasted], MUSICBRAINZ_INFO.pasted.tracks);
     await fixture.albumsDecided(artist, band.mbid);
   },
+  // Delivery 2, what an album shows (musicbrainzShownAlbums.spec.js): one band, its songs named, and a certain
+  // release for each album the application compares by itself after it starts.
+  'FTC-MBID-021': async (fixture) => {
+    const { discs } = SHOWN_ALBUMS;
+    const artist = await shownBand(fixture, [discs.album]);
+    await fixture.certainRelease(artist, artist.keys[discs.album], { ...shownRelease(discs),
+      discs: discs.names.map((name, index) => [name, discs.counts[index]]) });
+    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+  },
+  'FTC-MBID-022': async (fixture) => {
+    const { placeholder, songs } = SHOWN_ALBUMS;
+    const artist = await shownBand(fixture, [placeholder.album]);
+    const key = artist.keys[placeholder.album];
+    await fixture.albumTracks(artist, key, songs.map((song, index) => [index + 1 === placeholder.number ? placeholder.tag : song, null]));
+    await fixture.certainRelease(artist, key, { ...shownRelease(placeholder),
+      discs: placeholder.counts.map((count) => [null, count]), titles: { [placeholder.number]: placeholder.title } });
+    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+  },
+  'FTC-MBID-023': async (fixture) => {
+    const { guests } = SHOWN_ALBUMS;
+    const artist = await shownBand(fixture, [guests.album]);
+    await fixture.trackCredit(artist, artist.keys[guests.album], guests.number,
+      [guests.linked, guests.outside].map((name) => `feat. ${name}`).join('; '));
+    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+  },
+  'FTC-MBID-024': async (fixture) => {
+    const { titles, songs } = SHOWN_ALBUMS;
+    const artist = await shownBand(fixture, titles.albums.map((album) => album.tag));
+    for (const album of titles.albums) {
+      const key = artist.keys[album.tag];
+      await fixture.albumTracks(artist, key, songs.map((song, index) => [titles.songs[index + 1]?.tag || song, null]));
+      await fixture.certainRelease(artist, key, { ...shownRelease(album), title: album.shown,
+        titles: Object.fromEntries(Object.entries(titles.songs).map(([number, song]) => [number, song.release])) });
+    }
+    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+  },
+  'FTC-MBID-025': async (fixture) => {
+    const { editions } = SHOWN_ALBUMS;
+    // Each album first under a name of its own, then under the title and edition tag its files would give it.
+    const artist = await shownBand(fixture, editions.map((_, index) => `Edition Fixture ${index + 1}`));
+    for (const [index, album] of editions.entries()) {
+      await fixture.albumEdition(artist, artist.keys[`Edition Fixture ${index + 1}`], album.title, album.edition);
+    }
+    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+  },
+};
+
+// The band of the shown-album cases with these albums, each with the eighteen named songs.
+async function shownBand(fixture, titles) {
+  const { band, songs, source } = SHOWN_ALBUMS;
+  const artist = await fixture.infoAlbums(source, band.name, titles, band);
+  for (const title of titles) await fixture.albumTracks(artist, artist.keys[title], songs.map((song) => [song, null]));
+  return artist;
+}
+
+function shownRelease({ album, group, release, year }) {
+  const { band } = SHOWN_ALBUMS;
+  return { group, release, title: album, year, artistMbid: band.mbid, artistName: band.name };
+}
+
+/** What FTC-MBID-021 to 025 seed and their spec expects on the screen. Synthetic names only. */
+export const SHOWN_ALBUMS = {
+  source: 'Soundtrack Signal Guest',
+  band: { mbid: '0e2e0001-0000-4000-8000-000000000041', name: 'Wexmoor Lights', disambiguation: 'harbour quartet',
+    country: { code: 'SE', name: 'Sweden' } },
+  songs: ['Lantern Quay', 'Salt in the Rigging', 'Low Tide Choir', 'The Harbour Clock', 'Gulls over Wexmoor', 'Last Ferry Out',
+    'Pilot Light', 'Wexmoor Breakwater', 'Tarred Rope', 'Moorings', 'A Bell in the Fog', 'Customs House',
+    "Netmender's Waltz", 'Starboard Lamp', 'The Long Jetty', 'Brine and Cedar', 'Harbourmaster', 'Evening Slack'],
+  // One flat list of eighteen songs; the release has two named discs of nine.
+  discs: { album: 'Two Shores', year: 2003, group: '0e2e0001-0000-4000-8000-000000000161',
+    release: '0e2e0001-0000-4000-8000-000000000261', names: ['Daybreak', 'Nightfall'], counts: [9, 9] },
+  // The fourteenth song is tagged "Untitled": the release's second disc names its fifth song.
+  placeholder: { album: 'Tide Charts', year: 2005, group: '0e2e0001-0000-4000-8000-000000000162',
+    release: '0e2e0001-0000-4000-8000-000000000262', counts: [9, 9], number: 14, disc: 2, position: 5, tag: 'Untitled',
+    title: 'Starboard Lamp' },
+  // Song 5 credits two guests: one has albums in the library, the other has none.
+  guests: { album: 'Harbour Guests', number: 5, linked: 'Solo Voice', outside: 'Nobody Listed' },
+  // Abbreviated album titles the release spells out, and songs whose tags end with words the release lacks.
+  titles: {
+    albums: [
+      { tag: 'WL3: Instrumentals', shown: 'Wexmoor Lights 3: Instrumentals', album: 'WL3: Instrumentals', year: 2007,
+        group: '0e2e0001-0000-4000-8000-000000000163', release: '0e2e0001-0000-4000-8000-000000000263' },
+      { tag: 'WL3', shown: 'Wexmoor Lights 3', album: 'WL3', year: 2006,
+        group: '0e2e0001-0000-4000-8000-000000000164', release: '0e2e0001-0000-4000-8000-000000000264' },
+    ],
+    songs: { 12: { tag: 'Customs House (Wexmoor style)', release: 'Customs House' },
+      13: { tag: "Netmender's Waltz (acoustic)", release: "Netmender's Waltz" } },
+  },
+  // Albums as their files name them: two editions that both say which, a pair where one says none, a long title.
+  editions: [
+    { title: 'Amber Cedar', edition: 'Northern Version' }, { title: 'Amber Cedar', edition: 'Coastal Version' },
+    { title: 'Paper Lamps', edition: 'Deluxe Edition' }, { title: 'Paper Lamps', edition: '' },
+    { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Deluxe Edition' },
+    { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Anniversary Edition' },
+  ],
 };
 
 /**

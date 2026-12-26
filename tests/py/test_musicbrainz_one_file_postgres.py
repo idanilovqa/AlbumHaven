@@ -46,16 +46,21 @@ def _one_file_album(monkeypatch, *, name="Amber Cedar.mp3", signals=("durations"
     return setup_url, repository, library_id
 
 
+# An MP3 in one file: its CUE sheet applies by itself, its split waits for approval.
+MP3_ROWS = [("one_file_cue", "cue", "Amber Cedar.mp3", "3", "auto", "applied"),
+            ("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+
+
 def _one_file_rows(repository):
     return [(row["kind"], row["field"], row["current_value"], row["proposed_value"], row["mode"], row["state"])
             for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
 
 
-def test_an_mp3_in_one_file_gets_one_split_waiting(monkeypatch):
+def test_an_mp3_in_one_file_gets_its_sheet_applied_and_one_split_waiting(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch)
     repository.refresh(observed_at=NOW)
 
-    assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+    assert sorted(_one_file_rows(repository)) == MP3_ROWS
 
 
 def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_its_plain_name(monkeypatch):
@@ -77,7 +82,7 @@ def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_
             " where tracks.track_key = 'rel-cedar-left'")
     repository.refresh(observed_at=NOW)
 
-    assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+    assert sorted(_one_file_rows(repository)) == MP3_ROWS
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=0)["path"] == \
         "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"
 
@@ -159,10 +164,35 @@ def test_an_approval_cleared_for_a_changed_file_is_left_alone_by_the_next_write_
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["approved"] is None
 
 
-def test_a_flac_in_one_file_gets_its_cue_sheet_waiting(monkeypatch):
+def test_a_flac_in_one_file_gets_its_cue_sheet_applied_by_itself(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     repository.refresh(observed_at=NOW)
-    assert _one_file_rows(repository) == [("one_file_cue", "cue", FLAC, "3", "review", "pending")]
+    assert _one_file_rows(repository) == [("one_file_cue", "cue", FLAC, "3", "auto", "applied")]
+
+
+def test_the_sheet_migration_marks_each_album_with_a_one_file_row_once_and_nothing_without_one(monkeypatch):
+    """0485: albums stored with a one-file row are marked for the keyed refresh, once however often it runs, and a
+    library with no such row gets no mark. It changes no stored row."""
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0485_mark_albums_in_one_file_for_their_cue_sheet.sql").read_text(encoding="utf-8")
+    setup_url, repository, _library_id = _one_file_album(monkeypatch)
+    marks = ("select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+             " join library.local_albums albums on albums.id = marks.album_id order by 1")
+    rows = "select kind, mode from library.local_album_musicbrainz_correction_rows where kind like 'one_file%' order by 1"
+    with isolatedPostgres._connect(setup_url) as connection:
+        waiting = connection.execute(marks).fetchall()
+        connection.execute(migration)
+        assert connection.execute(marks).fetchall() == waiting, "no stored one-file row: nothing more is marked"
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = [tuple(row.values()) for row in connection.execute(rows).fetchall()]
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration)
+        connection.execute(migration)
+        assert [row["album_key"] for row in connection.execute(marks).fetchall()] == ["rel-cedar"]
+        assert [tuple(row.values()) for row in connection.execute(rows).fetchall()] == stored
 
 
 def test_without_the_whole_release_signal_the_album_gets_no_one_file_row(monkeypatch):
@@ -171,15 +201,16 @@ def test_without_the_whole_release_signal_the_album_gets_no_one_file_row(monkeyp
     assert _one_file_rows(repository) == []
 
 
-@pytest.mark.parametrize("name,kind,field", [("Amber Cedar.mp3", "one_file_split", "split"),
-                                             (FLAC, "one_file_cue", "cue")])
-def test_approve_all_never_approves_a_one_file_row_and_it_is_approved_alone(monkeypatch, name, kind, field):
+def test_approve_all_never_approves_a_split_row_and_it_is_approved_alone(monkeypatch):
+    name, kind, field = "Amber Cedar.mp3", "one_file_split", "split"
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=name)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
     service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None)
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "pending"
+    # The sheet row never waits for approval; the split row is left to its Split dialog.
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository)) == {
+        "one_file_cue": "applied", kind: "pending"}
 
     split = {"album_key": "rel-cedar", "field": field, "disc_number": 0, "track_number": 0,
              "current_value": name, "proposed_value": "3"}
@@ -282,7 +313,7 @@ def test_a_sheet_the_scan_indexed_beside_the_file_waits_as_its_replacement(monke
             " values (%s, %s, 'external', 'Amberline/Amber Cedar/Amber Cedar.cue', %s, %s, false, false, 'invalid')",
             (library_id, root_id, b"FILE \"Other.wav\" WAVE", "b" * 64))
     repository.refresh(observed_at=NOW)
-    assert _one_file_rows(repository) == [("one_file_cue", "cue_replace", FLAC, "3", "review", "pending")]
+    assert _one_file_rows(repository) == [("one_file_cue", "cue_replace", FLAC, "3", "auto", "applied")]
 
 
 def test_a_sheet_found_when_writing_waits_as_its_replacement_without_a_failure_reason(monkeypatch):
@@ -296,7 +327,7 @@ def test_a_sheet_found_when_writing_waits_as_its_replacement_without_a_failure_r
     repository.refresh(album_ids=[album_id], observed_at=NOW)
     rows = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "one_file_cue"]
     assert [(row["field"], row["mode"], row["state"], row.get("reason")) for row in rows] == [
-        ("cue_replace", "review", "pending", None)]
+        ("cue_replace", "auto", "applied", None)]
 
 
 def test_a_replaced_sheet_reads_written_as_its_replacement(monkeypatch):
@@ -531,9 +562,10 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
                           "count": 2}]),))
     repository.refresh(observed_at=NOW)
 
-    rows = [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"])
-            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
-    assert rows == [("one_file_split", 1, "Side A.mp3", "5"), ("one_file_split", 2, "Side B.mp3", "2")]
+    rows = sorted((row["track_number"], row["kind"], row["current_value"], row["proposed_value"])
+                  for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file"))
+    assert rows == [(1, "one_file_cue", "Side A.mp3", "5"), (1, "one_file_split", "Side A.mp3", "5"),
+                    (2, "one_file_cue", "Side B.mp3", "2"), (2, "one_file_split", "Side B.mp3", "2")]
     plan = repository.one_file_plan(library_id=None, album_key="rel-cedar", part=2)
     assert (plan["path"], plan["part"], [track["title"] for track in plan["tracks"]]) == (
         f"{folder}/Side B.mp3", 2, ["Ferry Song 1", "Ferry Song 2"])
@@ -567,9 +599,10 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=1)["written"]["cue_path"] == \
         f"{folder}/Side B.cue"
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=2)["written"] is None
-    rows = [(row["kind"], row["track_number"], row["current_value"])
-            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
-    assert rows == [("one_file_cue", 1, "Side B.mp3"), ("one_file_split", 2, "Side A.mp3")]
+    rows = sorted((row["track_number"], row["kind"], row["current_value"], row["state"])
+                  for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file"))
+    assert rows == [(1, "one_file_cue", "Side B.mp3", "written"), (1, "one_file_split", "Side B.mp3", "pending"),
+                    (2, "one_file_cue", "Side A.mp3", "applied"), (2, "one_file_split", "Side A.mp3", "pending")]
 
 
 def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder(monkeypatch):
@@ -624,19 +657,19 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
     assert [plan["written"]["cue_path"] for plan in plans] == [f"{folder}/CD1/Image.cue", f"{folder}/CD2/Image.cue"]
 
 
-def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_its_kept_original_by_key(
+def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps_reason_once(
         watcher_repair_inventory, monkeypatch):
     """On real Postgres: the sheet write_cue creates, indexed as a scan indexes it, gives each song its track at its
-    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an original a done
-    split keeps handed off is released once its file is gone from the disk."""
+    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an open step's reason
+    is noted once."""
     from pathlib import Path
 
     from music_app.services import library_file_changes, scan_cache_persistence
     from music_app.services.cue_external_writer import (
         create_external_cue, discover_external_cue, reconcile_external_cue)
-    from music_app.services.musicbrainz_file_steps import finish_step, record_step
+    from music_app.services.musicbrainz_file_steps import finish_step, note_step, record_step
     from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
-    from music_app.services.musicbrainz_one_file_steps import _PARTS_WAITING_SQL, OneFileSteps
+    from music_app.services.musicbrainz_one_file_steps import _HANDOFF_STATE_SQL, OneFileSteps
 
     fixture = watcher_repair_inventory
     image = fixture.entry("Harbor Ensemble/Tide Hours/Tide Hours.mp3", album="Tide Hours", artist="Harbor Ensemble")
@@ -678,21 +711,21 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_its_kept_orig
         step = record_step(connection, library_id=library_id, album_key="tide", kind="split", moves=[], request_id=None)
         library_file_changes.hand_off(connection, library_id, step, None,
                                       [(segments[0]["track_id"], part, 0.0, image["path"])])
-        waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
-        assert waiting["waiting"] is True
+        def state():
+            row = connection.execute(_HANDOFF_STATE_SQL, {"library_id": library_id, "step_id": step}).fetchone()
+            return row["waiting"], row["published"]
+
+        assert state() == (True, False)
+        # An open step's reason is noted once: the same reason again answers nothing, a new one is noted.
+        assert note_step(connection, step, "tries again") is True
+        assert note_step(connection, step, "tries again") is False
+        assert note_step(connection, step, "another reason") is True
+        # Released unpublished: neither waiting nor published, so recovery moves nothing for it.
         library_file_changes.release_step(connection, library_id, step)
+        assert state() == (False, False)
+        # Published: the apply hands off its original's path.
         connection.execute(library_file_changes._ORIGINALS_SQL, {
             "library_id": library_id, "step_id": step, "album_id": None, "gone": [image["path"]]})
+        assert state() == (False, True)
         finish_step(connection, step, "done")
-
-    def originals():
-        with isolatedPostgres._connect(fixture.runtime_url) as connection:
-            return [row["path"] for row in connection.execute(
-                "select path from library.track_file_handoffs where step_id = %s and kind = 'original'",
-                (step,)).fetchall()]
-
-    steps.release_gone_originals()
-    assert originals() == [image["path"]], "kept while the file is on disk"
-    Path(image["path"]).unlink()
-    steps.release_gone_originals()
-    assert originals() == []
+        assert note_step(connection, step, "after it was done") is False

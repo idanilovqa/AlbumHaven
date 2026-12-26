@@ -1,4 +1,5 @@
 import { expect, test as performanceTest } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   expectPostgresLibraryBrowseTelemetry,
@@ -134,6 +135,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     let coldSearchCoversMs = 0;
     let coldSearchAutoSelectionPromise = null;
     let coldSearchGalleryReadyPromise = null;
+    startClock();
     const searchReadyMs = await stepLogger.step('Search from the visible UI and wait for query results', async () => {
       await searchToolbarActions.search(searchQuery, {
         recordSubmissionBoundary() {
@@ -144,6 +146,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - searchSubmittedAt);
           coldSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),
@@ -178,6 +181,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
       coldSearchCoversMs = Date.now() - searchSubmittedAt;
       return coldSearchCoversMs;
     });
+    await stopClock();
     await stepLogger.step('Clear the first-use search and restore the warm root', async () => {
       await searchToolbarActions.clearSearch({ submitWithEnter: true });
       await searchToolbarActions.waitForQuery('', { timeout: 120000 });
@@ -192,6 +196,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     let warmSearchAutoSelectionPromise = null;
     let warmSearchGalleryReadyPromise = null;
     await stepLogger.step('Repeat the exact artist search from the warm root', async () => {
+      startClock();
       await searchToolbarActions.search(searchQuery, {
         recordSubmissionBoundary() {
           warmSearchSubmittedAt = Date.now();
@@ -200,6 +205,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - warmSearchSubmittedAt);
           warmSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),
@@ -228,6 +234,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
         timeout: 120000,
       });
       warmSearchCoversMs = Date.now() - warmSearchSubmittedAt;
+      await stopClock();
     });
 
     const searchPayload = await readRuntimeView(page);

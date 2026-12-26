@@ -78,16 +78,39 @@ def test_a_step_is_planned_until_it_is_done_failed_or_cancelled_once(monkeypatch
         assert reason == "Renaming 01.flac to 02.flac would replace another file."
 
 
-def _steps_service(setup_url, tmp_path, published, remove):
-    from datetime import date
+def test_live_a_step_tried_and_left_open_goes_behind_the_others_and_a_fresh_one_is_left_to_its_request(monkeypatch):
+    from music_app.services.musicbrainz_file_steps import touch_steps
 
+    setup_url, *_rest = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _ids, library_id = _files(connection)
+        steps = [record_step(connection, library_id=library_id, album_key="rel-cedar", kind="rename", moves=_swap(),
+                             request_id=None) for _ in range(3)]
+        connection.execute("update library.musicbrainz_file_steps set updated_at = now() - interval '10 minutes' "
+                           "where id = any(%s)", (steps,))
+        assert [step["id"] for step in planned_steps(connection, idle_seconds=120)] == steps
+        # One pass tried the first and left it open (an offline drive, a locked file): the next pass starts with
+        # the others, so open steps never hold the queue's first places.
+        touch_steps(connection, [steps[0]])
+        assert [step["id"] for step in planned_steps(connection)] == [steps[1], steps[2], steps[0]]
+        assert [step["id"] for step in planned_steps(connection, limit=2)] == [steps[1], steps[2]]
+        # The periodic retry leaves a step touched within its idle time to whoever is making it.
+        assert [step["id"] for step in planned_steps(connection, idle_seconds=120)] == [steps[1], steps[2]]
+        finish_step(connection, steps[1], "done")
+        touch_steps(connection, steps)
+        state = connection.execute("select state from library.musicbrainz_file_steps where id = %s",
+                                   (steps[1],)).fetchone()["state"]
+        assert state == "done"
+
+
+def _steps_service(setup_url, tmp_path, published, check):
     from music_app.services.musicbrainz_file_steps import FileStepsPostgres
 
     return FileStepsPostgres({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
                              connect=lambda _url: isolatedPostgres._connect(setup_url),
                              roots=[{"id": "main", "path": str(tmp_path)}],
                              retire=lambda root_id, path: published.append((root_id, path)),
-                             today=lambda: date(2026, 12, 19), remove=remove)
+                             check=check)
 
 
 def _trash_steps(setup_url):
@@ -96,19 +119,62 @@ def _trash_steps(setup_url):
             "select state, reason from library.musicbrainz_file_steps where kind = 'trash' order by id").fetchall()]
 
 
-def test_a_removed_broken_file_is_retired_and_its_step_done(monkeypatch, tmp_path):
+def _bin(monkeypatch, *outcomes):
+    """What becomes of each old file in turn; the files as given. No Recycle Bin is asked."""
+    from music_app.services import replaced_files_postgres
+
+    given, left = [], list(outcomes)
+    monkeypatch.setattr(replaced_files_postgres, "move_to_bin", lambda _config, file: given.append(file) or left.pop(0))
+    return given
+
+
+def test_a_removed_broken_file_is_retired_then_moved_and_one_in_use_is_tried_again(monkeypatch, tmp_path):
     setup_url, *_rest = _seed(monkeypatch)
     (tmp_path / "Album").mkdir()
     path = tmp_path / "Album" / "02.flac"
     path.write_bytes(b"no audio")
     published, removed = [], []
     service = _steps_service(setup_url, tmp_path, published, removed.append)
+    given = _bin(monkeypatch, ("not_moved", "in_use"), None, ("in_bin", None))
 
     assert service.remove_broken(library_id=1, album_key="rel-cedar",
                                  track={"path": str(path), "disc_number": 1, "track_number": 2}) is None
-    assert published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
+    assert published == [("main", str(path))] and _trash_steps(setup_url) == [("planned", None)]
     [move] = removed
     assert (move["disc_number"], move["track_number"], move["root_id"]) == (1, 2, "main")
+    assert (given[0]["source"], given[0]["root_id"], given[0]["root_path"], given[0]["size"]) == (
+        str(path), "main", str(tmp_path), 8)
+
+    def stored():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select files.kind, files.state, files.reason, handoffs.kind as handoff from library.replaced_files files"
+                " left join library.track_file_handoffs handoffs using (library_id, path_key, step_id)").fetchall()]
+
+    # In use: it stays in its folder, its path left alone by scans, and its step stays open for the writer's retry.
+    assert stored() == [("broken", "not_moved", "in_use", "original")]
+    service.recover()  # Its drive does not answer now.
+    assert _trash_steps(setup_url) == [("planned", None)] and stored()[0][2] == "in_use"
+    service.recover()
+    assert _trash_steps(setup_url) == [("done", None)] and stored() == [("broken", "in_bin", None, None)]
+    assert len(published) == 1 and len(given) == 3, "retired once"
+
+
+def test_a_server_stopped_after_the_move_finishes_the_broken_files_step(monkeypatch, tmp_path):
+    from music_app.services import library_file_changes
+    from music_app.services.musicbrainz_file_steps import plan_removal, record_step
+
+    setup_url, *_rest = _seed(monkeypatch)
+    path = tmp_path / "02.flac"
+    path.write_bytes(b"no audio")
+    with isolatedPostgres._connect(setup_url) as connection:
+        step = record_step(connection, library_id=1, album_key="rel-cedar", kind="trash", request_id=None,
+                           moves=[{**plan_removal(str(path)), "root_id": "main", "disc_number": 1, "track_number": 2}])
+        library_file_changes.ignore_original(connection, 1, step, str(path))
+    path.unlink()  # In the bin already, nothing recorded.
+    given, published = _bin(monkeypatch, ("in_bin", None)), []
+    _steps_service(setup_url, tmp_path, published, None).recover()
+    assert given[0]["object_id"] and published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
 
 
 def test_a_broken_file_that_stays_keeps_its_reason_on_its_step(monkeypatch, tmp_path):

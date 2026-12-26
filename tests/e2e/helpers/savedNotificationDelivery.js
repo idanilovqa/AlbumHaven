@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from './clockExpect.js';
 import { AppBar } from '../poms/appBar.js';
 import { ScanPage } from '../poms/scanPage.js';
 import { AppBarActions } from '../actions/appBarActions.js';

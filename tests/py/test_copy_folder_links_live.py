@@ -447,3 +447,28 @@ def test_live_an_album_without_an_artist_row_still_links_by_its_title(watcher_re
                from library.local_albums order by artist_id is null""").fetchall()
     assert [row["artistless"] for row in rows] == [False, True]
     assert rows[1]["copy_of"] == rows[0]["id"]
+
+
+def test_live_a_renamed_album_frees_the_linked_copy_of_another_artist(watcher_repair_inventory):
+    """The linked copy shares neither title nor artist with the album any more: only its stored link leads to it."""
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        *_album(fixture, "Whole", "Shared Title"),
+        *_album(fixture, "Part", "Shared Title", artist="Other Name", songs=(SONGS[1], SONGS[3], SONGS[4]),
+                numbers=[2, 4, 5]),
+    )
+    links = """select id, title, (metadata #>> '{incomplete_copy_of,album_id}')::bigint as copy_of
+               from library.local_albums order by title"""
+    _refresh(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        whole = connection.execute("""select id from library.local_albums
+                                      where metadata #>> '{incomplete_copy_of,album_id}' is null""").fetchone()["id"]
+        assert [row["copy_of"] for row in connection.execute(links).fetchall() if row["id"] != whole] == [whole]
+        connection.execute("update library.local_albums set title = 'Another Title' where id = %s", (whole,))
+        connection.commit()
+
+    _scoped_pass(fixture, "Another Title")
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        rows = connection.execute(links).fetchall()
+    assert [(row["title"], row["copy_of"]) for row in rows] == [("Another Title", None), ("Shared Title", None)]

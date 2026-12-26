@@ -149,7 +149,7 @@ class Repository:
         self.stored, self.originals = [], []
 
     def track_recordings_batch(self, **_kwargs):
-        return {"albums": self.albums, "waiting": self.waiting}
+        return {"albums": self.albums, "waiting": self.waiting, "total": getattr(self, "total", 0)}
 
     def store_track_recordings(self, **kwargs):
         self.stored.append(kwargs)
@@ -280,7 +280,30 @@ def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
     assert "cover_of_artist" not in own["track_rows"][0]
 
 
-def test_status_shows_the_first_pass_until_it_ends_and_then_asks_no_more(monkeypatch):
+def test_status_reads_the_first_pass_from_this_process_and_opens_no_connection(monkeypatch):
+    from music_app.services import musicbrainz_cover_credits, musicbrainz_release_identity_postgres
+
+    def refuse(_config):
+        raise AssertionError("/status opened a repository in a process that runs the pass itself")
+
+    monkeypatch.setattr(musicbrainz_release_identity_postgres, "MusicBrainzReleaseIdentityPostgresRepository", refuse)
+    monkeypatch.setattr(musicbrainz_cover_credits, "_PROGRESS", {})
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/first-pass"}
+    assert musicbrainz_cover_credits.backfill_progress(config) is None, "no batch ran yet"
+
+    release = _release(RELEASE, ("Steel Gate", COVER_RECORDING, WORK))
+    repository = Repository([_album("a", RELEASE, "Steel Gate"), _album("b", RELEASE, "Steel Gate")], waiting=40)
+    repository.database_url, repository.total = config["ALBUM_HAVEN_APP_DATABASE_URL"], 60
+    store_cover_credits(repository, Mirror({RELEASE: {"classification": "complete", "release": release}}),
+                        observed_at=NOW)
+    assert musicbrainz_cover_credits.backfill_progress(config) == {"done": 22, "total": 60}
+
+    repository.albums = []
+    store_cover_credits(repository, Mirror(), observed_at=NOW)
+    assert musicbrainz_cover_credits.backfill_progress(config) is None, "a batch that finds no album ends the pass"
+
+
+def test_in_worker_mode_status_reads_the_first_pass_row_until_it_ends_and_then_asks_no_more(monkeypatch):
     from music_app.services import musicbrainz_cover_credits, musicbrainz_release_identity_postgres
 
     answers = [None, {"done": 25, "total": 60, "completed": False}, {"done": 60, "total": 60, "completed": True}]
@@ -294,7 +317,8 @@ def test_status_shows_the_first_pass_until_it_ends_and_then_asks_no_more(monkeyp
 
     monkeypatch.setattr(musicbrainz_release_identity_postgres, "MusicBrainzReleaseIdentityPostgresRepository", Stored)
     monkeypatch.setattr(musicbrainz_cover_credits, "_BACKFILL_ENDED", set())
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/first-pass"}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/first-pass",
+              "ALBUM_HAVEN_BACKGROUND_MODE": "worker"}
     seen = [musicbrainz_cover_credits.backfill_progress(config) for _ in range(5)]
     assert seen == [None, {"done": 25, "total": 60}, None, None, None]
     assert answers == [], "each read asked once, none after the end"

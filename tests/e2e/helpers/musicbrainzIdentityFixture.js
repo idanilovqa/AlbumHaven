@@ -462,7 +462,14 @@ export async function createMusicBrainzIdentityFixture() {
   };
 }
 
+// These cases match their album themselves, once their own files are scanned: nothing is seeded before the app
+// starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
+const seedsItself = async () => {};
+
 const CASES = {
+  'FTC-MB-SPLIT-001': seedsItself,
+  'FTC-MB-SPLIT-002': seedsItself,
+  'FTC-MBID-031': seedsItself,
   // Delivery 2 tag warnings: each case's album matched to its release.
   ...TAG_WARNING_CASES,
   'FTC-MBID-001': async (fixture) => {

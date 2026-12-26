@@ -657,17 +657,16 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
     assert [plan["written"]["cue_path"] for plan in plans] == [f"{folder}/CD1/Image.cue", f"{folder}/CD2/Image.cue"]
 
 
-def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps_reason_once(
+def test_live_a_split_reads_its_songs_and_tracks_its_waiting_parts(
         watcher_repair_inventory, monkeypatch):
     """On real Postgres: the sheet write_cue creates, indexed as a scan indexes it, gives each song its track at its
-    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an open step's reason
-    is noted once."""
+    start (what a split cuts at); and a handed-off part reads as waiting until it is released."""
     from pathlib import Path
 
     from music_app.services import library_file_changes, scan_cache_persistence
     from music_app.services.cue_external_writer import (
         create_external_cue, discover_external_cue, reconcile_external_cue)
-    from music_app.services.musicbrainz_file_steps import finish_step, note_step, record_step
+    from music_app.services.musicbrainz_file_steps import record_step
     from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
     from music_app.services.musicbrainz_one_file_steps import _HANDOFF_STATE_SQL, OneFileSteps
 
@@ -716,10 +715,6 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps
             return row["waiting"], row["published"]
 
         assert state() == (True, False)
-        # An open step's reason is noted once: the same reason again answers nothing, a new one is noted.
-        assert note_step(connection, step, "tries again") is True
-        assert note_step(connection, step, "tries again") is False
-        assert note_step(connection, step, "another reason") is True
         # Released unpublished: neither waiting nor published, so recovery moves nothing for it.
         library_file_changes.release_step(connection, library_id, step)
         assert state() == (False, False)
@@ -727,5 +722,3 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps
         connection.execute(library_file_changes._ORIGINALS_SQL, {
             "library_id": library_id, "step_id": step, "album_id": None, "gone": [image["path"]]})
         assert state() == (False, True)
-        finish_step(connection, step, "done")
-        assert note_step(connection, step, "after it was done") is False

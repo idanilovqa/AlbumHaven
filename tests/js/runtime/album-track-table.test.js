@@ -1168,3 +1168,12 @@ test('bounded interaction: each progressive track-table frame appends one batch 
   });
   assert.deepEqual(large, small);
 });
+
+test('AlbumTrackTable ends with the album\'s Last.fm listens after its length, marked when estimated', () => {
+  const groups = [{ discNumber: 1, tracks: [{ path: 'one', title: 'One' }] }];
+  const html = loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00', albumListens: 1234567 });
+  assert.match(html, /Total Length: 40:00<\/div><div class="album-track-table__album-listens">Listens on Last\.fm: 1,234,567<\/div>/);
+  assert.ok(loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00', albumListens: 900, albumListensEstimated: true })
+    .includes('Listens on Last.fm: ~900</div>'));
+  assert.ok(!loadTrackTable().buildAlbumTrackTableHtml({ groups, totalLength: '40:00' }).includes('album-listens'));
+});

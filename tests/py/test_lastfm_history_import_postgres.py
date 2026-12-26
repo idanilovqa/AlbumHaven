@@ -77,6 +77,7 @@ def library(connect, runtime_url, monkeypatch):
             connection.execute(f"delete from library.{table} where library_id = %s", (library_id,))
         connection.execute("delete from library.libraries where id = %s", (library_id,))
         connection.execute("delete from app.accounts where id = %s", (account_id,))
+        connection.execute("delete from integration.lastfm_changed_artists where library_id = %s", (library_id,))
         connection.commit()
 
 
@@ -627,3 +628,40 @@ def test_a_play_another_source_settled_keeps_its_song_and_leaves_the_estimate(li
     _start(library)
     _run(library)
     assert _track_plays(library)[second_overture] == (1, 0)
+
+
+def test_plays_follow_a_song_whose_title_or_artist_was_edited_and_only_that_artist_is_matched_again(
+        library, monkeypatch):
+    [gale] = _add_album(library, "Eastern Wind", "Storm", ["Gael"])
+    [arrival] = _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    library.lastfm.plays = [_play(0, "Eastern Wind", "Gale", "Storm"), _play(1, "Eastern Wind", "Gale", "Storm"),
+                            _play(2, "Northern Lights", "Arrival", "Dawn")]
+    _start(library)
+    _run(library)
+    assert _track_plays(library) == {arrival: (1, 0)}
+
+    with library.owner_connect() as connection:
+        connection.execute("update library.local_tracks set title = 'Gale' where id = %s", (gale,))
+        # An update that changes nothing notes nothing.
+        connection.execute("update library.local_tracks set title = title where id = %s", (arrival,))
+        connection.commit()
+    matched = []
+    read_songs = history.store.read_songs
+    monkeypatch.setattr(history.store, "read_songs", lambda connection, library_id, artist_ids=None: (
+        matched.append(artist_ids), read_songs(connection, library_id, artist_ids))[1])
+    _run(library)
+
+    assert _track_plays(library) == {arrival: (1, 0), gale: (2, 0)}
+    assert [len(artist_ids) for artist_ids in matched] == [1]
+    # Nothing changed since: nothing is matched again.
+    _run(library)
+    assert len(matched) == 1
+    # A renamed album and a renamed artist are noted the same way, each for its own artist.
+    with library.owner_connect() as connection:
+        connection.execute("update library.local_albums set title = 'Tempest' where library_id = %s and title = 'Storm'",
+                           (library.library_id,))
+        connection.execute("update library.local_artists set name = 'Northern Light' where library_id = %s "
+                           "and name = 'Northern Lights'", (library.library_id,))
+        connection.commit()
+    _run(library)
+    assert [len(artist_ids) for artist_ids in matched] == [1, 2]

@@ -119741,6 +119741,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "an album opened from its gallery card gets its plays, listens and album listens when its details answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-opened-from-its-gallery-card-gets-its-plays-listens-and-album-listens-when-its-details-answer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "a click rates the album and the song, and the same click again clears",
     "profile": null,
     "setupScope": "suite",

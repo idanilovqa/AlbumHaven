@@ -6172,6 +6172,9 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
             # The owner's numbers, from the album's own query.
             {"path": "d.flac", "track_stats": {"scrobble_count": 40, "estimated": True},
              "lastfm_love_removed_on": "2026-12-01"}],
+        # What the album's query read for the owner, before it became the row above.
+        "tracks": [{"path": "a.flac"}, {"path": "d.flac", "track_lastfm": {
+            "plays": 40, "estimated": True, "love_removed_on": "2026-12-01"}}],
         "view": {"non_album_tracks": [{"path": "b.flac"}, {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]},
     }
     reads = []
@@ -6198,12 +6201,15 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
          "lastfm_love_removed_on": "2026-12-20"},
         {"path": "c.flac", "track_stats": {"scrobble_count": 4, "listens": 7000, "listens_estimated": True}}]
     assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}
+    assert projected["tracks"] == [{"path": "a.flac"}, {"path": "d.flac"}]
+    assert "track_lastfm" in payload["tracks"][1]
 
     # The owner's album rows already carry the numbers, so only the Loose Tracks are read and changed.
     monkeypatch.setattr(routes, "is_current_library_owner", lambda actor: True)
     owners = routes._project_imported_plays_for_request(request, payload)
     assert reads[1:] == [(7, 2, ["b.flac", "c.flac"])]
     assert owners["track_rows"] is payload["track_rows"]
+    assert owners["tracks"] is payload["tracks"]
     assert owners["view"]["non_album_tracks"][0]["track_stats"] == {"scrobble_count": 3, "estimated": True}
     assert routes._project_imported_plays_for_request(request, {"track_rows": payload["track_rows"]}) == {
         "track_rows": payload["track_rows"]}

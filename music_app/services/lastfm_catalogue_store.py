@@ -246,6 +246,51 @@ def link_pages(connection: Any, links: Sequence[tuple[int, int]]) -> None:
         ([artist_id for artist_id, _page_id in links], [page_id for _artist_id, page_id in links]))
 
 
+def musicbrainz_names(connection: Any, page_id: int, limit: int) -> list[str]:
+    """Other names MusicBrainz has for the artists this page belongs to: the artist's own name and its name in
+    its own script first, then its aliases (search hints left out). Read by the page's links and the artists'
+    matched ids."""
+    rows = connection.execute(
+        """select named.name from (
+             select distinct on (named.name) named.name, named.rank
+             from integration.lastfm_artist_page_links link
+             join library.local_artist_musicbrainz_matches match
+               on match.local_artist_id = link.artist_id and match.state = 'matched' and match.artist_mbid is not null
+             cross join lateral (
+               select artist.canonical_name as name, 0 as rank
+               from integration.musicbrainz_artists artist where artist.mbid = match.artist_mbid
+               union all
+               select artist.preferred_native_name, 1
+               from integration.musicbrainz_artists artist where artist.mbid = match.artist_mbid
+               union all
+               select alias.alias_name, case when alias.is_primary_for_locale then 2 else 3 end
+               from integration.musicbrainz_artist_aliases alias
+               where alias.artist_mbid = match.artist_mbid and coalesce(alias.alias_kind, '') not ilike '%%hint%%'
+             ) named
+             where link.page_id = %s and named.name is not null
+             order by named.name, named.rank) named
+           order by named.rank, named.name limit %s""", (page_id, limit)).fetchall()
+    return [row["name"] for row in rows]
+
+
+def link_artists_of(connection: Any, page_id: int, mbid: str) -> None:
+    """Ties the page to every local artist matched to the MusicBrainz artist Last.fm says the page is (one keyed
+    statement). A page without a valid id ties to nothing."""
+    import uuid
+
+    try:
+        uuid.UUID(mbid)
+    except (ValueError, TypeError, AttributeError):
+        return
+    connection.execute(
+        """insert into integration.lastfm_artist_page_links (artist_id, page_id)
+           select artist.id, %s
+           from library.local_artist_musicbrainz_matches match
+           join library.local_artists artist on artist.id = match.local_artist_id
+           where match.state = 'matched' and match.artist_mbid = %s::uuid
+           on conflict do nothing""", (page_id, mbid))
+
+
 def linked_artists(connection: Any, page_id: int) -> list[int]:
     return [row["artist_id"] for row in connection.execute(
         "select artist_id from integration.lastfm_artist_page_links where page_id = %s order by artist_id",

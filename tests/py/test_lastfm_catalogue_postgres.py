@@ -4,6 +4,7 @@ without ending anything. Each test owns its library, artists and pages, and asse
 from __future__ import annotations
 
 import logging
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -287,3 +288,63 @@ def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(ca
                           [*paths.values(), "nowhere.flac"])
     # No history is imported for the account, so the song carries everyone's plays and none of its own.
     assert found == {paths[known]: {"listens": 900, "listens_estimated": False}}
+
+
+def test_an_albums_listens_ride_on_the_album_page_query_and_an_unknown_album_has_none(catalogue):
+    from music_app.services.lastfm_track_numbers import album_numbers_sql, album_popularity
+
+    band = catalogue.named("Band")
+    _add_album(catalogue, band, "First", ["Harbour", "Shore"])
+    _add_album(catalogue, catalogue.named("Other"), "Unheard", ["Quiet"])
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 5000, 400)
+    catalogue.pages.tracks[band] = [PageItem("Harbour", 900, 90), PageItem("Shore", 300, 40)]
+    _read(catalogue, band)
+
+    with catalogue.owner_connect() as connection:
+        rows = connection.execute(
+            f"select title, {album_numbers_sql('library.local_albums.id')} as album_lastfm "
+            "from library.local_albums where library_id = %s", (catalogue.library_id,)).fetchall()
+    shown = {row["title"]: album_popularity(row["album_lastfm"]).get("album_popularity") for row in rows}
+    assert shown["Unheard"] is None
+    assert (shown["First"]["is_visible"], shown["First"]["scrobble_count"]) == (True, 1200)
+
+
+def test_a_page_under_another_spelling_joins_the_artist_only_by_its_musicbrainz_id(catalogue):
+    band, native, namesake = catalogue.named("Band"), catalogue.named("Группа"), catalogue.named("Bandd")
+    mbid, other_mbid = str(uuid.uuid4()), str(uuid.uuid4())
+    _add_album(catalogue, band, "First", ["Harbour"])
+    artist_id = _ids(catalogue, "local_artists", "name", band)
+    with catalogue.owner_connect() as connection:
+        connection.execute(
+            "insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values (%s, %s, now())",
+            (mbid, band))
+        for alias in (native, namesake):
+            connection.execute(
+                "insert into integration.musicbrainz_artist_aliases (artist_mbid, alias_name, alias_normalized, "
+                "alias_kind, provenance, observed_at) values (%s, %s, %s, 'Artist name', 'test', now())",
+                (mbid, alias, alias.casefold()))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state, "
+            "decision_source, evidence_summary) values (%s, %s, %s, 'matched', 'automatic', 'test')",
+            (catalogue.library_id, artist_id, mbid))
+        connection.commit()
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, mbid, 5000, 400)
+    # Last.fm has the same artist in its own script, and someone else under the third name.
+    catalogue.pages.totals[native] = ArtistTotals(native, mbid, 700, 60)
+    catalogue.pages.totals[namesake] = ArtistTotals(namesake, other_mbid, 90000, 800)
+    try:
+        _read(catalogue, band)
+        # The other names got pages of their own, due for a read.
+        assert {_page_id(catalogue, native), _page_id(catalogue, namesake)} <= set(dict(_schedule(catalogue)))
+        _read(catalogue, native)
+        _read(catalogue, namesake)
+
+        assert _popularity(catalogue, "artist", [artist_id])[artist_id][0] == 5700
+    finally:
+        with catalogue.owner_connect() as connection:
+            connection.execute("delete from library.local_artist_musicbrainz_matches where library_id = %s",
+                               (catalogue.library_id,))
+            connection.execute("delete from integration.musicbrainz_artists where mbid = %s", (mbid,))
+            connection.commit()

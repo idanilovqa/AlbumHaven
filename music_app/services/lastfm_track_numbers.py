@@ -14,6 +14,26 @@ def track_numbers_sql(track_id: str, account_id: str) -> str:
       '{{}}'::jsonb), '{{}}'::jsonb)"""
 
 
+def album_numbers_sql(album_id: str) -> str:
+    """A SQL value: everyone's plays of one album as jsonb (`plays`, `listeners`, `estimated`), null while no
+    number is stored. Read by primary key."""
+    return f"""(select jsonb_build_object('plays', everyone.plays, 'listeners', everyone.listeners,
+                                         'estimated', everyone.estimated)
+      from integration.lastfm_popularity everyone
+      where everyone.kind = 'album' and everyone.local_id = {album_id})"""
+
+
+def album_popularity(numbers: object) -> dict[str, object]:
+    """The album payload's `album_popularity` from album_numbers_sql's value; empty without one."""
+    if not isinstance(numbers, dict):
+        return {}
+    return {"album_popularity": {
+        "is_visible": True, "scrobble_count": int(numbers.get("plays") or 0),
+        "listener_count": numbers.get("listeners"), "estimated": bool(numbers.get("estimated")),
+        "matched_track_count": None, "total_track_count": None, "available_sort_metrics": [],
+        "freshness_state": "fresh"}}
+
+
 def _imported_sql(track_id: str, account_id: str) -> str:
     """One song's numbers from an account's imported history as jsonb, null while it is not imported.
     `plays` is what Last.fm had at the last import plus the plays Album Haven sent since; `estimated` says part of

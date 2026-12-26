@@ -1336,10 +1336,14 @@ function completeTrackModalTrackRows(album) {
     const coverFields = coverArrived
       ? Object.fromEntries(Object.entries(details).filter(([field]) => field.includes('cover')))
       : {};
-    const updated = { ...openAlbum, ...coverFields, track_rows: details.track_rows };
+    const updated = {
+      ...openAlbum, ...coverFields, track_rows: details.track_rows, album_popularity: details.album_popularity,
+    };
     state.modalReleases[state.modalReleaseIndex] = updated;
     if (coverArrived) renderTrackModalRelease(updated);
-    if (typeof applyAlbumTrackRows === 'function') applyAlbumTrackRows(getTrackModalElements().list, details.track_rows);
+    if (typeof applyAlbumTrackRows === 'function') {
+      applyAlbumTrackRows(getTrackModalElements().list, details.track_rows, details.album_popularity);
+    }
     rememberShownTrackModalAlbumDetails(updated);
   }).catch((error) => {
     console.error('[AlbumHaven][AlbumDetails] Failed to load track credits.', error);

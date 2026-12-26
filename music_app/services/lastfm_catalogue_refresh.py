@@ -36,6 +36,8 @@ DUE_BATCH = 200
 LINK_BATCH = 500
 # A name from a history is the artist's own page when this part of its matched plays are the artist's songs.
 SAME_ARTIST_PART = 0.8
+# An artist's other names from MusicBrainz that get a page of their own to look at.
+MUSICBRAINZ_NAMES = 8
 # Most of an artist's plays sit in its first pages of 200.
 TRACK_PAGES = 3
 ALBUM_PAGES = 2
@@ -211,6 +213,13 @@ def _refresh_page(context, connection: Any, page: dict[str, Any], similar_count:
         store.replace_similar(connection, page_id, [
             (similar_pages[artist.name], artist.score) for artist in similar if artist.name in similar_pages])
         store.replace_tags(connection, page_id, tags)
+        # One artist under several spellings: the page joins every local artist MusicBrainz knows by the id
+        # Last.fm gives it, and the artists' other MusicBrainz names get pages of their own, which join the same
+        # way once read. A name alone never joins a page to an artist here.
+        store.link_artists_of(connection, page_id, totals.mbid)
+        other_names = store.page_ids(connection, store.musicbrainz_names(connection, page_id, MUSICBRAINZ_NAMES))
+        if other_pages := sorted(set(other_names.values()) - {page_id}):
+            store.set_reason(connection, "library", other_pages, *REASONS["library"], replace=False)
     # A play asks for one read; the next play asks again, a day later at the earliest.
     store.drop_reason(connection, page_id, "played")
     store.finish_page(connection, page_id, full=True)

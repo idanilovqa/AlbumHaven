@@ -218,13 +218,20 @@ def linked_artists(connection: Any, account_id: int, artist_keys: Sequence[str] 
 
 
 def artists_added_since(connection: Any, library_id: int, since: object) -> list[tuple[int, str]]:
-    """The artists (id and name) of songs the library gained after `since`."""
+    """The artists (id and name) of songs the library gained after `since`, and those whose songs, albums or
+    name were edited after it (integration.lastfm_changed_artists, which the edit itself writes)."""
     rows = connection.execute(
         """select distinct artists.id, artists.name
            from library.local_tracks tracks
            left join library.local_albums albums on albums.id = tracks.album_id
            join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)
-           where tracks.first_seen_at > %s and tracks.library_id = %s""", (since, library_id)).fetchall()
+           where tracks.first_seen_at > %s and tracks.library_id = %s
+           union
+           select artists.id, artists.name
+           from integration.lastfm_changed_artists changed
+           join library.local_artists artists on artists.id = changed.artist_id
+           where changed.library_id = %s and changed.changed_at > %s""",
+        (since, library_id, library_id, since)).fetchall()
     return [(row["id"], row["name"]) for row in rows]
 
 

@@ -148,6 +148,40 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
   });
 }
 
+test('an album opened from its gallery card gets its plays, listens and album listens when its details answer', async ({ page }) => {
+  // A gallery card has the tracks but no track rows: the album draws at once and its details complete it in place.
+  const details = { ...albumFixture(), album_popularity: { is_visible: true, scrobble_count: 7654321, estimated: true } };
+  const { track_rows: _rows, ...card } = albumFixture();
+  const errors = await mountPageRuntime(page, ({ path, method }) => (
+    method === 'GET' && path === '/album-details' ? { ok: true, album: details } : null
+  ));
+  const drawn = await page.evaluate((album) => {
+    window.AlbumHavenCapabilities = { allows: () => true, isCurrentLibraryOwner: () => true };
+    initRatingsAndLove();
+    openTrackModal(album);
+    // Drawn from the card before the details can answer.
+    const rows = [...document.querySelectorAll('#track-modal-list [data-track-row-path]')];
+    rows.forEach((row, index) => { row.dataset.drawnRow = String(index); });
+    return { rows: rows.length, numbers: document.querySelectorAll(
+      '#track-modal-list .album-track-table__plays, #track-modal-list [class*="listens"]').length };
+  }, card);
+  expect(drawn).toEqual({ rows: 3, numbers: 0 });
+
+  await expect(rowOf(page, 0).locator('.album-track-table__plays')).toHaveText('~1,234');
+  await expect(rowOf(page, 1).locator('.album-track-table__plays')).toHaveText('12');
+  await expect(rowOf(page, 2).locator('.album-track-table__plays')).toHaveCount(0);
+  await expect(rowOf(page, 0).locator('.album-track-table__listens-line')).toHaveText('~2,500,000 listens');
+  await expect(rowOf(page, 1).locator('[data-cdt-column="listens"] .album-track-table__listens')).toHaveText('98,765');
+  await expect(rowOf(page, 2).locator('.album-track-table__listens-line')).toHaveCount(0);
+  const albumListens = page.locator('#track-modal-list .album-track-table__total').last().locator('.album-track-table__album-listens');
+  await expect(albumListens).toHaveText('Listens on Last.fm: ~7,654,321');
+  await expect(albumListens).toBeVisible();
+  // The rows drawn from the card are the rows completed: none was drawn again.
+  expect(await page.locator('#track-modal-list [data-track-row-path]').evaluateAll(rows => rows.map(row => row.dataset.drawnRow)))
+    .toEqual(['0', '1', '2']);
+  expect(errors).toEqual([]);
+});
+
 test('a click rates the album and the song, and the same click again clears', async ({ page }) => {
   const { errors, saves } = await openAlbum(page);
   const album = page.locator('.track-modal-cover-rating');

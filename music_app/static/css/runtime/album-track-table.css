@@ -39,6 +39,7 @@
 .album-track-table[data-track-preference-columns][data-track-problem-column] .album-track-table__disc { --album-track-problem-column: 20px; }
 /* Last.fm listens sit after the reader's own plays while the device shows them and the table is wide enough. */
 .album-track-table[data-track-preference-columns]:not([data-track-listens]) [data-cdt-column="listens"] { display: none; }
+.album-track-table:not([data-track-listens]) .album-track-table__album-listens { display: none; }
 @container (min-width: 800px) {
   .album-track-table[data-track-listens] .album-track-table__disc { --album-track-preference-pair: 78px 52px 76px 30px; }
 }

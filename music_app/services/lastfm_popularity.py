@@ -107,8 +107,17 @@ def recalculate_artist(connection: Any, artist_id: int) -> None:
     albums = {row["id"]: row for row in connection.execute(
         """select id, title, artist_id from library.local_albums
            where artist_id = %s or id = any(%s)
-              or id = any(array(select album_id from integration.lastfm_play_transfers where to_artist_id = %s))""",
-        (artist_id, sorted({song.album_id for song in mine if song.album_id is not None}), artist_id)).fetchall()}
+              or id = any(array(select album_id from integration.lastfm_play_transfers where to_artist_id = %s))
+              or id = any(array(
+                -- Filed under another artist, but this one's on MusicBrainz's word.
+                select album.id from library.local_artist_musicbrainz_matches match
+                join library.local_album_artist_identities identity
+                  on identity.artist_mbid = match.artist_mbid and identity.library_id = match.library_id
+                join library.local_albums album
+                  on album.library_id = identity.library_id and album.album_key = identity.album_key
+                where match.local_artist_id = %s and match.library_id = %s and match.state = 'matched'))""",
+        (artist_id, sorted({song.album_id for song in mine if song.album_id is not None}), artist_id,
+         artist_id, artist["library_id"])).fetchall()}
     owners = {**{album_id: album["artist_id"] for album_id, album in albums.items()},
               **store.musicbrainz_owners(connection, list(albums))}
     moved = moved_albums(artist_id, {album_id: album_key(album["title"]) for album_id, album in albums.items()},

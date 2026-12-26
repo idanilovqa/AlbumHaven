@@ -117577,6 +117577,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W29: offline, a copy whose request for app-copy.js fails is read-only and says Offline",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W29: offline, a copy whose request for app-copy.js fails is read-only and says Offline"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W30: offline, a copy runs its app-copy.js once without asking for it, and recovers when the server answers",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W30: offline, a copy runs its app-copy.js once without asking for it, and recovers when the server answers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-010: an ordinary start from the copy with app-copy.js kept never shows the line, and writes work before the account is confirmed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-010: an ordinary start from the copy with app-copy.js missing from the copy never shows the line, and writes work before the account is confirmed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/appCopy.spec.js",
+    "case": "app copy service worker › IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "IAR-011: in the Android app, a copy whose request for app-copy.js fails refuses writes and says Offline"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsFrontCover.spec.js",
     "case": "the front cover of a 3-cover stack shows on first open, after reopening and after shuffling",
     "profile": null,

@@ -69,6 +69,12 @@
   const COPY_MARKER = '<meta name="album-haven-app-copy" content="cache"';
   // The page's Offline line as its template writes it, hidden.
   const HIDDEN_OFFLINE_LINE = /(<[^>]*\bid="app-copy-offline-notice"[^>]*?)\s+hidden(?=[\s>])/;
+  // The page's own app-copy.js as its template loads it, and text no inline script may hold.
+  const CLIENT_TAG = /<script src="(\/static\/js\/app-copy\.js\?v=[^"]+)" defer><\/script>/;
+  const CLIENT_PATH = '/static/js/app-copy.js';
+  // On a kept page: its app-copy.js is inside it, or was not kept, so an ordinary start shows it as stored.
+  const CLIENT_SETTLED_HEADER = 'X-Album-Haven-App-Copy-Client';
+  const ENDS_INLINE_SCRIPT = /<\/script|<!--/i;
   const SIGN_IN_PAGES = /^\/(?:login|accept-invitation|password-reset|password-recovery)(?:\/|$)/;
   const SIGN_IN_POSTS = new Set(['/login', '/logout']);
   // Library data the page reads: kept as answered, so views already seen open again offline.
@@ -327,6 +333,31 @@
       }
     }
 
+    // [html] with the kept app-copy.js of its own build in place of that script's tag, so the page never
+    // depends on a request for it. As an inline module it runs once, in the tag's deferred place. The tag
+    // stays when the script is not kept or cannot stand inside a page.
+    async function withClient(cache, html) {
+      const tag = CLIENT_TAG.exec(html);
+      const kept = tag ? await cache.match(new URL(tag[1], origin).href).catch(() => null) : null;
+      const client = kept ? await kept.text() : '';
+      if (!client || ENDS_INLINE_SCRIPT.test(client)) return html;
+      return html.replace(tag[0], () => `<script type="module">${client}</script>`);
+    }
+
+    const putPage = (cache, key, html) => cache.put(new URL(key, origin).href, new Response(html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', [CLIENT_SETTLED_HEADER]: '1' },
+    }));
+
+    // The app-copy.js of build [version] was just kept: the pages of that build kept before it get it now,
+    // once per build, so showing one never costs more than reading it.
+    async function settlePages(cache, version) {
+      const { pages } = await readMeta(cache);
+      for (const key of Object.keys(pages).filter(kept => pages[kept].version === version)) {
+        const page = await cache.match(new URL(key, origin).href);
+        if (page) await putPage(cache, key, await withClient(cache, await page.text()));
+      }
+    }
+
     // [page.running]: the page is the one starting now, so its version's assets stay while it runs.
     // [page.beside]: Home kept beside the saved view, which stays the last view.
     // True when this page started the copy.
@@ -347,9 +378,7 @@
         started = !target;
         const cache = target ? target.cache : await caches.open(CACHE_PREFIX + account);
         const key = pageKey(url);
-        await cache.put(new URL(key, origin).href, new Response(html, {
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        }));
+        await putPage(cache, key, await withClient(cache, html));
         const meta = await readMeta(cache);
         const version = response.headers.get(VERSION_HEADER) || '';
         const expiresAt = Number(response.headers.get(EXPIRES_HEADER)) || undefined;
@@ -398,7 +427,6 @@
       return arrived.then(({ answer }) => answer);
     }
 
-    // The kept copy of [url] when it may still be shown, marked as the version now running.
     // The kept copy of [url] when it may still be shown, read without changing anything; null otherwise.
     async function readCopy(url) {
       const target = await accountCache();
@@ -412,44 +440,48 @@
     // [copy] is shown: its version is now the one running. Recorded in turn with the other writes,
     // never awaited: on a busy computer that turn can take seconds.
     function shown(copy) {
-      if (copy.served !== copy.version) {
-        void quietly(exclusive(async () => {
-          const current = await readMeta(copy.cache);
-          current.served = copy.version;
-          await writeMeta(copy.cache, current);
-        }));
-      }
-      return copy.response;
+      if (copy.served === copy.version) return;
+      void quietly(exclusive(async () => {
+        const current = await readMeta(copy.cache);
+        current.served = copy.version;
+        await writeMeta(copy.cache, current);
+      }));
     }
 
     async function freshCopy(url) {
       const copy = await readCopy(url);
-      return copy ? shown(copy) : null;
+      if (!copy) return null;
+      shown(copy);
+      return keptAnswer(copy.cache, copy.response);
     }
 
     // With the server unreachable, an address never kept (an artist opened after the last save) is
     // answered at that address by Home, or the last view, kept and marked as standing in: the page
     // then shows the view asked for, named and saying why it cannot load, never another view.
-    async function standInCopy(url) {
+    async function standInCopy(url, ...attributes) {
       const target = await accountCache();
       if (!target) return null;
       const meta = await readMeta(target.cache);
       for (const key of ['/', meta.last]) {
         if (!key || key === pageKey(url) || !isFresh(meta.pages[key])) continue;
         const kept = await target.cache.match(new URL(key, origin).href);
-        if (kept) return marked(kept, 'data-view-missing');
+        if (kept) return keptAnswer(target.cache, kept, ...attributes, 'data-view-missing');
       }
       return null;
     }
 
-    // [copy] with [attribute]="1" on its copy marker, for the page to read (app-copy.js). A copy
-    // shown because the server gave no answer also arrives with its Offline line shown: app-copy.js
-    // may itself be held behind that server, and the line never waits for a script (the page's
-    // inline app-copy-offline-line.js takes it away again at the server's first answer).
-    async function marked(copy, attribute) {
-      let html = (await copy.text()).replace(COPY_MARKER, `${COPY_MARKER} ${attribute}="1"`);
-      if (attribute === 'data-unanswered') html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
-      return new Response(html, { headers: copy.headers });
+    // [copy] as it is shown: as stored, or with each of [attributes]="1" on its copy marker, for the page to
+    // read (app-copy.js). A copy shown because the server gave no answer also arrives with its Offline line
+    // shown: a script still loaded by tag may be held behind that server, and the line never waits for one
+    // (the page's inline app-copy-offline-line.js takes it away again at the server's first answer). A page
+    // kept by an earlier worker gets its app-copy.js here.
+    async function keptAnswer(cache, copy, ...attributes) {
+      const settled = copy.headers.has(CLIENT_SETTLED_HEADER);
+      if (settled && !attributes.length) return copy;
+      let html = await copy.text();
+      if (attributes.length) html = html.replace(COPY_MARKER, [COPY_MARKER, ...attributes.map(name => `${name}="1"`)].join(' '));
+      if (attributes.includes('data-unanswered')) html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
+      return new Response(settled ? html : await withClient(cache, html), { headers: copy.headers });
     }
 
     // A browser waits for the server, however slow, while it can answer: a slow connection is not
@@ -464,8 +496,9 @@
       // on a busy computer reading the cache alone took seconds.
       const ready = (async () => {
         const kept = await readCopy(url);
-        const copy = kept ? kept.response : await standInCopy(url);
-        return copy ? { kept, response: await marked(copy, 'data-unanswered') } : null;
+        const response = kept ? await keptAnswer(kept.cache, kept.response, 'data-unanswered')
+          : await standInCopy(url, 'data-unanswered');
+        return response ? { kept, response } : null;
       })().catch(() => null);
       const answer = await answeredOrUnreachable(answered);
       if (answer === NO_ANSWER) {
@@ -495,7 +528,8 @@
       const copy = await readCopy(url);
       if (!copy) return pageAnswer(await fetchPage(url, { running: true }, event));
       if (event?.resultingClientId) openedFromCopy.set(event.resultingClientId, copy.version);
-      return pageAnswer(shown(copy));
+      shown(copy);
+      return pageAnswer(await keptAnswer(copy.cache, copy.response));
     }
 
     // The Android app opens a kept page at once, of the build it was kept under: after a deploy, a
@@ -567,6 +601,7 @@
         if (fetchedIn !== generation) return;
         await cache.put(request, kept);
         if (url.pathname.startsWith('/static/') && url.searchParams.has('v')) (await listedIndex())?.assets.add(url.href);
+        if (url.pathname === CLIENT_PATH) await settlePages(cache, url.searchParams.get('v'));
       }));
     }
 

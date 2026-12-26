@@ -11,24 +11,243 @@
   "utilityRulesLocal": "utility-rules-local-managed-chrome"
  },
  "byteReportsReason": "A byte result names its report, not its benchmark: these are the benchmarks (tests/e2e/helpers/syntheticPerformanceBenchmark.js) whose byte ceilings the \"ci\" contract lowers (tests/ci/performance-byte-ceilings.json), 1.5 times exactly. The idle-memory target's two byte limits come from its fixture and are not judged.",
+ "windowRuns": 10,
+ "windowRunsReason": "Only the newest recorded runs count, so a value from before a speed-up does not hold a limit wide. A limit never goes up when old runs drop out.",
  "minimumRuns": 5,
  "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
  "excludedRuns": {
-  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
-   "runs": ["51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529"],
-   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
+  "selected-artist.albumDetailsCoverMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.albumDetailsOpenMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.albumDetailsShellMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.galleryReturnMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.notificationDrawerCloseMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.notificationDrawerOpenMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.selectedArtistApiMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.tagEditorCancelMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.tagEditorFocusMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
+  },
+  "selected-artist.tagEditorTypingMs": {
+   "runs": ["51891527715"],
+   "reason": "The case failed in this run, on a frame whose cause is not named yet: none of its values stands for a green run."
   }
+ },
+ "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
+ "absentMeasures": {},
+ "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (its measure-method-changed checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
+ "methodChanges": {
+  "all-artists-local-managed-chrome.startupFullSidebarMs": {
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the whole tree, it read how long the starting page took to answer (recorded before, in ms: 12 12 13 16 25 26 35 36 42 51 60 103 105). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame that shows the whole tree, and 0 when the tree is already complete as the entry is seen; the start and the end condition are the same."
+  },
+  "all-artists-local-managed-chrome.startupFullAllArtistsCountMs": {
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the badge to equal the artist count, it read how long the starting page took to answer (recorded before, in ms: 12 13 14 17 25 27 35 36 43 57 62 104 128). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame where the badge equals the whole tree, and 0 when it already does as the entry is seen; the start and the end condition are the same."
+  }
+ },
+ "speedUpsReason": "A change that made a measure faster, by its commit: only runs whose head contains it count, so older values no longer hold the limit wide. runs names the first five that did.",
+ "speedUps": {
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "commit": "5069e054a309b8bc099e24757b2bbeedf455118e",
+   "runs": ["51612935831", "51662007456", "51699335227", "51732761327", "51755972706"],
+   "reason": "An exact artist search reads the window around its name once. It ends the regression of pull request 519 (204 to 268 ms); 94 to 142 ms in the five full runs since."
+  }
+ },
+ "watchListReason": "Measures whose limit is close to a value once recorded: a run over the limit is diagnosed at once, never only run again.",
+ "watchList": {
+  "all-artists.startupPreviewSidebarMs": "671 ms in run 51135583709",
+  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs": "183 ms in run 51051191244",
+  "artist-family-local-managed-chrome.cosmicAlbumDetailsCloseMs": "120 ms in run 51755972706, 118 ms allowed by the other nine",
+  "cover-lookup.reopenAllCardsShownMs": "199 ms in run 51309807004, 148 ms allowed by the other nine; its first attempt there took 341 ms",
+  "edit-tags-split-merge.splitSaveMs": "1567.6 ms in run 51228042432",
+  "selected-artist.galleryReturnMs": "473 ms in run 51074597324",
+  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "270.7 ms in run 51051191244",
+  "utility-problematic-files-isolated-postgres.problematicCachedReenterMs": "122 ms in run 51228042432"
  },
  "exceptions": {
-  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
-   "reason": "Its limit from before the regression above is 224 ms, under what the measure takes today; it keeps its ceiling until the regression is fixed, and comes down with the fix."
+  "all-artists.startupPreviewSidebarMs": {
+   "reason": "Since 0.12.223 its clock also looks at the page for the full tree and the All Artists count, once a frame. No recorded run holds that yet, so the limit stays until five do."
   },
-  "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
-   "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "reason": "Five full runs since its speed-up read 94 to 142 ms, but the first attempts of ten repetitions on one machine that contain it (run 51876530038) read 136 to 232 ms, three of them above the 213 ms the rule gives. The limit stays where it is until the cause of that spread is named."
   }
  },
+ "heldFromLowering": {
+  "reason": "The longest browser main-thread task of a measured interaction, held to 200 ms. A long task is 50 ms or more by definition, so most runs record 0 and the rule would make the limit 50 ms: no long task at all, a different kind of limit from the others. These are recorded and reported, and keep 200 ms until a limit for this kind is decided from their recorded maxima; the list is by name, so a new long-task measure is not held by its name alone.",
+  "ids": [
+   "loose-tracks-open.libraryWideOpenLongTaskMs",
+   "loose-tracks-open.libraryWideReopenLongTaskMs",
+   "loose-tracks-open.artistOpenLongTaskMs",
+   "loose-tracks-open.artistPhoneOpenLongTaskMs",
+   "search-during-scan.idleSearchLongTaskMs",
+   "search-during-scan.scanSearchLongTaskMs",
+   "search-during-scan.scanArtistSearchLongTaskMs",
+   "notification-history.drawerOpenLongTaskMs",
+   "notification-history.historyScrollLongTaskMs",
+   "notification-history.searchLongTaskMs",
+   "notification-history.treeSelectionLongTaskMs",
+   "notification-history.coverLookupLongTaskMs",
+   "notification-history.galleryCoverLookupLongTaskMs",
+   "notification-history.galleryScrollLongTaskMs",
+   "selected-artist.tagEditorFocusLongTaskMs",
+   "selected-artist.tagEditorTypingLongTaskMs",
+   "selected-artist.tagEditorCancelLongTaskMs",
+   "selected-artist.notificationDrawerOpenLongTaskMs",
+   "selected-artist.notificationDrawerCloseLongTaskMs",
+   "selected-artist.galleryReturnLongTaskMs",
+   "selected-artist.albumDetailsCloseLongTaskMs",
+   "cover-lookup.modalVisibleLongTaskMs",
+   "cover-lookup.candidateSelectionLongTaskMs",
+   "cover-lookup.saveAcceptedLongTaskMs",
+   "cover-lookup.reopenAfterSaveLongTaskMs"
+  ]
+ },
+ "waitingForCoverReads": {
+  "reason": "A run recorded so far may hold the test's own read of a cover picture's bytes beside this clock. The limit stays where it is until performance cases read those bytes only when asked and five runs hold the new value.",
+  "ids": [
+   "selected-artist.notificationDrawerOpenMs"
+  ]
+ },
+ "frameClock": {
+  "commit": "fbf90d7ab659bf5c2ebc16ed451ef70b1d1f38aa",
+  "reason": "Its clock held a wait of the test process that looked again after growing pauses, or a step the test itself drives, so a value could read later than the page was ready. From this commit on the clock ends at the page's frame. Only runs that contain it count; the older values are an upper bound, kept beside the measure, and the limit stays until enough runs hold the new one.",
+  "ids": [
+   "album-title-search.albumVisibleMs",
+   "all-artists-local-managed-chrome.albumDetailsCloseMs",
+   "all-artists-local-managed-chrome.albumDetailsCoverMs",
+   "all-artists-local-managed-chrome.albumDetailsOpenMs",
+   "all-artists-local-managed-chrome.albumDetailsShellMs",
+   "all-artists-local-managed-chrome.allArtistsFirstAlbumsMs",
+   "all-artists-local-managed-chrome.allArtistsSelectionMs",
+   "all-artists-local-managed-chrome.allArtistsVisibleCoversMs",
+   "all-artists-local-managed-chrome.selectedArtistGalleryMs",
+   "all-artists-local-managed-chrome.selectedArtistSelectionMs",
+   "artist-family-local-managed-chrome.clearSearchReadyMs",
+   "artist-family-local-managed-chrome.combineSimilarOffMs",
+   "artist-family-local-managed-chrome.combineSimilarOnMs",
+   "artist-family-local-managed-chrome.cosmicAlbumDetailsCloseMs",
+   "artist-family-local-managed-chrome.cosmicAlbumDetailsOpenMs",
+   "artist-family-local-managed-chrome.cosmicChipAddReadyMs",
+   "artist-family-local-managed-chrome.cosmicPrimaryOnlyChipMs",
+   "artist-family-local-managed-chrome.nealFirstAlbumCloseMs",
+   "artist-family-local-managed-chrome.nealFirstAlbumOpenMs",
+   "artist-family-local-managed-chrome.nealMorseBandChipAddReadyMs",
+   "artist-family-local-managed-chrome.nealSecondAlbumCloseMs",
+   "artist-family-local-managed-chrome.nealSecondAlbumOpenMs",
+   "artist-family-local-managed-chrome.resonanceChipReadyMs",
+   "artist-family-local-managed-chrome.resonanceChipRemoveReadyMs",
+   "artist-family-local-managed-chrome.searchGalleryReadyMs",
+   "artist-family-local-managed-chrome.treeCosmicGalleryReadyMs",
+   "artist-family-local-managed-chrome.treeCosmicSelectionMs",
+   "artist-tree-scroll-navigation.continuationCommittedMs",
+   "artist-tree-scroll-navigation.jumpAlignedMs",
+   "cover-lookup.candidateReadyMs",
+   "cover-lookup.candidateSelectionMs",
+   "cover-lookup.modalVisibleMs",
+   "cover-lookup.saveAcceptedMs",
+   "edit-tags-api-consecutive.browseConsistentMs",
+   "edit-tags-api-consecutive.completedMs",
+   "edit-tags-post-edit.albumDetailsCoverMs",
+   "edit-tags-post-edit.albumDetailsOpenMs",
+   "edit-tags-post-edit.albumDetailsShellMs",
+   "edit-tags-post-edit.artistJumpAlignedMs",
+   "edit-tags-post-edit.rootContinuationCommittedMs",
+   "edit-tags-post-edit.searchGalleryReadyMs",
+   "edit-tags-post-edit.tagEditorOpenMs",
+   "edit-tags-post-edit.treeGalleryReadyMs",
+   "edit-tags-post-edit.treeHighlightMs",
+   "edit-tags-split-merge.albumDetailsOpenMs",
+   "edit-tags-split-merge.albumSearchVisibleMs",
+   "edit-tags-split-merge.cardsReadyMs",
+   "edit-tags-split-merge.mergeSaveMs",
+   "edit-tags-split-merge.splitSaveMs",
+   "edit-tags-split-merge.tagEditorOpenMs",
+   "edit-tags-split-merge.unrelatedSearchGalleryReadyMs",
+   "gallery-source-switch.selectionReadyMs",
+   "loose-tracks-open.artistOpenMs",
+   "loose-tracks-open.artistPhoneOpenMs",
+   "loose-tracks-open.libraryWideOpenMs",
+   "loose-tracks-open.libraryWideReopenMs",
+   "notification-history.coverLookupContentMs",
+   "notification-history.coverLookupDecodedArtMs",
+   "notification-history.coverLookupModalReadyMs",
+   "notification-history.coverLookupShellMs",
+   "notification-history.drawerOpenMs",
+   "notification-history.paginationMs",
+   "notification-history.searchGalleryReadyMs",
+   "notification-history.treeGalleryReadyMs",
+   "presses-during-scan-worker.scanArtistSearchMs",
+   "presses-during-scan-worker.scanSearchMs",
+   "problematic-files-focused.cachedReenterMs",
+   "problematic-files-focused.readyMs",
+   "problematic-files-focused.searchReadyMs",
+   "scan-add-album.uiUpdatedMs",
+   "scan-cached.startupReadyMs",
+   "scan-cold.activeBackReadyMs",
+   "scan-cold.resumeBrowseReadyMs",
+   "scan-metadata.cachedBrowseReadyMs",
+   "search-all-artists-local-managed-chrome.allArtistsGalleryReadyMs",
+   "search-all-artists-local-managed-chrome.bi2SelectionMs",
+   "search-all-artists.allArtistsSelectionMs",
+   "search-browse.firstUseSearchGalleryReadyMs",
+   "search-browse.repeatedSearchGalleryReadyMs",
+   "search-browse.searchBrowseReadyMs",
+   "search-browse.searchPopulatedReadyMs",
+   "search-during-scan.idleSearchMs",
+   "search-during-scan.scanArtistSearchMs",
+   "search-during-scan.scanSearchMs",
+   "selected-artist.albumDetailsCloseMs",
+   "selected-artist.albumDetailsCoverMs",
+   "selected-artist.albumDetailsOpenMs",
+   "selected-artist.albumDetailsShellMs",
+   "selected-artist.coldHomeMs",
+   "selected-artist.galleryReturnMs",
+   "selected-artist.selectedArtistApiMs",
+   "selected-artist.tagEditorCancelMs",
+   "selected-artist.tagEditorFocusMs",
+   "selected-artist.tagEditorTypingMs",
+   "track-title-search.albumDetailsCoverMs",
+   "track-title-search.albumDetailsShellMs",
+   "track-title-search.albumVisibleMs",
+   "track-title-search.matchingTrackVisibleMs",
+   "utility-problematic-files-isolated-postgres.longestProblemFilterMs",
+   "utility-problematic-files-isolated-postgres.problematicCachedEnterMs",
+   "utility-problematic-files-isolated-postgres.problematicCachedExitMs",
+   "utility-problematic-files-isolated-postgres.problematicCachedReenterMs",
+   "utility-problematic-files-isolated-postgres.problematicReadyMs",
+   "utility-problematic-files-isolated-postgres.searchReadyMs",
+   "utility-rules-local-managed-chrome.appearanceReadyMs",
+   "utility-rules-local-managed-chrome.integrationsReadyMs",
+   "utility-rules-local-managed-chrome.logHistoryReadyMs",
+   "utility-rules-local-managed-chrome.loopsReadyMs",
+   "utility-rules-local-managed-chrome.rulesReadyMs"
+  ]
+ },
  "workList": [
-  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
-  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs and nealSecondAlbumCloseMs: the two speeds came from timing the close before the opened details had settled; with the settle wait the close took 43 to 51 ms in five of five (run 51564229630). Once ten full runs with the settle wait are recorded, nealSecondAlbumCloseMs leaves the exceptions and both are lowered by this rule; decide then whether the runs from before the wait are excluded for these two measures, since their maxima (183 and 143 ms) come from those runs."
+  "search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
+  "notification-history.searchGalleryReadyMs, notification-history.treeGalleryReadyMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, selected-artist.selectedArtistApiMs and edit-tags-post-edit.treeGalleryReadyMs end on the shown gallery from 0.12.223 on; the runs of 0.12.222 hold the end before it. Before any of them is lowered, count its runs from the release that changed the end."
  ]
 }

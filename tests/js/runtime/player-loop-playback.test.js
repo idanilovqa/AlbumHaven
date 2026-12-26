@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { playerCoverAddressSource } = require('../helpers/player-cover-address.js');
 const vm = require('node:vm');
 
 const helperPath = path.join(
@@ -164,7 +165,9 @@ function loadHelper(overrides = {}) {
   const context = {
     HTMLElement: FakeElement,
     performance: { now: () => 0 },
+    __ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__: { bootstrap: { coverCacheToken: 'start' } },
     state: {
+      coverRefreshTokens: {},
       player: {
         current: { src: '/track?path=song.flac' },
         loopActive: false,
@@ -275,6 +278,7 @@ function loadHelper(overrides = {}) {
     playButton,
   });
   vm.createContext(context);
+  vm.runInContext(playerCoverAddressSource, context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { context, audio, timeline, playButton };
 }
@@ -487,7 +491,7 @@ for (const paused of [false, true]) {
     context.state.player.current = oldTrack;
     context.updatePlayerUi();
     const before = shown();
-    assert.deepEqual(before, { title: 'A - Old', time: '75 / 200', cover: 'url("/cover/old.jpg")' });
+    assert.deepEqual(before, { title: 'A - Old', time: '75 / 200', cover: 'url("/cover/old.jpg?size=480&v=process-start")' });
 
     const playing = context.playTrackFromPayload(newTrack);
     await new Promise((resolve) => setImmediate(resolve));
@@ -508,9 +512,116 @@ for (const paused of [false, true]) {
     // Its first frame sounds: everything changes in that one redraw.
     Object.assign(snapshot, { currentTime: 1, mode: 'playing' });
     await context.handleStreamingPlaybackFirstFrame({ generation: 2, streamId: 2, trackPath: newTrack.path });
-    assert.deepEqual(shown(), { title: 'A - New', time: '1 / 180', cover: 'url("/cover/new.jpg")' });
+    assert.deepEqual(shown(), { title: 'A - New', time: '1 / 180', cover: 'url("/cover/new.jpg?size=480&v=process-start")' });
   });
 }
+
+// Neither player shows its cover larger than 70 px: the original made the page wait for its decode.
+test('the wide player loads the small cover, and a just-saved cover at its new address', () => {
+  const requested = [];
+  class RecordedImage {
+    set src(value) { requested.push(value); this.onload?.(); }
+  }
+  const coverButton = new FakeElement();
+  coverButton.style = { backgroundImage: '' };
+  const { context } = loadHelper({ Image: RecordedImage, getPlayerElements: () => ({ coverButton }) });
+  const show = (coverRef, song) => {
+    context.renderGlobalPlayerCover({ coverButton }, { path: `C:/Music/${song}.flac`, coverRef });
+    return coverButton.style.backgroundImage;
+  };
+
+  assert.equal(show('Album (Live)/front "1".jpg', 'one'),
+    'url("/cover/Album%20(Live)%2Ffront%20%221%22.jpg?size=480&v=process-start")');
+  context.state.coverRefreshTokens['saved.jpg'] = 'rev-2';
+  assert.equal(show('saved.jpg', 'two'), 'url("/cover/saved.jpg?size=480&v=rev-2")');
+  assert.equal(show('', 'three'), '');
+  assert.deepEqual(requested, [
+    '/cover/Album%20(Live)%2Ffront%20%221%22.jpg?size=480&v=process-start', '/cover/saved.jpg?size=480&v=rev-2',
+  ]);
+});
+
+test('the player asks for the picture the gallery holds, and keeps it while the gallery moves on', () => {
+  const requested = [];
+  class RecordedImage {
+    set src(value) { requested.push(value); this.onload?.(); }
+  }
+  const coverButton = new FakeElement();
+  coverButton.style = { backgroundImage: '' };
+  const { context } = loadHelper({ Image: RecordedImage });
+  const revision = 'a'.repeat(64);
+  const track = { path: 'C:/Music/one.flac', coverRef: 'front.jpg' };
+  const draw = (shown = track) => context.renderGlobalPlayerCover({ coverButton }, shown);
+  context.state.player.playbackQueue = { albumRef: 'album-one' };
+  context.state.gallery = { albumIndex: new Map([['album-one', { cover_ref: 'front.jpg', cover_revision: revision }]]) };
+
+  draw();
+  context.state.gallery.albumIndex = new Map();
+  draw();
+  assert.deepEqual(requested, [`/cover/front.jpg?size=480&v=${revision}`], 'the gallery\'s address, asked for once');
+  assert.equal(context.playerCoverUrl(track), requested[0], 'the compact player shows the same one');
+
+  // The next song drawn before it sounds, then this one again: its address has not changed.
+  assert.match(context.playerCoverUrl({ path: 'C:/Music/next.flac', coverRef: 'next.jpg' }), /^\/cover\/next\.jpg/);
+  assert.equal(context.playerCoverUrl(track), requested[0]);
+
+  // A save under the same reference while the song plays.
+  context.state.coverRefreshTokens['front.jpg'] = 'saved';
+  draw();
+  assert.equal(coverButton.style.backgroundImage, 'url("/cover/front.jpg?size=480&v=saved")');
+
+  // A song whose own cover is not its album's never takes the album's revision.
+  context.state.gallery.albumIndex = new Map([['album-one', { cover_ref: 'front.jpg', cover_revision: revision }]]);
+  draw({ path: 'C:/Music/two.flac', coverRef: 'own.jpg' });
+  assert.equal(coverButton.style.backgroundImage, 'url("/cover/own.jpg?size=480&v=process-start")');
+});
+
+test('a song restored before the gallery takes the gallery\'s picture once it is there, without a blank between', () => {
+  const probes = [];
+  class PendingImage {
+    set src(value) { this.address = value; probes.push(this); }
+  }
+  const coverButton = new FakeElement();
+  coverButton.style = { backgroundImage: '' };
+  const { context } = loadHelper({ Image: PendingImage });
+  const draw = (track) => context.renderGlobalPlayerCover({ coverButton }, track);
+  const track = { path: 'C:/Music/one.flac', coverRef: 'front.jpg' };
+  const revision = 'b'.repeat(64);
+  const first = 'url("/cover/front.jpg?size=480&v=process-start")';
+  context.state.player.playbackQueue = { albumRef: 'album-one' };
+  context.state.gallery = { albumIndex: new Map() };
+
+  draw(track);
+  probes[0].onload();
+  assert.equal(coverButton.style.backgroundImage, first);
+  context.state.gallery.albumIndex.set('album-one', { cover_ref: 'front.jpg', cover_revision: revision });
+  draw(track);
+  assert.equal(coverButton.style.backgroundImage, first, 'the shown picture stays until the new one has loaded');
+  probes[1].onload();
+  assert.equal(coverButton.style.backgroundImage, `url("/cover/front.jpg?size=480&v=${revision}")`);
+
+  // A changed address that does not load leaves the picture that is there.
+  const shown = coverButton.style.backgroundImage;
+  context.state.coverRefreshTokens['front.jpg'] = 'saved';
+  draw(track);
+  probes[2].onerror();
+  assert.equal(coverButton.style.backgroundImage, shown);
+
+  // The song started again after its album's cover was deleted.
+  draw({ ...track, coverRef: '' });
+  assert.equal(coverButton.style.backgroundImage, '', 'a deleted cover does not stay');
+
+  draw(track);
+  probes[3].onload();
+  draw({ path: 'C:/Music/two.flac', coverRef: 'two.jpg' });
+  assert.equal(coverButton.style.backgroundImage, '', 'another song never shows this one\'s picture');
+  probes[4].onerror();
+  assert.equal(coverButton.style.backgroundImage, '');
+
+  draw(null);
+  assert.equal(coverButton.classList.contains('is-idle-placeholder'), true);
+  probes[4].onload();
+  assert.equal(coverButton.style.backgroundImage, '', 'a late picture never appears on the idle player');
+});
 
 // A switch that hands over at a boundary: the playing song sounds on after the press returns, and its
 // time keeps running under its own title until the pressed song takes over.

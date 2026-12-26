@@ -44,6 +44,8 @@
   const MAX_PAGES = 4;
   const MAX_COVER_BYTES = 200 * 1024 * 1024;
   const KEPT_COVER_PREFIX = '/__album-haven-cover/';
+  // How a kept cover's key ends at the page's display size (DISPLAY_COVER_MAX_SIZE).
+  const DISPLAY_COVER_KEY_END = '/480';
   const MAX_COVER_FILLS = 120;
   const KEEP_WAIT_MS = 200;
   // The one threshold for no answer (owner, 2026-12-06), shared with the page
@@ -190,6 +192,9 @@
     };
     // Raised by every forget: a page or cover fetched before it is never stored after it.
     let generation = 0;
+    // Raised by every forget and by every cover saved anew: a cover asked for before it may be the old
+    // picture, and is not kept.
+    let coverGeneration = 0;
     // When a reachability check last found the server down; 0 once the server answers one.
     let unreachableAt = 0;
     // The server has answered a page or library data since it was last found down.
@@ -265,6 +270,7 @@
 
     function forget() {
       generation += 1;
+      coverGeneration += 1;
       pendingData.clear();
       return exclusive(async () => {
         await coverQueue;
@@ -713,11 +719,20 @@
       return kept || null;
     }
 
+    // The cover under [key], or for the display size the original under the
+    // same reference: a copy may hold no other of a cover only a player has shown. A sharper size gets
+    // none: an original kept before a save would replace the newer small cover on the page.
+    async function keptCover(cache, key) {
+      const kept = await seenCover(cache, key);
+      return kept || !key.endsWith(DISPLAY_COVER_KEY_END) ? kept
+        : seenCover(cache, `${key.slice(0, -DISPLAY_COVER_KEY_END.length)}/original`);
+    }
+
     async function keepCover(key, response, fetchedIn) {
       const body = await response.arrayBuffer();
       await coverTurn(async () => {
         const target = await accountCache();
-        if (!target || fetchedIn !== generation) return;
+        if (!target || fetchedIn !== coverGeneration) return;
         const { cache } = target;
         const index = await readKeptIndex(cache);
         if (index.covers.get(key) !== body.byteLength) {
@@ -738,13 +753,33 @@
       });
     }
 
+    // Drops every size kept under [references]: a saved cover keeps its reference while its file is rewritten.
+    async function forgetCovers(references) {
+      const saved = new Set(references);
+      const isSaved = key => saved.has(key.split('/').at(-2));
+      const savedIn = generation;
+      coverGeneration += 1;
+      for (const key of unseenCovers.keys()) if (isSaved(key)) unseenCovers.delete(key);
+      await coverTurn(async () => {
+        const target = await accountCache();
+        if (!target || savedIn !== generation) return;
+        const index = await readKeptIndex(target.cache);
+        for (const [key, bytes] of index.covers) {
+          if (!isSaved(key)) continue;
+          index.covers.delete(key);
+          index.coverBytes -= bytes;
+          await target.cache.delete(key, { ignoreSearch: true });
+        }
+      });
+    }
+
     // A cover from the server, as today, kept under its reference; offline or on a gateway error,
     // the one kept there; with no answer too (answeredOrKept).
     async function cover(request, event) {
       const target = await accountCache();
       const key = coverKey(request.url);
       if (!target || !key) return fetch(request);
-      const fetchedIn = generation;
+      const fetchedIn = coverGeneration;
       const arrived = fetch(request).then((response) => {
         if (response.status === 200 && !noStore(response)) {
           const copy = response.clone();
@@ -754,13 +789,13 @@
       });
       let response;
       try {
-        response = await answeredOrKept(arrived, event, () => seenCover(target.cache, key));
+        response = await answeredOrKept(arrived, event, () => keptCover(target.cache, key));
       } catch (error) {
-        const kept = await seenCover(target.cache, key);
+        const kept = await keptCover(target.cache, key);
         if (kept) return kept;
         throw error;
       }
-      if (response.status >= 500) return (await seenCover(target.cache, key)) || response;
+      if (response.status >= 500) return (await keptCover(target.cache, key)) || response;
       return response;
     }
 
@@ -820,7 +855,7 @@
         read += 1;
         unseenCovers.delete(key);
         if (covers.has(key)) continue;
-        const fetchedIn = generation;
+        const fetchedIn = coverGeneration;
         const response = await fetch(new Request(url, { credentials: 'same-origin' }));
         if (response.status === 200 && !noStore(response)) await keepCover(key, response, fetchedIn);
       }
@@ -1306,9 +1341,11 @@
       await page.kept;
     }
 
-    // The page asks to keep its current view, to forget every copy, or whether a copy exists.
+    // The page asks to keep its current view, to forget every copy or the covers it saved anew, or
+    // whether a copy exists.
     async function message(data) {
       if (data?.type === 'forget') await forget();
+      if (data?.type === 'covers-saved') await forgetCovers(data.references);
       if (data?.type === 'save') {
         const url = new URL(String(data.url || ''), origin);
         if (url.origin === origin && isAppPage(url)) {

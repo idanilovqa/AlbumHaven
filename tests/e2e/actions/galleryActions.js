@@ -224,6 +224,33 @@ export function readVisibleGalleryCoverReadiness(selectors) {
       .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value)),
   );
   const candidateCount = ready.length + unready.length;
+  if (selectors.shownArtist) {
+    // Is this artist's gallery the one on screen? A card counts exactly as it does for the covers wait above. The
+    // app hides the scroller (display: none) in the task that starts a view load, so nothing in a gallery that is
+    // being replaced has a box. A load whose answer the app drops shows the old gallery again with the new row
+    // selected; hence the app's applied view (read, never written) must be the awaited one, with no load pending.
+    const rendered = (element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const headingShown = Array.from(document.querySelectorAll(selectors.artistHeadingSelector))
+      .some((element) => (element.textContent || '').trim() === selectors.shownArtist && rendered(element));
+    const app = typeof state === 'undefined' ? null : state;
+    const shown = {
+      // What a person sees.
+      scrollerShown: scrollerRect !== null && scrollerRect.width > 0 && scrollerRect.height > 0,
+      visibleCards: candidateCount,
+      headingShown,
+      // The guard, from the app's state.
+      loadPending: Boolean(app?.ui?.pendingViewTransition),
+      appliedArtist: String(app?.view?.selected_artist || '').trim(),
+      appliedQuery: String(app?.view?.query || '').trim(),
+    };
+    if (selectors.snapshot) return shown;
+    return shown.scrollerShown && shown.visibleCards >= 1 && shown.headingShown && Boolean(app?.view) && !shown.loadPending
+      && (shown.appliedArtist === selectors.shownArtist
+        || (Boolean(selectors.shownQuery) && shown.appliedQuery === selectors.shownQuery));
+  }
   const result = selectors.requireVisible && scrollerRect === null
     ? false
     : (
@@ -658,7 +685,51 @@ export class GalleryActions {
     });
   }
 
+  // requireShownGallery: the artist's gallery is on screen (readVisibleGalleryCoverReadiness, shownArtist). The plain
+  // check reads only what the page holds, and so passes on a gallery that is being replaced. A clock that ends
+  // here asks for the shown gallery, or for the exclusive view where the artist has no family sections.
   async waitForSelectedArtistGallery(artistName, options = {}) {
+    if (options.requireShownGallery) {
+      const selectors = {
+        albumCardSelector: this.galleryPage.albumCard.cardSelector,
+        coverImageSelector: this.galleryPage.albumCard.coverImageWithinCardSelector,
+        coverPlaceholderSelector: this.galleryPage.albumCard.coverPlaceholderWithinCardSelector,
+        emptyArtboxSelector: this.galleryPage.albumCard.emptyArtboxWithinCardSelector,
+        titleSelector: this.galleryPage.albumCard.titleButtonSelector,
+        galleryScrollSelector: this.galleryPage.galleryScrollSelector,
+        artistHeadingSelector: this.galleryPage.artistHeadingSelector,
+        requireVisible: true,
+        shownArtist: artistName,
+        shownQuery: String(options.queryValue || '').trim(),
+      };
+      try {
+        // parity-check: allow-read-only-measurement-evaluate -- reads boxes and the app's applied view
+        await this.galleryPage.waitForPageCondition(readVisibleGalleryCoverReadiness, {
+          timeout: options.timeout || 30000,
+        }, selectors);
+      } catch (error) {
+        let shown = null;
+        try {
+          // parity-check: allow-read-only-measurement-evaluate -- failure-only: which condition did not hold
+          shown = await this.galleryPage.page.evaluate(readVisibleGalleryCoverReadiness, { ...selectors, snapshot: true });
+        } catch {
+          throw error;
+        }
+        const missing = [
+          !shown.scrollerShown && 'the gallery is hidden',
+          !(shown.visibleCards >= 1) && 'no album card is visible in it',
+          !shown.headingShown && 'the artist\'s heading has no box',
+          shown.loadPending && 'a view load is pending',
+          shown.appliedArtist !== artistName && !(selectors.shownQuery && shown.appliedQuery === selectors.shownQuery)
+            && `the app's applied view is not this artist (artist "${shown.appliedArtist}", query "${shown.appliedQuery}")`,
+        ].filter(Boolean);
+        throw new Error(
+          `The shown gallery of "${artistName}" was not reached: ${missing.join('; ') || 'every condition holds now'}. ${JSON.stringify(shown)}`,
+          { cause: error },
+        );
+      }
+      return;
+    }
     await this.galleryPage.waitForPageCondition((selectors) => {
       const headings = Array.from(document.querySelectorAll(selectors.artistHeadingSelector))
         .map((element) => (element.textContent || '').trim())

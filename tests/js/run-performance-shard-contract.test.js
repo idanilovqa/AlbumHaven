@@ -94,6 +94,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob {}
 function Write-ShardProgress {}
+function Read-MachineSample { return $null }
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}
@@ -275,6 +276,7 @@ $Browser = 'chrome'
 $PerformanceContract = 'ci'
 function Write-CiJob { param($Target, $Conclusion) Write-Output "JOB:$Target=$Conclusion" }
 function Write-ShardProgress {}
+function Read-MachineSample { return $null }
 function Set-ClearedRuntimeSelectors {}
 function Import-DatabaseEnvironmentExports {}
 function Prepare-PerformanceFixture {}

@@ -15,10 +15,9 @@ the process waiting indefinitely. Filesystem watcher shutdown cancels queued
 targeted reconciliation without joining an active daemon worker. Album Haven's
 daemon executors are also excluded from Python's interpreter-exit worker join,
 so active background work cannot reintroduce the wait after lifecycle cleanup.
-On Windows, the launcher also filters the specific benign Proactor `WinError
-10054` emitted
-when the browser resets a connection during shutdown; other asyncio errors are
-still reported.
+However it is started, the app leaves out the one harmless Proactor `WinError
+10054` that Windows reports when a browser resets a connection the server is
+closing; other asyncio errors are still logged.
 
 This is the single-file version of the direct Uvicorn/mkcert command. It reads
 the repository's `.env` through normal configuration, uses `MUSIC_APP_PORT`

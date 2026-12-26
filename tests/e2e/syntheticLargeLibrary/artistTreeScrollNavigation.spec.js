@@ -9,11 +9,13 @@ import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import {
   evaluateTimingBudget,
   expectTimingBudgetOutcome,
+  publishJudgedTimings,
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
 
 const ROOT_HTML_BUDGET = performanceTimingBudget('artist-tree-scroll-navigation.rootHtmlResponseMs');
+const ROOT_HTML_AFTER_BROWSING_BUDGET = performanceTimingBudget('artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs');
 const JUMP_ALIGNED_BUDGET = performanceTimingBudget('artist-tree-scroll-navigation.jumpAlignedMs');
 const CONTINUATION_COMMITTED_BUDGET = performanceTimingBudget(
   'artist-tree-scroll-navigation.continuationCommittedMs',
@@ -25,7 +27,7 @@ async function openContextMenuForArtist(ui, artist) {
   await expect(ui.artistTreeContextMenu).toHaveAttribute('data-artist', artist);
 }
 
-async function jumpToArtist(ui, artist, { expectLoader = null } = {}) {
+async function jumpToArtist(ui, artist, { expectLoader = null, onTiming = null } = {}) {
   const loaderObservation = expectLoader === false ? await ui.observeLoaderVisibility() : null;
   await openContextMenuForArtist(ui, artist);
   const jumpStartedEpoch = await ui.readBrowserEpoch();
@@ -53,6 +55,7 @@ async function jumpToArtist(ui, artist, { expectLoader = null } = {}) {
   });
   const timing = evaluateTimingBudget(performance.now() - jumpStartedAt, JUMP_ALIGNED_BUDGET);
   await stopClock();
+  onTiming?.(timing.actualMs);
   const resourceTimings = await ui.readArtistJumpResourceTimings(artist, jumpStartedEpoch);
   await test.info().attach('artist-jump-timing', {
     body: JSON.stringify({ artist, ...timing, resourceTimings }, null, 2),
@@ -111,7 +114,10 @@ async function resolveDistinctFarTargets(page, artists, fractions) {
   return targets;
 }
 
-async function waitForSyntheticRoot(page, galleryActions, navigationPanelActions, label = 'Root HTML response') {
+async function waitForSyntheticRoot(
+  page, galleryActions, navigationPanelActions, label = 'Root HTML response',
+  { budget = ROOT_HTML_BUDGET, onTiming = null } = {},
+) {
   const [response] = await Promise.all([
     page.waitForResponse(response =>
       response.request().isNavigationRequest()
@@ -121,7 +127,8 @@ async function waitForSyntheticRoot(page, galleryActions, navigationPanelActions
   ]);
   expect(response.status()).toBe(200);
   expect(await response.finished()).toBeNull();
-  const htmlTiming = evaluateTimingBudget(response.request().timing().responseEnd, ROOT_HTML_BUDGET);
+  const htmlTiming = evaluateTimingBudget(response.request().timing().responseEnd, budget);
+  onTiming?.(htmlTiming.actualMs);
   await test.info().attach('root-html-response-timing', {
     body: JSON.stringify({ label, ...htmlTiming }, null, 2), contentType: 'application/json',
   });
@@ -137,12 +144,21 @@ async function waitForSyntheticRoot(page, galleryActions, navigationPanelActions
 
 test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation', () => {
   test('far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups', async ({
+    artistTreeJumpsLocalReport,
     galleryActions,
     navigationPanelActions,
     page,
   }, testInfo) => {
     const ui = new GalleryRegressions(page);
-    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions);
+    // Each judged timing is noted the moment it is measured, so a run that fails a judgement keeps its numbers.
+    const jumpTimings = [];
+    const noteJump = (timingMs) => {
+      jumpTimings.push(timingMs);
+      artistTreeJumpsLocalReport.recordMeasuredTiming(JUMP_ALIGNED_BUDGET, 'jumpAlignedMaximumMs', Math.max(...jumpTimings));
+    };
+    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions, 'Root HTML response', {
+      onTiming: (timingMs) => artistTreeJumpsLocalReport.recordMeasuredTiming(ROOT_HTML_BUDGET, 'rootHtmlResponseMs', timingMs),
+    });
     const artists = await navigationPanelActions.readRuntimeSidebarArtistNames();
     expect(artists.length).toBeGreaterThan(1000);
 
@@ -153,7 +169,7 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     );
     expect(farTargets).toHaveLength(5);
     for (const [index, artist] of farTargets.entries()) {
-      await jumpToArtist(ui, artist);
+      await jumpToArtist(ui, artist, { onTiming: noteJump });
       if (index !== 0) continue;
       const ownership = await ui.readArtistJumpOwnership(artist);
       const renderedArtist = ownership.anchorGroupArtist || artist;
@@ -174,13 +190,13 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     }
 
     const consecutiveTargets = [farTargets[1], farTargets[2]];
-    await jumpToArtist(ui, consecutiveTargets[0]);
-    await jumpToArtist(ui, consecutiveTargets[1]);
+    await jumpToArtist(ui, consecutiveTargets[0], { onTiming: noteJump });
+    await jumpToArtist(ui, consecutiveTargets[1], { onTiming: noteJump });
 
     // parity-check: allow-read-only-measurement-evaluate -- select adjacent mounted artist groups
     const nearbyTargets = await ui.readMountedArtistsNearCenter();
     expect(nearbyTargets).toHaveLength(3);
-    for (const artist of nearbyTargets) await jumpToArtist(ui, artist, { expectLoader: false });
+    for (const artist of nearbyTargets) await jumpToArtist(ui, artist, { expectLoader: false, onTiming: noteJump });
 
     let stableAnchorComparisons = 0;
     const upwardArtists = new Set();
@@ -264,22 +280,32 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     for (const group of precedingGroups) {
       expect(group.artist).not.toBe('');
       expect(group.loadedAlbums).toBe(group.authoritativeAlbums);
-      await jumpToArtist(ui, group.artist, { expectLoader: false });
+      await jumpToArtist(ui, group.artist, { expectLoader: false, onTiming: noteJump });
       expect(await ui.readRenderedArtistAlbumCount(group.artist)).toBe(group.authoritativeAlbums);
     }
     const reloadTiming = await waitForSyntheticRoot(
-      page, galleryActions, navigationPanelActions, 'Root HTML after browsing');
+      page, galleryActions, navigationPanelActions, 'Root HTML after browsing', { budget: ROOT_HTML_AFTER_BROWSING_BUDGET,
+        onTiming: (timingMs) => artistTreeJumpsLocalReport.recordMeasuredTiming(
+          ROOT_HTML_AFTER_BROWSING_BUDGET, 'rootHtmlAfterBrowsingMs', timingMs) });
     expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
     expectTimingBudgetOutcome(expect, reloadTiming, 'Root HTML after browsing');
+    await publishJudgedTimings(artistTreeJumpsLocalReport, [
+      ['rootHtmlResponseMs', 'Root HTML response at first load', ROOT_HTML_BUDGET, htmlTiming.actualMs],
+      ['rootHtmlAfterBrowsingMs', 'Root HTML response after browsing', ROOT_HTML_AFTER_BROWSING_BUDGET, reloadTiming.actualMs],
+      ['jumpAlignedMaximumMs', 'Slowest artist jump of the case (maximum of its jumps)', JUMP_ALIGNED_BUDGET, Math.max(...jumpTimings)],
+    ]);
   });
 
   test('root continuation starts eight viewports early and never reaches a hard stop during its real request', async ({
+    artistTreeContinuationLocalReport,
     galleryActions,
     navigationPanelActions,
     page,
   }) => {
     const ui = new GalleryRegressions(page);
-    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions);
+    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions, 'Root HTML response', {
+      onTiming: (timingMs) => artistTreeContinuationLocalReport.recordMeasuredTiming(ROOT_HTML_BUDGET, 'rootHtmlResponseMs', timingMs),
+    });
 
     let requestGeometry = null;
     // parity-check: allow-read-only-measurement-evaluate -- distinguish appended albums from the initial page
@@ -345,6 +371,7 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
       continuationDuration,
       CONTINUATION_COMMITTED_BUDGET,
     );
+    artistTreeContinuationLocalReport.recordMeasuredTiming(CONTINUATION_COMMITTED_BUDGET, 'continuationCommittedMs', continuationDuration);
     await test.info().attach('root-gallery-continuation-timing', {
       body: JSON.stringify({ requestGeometry: geometry, ...continuationTiming }, null, 2),
       contentType: 'application/json',
@@ -367,6 +394,10 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     expect(crossedBoundary, 'continued native scrolling must reach a newly appended album').toBe(true);
     await expect(appendedCard).toBeInViewport();
     expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
+    await publishJudgedTimings(artistTreeContinuationLocalReport, [
+      ['rootHtmlResponseMs', 'Root HTML response at first load', ROOT_HTML_BUDGET, htmlTiming.actualMs],
+      ['continuationCommittedMs', 'Root gallery continuation commit', CONTINUATION_COMMITTED_BUDGET, continuationTiming.actualMs],
+    ]);
   });
 
   test('clearing a search keeps a deep selected artist revealed in the restored virtual tree', async ({
@@ -439,12 +470,15 @@ async function expectContiguousViewportRows(navigationPanelActions, names, targe
 
 test.describe('FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows', () => {
   test('a deep tree scrolls, selects and reloads by window without reading the whole tree', async ({
+    artistTreeWindowsLocalReport,
     galleryActions,
     navigationPanelActions,
     page,
   }) => {
     const ui = new GalleryRegressions(page);
-    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions);
+    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions, 'Root HTML response', {
+      onTiming: (timingMs) => artistTreeWindowsLocalReport.recordMeasuredTiming(ROOT_HTML_BUDGET, 'rootHtmlResponseMs', timingMs),
+    });
     // parity-check: allow-read-only-measurement-evaluate -- the tree total the root view carries
     const artistCount = await page.evaluate(() => Number(state.view.artist_count || 0));
     expect(artistCount).toBeGreaterThan(ARTIST_TREE_WINDOW_LIMIT * 5);
@@ -513,5 +547,8 @@ test.describe('FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows', () => {
       page.off('response', onResponse);
     }
     expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
+    await publishJudgedTimings(artistTreeWindowsLocalReport, [
+      ['rootHtmlResponseMs', 'Root HTML response at first load', ROOT_HTML_BUDGET, htmlTiming.actualMs],
+    ]);
   });
 });

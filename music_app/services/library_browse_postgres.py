@@ -3993,8 +3993,14 @@ class PostgresLibraryBrowseRepository:
         missing_rows: list[object] | None = None,
         include_initial_detail: bool = True,
         cache_albums: bool = False,
+        album_ids: Iterable[int] | None = None,
     ) -> dict[str, object]:
+        """``album_ids``: only these albums (and loose groups) become items. ``rows`` also holds the other albums
+        of their folders, evidence for the asked albums' copies and folders; those albums' own copies and labels
+        were not read, so an item built for one would be incomplete."""
         albums = _problematic_album_projection_payloads(rows)
+        if album_ids is not None:
+            albums = _albums_asked_for(albums, rows, album_ids)
         duplicate_candidates = [album for album in albums if album.get("_duplicate_candidate")]
         if duplicate_candidates:
             self._attach_duplicate_sources(
@@ -7425,6 +7431,20 @@ def _duplicate_sources_from_rows(
             } if defer_source_payloads and context["has_duplicate_files"] else {}),
         }
     return results
+
+
+def _albums_asked_for(
+    albums: list[dict[str, object]], rows: list[object], album_ids: Iterable[int],
+) -> list[dict[str, object]]:
+    """The projected ``albums`` that hold a row of ``album_ids`` or of no album (a loose group). A separate release
+    can hold several albums' rows, so its files decide too, not its first row's album alone."""
+    asked_ids = set(album_ids)
+    asked = [payload for row in rows
+             if (album_id := (payload := _row_mapping(row)).get("album_id")) is None or int(album_id) in asked_ids]
+    keys = {str(payload.get("album_key") or "").strip() for payload in asked} - {""}
+    paths = {str(payload.get("file_private_path") or "").strip() for payload in asked} - {""}
+    return [album for album in albums if album.get("_persisted_album_key") in keys
+            or any(track.get("path") in paths for track in album.get("tracks") or ())]
 
 
 def _problematic_album_projection_payloads(

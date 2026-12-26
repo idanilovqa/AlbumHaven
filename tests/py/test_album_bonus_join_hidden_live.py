@@ -47,8 +47,9 @@ def _decide(connection, library_id, album, count):
                                         for n in range(1, count + 1)]}]
     connection.execute("insert into integration.musicbrainz_releases (mbid,release_group_mbid,title,media,refreshed_at)"
                        " values(%s,%s,%s,%s,%s)", (release, group, "Solenium Extras", Jsonb(media), now))
-    pairing = [{"local_track_id": track_id, "disc_position": 1, "track_position": n}
-               for n, track_id in enumerate(album["track_ids"], start=1)]
+    pairing = [{"local_track_id": song["id"], "disc_number": song["disc_number"] or 1,
+                "track_number": song["track_number"], "release_disc": 1, "release_position": n}
+               for n, song in enumerate(_songs(connection, album["track_ids"]), start=1)]
     connection.execute("""insert into library.local_album_musicbrainz_releases
         (library_id,album_key,state,release_group_mbid,release_mbid,matcher_version,observed_at,match_quality,
          track_pairing)

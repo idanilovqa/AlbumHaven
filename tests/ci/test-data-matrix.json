@@ -85942,6 +85942,114 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-021 a flat album shows its release's named discs, each numbered from 1",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-named-discs"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-named-discs",
+      "mbid-shown-disc-numbering-restarts"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-named-discs"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-022 a song tagged with a placeholder shows its release's title",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-placeholder-title"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-placeholder-title-filled"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-placeholder-title"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-023 guests stand under their song as \"feat.\" names of their own, and a guest in the library opens its gallery",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-guest-credit"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-guest-credit-parts",
+      "mbid-shown-guest-opens-gallery"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-guest-credit"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-corrected-titles"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-corrected-album-title",
+      "mbid-shown-song-closing-words-kept"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-corrected-titles"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-025 cards name the edition where the library holds two editions of an album",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-card-editions"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-shown-card-edition-of-two-editions"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-shown-card-editions"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists",
     "profile": "functional-core",

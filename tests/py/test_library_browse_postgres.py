@@ -12,6 +12,7 @@ import pytest
 
 from music_app.services.utils import artist_collation_key
 
+from tests.py.search_doubles import search_statement_on_a_double
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
@@ -24,6 +25,7 @@ def _search_answers_without_the_loose_tracks_store(monkeypatch):
     monkeypatch.setattr(
         browse.PostgresLibraryBrowseRepository, "_library_loose_tracks_search_match", lambda *_args: None,
     )
+    monkeypatch.setattr(browse, "execute_on_one_plan", search_statement_on_a_double)
 
 
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):

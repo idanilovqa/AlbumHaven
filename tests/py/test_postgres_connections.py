@@ -1,5 +1,6 @@
 import threading
 import time
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -833,6 +834,8 @@ def test_warm_up_is_done_only_when_every_open_connection_is_warm():
         def __getattr__(self, _session_setting):  # the session defaults the warm-up restores
             return None
 
+        pgconn = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
+
         def rollback(self):
             pass
 
@@ -873,6 +876,8 @@ def test_warm_up_waits_for_a_connection_still_opening_instead_of_reborrowing_war
 
         def __getattr__(self, _session_setting):
             return None
+
+        pgconn = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
 
         def rollback(self):
             pass
@@ -963,6 +968,7 @@ def _statements(driver):
     "select pg_backend_pid() as pid",
     "  -- the first read\n  WITH recent AS (select 1) select * from recent",
     psycopg.sql.SQL("select {} as one").format(psycopg.sql.Literal(1)),
+    "set local plan_cache_mode = force_generic_plan",  # a search's first statement
 ])
 def test_a_first_read_on_a_connection_its_server_ended_is_served_by_a_fresh_connection(driver, read):
     ended = _lend_once_then_end_its_backend(driver)
@@ -1013,6 +1019,7 @@ def _read_through_a_cursor(connection, _ended):
      ["update app.pool_probe set id = 2"]),
     (lambda connection, _ended: connection.execute("with moved as (delete from app.pool_probe returning id) select * from moved"),
      ["with moved as (delete from app.pool_probe returning id) select * from moved"]),
+    (lambda connection, _ended: connection.execute("set statement_timeout = 5"), ["set statement_timeout = 5"]),
     (lambda connection, _ended: connection.execute("select 1; select 2"), ["select 1; select 2"]),
     (lambda connection, _ended: connection.execute("call app.pool_probe_proc()"), ["call app.pool_probe_proc()"]),
     (lambda connection, _ended: connection.execute("select pg_advisory_lock(1)"), ["select pg_advisory_lock(1)"]),
@@ -1021,7 +1028,7 @@ def _read_through_a_cursor(connection, _ended):
     (_read_after_a_write, ["insert into app.pool_probe (id) values (1)", "select id from app.pool_probe"]),
     (_read_after_an_advisory_lock, ["select pg_advisory_xact_lock(1)", "select 1"]),
     (_read_through_a_cursor, ["select 1"]),
-], ids=["insert", "update", "writing-cte", "two-statements", "call", "advisory-lock", "autocommit-read",
+], ids=["insert", "update", "writing-cte", "session-setting", "two-statements", "call", "advisory-lock", "autocommit-read",
         "read-after-a-read", "read-after-a-write", "read-after-an-advisory-lock", "read-through-a-cursor"])
 def test_a_statement_that_may_have_changed_state_is_never_retried_on_a_connection_its_server_ended(driver, use, sent):
     ended = _lend_once_then_end_its_backend(driver)

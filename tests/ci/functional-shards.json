@@ -3752,6 +3752,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
       "area": "tag-edit",

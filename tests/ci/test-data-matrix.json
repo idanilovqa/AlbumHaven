@@ -122482,6 +122482,242 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-bonus-join-ftc-mbid-034",
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "bonus-only-join-one-album",
+      "joined-songs-in-album-details",
+      "join-survives-reload-and-rescan",
+      "join-moves-no-file"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-034",
+      "filesystemCopy": "media/cases/ftc-mbid-034"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group album-bonus-join-ftc-mbid-034): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "Full Rescan (POST /refresh-api full_rescan) in beforeEach and afterEach and in the test body (tests/e2e/specs/albumBonusJoin.functional.spec.js): whole-library inventory publication adding then removing the owned artist albums",
+          "library.cover_provider_cache_entries e2e_rescan_scope misses for every other poor-art album, restored in afterEach (tests/e2e/helpers/rescanCoverPassScope.js)",
+          "one library.album_bonus_joins row for the owned albums (tests/e2e/helpers/bonusJoinFixture.js recordBonusJoin); its trigger queues library.album_separation_due",
+          "derived: the separation pass moves the two bonus tracks onto the main album row and writes one ops.log_history_events entry"
+        ],
+        "filesystem": [
+          "writes media/E2E Bonus Join <uuid>/** (Glass Harbor 3 MP3s, Glass Harbor Bonus Disc 2 MP3s, cover.png each) while the app is stopped (tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture); removes the directory in afterEach (removeBonusJoinFixture)"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach and afterEach drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Glass Harbor, Glass Harbor Bonus Disc)",
+        "media dir media/E2E Bonus Join <uuid>"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/albumBonusJoin.functional.spec.js afterEach",
+        "mechanism": "stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the rescan removes the owned albums and the join row goes with its bonus album; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "after the join the artist shows one album whose Album Details lists the album and bonus songs; a reload and a rescan keep it; every file stays in its folder (spec)",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app twice and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup in beforeEach/afterEach"
+      },
+      "evidence": [
+        "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "music_app/services/album_bonus_join_apply.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows the separation pass and the scan write are not traced statement by statement here",
+      "matchesCurrentMatrix": false,
+      "proposedChange": "test-data-matrix row FTC-ALBUM-DETAILS-023: stateMode owned-mutation -> global-mutation with globalMutationReason \"stops/restarts the app and runs whole-library Full Rescans (beforeEach/afterEach) around its owned media\"; keep setupScope isolated, appProcessScope isolated, setupGroup album-source-ownership",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.album_bonus_joins",
+            "key": {
+              "bonus_album_key": "<the owned bonus album>"
+            },
+            "keyNote": "inserted by tests/e2e/helpers/bonusJoinFixture.js recordBonusJoin; removed with the owned albums by the cleanup rescan and the harness restore",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "album-bonus-join-ftc-mbid-035",
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "bonus-join-log-history-entry",
+      "bonus-join-undo-restores-album",
+      "undone-join-not-rejoined-by-rescan",
+      "join-moves-no-file"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-035",
+      "filesystemCopy": "media/cases/ftc-mbid-035"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group album-bonus-join-ftc-mbid-035): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "Full Rescan (POST /refresh-api full_rescan) in beforeEach and afterEach and in the test body (tests/e2e/specs/albumBonusJoin.functional.spec.js): whole-library inventory publication adding then removing the owned artist albums",
+          "library.cover_provider_cache_entries e2e_rescan_scope misses for every other poor-art album, restored in afterEach (tests/e2e/helpers/rescanCoverPassScope.js)",
+          "one library.album_bonus_joins row for the owned albums (tests/e2e/helpers/bonusJoinFixture.js recordBonusJoin); its trigger queues library.album_separation_due",
+          "derived: the separation pass moves the two bonus tracks onto the main album row and writes one ops.log_history_events entry; the Undo (POST /api/musicbrainz/corrections/history/undo) sets the join apart (user_apart), moves the tracks back and writes its own entry"
+        ],
+        "filesystem": [
+          "writes media/E2E Bonus Join <uuid>/** (Glass Harbor 3 MP3s, Glass Harbor Bonus Disc 2 MP3s, cover.png each) while the app is stopped (tests/e2e/helpers/bonusJoinFixture.js createBonusJoinFixture); removes the directory in afterEach (removeBonusJoinFixture)"
+        ],
+        "settings": [
+          "none"
+        ],
+        "sessions": [
+          "managedAppLifecycle stop/restart in beforeEach and afterEach drops all in-process app state",
+          "worker storageState login reused"
+        ],
+        "providers": [
+          "post-rescan automatic cover lookup queries the loopback cover provider for the owned albums only"
+        ],
+        "background": [
+          "the album separation pass queued by each scan (music_app/services/album_separation_drain.py queue_drain)",
+          "the post-scan cover lookup, awaited by waitForScanAndCoverRefreshIdle"
+        ]
+      },
+      "ownedResources": [
+        "artist E2E Bonus Join <uuid> (Glass Harbor, Glass Harbor Bonus Disc)",
+        "media dir media/E2E Bonus Join <uuid>"
+      ],
+      "cleanup": {
+        "owner": "tests/e2e/specs/albumBonusJoin.functional.spec.js afterEach",
+        "mechanism": "stop app, rm owned media dir, restart app, Full Rescan + wait idle, then restore the remembered cover-miss rows",
+        "provesConsistency": false,
+        "evidence": "the rescan removes the owned albums and the join row goes with its bonus album; nothing checks ids, sequences, History events or projections return to their start, so the harness whole restore is the boundary"
+      },
+      "integrity": "Log History names the join and its files by name; Undo gives the bonus album exactly its songs back; a rescan does not join them again (spec)",
+      "processGroup": "own-app: managedAppLifecycle stops/restarts the app twice and Full Rescans the whole library",
+      "boundary": {
+        "kind": "global-isolated",
+        "reason": "restarts the app process and runs whole-library Full Rescans with a background cover lookup in beforeEach/afterEach"
+      },
+      "evidence": [
+        "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+        "tests/e2e/helpers/bonusJoinFixture.js",
+        "music_app/services/album_bonus_join_apply.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the rows the separation pass and the scan write are not traced statement by statement here",
+      "matchesCurrentMatrix": false,
+      "proposedChange": "test-data-matrix row FTC-ALBUM-DETAILS-023: stateMode owned-mutation -> global-mutation with globalMutationReason \"stops/restarts the app and runs whole-library Full Rescans (beforeEach/afterEach) around its owned media\"; keep setupScope isolated, appProcessScope isolated, setupGroup album-source-ownership",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.album_bonus_joins",
+            "key": {
+              "bonus_album_key": "<the owned bonus album>"
+            },
+            "keyNote": "inserted by tests/e2e/helpers/bonusJoinFixture.js recordBonusJoin; removed with the owned albums by the cleanup rescan and the harness restore",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "artist": "E2E Bonus Join <uuid>"
+            },
+            "keyNote": "scanned from the owned media folder and removed by the cleanup rescan",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",

@@ -177,7 +177,7 @@ test('IAR-005: unreachable, the copy is read-only with its notice until the serv
   await settle();
   assert.equal(client.isReadOnly(), true);
   assert.equal(notice.hidden, false);
-  assert.deepEqual(env.readOnlyCalls, [true]);
+  assert.deepEqual(env.readOnlyCalls, [false, true], 'released as the script took over, read-only once unanswered');
   assert.equal(reconciled, 0);
   assert.ok(timers.length >= 1);
 
@@ -193,7 +193,7 @@ test('IAR-005: unreachable, the copy is read-only with its notice until the serv
   await settle();
   assert.equal(client.isReadOnly(), false);
   assert.equal(notice.hidden, true);
-  assert.deepEqual(env.readOnlyCalls, [true, false]);
+  assert.deepEqual(env.readOnlyCalls, [false, true, false]);
   assert.equal(reconciled, 1);
   assert.equal(env.reloads, 0);
 });
@@ -439,7 +439,7 @@ test('bounded interaction: an unreachable copy retries one account check per tic
         counter.count('timers', timers.length - scheduled);
       });
       assert.equal(client.isReadOnly(), true);
-      assert.deepEqual(env.readOnlyCalls, [true], 'the read-only state is set once, not per retry');
+      assert.deepEqual(env.readOnlyCalls, [false, true], 'the read-only state is set once, not per retry');
       assert.equal(timers.filter(timer => timer.delay !== 10000).at(-1).delay, 2500, 'retries stay at 2.5 s, never a growing wait');
       assert.equal(env.lastProbe.url, '/app-copy/account');
       assert.equal(session.reconciled, 0);
@@ -637,4 +637,23 @@ test('an account check sent while the device was offline never words the line af
   sentOffline(new TypeError('Failed to fetch'));
   await page.settle();
   assert.equal(page.notice.texts.short.textContent, 'Offline');
+});
+
+// The page starts read-only by itself (app-copy-offline-line.js). In the Android app this script ends that as it
+// takes over; in a browser only the confirmed account does.
+test('Android: the script releases the writes before the account answers, and leaves a line already shown', async () => {
+  const { client, env, notice, settle } = setup({ marker: 'cache', unanswered: true, answer: () => new Promise(() => {}) });
+  notice.hidden = false;
+  await settle();
+  assert.deepEqual(env.readOnlyCalls, [false]);
+  assert.equal(client.isReadOnly(), false);
+  assert.equal(notice.hidden, false);
+});
+
+test("Android: another account's copy is forgotten and the page loads again", async () => {
+  const { env, posted, settle } = setup({ marker: 'cache', account: 'acct-b' });
+  env.hadRegistration = true;
+  await settle();
+  assert.deepEqual(posted, [{ type: 'forget' }]);
+  assert.equal(env.reloads, 1);
 });

@@ -344,3 +344,96 @@ def test_live_a_join_taken_apart_puts_the_songs_back_and_the_matcher_does_not_jo
         assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
         assert apply_bonus_joins(connection, library_id, [remade["id"]]) == ()
         connection.rollback()
+
+
+def test_live_an_applied_join_whose_bonus_songs_are_gone_ends_and_leaves_no_empty_row(pair):
+    """The main album keeps its own songs while the bonus songs' tracks go (their files were deleted): the join
+    ends, the emptied bonus album row is retired and the rating carried to the main album leaves it."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _rate(connection, library_id, bonus, 8)
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert _rating(connection, library_id, main) == 8
+        connection.execute("delete from library.local_tracks where id = any(%s)", (bonus["track_ids"],))
+
+        apply_bonus_joins(connection, library_id, [main["id"]])
+
+        stored = _stored(connection, library_id, bonus)
+        assert stored is None or (stored["state"], stored["reason"], stored["applied_at"], stored["carried"]) == (
+            "apart", "album_changed", None, None)
+        assert _album(connection, library_id, bonus["album_key"]) is None, "no empty bonus album row stays"
+        assert _rating(connection, library_id, main) is None, "the carried rating left the main album"
+        assert _on(connection, main["track_ids"]) == {main["album_key"]}
+        connection.rollback()
+
+
+def _second_bonus(connection, library_id, main, name="Solenium Rarities"):
+    """One more album of the main album's artist, with one song and its file."""
+    artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                   (main["id"],)).fetchone()["artist_id"]
+    root_id = connection.execute("select library_root_id from library.local_track_files where track_id = %s",
+                                 (main["track_ids"][0],)).fetchone()["library_root_id"]
+    token = main["album_key"].split("::")[0]
+    row = dict(connection.execute("""insert into library.local_albums (library_id,artist_id,album_key,title)
+        values(%s,%s,%s,%s) returning id, album_key""",
+        (library_id, artist_id, f"{token}::{name.casefold()}", name)).fetchone())
+    track_id = connection.execute("""insert into library.local_tracks
+        (library_id,album_id,artist_id,track_key,title,disc_number,track_number,duration_seconds)
+        values(%s,%s,%s,%s,%s,1,1,200) returning id""",
+        (library_id, row["id"], artist_id, f"{token}-{name}-1", f"{name} 1")).fetchone()["id"]
+    connection.execute("""insert into library.local_track_files (track_id,library_root_id,private_path,metadata)
+        values(%s,%s,%s,%s)""", (track_id, root_id, f"/{token}/{name}/01.flac", Jsonb({"scan_cache": {}})))
+    row["track_ids"] = [track_id]
+    return row
+
+
+def test_live_two_bonus_albums_rated_by_one_account_join_one_main_album_in_one_batch(pair):
+    """Both bonus albums carry a rating of the same account and the main album holds none: one rating is carried,
+    by one record, and the batch does not fail on the main album's one rating per account."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        second = _second_bonus(connection, library_id, main)
+        for album in (bonus, second):
+            _rate(connection, library_id, album, 8)
+            _record(connection, library_id, main, album)
+
+        apply_bonus_joins(connection, library_id, [bonus["id"], second["id"]])
+
+        assert _on(connection, bonus["track_ids"] + second["track_ids"]) == {main["album_key"]}
+        ratings = connection.execute("select rating from app.album_ratings where library_id = %s and album_key = %s",
+                                     (library_id, main["album_key"])).fetchall()
+        assert [row["rating"] for row in ratings] == [8], "one rating for the account"
+        carried = [_stored(connection, library_id, album)["carried"] for album in (bonus, second)]
+        assert sorted(len(value or []) for value in carried) == [0, 1], "carried by one record only"
+        connection.rollback()
+
+
+def test_live_a_join_the_user_took_apart_stays_apart_when_the_bonus_album_gets_another_key(pair):
+    """The user's Undo holds for the songs, not for the key the bonus album had: after a re-key (a scan adopting
+    its canonical key, an album-tag edit) the matcher's joined decision is stored apart, as the user left it."""
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        _take_apart(connection, library_id, bonus)
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        rekeyed = {**bonus, "album_key": bonus["album_key"] + " (canonical)"}
+        connection.execute("update library.local_albums set album_key = %s where id = %s",
+                           (rekeyed["album_key"], bonus["id"]))
+
+        decided = {"state": "joined", "reason": None, "bonus_album_id": bonus["id"], "main_album_id": main["id"],
+                   "release_mbid": str(uuid4()), "bonus_track_ids": bonus["track_ids"],
+                   "bonus_signature": songs_signature(_songs(connection, bonus["track_ids"])),
+                   "main_signature": songs_signature(_songs(connection, main["track_ids"]))}
+        _store_bonus_joins(connection, [{"bonus_joins": [decided]}], [bonus["id"], main["id"]],
+                           datetime.now(timezone.utc))
+
+        stored = _stored(connection, library_id, rekeyed)
+        assert (stored["state"], stored["reason"], stored["main_album_key"]) == ("apart", "user_apart", None)
+        assert _stored(connection, library_id, bonus) is None, "no record is left under the key it had"
+        assert apply_bonus_joins(connection, library_id, [bonus["id"], main["id"]]) == ()
+        assert _on(connection, bonus["track_ids"]) == {rekeyed["album_key"]}, "still its own album"
+        connection.rollback()

@@ -227,3 +227,29 @@ def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_ap
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
         assert _stored(connection, library_id, bonus)["reason"] == "user_apart"
+
+
+def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(watcher_repair_inventory):
+    """The bonus songs' tracks are gone while the join still reads applied: Undo takes the join apart, the record
+    stops being applied, and its Log History line counts no song as put back."""
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, _main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("delete from library.local_tracks where id = any(%s)", (bonus["track_ids"],))
+        connection.commit()
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        assert (stored["applied_at"], stored["carried"]) == (None, None), "no longer applied"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 0 and "again" not in undone["message"], "it names no song as put back"
+        assert "nothing was moved" in undone["message"].casefold()

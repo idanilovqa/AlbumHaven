@@ -88,8 +88,32 @@ def test_an_applied_join_whose_main_album_holds_none_of_its_own_songs_ends():
 def test_the_songs_of_a_join_the_user_took_apart_go_back_to_their_own_album():
     assert bonus_join_steps([_applied(state="apart", reason="user_apart")]) == [Step("back", BONUS, (11, 12))]
     assert bonus_join_steps([_record(state="apart", reason="songs_overlap")]) == []
+
+
+THIRD = "vessel choir::another album"
+
+
+def test_an_applied_join_none_of_whose_songs_is_on_the_main_album_ends():
+    """The main album still holds its own songs, but the bonus songs left it: retagged to a third album, or their
+    files deleted. The join is over, so the emptied bonus album and the carried rating do not stay behind."""
+    retagged = _applied(on=THIRD, song={"tag_names_album": True})
+    assert bonus_join_steps([retagged]) == [Step("end", BONUS, (), "album_changed")]
+    deleted = _applied()
+    deleted["bonus_songs"] = []
+    assert bonus_join_steps([deleted]) == [Step("end", BONUS, (), "album_changed")]
+    # One bonus song still on the main album: the join stands.
+    partly = _applied()
+    partly["bonus_songs"][0].update(current_key=THIRD, tag_names_album=True)
+    assert bonus_join_steps([partly]) == []
+
+
+def test_a_join_taken_apart_is_no_longer_applied_even_when_no_song_moves():
+    """Undo of a join whose songs already left the main album, or whose bonus album row is gone: no song goes
+    back, and the record still stops being applied (its carried rating leaves the main album)."""
+    assert bonus_join_steps([_applied(on=THIRD, state="apart", reason="user_apart")]) == [Step("back", BONUS, ())]
     # Without the bonus album's row there is no album to go back to.
-    assert bonus_join_steps([_applied(state="apart", reason="user_apart", bonus_exists=False)]) == []
+    assert bonus_join_steps([_applied(state="apart", reason="user_apart", bonus_exists=False)]) == [
+        Step("back", BONUS, ())]
 
 
 def test_one_song_is_one_bonus_song():

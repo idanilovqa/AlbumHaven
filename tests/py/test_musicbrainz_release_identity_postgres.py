@@ -301,10 +301,10 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
             connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-else'")
             connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-                " release_mbid, diagnostic, signals, decision_source, matcher_version, observed_at, match_quality)"
-                " values (%s, 'rel-else', %s, %s, %s, %s, '{}', 'automatic', %s, %s, %s)",
+                " release_mbid, diagnostic, signals, decision_source, matcher_version, observed_at, match_quality,"
+                " track_order_differs) values (%s, 'rel-else', %s, %s, %s, %s, '{}', 'automatic', %s, %s, %s, %s)",
                 (library_id, state, None if state == "unresolved" else GROUP, RELEASE if state == "release" else None,
-                 "title_only" if state == "unresolved" else None, version, NOW, quality))
+                 "title_only" if state == "unresolved" else None, version, NOW, quality, quality == "reordered"))
             open_now = albums["else"] not in done.matching_done(
                 connection, library_id=library_id, album_ids=[albums["else"]])
             connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))

@@ -10789,11 +10789,27 @@ def _targeted_membership_context_sql() -> str:
 
 
 def _load_file_entry_page_sql() -> str:
-    """One keyed page of the full scan cache, after %(after)s in private-path order."""
-    return _load_file_entries_sql().replace(
-        "order by library.local_track_files.private_path;",
-        "and library.local_track_files.private_path > %(after)s "
-        "order by library.local_track_files.private_path limit %(limit)s;",
+    """One keyed page of the full scan cache, after %(after)s in private-path order.
+
+    The walk names the path alone, and each file is then read by its id in a lateral subquery that cannot be
+    flattened (offset 0), so a page ends at its last row. With the conditions on the stored details in one join
+    with the walk, the planner expected fewer rows than a page holds, whatever the statistics: every page read
+    all files of the roots and sorted what was left of them."""
+    sql = _load_file_entries_sql()
+    select_start = sql.index("        select\n")
+    order_start = sql.index("        order by library.local_track_files.private_path;")
+    return (
+        sql[:select_start].replace("with bootstrap_context as (", "with bootstrap_context as materialized (")
+        + """        select paged.* from (
+          select id, private_path from library.local_track_files
+          where private_path > %(after)s order by private_path offset 0
+        ) walked cross join lateral (
+"""
+        + sql[select_start:order_start]
+        + """          and library.local_track_files.id = walked.id
+        offset 0) paged
+        order by walked.private_path limit %(limit)s;
+"""
     )
 
 

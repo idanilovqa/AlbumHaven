@@ -1,5 +1,6 @@
 import { expect } from './clockExpect.js';
 import { whileClockRuns } from './clockScope.js';
+import { noteForcedCollectionEnd, noteMeasuredClock, sinceForcedCollectionEndMs } from './interactionDisturbance.js';
 
 const POSTGRES_LIBRARY_BROWSE_SOURCE_FIELDS = [
   'view_data_source',
@@ -48,10 +49,13 @@ export async function collectJsonResponsesDuringAction(page, matchesRequest, act
  *
  * With `sidebarSelectors`, it notes at the first press where the start-up hydration follow-up stood: `pending` (its
  * timer still runs), `sent`, `applied` (the tree holds more than the selected artist) or `dropped`.
+ *
+ * `cleanupSelector` names an element of the hidden surface that the app empties in its own clean-up after the hide:
+ * the timeline then says when that clean-up's script ended, and when each of the first frames after the hide began.
  */
 export async function observeInteractionBreakdown(
   page,
-  { hiddenSelector = '', controlSelector = '', sidebarSelectors = null } = {},
+  { hiddenSelector = '', controlSelector = '', sidebarSelectors = null, cleanupSelector = '' } = {},
 ) {
   const startedAt = Date.now();
   const requests = [];
@@ -74,7 +78,7 @@ export async function observeInteractionBreakdown(
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
-  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control, sidebarSelectors: sidebar }) => {
+  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control, sidebarSelectors: sidebar, cleanedSelector }) => {
     const observe = (type, sink, options = {}) => {
       if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
       const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
@@ -90,6 +94,14 @@ export async function observeInteractionBreakdown(
       ? new MutationObserver(() => hiddenChanges.push({ at: performance.now(), hidden: watched.hidden }))
       : null;
     hiddenObserver?.observe(watched, { attributes: true, attributeFilter: ['hidden'] });
+    // An observer's callback runs once the script that made the change has returned, so this is the clean-up's end.
+    const cleanupEnds = [];
+    const cleaned = cleanedSelector ? document.querySelector(cleanedSelector) : null;
+    const cleanupObserver = cleaned
+      ? new MutationObserver(() => { if (watched?.hidden && !cleaned.childNodes.length) cleanupEnds.push(performance.now()); })
+      : null;
+    cleanupObserver?.observe(cleaned, { childList: true });
+    const framesAfterHide = [];
     const pointerEvents = [];
     const followup = { atPress: null };
     const readFollowup = () => {
@@ -107,7 +119,7 @@ export async function observeInteractionBreakdown(
     pointerEventTypes.forEach((type) => window.addEventListener(type, onPointerEvent, { capture: true, passive: true }));
     const controlFrames = [];
     const controlWatch = { frame: 0, node: null, seen: '', frames: 0, longestGap: 0, lastAt: 0 };
-    const readControl = (at) => {
+    const readControlBox = (at) => {
       const node = document.querySelector(control);
       const box = node?.getBoundingClientRect();
       const shown = Boolean(box && box.width > 0 && box.height > 0);
@@ -117,22 +129,29 @@ export async function observeInteractionBreakdown(
         box: shown ? [box.left, box.top, box.width, box.height].map((value) => Math.round(value * 100) / 100) : null,
         receivesEvents: Boolean(under && node.contains(under)),
       };
-      if (controlWatch.lastAt) controlWatch.longestGap = Math.max(controlWatch.longestGap, at - controlWatch.lastAt);
-      controlWatch.lastAt = at;
       controlWatch.node = node;
-      controlWatch.frames += 1;
       const seen = JSON.stringify(now);
       if (seen !== controlWatch.seen && controlFrames.length < 40) controlFrames.push({ at, ...now });
       controlWatch.seen = seen;
-      controlWatch.frame = controlWatch.frames < 240 ? requestAnimationFrame(readControl) : 0;
     };
-    if (control) controlWatch.frame = requestAnimationFrame(readControl);
+    const readFrame = (at) => {
+      if (cleaned && watched?.hidden && framesAfterHide.length < 8) framesAfterHide.push({ at, calledAt: performance.now() });
+      if (controlWatch.lastAt) controlWatch.longestGap = Math.max(controlWatch.longestGap, at - controlWatch.lastAt);
+      controlWatch.lastAt = at;
+      if (control) readControlBox(at);
+      controlWatch.frames += 1;
+      controlWatch.frame = controlWatch.frames < 240 ? requestAnimationFrame(readFrame) : 0;
+    };
+    if (control || cleaned) controlWatch.frame = requestAnimationFrame(readFrame);
     return {
       tasks,
       frames,
       inputs,
       hiddenChanges,
       hiddenObserver,
+      cleanupEnds,
+      cleanupObserver,
+      framesAfterHide,
       pointerEvents,
       followup,
       stopPointerEvents: () => pointerEventTypes.forEach((type) => window.removeEventListener(type, onPointerEvent, { capture: true })),
@@ -145,14 +164,18 @@ export async function observeInteractionBreakdown(
       startedAt: performance.now(),
       startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
-  }, { watchedSelector: hiddenSelector, controlSelector, sidebarSelectors });
+  }, { watchedSelector: hiddenSelector, controlSelector, sidebarSelectors, cleanedSelector: cleanupSelector });
   return {
-    async stop() {
+    // `cleanupFrames`: how many more frames to give a clean-up that has not ended yet, before reading.
+    async stop({ cleanupFrames = 0 } = {}) {
       page.off('requestfinished', onFinished);
       page.off('requestfailed', onFailed);
       try {
         // parity-check: allow-read-only-measurement-evaluate -- read and release only this breakdown's observers
-        const timeline = await browser.evaluate((sample) => {
+        const timeline = await browser.evaluate(async (sample, framesLeft) => {
+          for (let frame = 0; frame < framesLeft && !sample.cleanupEnds.length; frame += 1) {
+            await new Promise((resolve) => { requestAnimationFrame(resolve); });
+          }
           const since = (time) => Math.round(time - sample.startedAt);
           const tasks = [...sample.tasks, ...(sample.taskObserver?.takeRecords() || [])];
           const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
@@ -161,6 +184,7 @@ export async function observeInteractionBreakdown(
           sample.frameObserver?.disconnect();
           sample.inputObserver?.disconnect();
           sample.hiddenObserver?.disconnect();
+          sample.cleanupObserver?.disconnect();
           sample.stopPointerEvents();
           cancelAnimationFrame(sample.controlWatch.frame);
           return {
@@ -178,6 +202,8 @@ export async function observeInteractionBreakdown(
             pointerEvents: sample.pointerEvents.map((event) => ({ type: event.type, sentMs: since(event.sentAt), atMs: since(event.at) })),
             ...(sample.followup.atPress ? { startupFollowupAtPress: sample.followup.atPress } : {}),
             hiddenChanges: sample.hiddenChanges.map((change) => ({ atMs: since(change.at), hidden: change.hidden })),
+            cleanupEndsMs: sample.cleanupEnds.map(since),
+            framesAfterHide: sample.framesAfterHide.map((frame) => ({ frameMs: since(frame.at), calledMs: since(frame.calledAt) })),
             controlFrames: sample.controlFrames.map(({ at, ...frame }) => ({ atMs: since(at), ...frame })),
             controlFramesSeen: sample.controlWatch.frames,
             controlLongestFrameGapMs: Math.round(sample.controlWatch.longestGap),
@@ -198,7 +224,7 @@ export async function observeInteractionBreakdown(
               .filter((mark) => mark.name.startsWith('album-haven:') && mark.startTime >= sample.startedAt)
               .map((mark) => ({ name: mark.name, atMs: since(mark.startTime) })),
           };
-        });
+        }, cleanupFrames);
         return { ...timeline, requests: requests.sort((a, b) => a.startMs - b.startMs) };
       } finally {
         await browser.dispose();
@@ -329,6 +355,7 @@ export async function collectGarbage(cdpSession) {
   if (!cdpSession) return;
   await cdpSession.send('HeapProfiler.enable');
   await cdpSession.send('HeapProfiler.collectGarbage');
+  noteForcedCollectionEnd();
 }
 
 async function readMeasureMemory(page) {
@@ -427,6 +454,7 @@ export async function sampleMemoryPoint(page) {
 }
 
 export async function measureActionTime(action, readyCheck = null) {
+  const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   const startedAt = Date.now();
   const { end } = await whileClockRuns(async () => {
     await action();
@@ -434,7 +462,9 @@ export async function measureActionTime(action, readyCheck = null) {
       await readyCheck();
     }
   }, Date.now);
-  return end - startedAt;
+  const durationMs = end - startedAt;
+  noteMeasuredClock({ kind: 'action', collectionEndedBeforeStartMs, durationMs });
+  return durationMs;
 }
 
 /**
@@ -443,6 +473,7 @@ export async function measureActionTime(action, readyCheck = null) {
  * list adds over later frames) still counts against the freeze guard without counting toward the time.
  */
 export async function measureInteractionToPaint(page, action, readyCheck = null, { settle = null } = {}) {
+  const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
   const measurement = await page.evaluateHandle(() => {
     const samples = [];
@@ -525,6 +556,9 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
           });
         }));
       }), durationMs);
+    });
+    noteMeasuredClock({
+      kind: 'paint', collectionEndedBeforeStartMs, durationMs: end.durationMs, longTasks: end.longTaskCount, longestTaskMs: end.maxLongTaskMs,
     });
     return end;
   } finally {

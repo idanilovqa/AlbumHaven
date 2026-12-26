@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -108,8 +108,39 @@ def _is_missing_file(exc: BaseException) -> bool:
     )
 
 
+def _file_stamp(path: str) -> tuple[int, int] | None:
+    try:
+        found = Path(path).stat()
+    except OSError:
+        return None
+    return found.st_size, found.st_mtime_ns
+
+
+@contextmanager
+def _failed_write_marked(path: str) -> Iterator[None]:
+    """Mark a failed write's error with what the write left behind, by the file's size and time before and after:
+    ``write_broke_off`` when it stopped after its first byte, ``write_finished`` when only a later step failed."""
+    before = _file_stamp(path)
+    try:
+        yield
+    except Exception as exc:
+        # A file that is not there was refused at its open.
+        written = _file_stamp(path) != before and not _is_missing_file(exc)
+        exc.write_broke_off = written and any(
+            getattr(error, "tag_write_step", "") == "save" for error in _error_chain(exc)
+        )
+        exc.write_finished = written and not exc.write_broke_off
+        raise
+
+
+def _write_broke_off(exc: BaseException) -> bool:
+    return getattr(exc, "write_broke_off", False)
+
+
 def _unsaved_reason(exc: BaseException) -> str:
     """Why one file was not saved, in the owner's words for Log History (no path, no raw error)."""
+    if _write_broke_off(exc):
+        return "the app could not finish writing the file"
     if _is_missing_file(exc):
         return "the file is missing"
     if isinstance(exc, TagVerificationError):
@@ -149,7 +180,8 @@ def write_media_tags_retrying_transient_errors(
     while True:
         tries += 1
         try:
-            written = apply_repairs_worker(path, values)
+            with _failed_write_marked(path):
+                written = apply_repairs_worker(path, values)
         except Exception as exc:
             refusal = _refused_open(exc)
             number = refusal and windows_open_error(path, writing=refusal[0] == "save")
@@ -404,7 +436,7 @@ def _run_edit_jobs(
                 _path, changed, changed_fields = future.result()
             except Exception as exc:
                 failures.append((job_index, raw_path, exc))
-                if isinstance(exc, TagVerificationError):
+                if isinstance(exc, TagVerificationError) or getattr(exc, "write_finished", False):
                     # The writer saved before it read back: the file may hold the new values, so it is put back too.
                     completed_changes.append((job_index, raw_path, entry, repairs, sorted(repairs)))
                 continue
@@ -444,7 +476,9 @@ def _run_edit_jobs(
     if failures:
         failed_paths = {path for _index, path, _exc in failures}
         reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
-        compensation_failures: list[str] = []
+        # Nothing is written into a file whose write broke off: its old tags would go over moved audio.
+        unfinished = {path for _index, path, exc in failures if _write_broke_off(exc)}
+        compensation_failures = [f"{path}: {reasons[path]}" for path in sorted(unfinished)]
         restore_patience = HeldFilePatience()
 
         def put_back(changes) -> None:
@@ -459,6 +493,9 @@ def _run_edit_jobs(
                     )
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
+                    if _write_broke_off(exc):
+                        unfinished.add(raw_path)
+                        reasons[raw_path] = _unsaved_reason(exc)
 
         # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
         # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
@@ -481,7 +518,7 @@ def _run_edit_jobs(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=failed_paths,
+            paths=failed_paths | unfinished,
             error_text=error_text,
             config=config,
             logger=logger,
@@ -489,16 +526,11 @@ def _run_edit_jobs(
             log_app_event=log_app_event,
             reasons=reasons,
         )
+        entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
         if partial:
-            entries = {raw_path: entry for raw_path, entry, _repairs in repair_jobs}
             failure_payload["edit_outcome"] = "partially_saved"
             failure_payload["unsaved_tracks"] = [
-                {
-                    "path": path,
-                    "title": str(entries[path].get("title") or ""),
-                    "file_name": PureWindowsPath(path).name,
-                    "reason": reasons[path],
-                }
+                {"path": path, **_track_shown_as(path, entries[path]), "reason": reasons[path]}
                 for path in sorted(failed_paths)
             ]
             completed_changes = [change for change in completed_changes if change[1] not in failed_paths]
@@ -512,7 +544,9 @@ def _run_edit_jobs(
         # EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): a file cut before Apply is "missing", never "read-only",
         # and the page counts the files that could not be saved.
         missing_paths = [path for _index, path, exc in failures if _is_missing_file(exc)]
-        if missing_paths:
+        if unfinished:
+            _name_unfinished_tracks(failure_payload, unfinished, entries)
+        elif missing_paths:
             failure_payload["failure_stage"] = "media_missing"
             failure_payload["failed_file_count"] = len(missing_paths)
         else:
@@ -524,6 +558,16 @@ def _run_edit_jobs(
     return _keep_completed_changes(
         completed_changes, updated_file_cache, update_cache_entry_after_repairs,
     ), skipped_files, None
+
+
+def _track_shown_as(path: str, entry: JsonDict) -> JsonDict:
+    return {"title": str(entry.get("title") or ""), "file_name": PureWindowsPath(path).name}
+
+
+def _name_unfinished_tracks(failure_payload: JsonDict, paths: Iterable[str], entries: Mapping[str, JsonDict]) -> None:
+    """The page names the files whose write broke off: the person has to check that each still plays."""
+    failure_payload["failure_stage"] = "media_unfinished"
+    failure_payload["unfinished_tracks"] = [_track_shown_as(path, entries[path]) for path in sorted(paths)]
 
 
 def _keep_completed_changes(
@@ -1131,6 +1175,7 @@ def _handle_edit_tags_request_after_reservation(
         )
     except Exception as exc:
         compensation_failures: list[str] = []
+        unfinished: dict[str, str] = {}
         restore_patience = HeldFilePatience()
         changed_fields_by_path = {
             path: set(item.get("fields") or [])
@@ -1147,6 +1192,8 @@ def _handle_edit_tags_request_after_reservation(
                 )
             except Exception as compensation_exc:
                 compensation_failures.append(f"{path}: {compensation_exc}")
+                if _write_broke_off(compensation_exc):
+                    unfinished[path] = _unsaved_reason(compensation_exc)
         error_text = f"Failed to save track exceptions: {exc}"
         if compensation_failures:
             error_text += (
@@ -1155,13 +1202,16 @@ def _handle_edit_tags_request_after_reservation(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=[path for path, _entry, _value in exception_updates],
+            paths=[*unfinished, *(path for path, _entry, _value in exception_updates)],
             error_text=error_text,
             config=config,
             logger=logger,
             append_log_history=append_log_history,
             log_app_event=log_app_event,
+            reasons=unfinished,
         )
+        if unfinished:
+            _name_unfinished_tracks(failure_payload, unfinished, {path: entry for path, entry, _ in repair_jobs})
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         return failure_payload, 500
     for path, entry, override_payload in exception_updates:

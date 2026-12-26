@@ -44,13 +44,14 @@ class _Hold:
         self.handle = self._kernel32.CreateFileW(str(path), 0x80000000, shares, None, 3, 0, None)
         assert self.handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
 
-    def lock_for_reading(self) -> None:
-        """Every byte may be read by others and written by nobody."""
+    def lock_for_reading(self, offset: int = 0, count: int = 0xFFFFFFFF) -> None:
+        """These bytes (every one, unless told) may be read by others and written by nobody."""
         overlapped = (ctypes.c_byte * 32)()
+        ctypes.c_uint32.from_buffer(overlapped, 16).value = offset
         self._kernel32.LockFileEx.argtypes = [
             wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
         ]
-        assert self._kernel32.LockFileEx(self.handle, 1, 0, 0xFFFFFFFF, 0, overlapped), ctypes.get_last_error()
+        assert self._kernel32.LockFileEx(self.handle, 1, 0, count, 0, overlapped), ctypes.get_last_error()
 
     def release(self) -> None:
         handle, self.handle = self.handle, None
@@ -140,8 +141,8 @@ def test_a_file_that_stays_held_fails_after_every_pause_with_its_old_tags(tmp_pa
     assert line.startswith("Tag write needed 5 tries: failed, step=save ")
 
 
-def _save(paths, write, workers=2):
-    history = []
+def _save(paths, write, workers=2, history=None, **options):
+    history = [] if history is None else history
     changed, _skipped, failure = edit_workflows._run_edit_jobs(
         album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": str(path)} for path in paths]},
         repair_jobs=[(str(path), {"path": str(path), "title": "Old"}, {"title": "New"}) for path in paths],
@@ -149,9 +150,18 @@ def _save(paths, write, workers=2):
         apply_repairs_worker=write, update_cache_entry_after_repairs=lambda *_args: {},
         append_log_history=lambda _config, entry: history.append(entry), log_app_event=lambda *_a, **_k: None,
         updated_file_cache={}, action_name="Edit tags", failure_prefix="Failed to edit tags for",
-        edit_write_workers=workers,
+        edit_write_workers=workers, **options,
     )
     return changed, failure
+
+
+# Longer than the room an earlier write left, so the audio behind the tag has to move.
+_LONG = "New " * 3000
+
+
+def _break_off(hold, path: Path) -> None:
+    """The file may be made longer; moving its audio then meets a locked byte."""
+    hold(path, _READING_AND_WRITING).lock_for_reading(path.stat().st_size // 2, 1)
 
 
 @pytest.mark.parametrize("files", [6, 40])
@@ -280,3 +290,88 @@ def test_a_written_file_that_is_held_for_a_moment_is_still_put_back(tmp_path, ho
     holders[0].join()
     assert failure["edit_outcome"] == "failed_rolled_back" and _title(first) == "Old"
     assert len(writes.tried) > 2
+
+
+@pytest.mark.parametrize("partly", [False, True])
+def test_a_write_that_broke_off_is_never_reported_as_put_back(tmp_path, hold, writes, partly):
+    """The save fails as a whole, its other file is put back, and the person learns which file to check."""
+    first, second = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
+    size = second.stat().st_size
+
+    def write(raw_path, repairs):
+        if raw_path == str(second):
+            _break_off(hold, second)
+            repairs = {"title": _LONG}
+        return writes.write(raw_path, repairs)
+
+    history = []
+    changed, failure = _save(
+        [first, second], write, workers=1, history=history,
+        **({"keep_saved_files": lambda _error: True} if partly else {}),
+    )
+
+    assert second.stat().st_size > size, "the write broke off after its first bytes"
+    assert changed == [] and failure["edit_outcome"] == "recovery_pending"
+    assert failure["failure_stage"] == "media_unfinished"
+    assert failure["unfinished_tracks"] == [{"title": "Old", "file_name": "02.mp3"}]
+    assert history[0]["failed_files"] == [{"name": "02.mp3", "reason": "the app could not finish writing the file"}]
+    assert _title(first) == "Old" and writes.tried.count(str(second)) == 1
+
+
+def test_a_refused_write_that_changed_nothing_needs_no_putting_back(tmp_path, hold, writes):
+    path = _mp3(tmp_path / "01.mp3")
+    before = path.read_bytes()
+    hold(path, _READING_AND_WRITING).lock_for_reading()
+
+    _changed, failure = _save([path], writes.write)
+
+    assert (failure["edit_outcome"], failure["failure_stage"]) == ("failed_rolled_back", "media_write")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("held_on, outcome, title", [(False, "failed_rolled_back", "Old"), (True, "recovery_pending", "New")])
+def test_a_finished_write_that_cannot_be_read_back_is_put_back(
+    tmp_path, hold, writes, pauses, monkeypatch, held_on, outcome, title,
+):
+    path = _mp3(tmp_path / "01.mp3")
+    open_tags, opened, holds = metadata._open_tag_file, [], []
+
+    def hold_before_the_read_back(target, *, easy):
+        opened.append(target)
+        if len(opened) == 2:
+            holds.append(hold(path, _NOTHING))
+            try:
+                return open_tags(target, easy=easy)
+            finally:
+                if not held_on:
+                    holds[0].release()
+        return open_tags(target, easy=easy)
+
+    monkeypatch.setattr(metadata, "_open_tag_file", hold_before_the_read_back)
+    _changed, failure = _save([path], writes.write)
+    holds[0].release()
+
+    assert (failure["edit_outcome"], failure["failure_stage"]) == (outcome, "media_write")
+    assert _title(path) == title
+
+
+def test_a_file_whose_putting_back_broke_off_is_named_too(tmp_path, hold, writes):
+    first, second = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
+
+    def write(raw_path, repairs):
+        if raw_path == str(second):
+            raise RuntimeError("second write failed")
+        if repairs["title"] == "Old":
+            _break_off(hold, first)
+            repairs = {"title": _LONG}
+        return writes.write(raw_path, repairs)
+
+    history = []
+    _changed, failure = _save([first, second], write, workers=1, history=history)
+
+    assert (failure["edit_outcome"], failure["failure_stage"]) == ("recovery_pending", "media_unfinished")
+    assert failure["unfinished_tracks"] == [{"title": "Old", "file_name": "01.mp3"}]
+    assert history[0]["failed_files"] == [
+        {"name": "01.mp3", "reason": "the app could not finish writing the file"},
+        {"name": "02.mp3", "reason": "the file could not be written"},
+    ]

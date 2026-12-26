@@ -122,7 +122,7 @@ def test_0760_marks_only_the_albums_that_may_name_an_edition(monkeypatch):
     ("Amber Cedar", "Mono", "", 0),
     ("Amber Cedar", None, "", 0),
     ("Amber Cedar", "Deluxe Edition", "decision_source = 'manual'", 0),
-    ("Amber Cedar", "Deluxe Edition", "state = 'release_group', release_mbid = null", 0),
+    ("Amber Cedar", "Deluxe Edition", "state = 'release_group', release_mbid = null, match_quality = null", 0),
 ])
 def test_0760_queues_the_certain_decisions_the_editions_tag_can_change(monkeypatch, title, tag, changed, queued):
     from tests.py.test_musicbrainz_release_group_title_marks_postgres import _decided

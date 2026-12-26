@@ -10048,3 +10048,12 @@ test('a release held under exactly the named key is read alone, beside its sibli
   await context.refreshAlbumsAfterCoverSave(['split::year::2004']);
   assert.deepEqual([calls.shown, reloads()], [[['split::year::2004', 'new']], false]);
 });
+
+test('an album named without a year and held with and without one loads the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split']);
+  assert.deepEqual([calls.shown, reloads()], [[], true]);
+});

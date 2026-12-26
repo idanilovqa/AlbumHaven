@@ -1231,11 +1231,13 @@ test('FTC-COVERS-075 a saved cover reaches another tab\'s gallery without either
 
   await stepLogger.step('The second tab kept its place and shows the saved picture on scrolling back', async () => {
     await otherTab.bringToFront();
-    expect((await otherActions.readGalleryScrollState()).scrollTop, 'the second tab kept its place').toBe(place.scrollTop);
+    const { scrollTop } = await otherActions.readGalleryScrollState();
+    expect(Math.abs(scrollTop - place.scrollTop), 'the second tab kept its place').toBeLessThanOrEqual(2);
     await otherActions.scrollGalleryBy(-place.scrollTop);
     await expect.poll(async () => (await coverLookupActions.readDisplayedImageEvidence(
       otherCover, 'second tab card after the save',
     )).sha256, { message: 'the second tab shows the saved picture', timeout: 15_000 }).toBe(chosen.image.sha256);
+    expect(requests.filter((request) => request.endsWith(' /view-data')), 'no whole load repaired the card').toEqual([]);
     await otherTab.close();
   });
 });

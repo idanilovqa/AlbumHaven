@@ -29751,8 +29751,8 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
   let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
     .map((album) => [getAlbumRequestKey(album), album]));
-  // A key the page holds exactly as named is that release, not its siblings of other years.
-  if (albumKeys.every((key) => held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
   // No more albums than loading the view reads: the view, and the open album.
   if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
     || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {

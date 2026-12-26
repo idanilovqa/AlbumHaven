@@ -5309,12 +5309,9 @@ def test_root_startup_preview_reads_payload_entries_then_the_chosen_albums_rows_
     ]
     assert executions[1][1]["artist_ids"] == ["name:first", "name:second"]
     assert executions[1][1]["per_artist"] == browse_module._SEARCH_PREVIEW_ALBUM_LIMIT
-    assert executions[2] == (browse_module._PAGE_ARTIST_FACTS_SQL,
-                             {"facts_album_ids": [11, 21], "facts_artist_keys": []})
-    assert executions[3][0] == browse_module._root_gallery_page_rows_sql(named_artists=True)
-    assert executions[3][1]["gallery_album_ids"] == [11, 21]
-    assert executions[3][1]["artist_keys"] == ["first", "second"]
-    assert len(executions) == 4
+    assert executions[2][0] == browse_module._root_gallery_page_rows_sql(named_artists=True)
+    assert executions[2][1]["gallery_album_ids"] == [11, 21]
+    assert executions[2][1]["artist_keys"] == ["first", "second"]
     for sql, _params in executions:
         assert "local_tracks" not in sql and "local_track_files" not in sql
 
@@ -8987,11 +8984,6 @@ def test_postgres_artist_identity_queries_collapse_repeated_whitespace_and_prese
     assert executed[0][1]["artist_name"] == "Signal Family Lead"
     assert executed[0][1]["artist_key"] == "signal family lead"
     assert "where library.local_artists.artist_key = %(artist_key)s" in executed[0][0]
-    # Before each of its rows' reads, the keyed read of what its artists need.
-    facts = [params for sql, params in executed if "facts_artist_keys" in params]
-    assert [params["facts_artist_keys"] for params in facts] == [
-        ["signal family lead"], ["signal family lead"], ["signal family lead", "signal family relative"]]
-    executed = [entry for entry in executed if "facts_artist_keys" not in entry[1]]
     assert executed[1][1]["artist_keys"] == ["signal family lead"]
     assert executed[2][1]["artist_keys"] == ["signal family lead"]
     assert executed[3][1]["artist_names"] == [

@@ -153,13 +153,13 @@ def test_every_selection_loader_resolves_a_label_and_leaves_plain_requests_as_th
     view_state = browse._root_sidebar_view_state({})
     split = _Connection(_ROWS)
     rows = getattr(repository, loader)(["Avelok (Poland)"], view_state, connection=split)
-    assert split.params[-1]["artist_keys"] == ["avelok (poland)", "avelok"]
+    assert split.params[0]["artist_keys"] == ["avelok (poland)", "avelok"]
     assert [row["album_key"] for row in rows] == ["hunt"]
 
     unsplit_rows = [{"artist_name": "Avlen", "album_key": "angels"}]
     unsplit = _Connection(unsplit_rows)
     assert getattr(repository, loader)(["Avlen"], view_state, connection=unsplit) == unsplit_rows
-    assert unsplit.params[-1]["artist_keys"] == ["avlen"]
+    assert unsplit.params[0]["artist_keys"] == ["avlen"]
 
 
 def test_the_tree_start_keeps_every_group_of_a_name_it_asked_for_by_local_name():

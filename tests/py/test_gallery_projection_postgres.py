@@ -729,9 +729,6 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
             calls.append((sql, params))
             if "gallery_album_ids" in (params or {}):
                 result = [row for row in rows if row["album_id"] in params["gallery_album_ids"]]
-            elif sql == browse._PAGE_ARTIST_FACTS_SQL:
-                assert len(params["facts_album_ids"]) == size
-                result = []
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:

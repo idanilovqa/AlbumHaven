@@ -1214,8 +1214,6 @@ class _PublishedGalleryDatabase:
                 {"payload": self._occurrence(ordinal)}
                 for ordinal in range(params["offset"], min(params["end"], self.album_count))
             )
-        if "facts_album_ids" in params:
-            return _Rows([{"split": False, "collaboration": False, "discogs": False}])
         if "gallery_album_ids" in params:
             return _Rows(self._album_row(album_id) for album_id in sorted(params["gallery_album_ids"]))
         if "alias_to_canonical" in text:

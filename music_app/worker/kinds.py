@@ -22,6 +22,8 @@ from music_app.services.lastfm_retry import SUBMIT_JOB_KIND as LASTFM_SUBMIT_JOB
 from music_app.services.lastfm_retry import run_check_job as run_lastfm_check_job
 from music_app.services.lastfm_retry import run_submission_job as run_lastfm_submission_job
 from music_app.services.library_scan_job import SCAN_JOB_KIND, run_scan_job
+from music_app.services.library_watch_worker import WATCH_RECOVER_JOB_KIND, watching_here
+from music_app.services.library_watch_worker import run_recover_job as run_watch_recover_job
 from music_app.services.musicbrainz_artist_sync import WAKE_JOB_KIND as ARTIST_SYNC_WAKE_JOB_KIND
 from music_app.services.musicbrainz_artist_sync import hosted_artist_sync
 from music_app.services.musicbrainz_artist_sync import run_wake_job as run_artist_sync_wake_job
@@ -112,3 +114,5 @@ def register(registry: Registry) -> None:
     # Slice 5: the library watcher, one per library (a session advisory lock); web keeps the reconciles its
     # requests wait on.
     registry.add_service(HostedService("library-watch", "watch", _library_watch))
+    # The watcher's recovery after a full rescan: the scan queues it, and only the worker that watches claims it.
+    registry.add_kind(JobKind(WATCH_RECOVER_JOB_KIND, "watch", run_watch_recover_job, claimable=watching_here))

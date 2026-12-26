@@ -1285,6 +1285,232 @@ def _library_sql_hazards(
     } for table, line in sorted(found.items())]
 
 
+# SQL text one module holds and another runs (a CTE constant built into a second module's statement). A hazard belongs
+# to the file that runs a statement, so a change to its text alone reached no contract. The text is followed through
+# module-level constants and the functions that return it, over any number of modules; SQL kept in a class attribute
+# or returned by a method is not.
+_SQL_STATEMENT = re.compile(
+    r"\bselect\b.*\bfrom\b|\binsert\s+into\b|\bdelete\s+from\b|\bupdate\b.*\bset\b"
+    r"|\b(?:from|join)\s+[a-z_]+\.[a-z_]+|\bwhere\s+[\w.(]+\s*(?:=|<|>|(?:in|is|not|like)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_TEXT_METHODS = frozenset({"format", "join", "replace", "strip", "lstrip", "rstrip", "dedent"})
+
+
+class SqlTextSources:
+    """Which modules' SQL text a name stands for."""
+
+    def __init__(self, index: Index):
+        self.index = index
+        self._found: dict[tuple[str, str], frozenset[str]] = {}
+        # Names put into a statement: SQL text whatever they spell (`regexp_replace(...)`, a column list).
+        self._fragments: set[tuple[str, str]] = set()
+        for module in index.modules.values():
+            for values in module.assignments.values():
+                for value in values:
+                    self._collect_fragments(value, module, None)
+        for definition in _all_definitions(list(index.modules.values())):
+            for node in _own_nodes(definition):
+                self._collect_fragments(node, index.modules[definition.module], definition)
+
+    def _collect_fragments(self, node: ast.AST, module: Module, owner: Definition | None) -> None:
+        if not isinstance(node, (ast.JoinedStr, ast.BinOp, ast.Call)):
+            return
+        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Attribute) and node.func.attr in _TEXT_METHODS):
+            return
+        literals = [part.value for part in ast.walk(node) if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+        if not _SQL_STATEMENT.search(" ".join(literals)):
+            return
+        pending = [(node, module, owner)]
+        followed: set[int] = set()
+        while pending:
+            value, module, owner = pending.pop()
+            if id(value) in followed:
+                continue
+            followed.add(id(value))
+            for part in ast.walk(value):
+                bound = _binding_values(owner, part.id) if owner is not None and isinstance(part, ast.Name) else []
+                if bound:
+                    pending.extend((item, module, owner) for item in bound)
+                    continue
+                key = self._definer(part, module)
+                if key is None or key in self._fragments:
+                    continue
+                self._fragments.add(key)
+                pending.extend((item, self.index.modules[key[0]], within) for item, within in self._values(*key))
+
+    def _definer(self, node: ast.AST, module: Module) -> tuple[str, str] | None:
+        """The module and name of the constant or function an expression names, through its imports."""
+        if isinstance(node, ast.Name):
+            key = (module.name, node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in module.imports:
+            source, member = module.imports[node.value.id]
+            key = (source if member is None else f"{source}.{member}", node.attr)
+        else:
+            return None
+        for _ in range(8):
+            source = self.index.modules.get(key[0])
+            if source is None:
+                return None
+            if key[1] in source.functions or key[1] in source.assignments:
+                return key
+            imported = source.imports.get(key[1])
+            if not imported or not imported[1]:
+                return None
+            key = (imported[0], imported[1])
+        return None
+
+    def _values(self, module_name: str, name: str) -> list[tuple[ast.AST | None, Definition | None]]:
+        """What a module-level constant is assigned, or what a function returns."""
+        module = self.index.modules[module_name]
+        if name in module.functions:
+            definition = module.functions[name]
+            return [(node.value, definition) for node in _own_nodes(definition) if isinstance(node, ast.Return) and node.value]
+        return [(value, None) for value in module.assignments[name]]
+
+    def symbol(self, module_name: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> frozenset[str]:
+        """The modules holding the SQL text of a module-level constant or of what a function returns."""
+        key = (module_name, name)
+        module = self.index.modules.get(module_name)
+        if key in self._found or module is None or key in seen:
+            return self._found.get(key, frozenset())
+        within = seen | {key}
+        if name in module.functions or name in module.assignments:
+            own = {module.path} if key in self._fragments else set()
+            found = frozenset(own).union(*(
+                self._expression(value, module, owner, within) for value, owner in self._values(module_name, name)
+            ))
+        else:
+            imported = module.imports.get(name)
+            found = self.symbol(imported[0], imported[1], within) if imported and imported[1] else frozenset()
+        # A result found inside a cycle may be partial: only a lookup that started here is final.
+        if not seen:
+            self._found[key] = found
+        return found
+
+    def _expression(self, value: ast.AST, module: Module, owner: Definition | None, seen, bound=frozenset()) -> frozenset[str]:
+        found: set[str] = set()
+        text: list[str] = []
+        pending = [value]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Constant):
+                text.append(node.value if isinstance(node.value, str) else "")
+            elif isinstance(node, ast.Call):
+                # Only a call that hands text on: a query's rows are not its text.
+                pending.append(node.func)
+                if isinstance(node.func, ast.Attribute) and node.func.attr in _TEXT_METHODS or self.named(node.func, module, seen):
+                    pending.extend([*node.args, *(keyword.value for keyword in node.keywords)])
+            elif isinstance(node, ast.Name) and owner is not None and _binding_values(owner, node.id):
+                if node.id not in bound:
+                    for assigned in _binding_values(owner, node.id):
+                        found |= self._expression(assigned, module, owner, seen, bound | {node.id})
+            elif named := self.named(node, module, seen):
+                found |= named
+            else:
+                pending.extend(ast.iter_child_nodes(node))
+        return frozenset(found | {module.path}) if _SQL_STATEMENT.search(" ".join(reversed(text))) else frozenset(found)
+
+    def named(self, node: ast.AST, module: Module, seen=frozenset()) -> frozenset[str]:
+        if isinstance(node, ast.Name):
+            return self.symbol(module.name, node.id, seen)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in module.imports:
+            source, member = module.imports[node.value.id]
+            return self.symbol(source if member is None else f"{source}.{member}", node.attr, seen)
+        return frozenset()
+
+    def run_by(self, definition: Definition) -> frozenset[str]:
+        """The other modules whose SQL text a definition names."""
+        module = self.index.modules[definition.module]
+        local = set(_parameter_names(definition))
+        found: set[str] = set()
+        for node in _own_nodes(definition):
+            if isinstance(node, ast.Name) and (node.id in local or _binding_values(definition, node.id)):
+                continue
+            if isinstance(getattr(node, "ctx", None), ast.Load):
+                found |= self.named(node, module)
+        return frozenset(found - {definition.path})
+
+
+def _mentioned(definition: Definition, index: Index) -> tuple[list[Definition], list[Definition]]:
+    """The functions a definition hands to a constructor, and every function it names at all.
+
+    A service built from callbacks (`CombineService(publish=lambda **values: persist_moved(...))`) runs them later
+    as `self._publish(...)`, which names nothing. Work handed to a thread or executor is an entrypoint of its own.
+    """
+    resolve = _resolver(definition, index)
+    calls = [node for node in _own_nodes(definition) if isinstance(node, ast.Call)]
+    launched = {id(part) for call in calls if (work := _launched_callable(call)) for part in ast.walk(work[1])}
+
+    def named(nodes) -> list[Definition]:
+        return [
+            target for node in nodes
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load) and id(node) not in launched
+            for target in resolve(node)
+        ]
+
+    handed = [
+        part for call in calls if index._call_class(call, definition)
+        for argument in [*call.args, *(keyword.value for keyword in call.keywords)] for part in ast.walk(argument)
+    ]
+    return named(handed), named(_own_nodes(definition))
+
+
+def _change_reach(modules, index, roots, callee_cache) -> tuple[dict[str, dict[str, list[str]]], dict[str, list[str]]]:
+    """What a changed file touches beyond the hazards it hosts.
+
+    First, per module whose SQL text others run: those modules, and the entrypoints that reach them; a change to that
+    text selects their contracts. Second, per entrypoint every file it may reach: each function that a reached body
+    calls or only names, and the files whose SQL text those bodies use. That is most of the services for many routes,
+    so it selects nothing: it names what a run leaves out.
+    """
+    sources = SqlTextSources(index)
+    callers: dict[int, list[int]] = {}
+    users: dict[str, list[Definition]] = {}
+    edges: dict[int, list[int]] = {}
+    files: dict[int, set[str]] = {}
+    for definition in _all_definitions(modules):
+        node = id(definition.node)
+        if node not in callee_cache:
+            callee_cache[node] = _callees(definition, index)
+        handed, mentioned = _mentioned(definition, index)
+        # A returned inner function is called where the call graph cannot see it: what holds it reaches it.
+        run = [*(callee for callee, *_ in callee_cache[node]), *_facts(definition).nested.values(), *handed]
+        for target in run:
+            callers.setdefault(id(target.node), []).append(node)
+        edges[node] = [id(target.node) for target in [*run, *mentioned]]
+        text = sources.run_by(definition)
+        files[node] = {definition.path, *text}
+        for path in text:
+            users.setdefault(path, []).append(definition)
+    found = {}
+    for path, definitions in sorted(users.items()):
+        reached = {id(definition.node) for definition in definitions}
+        pending = list(reached)
+        while pending:
+            for caller in callers.get(pending.pop(), ()):
+                if caller not in reached:
+                    reached.add(caller)
+                    pending.append(caller)
+        # A function that only builds the text on is not what runs it.
+        runners = {item.path for item in definitions if not sources.symbol(item.module, item.qualname)}
+        found[path] = {
+            "runners": sorted(runners),
+            "entrypoints": sorted({str(entry["key"]) for entry, root in roots if id(root.node) in reached}),
+        }
+    reach: dict[str, set[str]] = {}
+    for entry, root in roots:
+        reached = {id(root.node)}
+        pending = [id(root.node)]
+        while pending:
+            for target in edges.get(pending.pop(), ()):
+                if target not in reached:
+                    reached.add(target)
+                    pending.append(target)
+        reach.setdefault(str(entry["key"]), {root.path}).update(*(files.get(node, ()) for node in reached))
+    return found, {key: sorted(paths) for key, paths in reach.items()}
+
+
 # Library-state scans. The in-memory library state holds the whole library in
 # registered collections (`library_state["albums"]`); a loop, comprehension, or
 # copy over one of them is library-sized work. A receiver is library state by
@@ -2894,7 +3120,8 @@ def analyze_python_repository(
     event_loop.find_locks_held_across_io(modules)
     library_state = LibraryStateEvidence(modules, index, collections)
     job_handlers = {definition.key for _, definition in _job_handlers(modules, index)}
-    for entry, definition in _all_entrypoints(modules, index):
+    roots = _all_entrypoints(modules, index)
+    for entry, definition in roots:
         entrypoints.append(entry)
         interactive = entry["kind"] in {"route", "middleware"}
         pooled_entry = entry["kind"] in POOLED_ENTRY_KINDS
@@ -3072,6 +3299,7 @@ def analyze_python_repository(
     hazards.extend(_session_state_hazards(modules))
     hazards.extend(_structured_file_store_hazards(root, overrides))
     hazards.extend(_fenced_set_join_hazards(root, overrides))
+    sql_text, reached_files = _change_reach(modules, index, roots, callee_cache)
     unique: dict[str, dict[str, object]] = {}
     for hazard in hazards:
         site = f"{hazard['path']}#{hazard['function']}"
@@ -3091,6 +3319,8 @@ def analyze_python_repository(
     return {
         "entrypoints": list(deduped.values()),
         "hazards": sorted(unique.values(), key=lambda item: (item["key"], item["line"])),
+        "sqlText": sql_text,
+        "reached": reached_files,
     }
 
 
@@ -3175,7 +3405,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--registry", type=Path)
-    parser.add_argument("--analysis", action="store_true", help="print entrypoints and hazards as one JSON document")
+    parser.add_argument("--analysis", action="store_true", help="print entrypoints, hazards and what each entrypoint reaches as one JSON document")
     parser.add_argument("--overrides", type=Path, help="JSON object mapping repository paths to replacement source")
     args = parser.parse_args(argv)
     overrides = json.loads(args.overrides.read_text(encoding="utf-8")) if args.overrides else None

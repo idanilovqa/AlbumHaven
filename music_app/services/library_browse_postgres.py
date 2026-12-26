@@ -13328,11 +13328,15 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
               where discogs_release.id = {_album_discogs_release_id_sql("genre_album")}
             ),
             (
-              select array[display_genres.tag_name]
+              select array[artist_genre.tag_name]
               from library.local_artist_musicbrainz_matches genre_match
-              join integration.musicbrainz_artist_display_genres display_genres
-                on display_genres.artist_mbid = genre_match.artist_mbid
-               and display_genres.display_rank = 1
+              -- The first name of the display genres view (0171), by the artist's key: the view, joined here, ranks
+              -- every artist's tags for each album asked.
+              cross join lateral (
+                select tags.tag_name from integration.musicbrainz_artist_tags tags
+                where tags.artist_mbid = genre_match.artist_mbid and tags.is_genre and tags.vote_count >= 0
+                order by tags.vote_count desc, tags.tag_normalized limit 1
+              ) artist_genre
               where genre_match.library_id = genre_album.library_id
                 and genre_match.local_artist_id = genre_album.artist_id
                 and genre_match.state = 'matched'

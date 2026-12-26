@@ -118,7 +118,7 @@ def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split
     repository.refresh(observed_at=NOW)
     before = _counts(setup_url, "rel-cedar")
     assert {"applied", "review", "needed"} <= {section for section, _grouping in before}
-    assert _listed(service, "review") == {"album_title": (1, 1), "track_artist_joined": (1, 1)}
+    assert _listed(service, "review") == {"small_edit": (1, 1), "track_artist_joined": (1, 1)}
     assert repository.list_summaries()["total"] == 2
 
     # Its release goes; the album is marked by that change alone.
@@ -126,7 +126,7 @@ def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split
         connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
     repository.refresh(observed_at=NOW)
     assert _counts(setup_url, "rel-cedar") == ({("applied", "one_file_split"): 1} if finished else {})
-    assert _listed(service, "review") == {"album_title": (1, 1)}, "the other album's row still waits"
+    assert _listed(service, "review") == {"small_edit": (1, 1)}, "the other album's row still waits"
     assert repository.list_summaries()["total"] == 1
     applied = _listed(service, "applied")
     assert "case" not in applied and applied.items() >= split.items()

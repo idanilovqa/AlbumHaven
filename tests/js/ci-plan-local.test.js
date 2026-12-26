@@ -26,7 +26,7 @@ function local(args) {
 test('a local run plans its selection from the fallback: every case, a suite, an area or exact titles', () => {
   const all = local([]);
   assert.deepEqual(new Set(unitsOf(lanesOf(all.plan))), new Set(registry.cases.map(functionalUnit)));
-  assert.equal(all.result.cases, 446);
+  assert.equal(all.result.cases, 447);
   assert.equal(all.result.partial, false);
   assert.deepEqual(all.result.lanes, lanesOf(all.plan).map((lane) => lane.name));
   assert.equal(all.result.sha256, crypto.createHash('sha256').update(fs.readFileSync(all.out)).digest('hex'));
@@ -41,7 +41,7 @@ test('a local run plans its selection from the fallback: every case, a suite, an
   assert.deepEqual(unitsOf(lanesOf(exact.plan)).map((unit) => unit.split('|').at(-1)).sort(), [...titles].sort());
 
   const area = local(['--area', 'problematic-files']);
-  assert.ok(area.result.cases > 0 && area.result.cases < 425);
+  assert.ok(area.result.cases > 0 && area.result.cases < 426);
 
   assert.throws(() => local(['--case', 'FTC-NOPE-001 not a case']), /^Error: Functional case must match one exact approved title: FTC-NOPE-001 not a case$/);
   assert.throws(() => local(['--case', titles[0], '--case', titles[0]]), /^Error: Duplicate functional case: /);

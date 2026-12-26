@@ -108,14 +108,17 @@ for (const mode of ['docked', 'floating']) {
     await page.setViewportSize({ width: 1280, height: 640 });
     const requestedPaths = [];
     await page.route('**/cover/*', route => {
-      requestedPaths.push(decodeURIComponent(new URL(route.request().url()).pathname.slice('/cover/'.length)));
+      const requested = new URL(route.request().url());
+      expect(requested.search, 'the compact player asks for the small cover').toBe('?size=480&v=process-start');
+      requestedPaths.push(decodeURIComponent(requested.pathname.slice('/cover/'.length)));
       return route.fulfill({ contentType: 'image/svg+xml',
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="green"/></svg>' });
     });
     await mountPlayer(page, mode);
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/playback-control-cluster.js') });
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/compact-player-helpers.js') });
-    await page.addScriptTag({ content: 'var state = { player: { current: null, playbackQueue: { tracks: [] } } }; function currentQueueIndex() { return -1; }' });
+    await page.addScriptTag({ content: 'var __ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__ = { bootstrap: { coverCacheToken: "start" } }; var state = { coverRefreshTokens: {}, player: { current: null, playbackQueue: { tracks: [] } } }; function currentQueueIndex() { return -1; }' });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/modal-and-overlay-helpers.js') });
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/compact-player-controller.js') });
     await page.evaluate(value => { compactPlayerStyle = value; }, mode);
     const cover = page.locator('[data-compact-player-cover]');
@@ -123,7 +126,7 @@ for (const mode of ['docked', 'floating']) {
       await page.evaluate(value => {
         syncCompactPlayerUi({ playback: { paused: true }, displayTrack: { coverRef: value, src: '/audio' }, lockedByAnotherTab: false });
       }, coverRef);
-      await expect(cover).toHaveCSS('background-image', `url("${new URL(`/cover/${encodeURIComponent(coverRef)}`, componentUrl).href}")`);
+      await expect(cover).toHaveCSS('background-image', `url("${new URL(`/cover/${encodeURIComponent(coverRef)}?size=480&v=process-start`, componentUrl).href}")`);
       await expect.poll(() => requestedPaths).toContain(coverRef);
     }
     await page.evaluate(() => { state.player.current = null; syncCompactPlayerUi({ playback: { paused: true }, lockedByAnotherTab: false }); });

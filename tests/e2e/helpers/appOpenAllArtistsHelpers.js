@@ -1,6 +1,38 @@
 import { measureActionTime } from './performanceHelpers.js';
 import { waitForLibraryStartupEntryVisible } from './realAppBenchmarkHelpers.js';
 
+/**
+ * What a selected start-up shows first, recorded by the page in the frame its gallery first shows: the names its tree
+ * holds and whether the relation projection was ready in the payload the view was built from. Started before the
+ * navigation, so nothing the page does later can enter it. A windowed root tree is never a selected start-up: null.
+ * The look runs at the frame's start, before the page's own frame callbacks, one of which draws the tree. So the tree is
+ * read in the task right after that frame: what showed together with the gallery. Only a look that found the gallery
+ * gives a promise, because Playwright ends its wait at any promise.
+ */
+export async function recordSelectedStartup(page, artistName, selectors) {
+  const recorded = await page.waitForFunction((expected) => {
+    const headings = [...document.querySelectorAll(expected.headingSelector)].map((node) => (node.textContent || '').trim());
+    if (!headings.includes(expected.artistName) || !document.querySelector(expected.albumCardSelector)) return null;
+    const { startupTiming, marks } = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};
+    if (!marks?.runtime_boot_complete || !startupTiming?.relationProjection) return null;
+    const projectionReady = startupTiming.relationProjection.ready;
+    const atMs = Math.round(performance.now());
+    const readTree = () => {
+      const list = document.querySelector(expected.sidebarListSelector);
+      const virtualRows = list?.getAttribute('data-sidebar-virtualized') === 'true' ? list.albumHavenSidebarArtistsSource : null;
+      const names = Array.isArray(virtualRows)
+        ? virtualRows.map((row) => row?.artist)
+        : [...document.querySelectorAll(expected.sidebarArtistSelector)].map((node) => node.getAttribute('data-sidebar-artist'));
+      return list?.albumHavenSidebarArtistList?.windowed
+        ? null : names.map((name) => String(name || '').trim()).filter(Boolean);
+    };
+    return new Promise((resolve) => {
+      setTimeout(() => resolve({ atMs, projectionReady, treeArtists: readTree() }), 0);
+    });
+  }, { ...selectors, artistName }, { timeout: 120000 });
+  return recorded.jsonValue();
+}
+
 export async function readStartupDiagnostics(page, selectors) {
   const diagnosticsHandle = await page.waitForFunction((selectors) => {
     const metrics = window.__ALBUM_HAVEN_STARTUP_METRICS__ || {};

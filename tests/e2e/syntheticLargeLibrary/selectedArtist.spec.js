@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { startAutopsy } from '../helpers/mainThreadAutopsy.js';
 
 import {
   collectResponseTrafficDuringAction,
@@ -313,7 +314,9 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     let firstTrackPath = '';
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
+    const autopsy = await startAutopsy(page);
     const albumDetailsOpenMs = await stepLogger.step('Open one selected-artist album details modal and wait for playable tracks', async () => {
+      autopsy.note('album details, until the tag editor is clicked');
       const openedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(firstAlbumName);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
@@ -336,9 +339,12 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
 
     const interactionMetrics = {};
     await stepLogger.step('Measure tag editor focus, typing, and immediate cancel paint', async () => {
+      autopsy.end('album details, until the tag editor is clicked');
+      autopsy.note('tag editor, from its click to the end of typing');
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen();
       const input = tagEditorActions.tagEditor.albumNameInput;
+      autopsy.note('focus and what follows', 400);
       interactionMetrics.tagEditorFocusMs = await measureInteractionToPaint(
         page,
         () => input.focus(),
@@ -359,6 +365,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
           expect(input).toHaveValue(originalValue),
         ]),
       );
+      autopsy.end('tag editor, from its click to the end of typing');
+      await autopsy.finish();
       interactionMetrics.tagEditorCancelMs = await measureInteractionToPaint(
         page,
         () => tagEditorActions.tagEditor.cancelButton.click(),

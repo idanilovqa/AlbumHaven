@@ -1,5 +1,6 @@
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { startAutopsy } from '../helpers/mainThreadAutopsy.js';
 
 import {
   buildBenchmarkValidationPayload,
@@ -685,12 +686,14 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
   }) => {
     test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
     requirePostgresRuntimeEnv('the search-scoped All Artists benchmark');
+    const autopsy = await startAutopsy(page);
     await galleryActions.goto();
     await searchToolbarActions.waitForVisible({ timeout: 60000 });
     await waitForRootStartupSignal(galleryActions, navigationPanelActions, {
       timeout: 60000,
     });
 
+    autopsy.note('the warm-up before the search');
     await stepLogger.step('Let the root browse finish warming before measuring the search path', async () => {
       await waitForSearchBenchmarkWarmRoot(
         galleryActions,
@@ -700,6 +703,9 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
       await waitForBrowseIdle(page, LONG_REAL_APP_ROOT_WARM_TIMEOUT_MS);
     });
 
+    autopsy.end('the warm-up before the search');
+    autopsy.note('the click into the search box, first 150 ms', 150);
+    autopsy.note('the search, until its query is settled');
     const searchAutoSelectionMs = await stepLogger.step('Search for Ария and wait for the filtered tree to auto-select it', async () => (
       measureActionTime(
         async () => {
@@ -711,6 +717,8 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
       )
     ));
     await searchToolbarActions.waitForQuery(SEARCH_QUERY, { timeout: 60000 });
+    autopsy.end('the search, until its query is settled');
+    await autopsy.finish();
     await searchAllArtistsLocalReport.recordTimingCheckpoint({
       key: 'search-auto-selection',
       label: 'Search auto-selected Ария in the filtered tree',

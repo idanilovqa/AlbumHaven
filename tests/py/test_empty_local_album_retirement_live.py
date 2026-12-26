@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES
+from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES, ALBUM_OUTLIVING_TABLES
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
@@ -401,15 +401,22 @@ def test_live_split_move_without_user_state_retires_emptied_album(watcher_repair
 
 def test_live_every_album_child_table_is_classified(watcher_repair_inventory):
     with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
-        children = {
-            row["child"] for row in connection.execute("""
-                select child.relnamespace::regnamespace::text || '.' || child.relname as child
+        # Whether retiring the album leaves the table's rows: its foreign key clears their album key ('n').
+        outlives = {
+            row["child"]: row["outlives"] for row in connection.execute("""
+                select child.relnamespace::regnamespace::text || '.' || child.relname as child,
+                       bool_and(confdeltype = 'n') as outlives
                 from pg_constraint
                 join pg_class as child on child.oid = pg_constraint.conrelid
                 where contype = 'f' and confrelid = 'library.local_albums'::regclass
+                group by 1
             """).fetchall()
         }
-    assert children == ALBUM_CHILD_TABLES
+    assert not ALBUM_CHILD_TABLES & ALBUM_OUTLIVING_TABLES
+    assert set(outlives) == ALBUM_CHILD_TABLES | ALBUM_OUTLIVING_TABLES
+    # A table named as outliving keeps its rows; one that would lose them is not listed there.
+    assert {child for child in ALBUM_OUTLIVING_TABLES if not outlives[child]} == set()
+    assert outlives["library.local_album_musicbrainz_correction_groups"] is False
 
 
 def test_live_missing_candidates_query_is_an_anti_join_not_a_per_file_rescan(watcher_repair_inventory):

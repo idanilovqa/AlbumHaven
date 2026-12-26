@@ -167,7 +167,8 @@ def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with
 
 def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_album_back(watcher_repair_inventory):
     """The main album's files removed while joined: the bonus songs do not stay under its title. The scan that
-    finds them gone ends the join in the same change."""
+    finds them gone ends the join in the same change. The main album is then an album whose files are missing, as
+    any other: the gallery keeps it only as that."""
     fixture = watcher_repair_inventory
     main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
     loaded, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("watcher-repair")
@@ -187,7 +188,11 @@ def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_
         assert ended["album"] == "Solenium Extras" and "on their own album again" in ended["message"]
     _finish_live_reconciliation(fixture.config)  # the scan's own publication of its changed inventory
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
+        assert {(row["album_key"], row["missing"]) for row in connection.execute(
+            "select distinct album_key, payload ? 'missing_album_key' as missing"
+            " from library.gallery_membership_entries where library_id = %s and album_key = any(%s)",
+            (library_id, [main["album_key"], bonus["album_key"]])).fetchall()} == {
+                (bonus["album_key"], False), (main["album_key"], True)}
 
 
 def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_apart(watcher_repair_inventory):

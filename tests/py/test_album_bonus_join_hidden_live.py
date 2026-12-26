@@ -138,14 +138,15 @@ def test_live_a_joined_bonus_album_is_not_matched_and_its_corrections_wait_for_u
         assert _correction_rows(connection, library_id, bonus) == 0, "an album without songs has none to correct"
 
     now = datetime.now(timezone.utc)
-    for repository, load in (
-            (MusicBrainzReleaseIdentityPostgresRepository(fixture.config, connect=_connect(fixture)),
+    # The join's own move queued the artist's album comparison, so asking again adds none; the Discogs lookup is not.
+    for repository, added, load in (
+            (MusicBrainzReleaseIdentityPostgresRepository(fixture.config, connect=_connect(fixture)), 0,
              lambda repository, job: [album["id"] for context in repository.load_context(
                  job_id=job["id"], worker_id="w") for album in context["albums"]]),
-            (AlbumDiscogsLookupPostgresRepository(fixture.config, connect=_connect(fixture)),
+            (AlbumDiscogsLookupPostgresRepository(fixture.config, connect=_connect(fixture)), 1,
              lambda repository, job: [album["id"] for album in repository.load_albums(
                  job_id=job["id"], worker_id="w", limit=20, observed_at=now)])):
-        assert repository.enqueue(reason="test", local_artist_id=artist_id, observed_at=now) == 1
+        assert repository.enqueue(reason="test", local_artist_id=artist_id, observed_at=now) == added
         job = repository.claim_due_job(worker_id="w", now=now, lease_duration=timedelta(minutes=10))
         assert load(repository, job) == [main["id"]], type(repository).__name__
 

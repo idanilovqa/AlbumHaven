@@ -118771,6 +118771,34 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "reloaded-paused-track-offers-play",
+      "reloaded-paused-track-plays-from-its-place",
+      "late-give-back-does-not-end-the-new-claim"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:reload-after-pause-play",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
     "case": "FTC-PLAYER-033 another computer shows the song playing elsewhere while it plays through a slow, loaded stream",
     "profile": "functional-core",
     "setupScope": "isolated",

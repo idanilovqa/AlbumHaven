@@ -52,6 +52,56 @@ test('hang takes requests and answers none until restore lets each reach the app
   });
 });
 
+test('a held request reaches the app only when released, also after its page has gone', async () => {
+  const reached = [];
+  const closed = [];
+  const app = http.createServer((request, response) => {
+    reached.push(`${request.method} ${request.url}`);
+    request.socket.once('close', () => closed.push(request.url));
+    request.resume().on('end', () => response.end('ok'));
+  });
+  await new Promise((resolve) => { app.listen(0, '127.0.0.1', resolve); });
+  const { startNetworkRelay } = await import(relayUrl);
+  const relay = await startNetworkRelay(app.address().port, { holdsRequests: true });
+  // Each on a connection of its own that stays open, as a browser keeps it.
+  const send = (method, pathname, body = '') => {
+    const agent = new http.Agent({ keepAlive: true });
+    const request = http.request(`${relay.origin}${pathname}`, {
+      method, agent, headers: { 'Content-Length': body.length },
+    });
+    const answered = new Promise((resolve, reject) => {
+      request.on('response', (response) => { response.resume().on('end', () => resolve(response.statusCode)); });
+      request.on('error', reject);
+    });
+    request.end(body);
+    return { request, answered, leave: () => { request.destroy(); agent.destroy(); } };
+  };
+  const until = async (ready) => { while (!ready()) await new Promise((resolve) => { setTimeout(resolve, 5); }); };
+  try {
+    relay.holdRequests('DELETE /playback/state');
+    const gone = send('DELETE', '/playback/state', 'given back');
+    const kept = send('DELETE', '/playback/state', 'given back');
+    assert.equal(await settledWithin(kept.answered, 200), false);
+    gone.leave();
+    await assert.rejects(gone.answered);
+    const read = send('GET', '/playback/state?client_id=x');
+    assert.equal(await read.answered, 200, 'other requests pass');
+    read.leave();
+    await new Promise((resolve) => { read.request.once('close', resolve); setTimeout(resolve, 100); });
+    assert.deepEqual(reached, ['GET /playback/state?client_id=x']);
+    assert.deepEqual(closed, [], 'the app has not learned of a closed connection');
+
+    relay.releaseRequests();
+    assert.equal(await kept.answered, 200);
+    await until(() => reached.length === 3 && closed.length === 2);
+    assert.equal(await send('DELETE', '/playback/state').answered, 200, 'nothing is held any more');
+  } finally {
+    relay.close();
+    app.closeAllConnections();
+    await new Promise((resolve) => { app.close(resolve); });
+  }
+});
+
 test('gateway answers every request with the tunnel page until restore', async () => {
   await withApp(async ({ relay, get }) => {
     assert.equal((await get('/before')).status, 200);

@@ -124,7 +124,7 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(values.functional_case_count, '426', 'every functional case');
+    assert.equal(values.functional_case_count, '427', 'every functional case');
     assert.deepEqual(JSON.parse(values.performance_selection_json),
       Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets])));
     assert.equal(values.run_phase7_auth, 'true');

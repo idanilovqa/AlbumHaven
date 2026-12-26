@@ -17,7 +17,7 @@ const SELECTED = ['test_js', 'test_python', 'test_android', 'e2e_functional', 'e
 function selection(overrides = {}) {
   return {
     pipeline_mode: 'full', skip_tests: 'false', change_class: 'full', selected_jobs_json: JSON.stringify(SELECTED),
-    functional_case_count: '426',
+    functional_case_count: '427',
     performance_selection_json: JSON.stringify({ 'scan-library': ['scan-cold'], 'gallery-artwork-diversity': ['gallery-artwork-diversity'] }),
     ...overrides,
   };

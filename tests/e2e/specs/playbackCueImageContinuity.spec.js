@@ -273,6 +273,80 @@ test('FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it 
   });
 });
 
+// Hosted FTC-PLAYER-031: the reload cut off the paused page's request that gives playback back, so the server
+// still named that page as playing. The next page came back as another client and showed "Playing in another tab"
+// with Play here over its own paused song. Here the relay holds that request on every run until the page has
+// read the shared state and Play was pressed; then it arrives, late, and must not end the new playback.
+test('FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place', { tag: '@area:playback' }, async ({
+  appBarActions,
+  context,
+  galleryActions,
+  globalPlayerActions,
+  managedAppLifecycle,
+  navigationPanelActions,
+  page,
+  playbackEvidence,
+  stepLogger,
+  trackModalActions,
+}, testInfo) => {
+  test.setTimeout(5 * 60 * 1000);
+  await withCueAlbum({ appBarActions, context, galleryActions, managedAppLifecycle }, async () => {
+    const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port), { holdsRequests: true });
+    const player = globalPlayerActions.globalPlayer;
+    const isClaimCall = (response, method) => (
+      response.request().method() === method && new URL(response.url()).pathname === '/playback/state');
+    let played = null;
+    let savedSeconds = 0;
+    try {
+      await openCueAlbum({ galleryActions, navigationPanelActions, page, trackModalActions }, relay.origin);
+      await stepLogger.step('Play a CUE track, and pause it while the request giving playback back is held', async () => {
+        const mark = await playbackEvidence.playbackMark();
+        const track = await trackModalActions.playTrackAt(1);
+        await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: track.path });
+        await globalPlayerActions.waitForPlaybackState({ paused: false, minimumCurrentTime: 3 });
+        relay.holdRequests('DELETE /playback/state');
+        const givingBack = page.waitForRequest((request) => (
+          request.method() === 'DELETE' && new URL(request.url()).pathname === '/playback/state'));
+        await globalPlayerActions.pauseIfPlaying();
+        await givingBack;
+        savedSeconds = (await player.readPlaybackTiming()).currentTime;
+        played = { path: track.path, trackTitle: TRACKS[1] };
+        await trackModalActions.closeIfOpen();
+      });
+
+      await stepLogger.step('Reload: the song is back with Play, and nothing says it plays in another tab', async () => {
+        const firstRead = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+          .then(() => page.waitForResponse((response) => isClaimCall(response, 'GET')));
+        await globalPlayerActions.reloadAndWaitForRestoredTrack(played, { paused: true });
+        const shared = await (await firstRead).json();
+        expect(shared.is_playing_here || shared.is_playing_elsewhere, 'the server still names the paused page').toBe(true);
+        await expect(player.title).toContainText(TRACKS[1]);
+        await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
+        await expect(player.elsewhereOverlay).toBeHidden();
+      });
+
+      await stepLogger.step('Play is heard from the place it was paused, and the late request does not stop it', async () => {
+        const mark = await playbackEvidence.playbackMark();
+        await globalPlayerActions.resumeIfPaused();
+        const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: played.path });
+        expect(evidence.nonZeroSamples).toBeGreaterThan(0);
+        expect((await player.readPlaybackTiming()).currentTime, 'heard from its place').toBeGreaterThanOrEqual(savedSeconds - 0.25);
+        relay.releaseRequests();
+        // The next two renewals ask the server for the claim the late request could have ended.
+        for (let renewal = 0; renewal < 2; renewal += 1) {
+          expect((await page.waitForResponse((response) => isClaimCall(response, 'PUT'))).status()).toBe(200);
+        }
+        await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+        await expect(player.elsewhereOverlay).toBeHidden();
+      });
+    } finally {
+      relay.releaseRequests();
+      await globalPlayerActions.pauseIfPlaying();
+      relay.close();
+    }
+  });
+});
+
 test('FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling', { tag: ['@area:playback', '@runner-exclusive'] }, async ({
   appBarActions,
   context,

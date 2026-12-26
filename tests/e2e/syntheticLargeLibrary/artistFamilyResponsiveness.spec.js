@@ -7,6 +7,7 @@ import {
   measureActionTime,
   logBenchmarkTimingResults,
   observeInteractionBreakdown,
+  watchAlbumDetailsRequests,
   watchImageRequests,
 } from '../helpers/index.js';
 import {
@@ -249,6 +250,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
 
     requirePostgresRuntimeEnv('the Neal Morse artist-family benchmark');
+    const albumDetailsRequests = watchAlbumDetailsRequests(page);
     await galleryActions.goto();
     await layoutPreferenceIsolation.capture();
     await searchToolbarActions.waitForVisible({ timeout: 60000 });
@@ -726,6 +728,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     });
     await firstAlbumClose.finish('nealFirstAlbumCloseMs', firstAlbumCloseMs);
 
+    const secondAlbumOpenBreakdown = await observeInteractionBreakdown(page);
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 6);
     const secondAlbumOpenMs = await stepLogger.step('Open the seventh Neal Morse album details view', async () => (
       measureActionTime(
@@ -737,6 +740,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
         },
       )
     ));
+    const secondAlbumOpenTimeline = await secondAlbumOpenBreakdown.stop();
     await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
     await artistFamilyLocalReport.recordTimingCheckpoint({
       key: 'neal-second-album-open',
@@ -923,6 +927,13 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
         ...firstAlbumOpenTimeline,
         longFrames: firstAlbumOpenTimeline.longFrames.map(({ scripts, ...frame }) => frame),
       },
+      nealSecondAlbumOpenBreakdown: {
+        ...secondAlbumOpenTimeline,
+        longFrames: secondAlbumOpenTimeline.longFrames.map(({ scripts, ...frame }) => frame),
+      },
+      albumDetailsRequests: albumDetailsRequests.stop(),
+      steps: stepLogger.events.filter((event) => event.type === 'step')
+        .map(({ label, durationMs, recordedAt }) => ({ label, durationMs, endedAt: Date.parse(recordedAt) })),
     });
     if (benchmarkEvaluation.failures.some((failure) => failure.startsWith('nealFirstAlbumOpenMs'))) {
       const breakdown = JSON.stringify(firstAlbumOpenTimeline, null, 2);

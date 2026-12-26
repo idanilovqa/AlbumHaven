@@ -232,7 +232,7 @@ test('the runner records every attempt and stops the recorder whatever happens',
   assert.match(runner, /path\.join\(artifactDir, 'attempt-record\.json'\)/u);
 });
 
-test('the shard names the library and the background load, and only hosted repeats switch the recorder on and off', () => {
+test('the shard names the library and the background load, and the recorder stays off', () => {
   const shard = read('scripts', 'ci', 'run-performance-shard.ps1');
   assert.match(shard, /\$env:ALBUM_HAVEN_LATE_WAKES = Get-LateWakeParts/u);
   assert.match(shard, /\$env:ALBUM_HAVEN_PERFORMANCE_LIBRARY_READY_AT = /u);
@@ -247,8 +247,7 @@ test('the shard names the library and the background load, and only hosted repea
   };
   // A process Windows guards gives no processor time: that is no reading, never zero seconds.
   assert.match(shard, /Get-CimInstance Win32_Process -Filter "Name='MsMpEng\.exe'"/u);
-  const on = '[process,app,page]';
-  assert.deepEqual(parts('true', 'yes'), [on, '[]', '[]', on, on, '[]', '[]', on]);
+  assert.deepEqual([...new Set(parts('true', 'yes'))], ['[]']);
   assert.deepEqual([...new Set(parts('true', ''))], ['[]']);
   assert.deepEqual([...new Set(parts('', 'yes'))], ['[]']);
 });
@@ -258,4 +257,25 @@ test('artist-family keeps where its first album open spent its time, on a passin
   assert.match(spec, /benchmarkFailures: benchmarkEvaluation\.failures,\n\s+nealFirstAlbumOpenBreakdown: \{\n\s+\.\.\.firstAlbumOpenTimeline,\n/u);
   // A script's invoker can be a full address or an image's source: names, times and request paths only.
   assert.match(spec, /longFrames: firstAlbumOpenTimeline\.longFrames\.map\(\(\{ scripts, \.\.\.frame \}\) => frame\),/u);
+});
+
+test('the album-details record keeps each such request with its start, end and failure, and lets go of the page', async () => {
+  const { watchAlbumDetailsRequests } = await import('../e2e/helpers/performanceHelpers.js');
+  const page = new EventEmitter();
+  const request = (url, errorText) => ({ url: () => url, failure: () => (errorText ? { errorText } : null) });
+  const [read, aborted, open, other] = [
+    request('http://app.test/album-details?album_key=a'), request('http://app.test/album-details?album_key=b', 'net::ERR_ABORTED'),
+    request('http://app.test/album-details?album_key=c'), request('http://app.test/albums?album_key=a'),
+  ];
+  const watch = watchAlbumDetailsRequests(page);
+  [read, aborted, open, other].forEach((each) => page.emit('request', each));
+  [read, other].forEach((each) => page.emit('requestfinished', each));
+  page.emit('requestfailed', aborted);
+  const kept = watch.stop();
+  assert.deepEqual(kept.map(({ path: address, failure }) => [address, failure]), [
+    ['/album-details?album_key=a', null], ['/album-details?album_key=b', 'net::ERR_ABORTED'], ['/album-details?album_key=c', undefined],
+  ]);
+  assert.ok(kept.slice(0, 2).every(({ startedAt, endedAt }) => endedAt >= startedAt));
+  assert.equal(kept[2].endedAt, null);
+  assert.deepEqual(['request', 'requestfinished', 'requestfailed'].map((event) => page.listenerCount(event)), [0, 0, 0]);
 });

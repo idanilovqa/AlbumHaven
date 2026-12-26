@@ -181,10 +181,8 @@ function Read-MachineSample {
 }
 
 # The late-wake recorder of each attempt (scripts/ci/late-wakes.cjs). Not yet shown to leave the clocks alone, so only
-# a hosted repeat runs it: on, off, off, on through its repetitions, one machine giving both sides of each pair.
+# a hosted repeat ran it, on, off, off, on through its repetitions. Off everywhere on this branch.
 function Get-LateWakeParts {
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:ALBUM_HAVEN_REPETITION) { return '' }
-    if (([int]$env:ALBUM_HAVEN_REPETITION % 4) -in 0, 1) { return 'process,app,page' }
     return ''
 }
 $env:ALBUM_HAVEN_LATE_WAKES = Get-LateWakeParts

@@ -59,6 +59,7 @@ export {
   sampleMemoryPoint,
   samplePeakMemory,
   summarizePeakMemory,
+  watchAlbumDetailsRequests,
   watchImageRequests,
 } from './performanceHelpers.js';
 export {

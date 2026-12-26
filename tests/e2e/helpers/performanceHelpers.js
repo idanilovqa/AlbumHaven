@@ -216,6 +216,31 @@ export async function observeInteractionBreakdown(page, {
 }
 
 /**
+ * Every request for an album's details from here on, with its start and end on the wall clock: which view loaded an
+ * album ahead, and whether that load was aborted. Observes only; nothing is intercepted. `stop()` returns the list.
+ */
+export function watchAlbumDetailsRequests(page) {
+  const seen = new Map();
+  const started = (request) => {
+    const url = new URL(request.url());
+    if (url.pathname !== '/album-details') return;
+    seen.set(request, { path: `${url.pathname}${url.search}`.slice(0, 160), startedAt: Date.now(), endedAt: null });
+  };
+  const ended = (failed) => (request) => {
+    const entry = seen.get(request);
+    if (entry) Object.assign(entry, { endedAt: Date.now(), failure: failed ? request.failure()?.errorText || 'failed' : null });
+  };
+  const listeners = [['request', started], ['requestfinished', ended(false)], ['requestfailed', ended(true)]];
+  listeners.forEach(([event, listener]) => page.on(event, listener));
+  return {
+    stop() {
+      listeners.forEach(([event, listener]) => page.off(event, listener));
+      return [...seen.values()];
+    },
+  };
+}
+
+/**
  * The page's image requests, from here on. `idle()` resolves once none is in flight, `pending()` counts those in
  * flight and `started()` all that began. Observes only; nothing is intercepted.
  */

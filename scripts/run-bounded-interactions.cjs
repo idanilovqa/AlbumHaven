@@ -3,9 +3,10 @@
 
 // The local bounded-interaction gate: validate the full inventory, then run
 // the deterministic contracts of the selected interactions, serially, one
-// stage at a time. With --changed-paths <file> only contracts whose owners or
-// reachable hazards changed are run (the validator still checks every
-// entrypoint). No browser suites and no complete pytest run.
+// stage at a time. With --changed-paths <file listing the changed paths, one
+// per line> only contracts whose owners or reachable hazards changed are run
+// (the validator still checks every entrypoint). No browser suites and no
+// complete pytest run.
 //
 // A contract that did not run is not evidence: Python contracts run by the
 // exact node ids their commands name, and a stage fails when any selected test
@@ -33,7 +34,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { discoverRepository, interactionsForPaths, loadRegistry } = require('./ci/validate-bounded-interactions.cjs');
+const {
+  describeSelection, discoverRepository, interactionsForPaths, loadRegistry, readChangedPaths,
+} = require('./ci/validate-bounded-interactions.cjs');
 const { evidenceLines, fileOf, isPython, junitTestcases, measurementErrors, pytestIdentity, testSelections } = require('./ci/bounded-interaction-evidence.cjs');
 const { EVIDENCE_FILE } = require('./ci/run-node-tests.cjs');
 
@@ -229,15 +232,14 @@ function runCommands(commands, spawn = spawnSync) {
 
 async function main(argv = process.argv.slice(2)) {
   const changedIndex = argv.indexOf('--changed-paths');
-  const changedPaths = changedIndex >= 0
-    ? fs.readFileSync(argv[changedIndex + 1], 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-    : null;
+  const changedPaths = changedIndex >= 0 ? readChangedPaths(argv[changedIndex + 1]) : null;
   const evidenceIndex = argv.indexOf('--python-evidence');
   const pythonEvidence = evidenceIndex >= 0 ? path.resolve(argv[evidenceIndex + 1]) : null;
   const nodeEvidenceIndex = argv.indexOf('--node-evidence');
   const nodeEvidence = nodeEvidenceIndex >= 0 ? path.resolve(argv[nodeEvidenceIndex + 1]) : null;
   const registry = loadRegistry(REPO_ROOT);
   const discovery = changedPaths ? await discoverRepository({ registry }) : undefined;
+  if (changedPaths) process.stdout.write(describeSelection(registry, changedPaths, discovery));
   const takenOver = process.env[TAKEN_OVER_ENV] ? JSON.parse(fs.readFileSync(process.env[TAKEN_OVER_ENV], 'utf8')) : undefined;
   if (takenOver) process.stdout.write(`${provenanceLines(selectedEntries(registry, changedPaths, discovery), takenOver).join('\n')}\n`);
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-interactions-'));

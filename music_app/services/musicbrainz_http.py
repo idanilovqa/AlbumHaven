@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import http.client
 import json
+import re
 import socket
 import ssl
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from urllib.parse import urlparse
 
@@ -20,6 +22,8 @@ _MIN_REQUEST_INTERVAL_SECONDS = 1.05
 _MAX_ATTEMPTS = 3
 _SUCCESS_CACHE_TTL_SECONDS = 60 * 60 * 6
 _MISS_CACHE_TTL_SECONDS = 60 * 15
+# The answers kept, the latest used, by the bytes MusicBrainz sent; parsed they take about four times as much.
+_MAX_CACHED_BYTES = 4 * 1024 * 1024
 _BLOCK_COOLDOWN_SECONDS = 60 * 15
 _MIRROR_DOWN_SECONDS = 60 * 5
 
@@ -38,6 +42,10 @@ def _cache_key(url: str, accept: str) -> str:
     return f"{accept}::{str(url or '').strip()}"
 
 
+def _ttl(entry: dict[str, object]) -> int:
+    return _SUCCESS_CACHE_TTL_SECONDS if entry["ok"] else _MISS_CACHE_TTL_SECONDS
+
+
 def _get_cached_value(url: str, accept: str) -> object | None:
     cache_key = _cache_key(url, accept)
     now = time.time()
@@ -45,26 +53,34 @@ def _get_cached_value(url: str, accept: str) -> object | None:
         entry = _URL_CACHE.get(cache_key)
         if not isinstance(entry, dict):
             return None
-        updated_at = float(entry.get("updated_at") or 0.0)
-        ok = bool(entry.get("ok"))
-        ttl = _SUCCESS_CACHE_TTL_SECONDS if ok else _MISS_CACHE_TTL_SECONDS
-        if not updated_at or now - updated_at > ttl:
+        ok = bool(entry["ok"])
+        if now - entry["updated_at"] > _ttl(entry):
             _URL_CACHE.pop(cache_key, None)
             return None
+        _URL_CACHE[cache_key] = _URL_CACHE.pop(cache_key)  # the latest used, dropped last
         payload = entry.get("payload")
         if ok and isinstance(payload, dict):
             return dict(payload)
         return _CACHE_MISS
 
 
-def _set_cached_value(url: str, accept: str, payload: dict | None) -> None:
+def _set_cached_value(url: str, accept: str, payload: dict | None, *, size: int = 0) -> None:
     cache_key = _cache_key(url, accept)
     with _CACHE_LOCK:
+        now = time.time()
+        for key in [key for key, entry in _URL_CACHE.items() if key == cache_key or now - entry["updated_at"] > _ttl(entry)]:
+            del _URL_CACHE[key]
+        if size > _MAX_CACHED_BYTES:
+            return
         _URL_CACHE[cache_key] = {
-            "updated_at": time.time(),
+            "size": size,
+            "updated_at": now,
             "ok": isinstance(payload, dict),
             "payload": dict(payload) if isinstance(payload, dict) else None,
         }
+        held = sum(entry["size"] for entry in _URL_CACHE.values())
+        while held > _MAX_CACHED_BYTES:
+            held -= _URL_CACHE.pop(next(iter(_URL_CACHE)))["size"]
 
 
 def _set_block(reason: str, *, cooldown_seconds: float = _BLOCK_COOLDOWN_SECONDS) -> None:
@@ -243,12 +259,13 @@ def get_json(
             request_timeout = remaining_automatic_cover_seconds(float(timeout or 15.0))
             try:
                 with urllib.request.urlopen(request, timeout=request_timeout) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
+                    body = response.read()
+                payload = json.loads(body.decode("utf-8"))
                 mark_complete()
                 if callable(should_cancel) and should_cancel():
                     return None, {"status": "canceled", "cache_hit": False, "attempt": attempt}
                 if isinstance(payload, dict):
-                    _set_cached_value(url, accept, payload)
+                    _set_cached_value(url, accept, payload, size=len(body))
                     return payload, {"status": "network", "http_status": 200, "cache_hit": False, "attempt": attempt}
                 return failed({"status": "invalid_response", "cache_hit": False, "attempt": attempt})
             except urllib.error.HTTPError as exc:
@@ -323,6 +340,60 @@ def get_json(
                 return failed({"status": type(exc).__name__, "cache_hit": False, "attempt": attempt})
 
     return failed({"status": "exhausted", "cache_hit": False})
+
+
+def count_until(chunks: Iterable[bytes], pattern: re.Pattern[bytes], stop_at: int) -> tuple[int, bool]:
+    """Count ``pattern`` across a streamed body, reading no further once ``stop_at`` matches
+    are seen. A match split across two chunks counts once. Returns (count, stopped early)."""
+    count, tail = 0, b""
+    for chunk in chunks:
+        data = tail + chunk
+        count += sum(1 for match in pattern.finditer(data) if match.end() > len(tail))
+        if count >= stop_at:
+            return stop_at, True
+        tail = data[-128:]
+    return count, False
+
+
+def count_json_matches(
+    url: str,
+    user_agent: str,
+    *,
+    pattern: re.Pattern[bytes],
+    stop_at: int,
+    timeout: float = 30.0,
+    chunk_size: int = 64 * 1024,
+) -> tuple[int | None, dict[str, object]]:
+    """How many times ``pattern`` occurs in a MusicBrainz response, counted while it streams
+    and closed as soon as ``stop_at`` is reached, so a huge payload is neither downloaded in
+    full nor parsed nor kept in the URL cache. One attempt: the caller retries later."""
+    throttled = not _is_loopback_url(url)
+    with _REQUEST_LOCK if throttled else nullcontext():
+        blocked, retry_after_seconds, blocked_reason = _blocked_state() if throttled else (False, 0.0, "")
+        if blocked:
+            return None, {"status": "blocked", "retry_after_seconds": round(retry_after_seconds, 2),
+                          "blocked_reason": blocked_reason}
+        if throttled:
+            _wait_for_slot()
+        request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=float(timeout or 30.0)) as response:
+                count, stopped = count_until(iter(lambda: response.read(chunk_size), b""), pattern, stop_at)
+            return count, {"status": "network", "http_status": 200, "stopped_early": stopped}
+        except urllib.error.HTTPError as exc:
+            status_code = int(getattr(exc, "code", 0) or 0)
+            block_reason = _block_reason_from_http_error(status_code, b"")
+            if throttled and block_reason:
+                _set_block(block_reason)
+            return None, {"status": f"http_{status_code}", "http_status": status_code}
+        except (OSError, http.client.HTTPException) as exc:
+            # URLError, TLS errors, timeouts, a reset or a truncated body mid-stream.
+            reason = getattr(exc, "reason", exc)
+            return None, {"status": "timeout" if isinstance(reason, (TimeoutError, socket.timeout))
+                          else "connection_error"}
+        finally:
+            if throttled:
+                _mark_request_complete()
 
 
 def default_user_agent(app_name: str, app_version: str, contact_email: str) -> str:

@@ -93,7 +93,7 @@ def detail(monkeypatch):
     for name in ("_load_duplicate_candidate_album_ids", "_artist_family_for_rows", "_duplicate_sources_from_rows"):
         monkeypatch.setattr(library_browse_postgres, name, forbid(name))
     monkeypatch.setattr(problematic_index, "duplicate_results_readable", lambda _repository, **_options: True)
-    monkeypatch.setattr(problematic_index, "listed_as_missing", lambda _repository, _key, _connection: False)
+    monkeypatch.setattr(problematic_index, "listed_as_missing", lambda _repository, _key, _connection, _answer: False)
     monkeypatch.setattr(problematic_albums, "load_ignored_repair_keys", lambda _config: set())
     # The relation aliases' keyed read is not under test here.
     monkeypatch.setattr(repository_type, "_suggestion_aliases", lambda _self, _albums, **_options: {})
@@ -167,10 +167,11 @@ def test_the_track_path_detail_reads_the_known_artist_on_its_own_lease(monkeypat
                 return SimpleNamespace(fetchall=lambda: [])
             if "local_album_artist_identities" in text:
                 counts["artist_reads"] += 1
-                return SimpleNamespace(fetchall=lambda: [{
+                # Album details' one MusicBrainz statement: the artist block beside the others.
+                return SimpleNamespace(fetchall=lambda: [{"artist": {
                     "album_id": 1, "mbid": "00000000-0000-4000-8000-000000000001", "canonical_name": "ДДТ",
                     "disambiguation": None, "discogs_artist_id": None, "tag_differs": False, "split": False,
-                }])
+                }, "release": None, "pages": None, "series": None, "shown": None}])
             raise AssertionError(f"an unexpected statement: {text[:160]}")
 
     @contextlib.contextmanager

@@ -16,6 +16,7 @@ from music_app.services.library_reachability import (
     missing_reason_for_path,
 )
 from music_app.services.missing_album_removal_postgres import MissingAlbumNotFound, _connect, _row_mapping
+from music_app.services.moved_track_files import repoint_track_files
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
 RESTORED = "restored"
@@ -226,18 +227,16 @@ class MissingAlbumRescan:
         """Give each moved file's track and file rows its new path before the folder is re-read."""
         root = self._roots[destination_root_id]
         moves = [
-            (str(path), str(target), str(target.relative_to(root)))
+            {"old_path": path, "new_path": target, "relative_path": target.relative_to(root),
+             "root_id": destination_root_id}
             for path in paths
             if (target := destination / path.relative_to(album_dir)).is_file()
         ]
         if not moves:
             return
-        old, new, relative = (list(column) for column in zip(*moves))
         with self._connect(self._database_url) as connection:
             connection.execute(inventory_publication_advisory_lock_sql())
-            repointed = connection.execute(_REPOINT_SQL, {
-                "old": old, "new": new, "relative": relative, "root_id": destination_root_id,
-            }).rowcount
+            repointed = repoint_track_files(connection, moves)
         if repointed:
             self._hand_journaled_albums_to_owner()
 
@@ -271,34 +270,6 @@ _ALBUM_FILES_SQL = """
      and libraries.name = 'Local Library' and libraries.library_kind = 'local'
     where albums.album_key = %(album_key)s
     order by files.private_path
-"""
-
-# A destination already published as its own track (a scan found the copy first) is left alone.
-_REPOINT_SQL = """
-    with moved as (
-      select old_path, new_path, relative_path
-      from unnest(%(old)s::text[], %(new)s::text[], %(relative)s::text[]) as m(old_path, new_path, relative_path)
-      where not exists (select 1 from library.local_track_files existing where existing.private_path = m.new_path)
-    ),
-    destination as (
-      select roots.id from library.library_roots roots where roots.metadata ->> 'root_id' = %(root_id)s limit 1
-    ),
-    tracks as (
-      update library.local_tracks
-         set track_key = moved.new_path
-        from moved
-       where library.local_tracks.track_key = moved.old_path
-         and not exists (
-           select 1 from library.local_tracks existing
-           where existing.library_id = library.local_tracks.library_id and existing.track_key = moved.new_path)
-      returning library.local_tracks.id
-    )
-    update library.local_track_files
-       set private_path = moved.new_path,
-           relative_path = moved.relative_path,
-           library_root_id = coalesce((select id from destination), library.local_track_files.library_root_id)
-      from moved
-     where library.local_track_files.private_path = moved.old_path
 """
 
 # The unique private_path index answers this; it reads only the paths asked for.

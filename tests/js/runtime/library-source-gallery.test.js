@@ -42,34 +42,25 @@ test('mixed-source cards retain Main, Hoard and New Arrivals categories for inde
   );
 });
 
-test('mobile gallery source actions share the duration row without enlarging the card', () => {
+test('phone cards and rows show the source as a glyph on the cover, never in the card text (D2 rows 38 and 39)', () => {
   const html = card();
-  assert.match(
-    html,
-    /gallery-card__source-actions--artwork[\s\S]*?album-body gallery-card-info[\s\S]*?gallery-card__source-actions--details/,
-    'desktop artwork actions and mobile details actions must have separate responsive placements',
-  );
-  assert.match(galleryCss, /\.gallery-card__source-actions--details \{ display: none; \}/);
-  assert.match(mobileCss, /\.album-card \.gallery-card__source-actions--artwork \{ display: none; \}/);
-  assert.match(mobileCss, /\.album-card \.gallery-card__source-actions--details \{ display: flex; \}/);
+  assert.match(html, /gallery-card__source-actions--artwork[\s\S]*?album-body gallery-card-info/);
+  assert.doesNotMatch(html, /gallery-card__source-actions--details/);
+  assert.doesNotMatch(galleryCss, /gallery-card__source-actions--details/);
+  assert.doesNotMatch(mobileCss, /gallery-card__source-actions--details|gallery-card__source-actions--artwork \{ display: none; \}/);
+  assert.doesNotMatch(mobileCss, /gallery-card__status-group > \.gallery-card__source-actions/);
   assert.match(
     mobileCss,
     /@media \(max-width: 900px\)[\s\S]*?\[data-gallery-display="covers"\][\s\S]*?gallery-card__source-actions[\s\S]*?display: none/,
   );
-  assert.match(html, /gallery-card__status-group[\s\S]*?gallery-card__source-actions[\s\S]*?track-count[\s\S]*?album-length/);
-  assert.match(mobileCss, /\.album-card \.gallery-card__source-actions \{[\s\S]*?position: static;/);
-  assert.match(mobileCss, /\.album-card \.gallery-card__status-group \{[\s\S]*?grid-column: 1;[\s\S]*?grid-row: 3;/);
-  // Owner (round 12): on a phone the markers are the Album Details SmallAlert badge; no page restyles them.
-  assert.match(card({}, { mobile: true }), /class="small-alert small-alert--info small-alert--tone-hoard small-alert--badge gallery-source-action gallery-source-action--hoard"/);
+  // A list row's cover is its first grid column: the markers take that grid area as their box.
+  assert.match(mobileCss, /\.album-card\[data-gallery-display="list"\] :is\(\.gallery-card__source-overlay, \.gallery-card__source-actions\) \{[^}]*grid-area: 1 \/ 1;/);
+  // Rows 38/39: on a phone the markers are the shared SmallAlert as a glyph; no page restyles them.
+  const phone = card({ hasDuplicateFiles: true }, { mobile: true });
+  assert.match(phone, /class="small-alert small-alert--info small-alert--tone-hoard small-alert--badge small-alert--glyph gallery-source-action gallery-source-action--hoard"/);
+  assert.match(phone, /class="small-alert small-alert--warning small-alert--badge small-alert--glyph gallery-source-action gallery-source-action--duplicate"/);
+  assert.doesNotMatch(card({ hasDuplicateFiles: true }), /small-alert--glyph|small-alert--badge/);
   assert.doesNotMatch(mobileCss, /\.gallery-source-action(?: svg| span)? \{[^}]*(?:min-height|width|border|background|padding)/);
-  assert.match(
-    mobileCss,
-    /@container \(max-width: 150px\)[\s\S]*?gallery-card__status-group[\s\S]*?display: contents;[\s\S]*?rating-row[\s\S]*?grid-row: 3;[\s\S]*?gallery-card__source-actions[\s\S]*?grid-row: 4;[\s\S]*?album-length[\s\S]*?grid-column: 2 \/ -1;[\s\S]*?grid-row: 4;/,
-  );
-  assert.match(
-    mobileCss,
-    /:root\[data-library-source-icons="false"\][\s\S]*?gallery-card-info[\s\S]*?track-count[\s\S]*?grid-column: 1 \/ 3;/,
-  );
   assert.doesNotMatch(mobileCss, /padding-bottom: 44px/);
   assert.doesNotMatch(html, /gallery-card__duration-group/);
 });

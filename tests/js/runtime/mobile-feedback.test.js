@@ -1636,6 +1636,21 @@ test('a page loaded with an entry that names an album by its paths is rewritten 
   assert.deepEqual(history.state.mobilePages.map(page => page.kind), ['utilities']);
 });
 
+test('the phone album page header shows the romanized artist name on its own line (J3)', () => {
+  const context = load('mobile-navigation.js', {
+    getAlbumRequestKey: (album) => album.key,
+    albumDetailsRomanizedArtist: (album) => (album.album_artist === '星門' ? 'Seimon' : ''),
+  });
+  const album = { key: 'a', name: 'Hoshi no Uta', album_artist: '星門', year: 2002 };
+  assert.equal(context.mobilePageDescriptor('album', album).romanized, 'Seimon');
+  assert.equal(context.mobilePageDescriptor('album', { ...album, album_artist: 'Avlen' }).romanized, '');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', album).romanized, '');
+  const source = fs.readFileSync(path.join(runtime, 'mobile-navigation.js'), 'utf8');
+  assert.match(source, /romanized\.className = 'mobile-page-romanized'; romanized\.textContent = `\(\$\{active\.romanized\}\)`/);
+  const css = fs.readFileSync(path.join(runtime, '../../css/mobile-layout.css'), 'utf8');
+  assert.match(css, /\.mobile-page-romanized \{ display: block; color: var\(--muted\); \}/);
+});
+
 test('shared mobile Settings hamburger uses the bare aligned GalleryBar action', () => {
   const template = fs.readFileSync(path.join(__dirname, '../../../music_app/templates/partials/gallery-bar.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/mobile-layout.css'), 'utf8');

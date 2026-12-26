@@ -187,16 +187,16 @@ test('Album Details link row shows only known Discogs and MusicBrainz release pa
   assert.equal(context.buildAlbumServiceLinksHtml([]), '', 'no known release page, no link row');
 });
 
-test('AlbumTrackTable renders a named section as a shaded row before its first track', () => {
+test('AlbumTrackTable renders a sub-section as a shaded row where its tracks start', () => {
   const context = vm.createContext({ escapeHtml: (value) => String(value ?? ''), ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')) });
   vm.runInContext(read('compact-data-table.js'), context);
   vm.runInContext(read('player-track-source.js'), context);
   vm.runInContext(read('album-track-table.js'), context);
   const html = context.buildAlbumTrackTableHtml({
     groups: [{ discNumber: 1, tracks: [
-      { path: 'a', title: 'At the Fathomless Depths', trackNumber: 1, sectionTitle: "Storm of the Light's Bane" },
-      { path: 'b', title: "Night's Blood", trackNumber: 2 },
-      { path: 'c', title: 'Where Dead Angels Lie (Demo)', trackNumber: 3, sectionTitle: 'Where Dead Angels Lie' },
+      { path: 'a', title: 'At the Fathomless Depths', trackNumber: 1, section: "Storm of the Light's Bane" },
+      { path: 'b', title: "Night's Blood", trackNumber: 2, section: "Storm of the Light's Bane" },
+      { path: 'c', title: 'Where Dead Angels Lie (Demo)', trackNumber: 3, section: 'Where Dead Angels Lie' },
     ] }],
     totalLength: '1h 5m',
   });
@@ -205,6 +205,7 @@ test('AlbumTrackTable renders a named section as a shaded row before its first t
   const second = html.indexOf('>Where Dead Angels Lie<');
   assert.ok(first < html.indexOf('At the Fathomless Depths') && html.indexOf("Night's Blood") < second && second < html.indexOf('Where Dead Angels Lie (Demo)'));
   assert.match(html, /compact-data-table-row--full-span album-track-table__section-row"[^>]*aria-label="Where Dead Angels Lie"/);
+  assert.equal((html.match(/album-track-table__section-row"/g) || []).length, 2, 'one heading per sub-section, not per track');
   assert.equal((html.match(/class="album-track-table__total"/g) || []).length, 1, 'one Total Length for the album');
 });
 

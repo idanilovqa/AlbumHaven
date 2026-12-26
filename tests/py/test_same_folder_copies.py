@@ -156,11 +156,11 @@ def test_album_details_list_one_copy_with_its_own_count():
 
 # Real Postgres (throwaway database): the stored results, Album Details and the Problematic Files index.
 
-def _copy_entries(library, extensions, *, album="Format Copies", name_suffix=""):
+def _copy_entries(library, extensions, *, album="Format Copies", name_suffix="", folder="Copies"):
     entries = []
     for extension in extensions:
         for number, (title, duration) in enumerate(SONGS, start=1):
-            entry = library.album("Copies", album, track=number)
+            entry = library.album(folder, album, track=number)
             path = Path(entry["path"]).with_name(f"{number:02d} {title}{name_suffix}.{extension}")
             Path(entry["path"]).rename(path)
             entry.update(path=str(path), title=title, track_number=number, duration_seconds=duration)
@@ -251,3 +251,128 @@ def test_live_a_cue_image_beside_its_tracks_is_a_copy(library):
     assert [(source["copy_format"], source["track_count"]) for source in result["duplicate_sources"]] == [
         ("MP3", 3), ("CUE image", 1),
     ]
+
+
+# A folder holding a second file of only some tracks, untagged discs, one pair of names told apart and one title
+# twice in different case at different numbers: the repeated tracks are still a copy, listed and stored.
+PARTIAL_COPY = [(1, "Ash Song", 398, "Ash Song", 398), (2, "Winter Gate", 253, "Winter Gate", 253),
+                (3, "384", 265, "384 Remix", 265), (4, "Bright Star", 225, "Bright Star", 225),
+                (5, "Sun Rises", 306, "Sun Rises", 306), (6, "Short One", 99, "Short One", 99),
+                (7, "Love Song", 342, "Love Song", 342), (8, "Letter", 260, "Letter", 259),
+                (9, "Thunder", 272, "Thunder", 272), (10, "Tiz", 183, "Tiz", 183)]
+PARTIAL_SINGLES = [(11, "Born", 282), (11, "Red Sun", 261), (12, "Red sun", 261), (13, "Paradise", 328),
+                   (14, "Divided", 285), (15, "Cain", 317)]
+
+
+def test_live_a_folder_repeating_only_some_tracks_lists_their_copies(library):
+    entries = []
+    files = [(f"{number:02d} {first}.mp3", number, first, first_s) for number, first, first_s, *_ in PARTIAL_COPY]
+    files += [(f"{number:02d} {second} (1).mp3", number, second, second_s)
+              for number, _, _, second, second_s in PARTIAL_COPY]
+    files += [(f"{number:02d} {title}.mp3", number, title, seconds) for number, title, seconds in PARTIAL_SINGLES]
+    for index, (name, number, title, seconds) in enumerate(files, start=1):
+        entry = library.album("Partial", "Partial Copies", track=index)
+        path = Path(entry["path"]).with_name(name)
+        Path(entry["path"]).rename(path)
+        entry.update(path=str(path), title=title, track_number=number, disc_number=None, duration_seconds=seconds)
+        entries.append(entry)
+    library.seed(*entries)
+
+    result = _stored_result(library, entries[0])
+    assert result.get("has_duplicate_files") is True
+    assert sorted(source["track_count"] for source in result["duplicate_sources"]) == [9, 17]
+    assert "Duplicate files" in _problematic_reasons(library, entries[0])
+
+
+def _execute(library, statement, params=None):
+    import psycopg
+
+    with psycopg.connect(library.setup_url) as connection:
+        connection.execute(statement, params)
+
+
+def _covered_copies(library):
+    """FLAC and MP3 copies in one covered album folder: duplicates are the album's only problem."""
+    entries = _copy_entries(library, ("mp3", "flac"))
+    cover = Path(entries[0]["path"]).with_name("cover.jpg")
+    cover.write_bytes(b"cover fixture")
+    for entry in entries:
+        entry.update(cover_path=str(cover), local_cover_width=1200, local_cover_height=1200)
+    library.seed(*entries)
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+    return entries
+
+
+def _prepare(library):
+    from music_app.services import problematic_index
+
+    problematic_index.prepare_for_serving(library.repository)
+
+
+def test_live_a_problematic_files_rebuild_lists_copies_one_folder_holds(library):
+    """The whole-library rebuild evaluates an album whose stored duplicate result has copies, wherever they sit."""
+    entries = _covered_copies(library)
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "update library.problematic_index_state set builder_version = 'previous'")
+
+    _prepare(library)
+
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+
+
+def test_live_a_duplicate_results_backfill_finding_new_copies_lists_their_album(library):
+    """A new duplicate-results version that finds copies the previous one did not marks that album, by key, for
+    its Problematic Files item: the stored result alone is not the item."""
+    entries = _covered_copies(library)
+    key = library.key(entries[0])
+    # As the previous version left it: no copies stored, no item, no marks.
+    _execute(library, "delete from library.album_duplicate_results where album_key = %s", (key,))
+    _execute(library, """delete from library.problematic_index_items
+                   where album_id = (select id from library.local_albums where album_key = %s)""", (key,))
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "update library.album_duplicate_results_state set version = 'previous'")
+
+    _prepare(library)
+
+    assert _stored_result(library, entries[0]).get("has_duplicate_files") is True
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+
+
+def _repair(library):
+    rows = library.sql("""select total, checked, marked, completed_at is not null as completed
+                          from library.problematic_duplicate_item_repair""")
+    return dict(zip(("total", "checked", "marked", "completed"), rows[0])) if rows else None
+
+
+def test_live_the_one_time_repair_lists_copies_a_stored_result_holds_without_an_item(library):
+    """An album left with copies in its stored duplicate result and no "Duplicate files" item (as an earlier
+    version left it) is marked once, by key, and gets its item; an album already listed is not marked, and a
+    completed repair never runs again."""
+    entries = _covered_copies(library)
+    listed = _copy_entries(library, ("mp3", "flac"), album="Listed Copies", folder="Listed")
+    cover = Path(listed[0]["path"]).with_name("cover.jpg")
+    cover.write_bytes(b"cover fixture")
+    for entry in listed:
+        entry.update(cover_path=str(cover), local_cover_width=1200, local_cover_height=1200)
+    library.seed(*entries, *listed)
+    assert _repair(library)["completed"], "a fresh library completes the repair with nothing to mark"
+    # As an earlier version left it: the stored result has the copies, the item is gone, no marks.
+    _execute(library, """delete from library.problematic_index_items
+                         where album_id = (select id from library.local_albums where album_key = %s)""",
+             (library.key(entries[0]),))
+    _execute(library, "delete from library.problematic_index_dirty_albums")
+    _execute(library, "delete from library.problematic_duplicate_item_repair")
+
+    _prepare(library)
+
+    assert _problematic_reasons(library, entries[0]) == {"Duplicate files"}
+    assert _problematic_reasons(library, listed[0]) == {"Duplicate files"}
+    assert _repair(library) == {"total": 2, "checked": 2, "marked": 1, "completed": True}
+
+    # Completed: an item lost afterwards is no longer this repair's (a later change marks it).
+    _execute(library, """delete from library.problematic_index_items
+                         where album_id = (select id from library.local_albums where album_key = %s)""",
+             (library.key(entries[0]),))
+    _prepare(library)
+    assert _problematic_reasons(library, entries[0]) == set()
+    assert _repair(library) == {"total": 2, "checked": 2, "marked": 1, "completed": True}

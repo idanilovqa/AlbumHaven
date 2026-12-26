@@ -7,11 +7,16 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.album_one_copy import one_copy
+from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.postgres_connections import pooled_connection
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _JOB_KIND = "musicbrainz_artist_enrichment"
+# The comparison of one artist's albums with MusicBrainz releases (musicbrainz_release_identity_postgres).
+ALBUM_COMPARISON_JOB_KIND = "musicbrainz_album_releases"
 _OWNER_SYNC_REASON = "library_menu_sync"
 # The album-evidence matcher. Automatic rows decided by an older version are
 # re-checked by the next backfill (migration 0174). Version 3 adds box-set discs,
@@ -21,7 +26,7 @@ _OWNER_SYNC_REASON = "library_menu_sync"
 # other scripts and code pages, and compares a split artist's undecided albums (2026-11-09).
 MATCHER_VERSION = 5
 # Local "artists" that name no artist: never matched, never a problem.
-_PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
+PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
                              "unknown", "unknown artist", "[unknown]", "artist unknown")
 _NOT_PLACEHOLDER_ARTIST_SQL = "lower(btrim(artists.name)) <> all(%(placeholder_names)s::text[])"
 # Delivery 1 enriches album artists only: an artist that owns a local album with
@@ -221,6 +226,7 @@ class MusicBrainzEnrichmentPostgresRepository:
             "now": claimed_at,
             "lease_expires_at": claimed_at + lease_duration,
             "job_kind": _JOB_KIND,
+            "in_work": jobs_in_work(),
         }
         sql = _active_library_cte() + """
             , due_job as (
@@ -237,6 +243,7 @@ class MusicBrainzEnrichmentPostgresRepository:
                   or (
                     jobs.state = 'leased'
                     and jobs.lease_expires_at <= %(now)s
+                    and not (jobs.id = any(%(in_work)s::bigint[]))
                   )
                 )
               order by jobs.priority desc, jobs.next_attempt_at, jobs.id
@@ -253,8 +260,31 @@ class MusicBrainzEnrichmentPostgresRepository:
             where jobs.id = due_job.id
             returning jobs.*;
         """
-        row = self._execute_one(sql, params)
-        return row or None
+        job = self._execute_one(sql, params) or None
+        job_claimed(job)
+        return job
+
+    def load_album_folders(self, *, job_id: int, worker_id: str) -> dict[int, list[str]]:
+        """Each album of the leased job's artist: the folders holding its files, as "<root id>:
+        <path under that root>" with forward slashes, for a split name's folder
+        fallback. Kept apart from the artist context, which carries no file paths; this
+        returns no absolute path either."""
+        params = {
+            "job_id": _positive_id(job_id),
+            "worker_id": _bounded_text(worker_id, 128, required=True),
+        }
+        with self._connect(self._database_url) as connection:
+            rows = connection.execute(_active_library_cte() + f"""
+                select held.album_id, held.folders
+                from active_library
+                join ops.metadata_enrichment_jobs jobs
+                  on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
+                 and jobs.target_kind = 'artist' and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
+                join library.local_albums albums
+                  on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id
+                cross join lateral ({_FOLDERS_OF_ALBUM_SQL}) held
+            """, params).fetchall()
+        return {int(_row_mapping(row)["album_id"]): list(_row_mapping(row)["folders"] or []) for row in rows}
 
     def load_artist_context(
         self,
@@ -262,13 +292,20 @@ class MusicBrainzEnrichmentPostgresRepository:
         job_id: int,
         worker_id: str,
     ) -> dict[str, object] | None:
+        # Here, not above: that module reads a module that reads this one.
+        from music_app.services.album_one_copy_postgres import apply_copies, copies_sql
+        from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
+
         params = {
             "job_id": _positive_id(job_id),
             "worker_id": _bounded_text(worker_id, 128, required=True),
+            "version": DUPLICATE_RESULTS_VERSION,
         }
         sql = _active_library_cte() + """
             select
               jobs.id as job_id,
+              coalesce(folders.album_folders, '{}'::json) as album_folders,
+              coalesce(copies.copies, '[]'::json) as copies,
               artists.id as local_artist_id,
               artists.name as local_name,
               coalesce(albums.album_titles, array[]::text[]) as album_titles,
@@ -311,14 +348,22 @@ class MusicBrainzEnrichmentPostgresRepository:
               select json_agg(json_build_object(
                        'id', album_rows.id, 'title', album_rows.title, 'year', album_rows.release_year,
                        'lastfm_release_mbid', album_rows.lastfm_release_mbid,
-                       'tracks', album_rows.tracks) order by album_rows.title) as albums
+                       'tracks', album_rows.tracks,
+                       'identity', album_rows.identity) order by album_rows.title) as albums
               from (
                 select local_albums.id, local_albums.title, local_albums.release_year,
+                       -- The album's stored artist identity, so a library owner's choice is kept and counts
+                       -- as a decided neighbour.
+                       (select json_build_object('mbid', identity.artist_mbid::text, 'source', identity.decision_source)
+                        from library.local_album_artist_identities identity
+                        where identity.library_id = local_albums.library_id
+                          and identity.album_key = local_albums.album_key) as identity,
                        -- An album-level identifier counts only once its title agrees.
                        case when local_albums.evidence_source = 'lastfm.public.albums'
                             then local_albums.mbid::text end as lastfm_release_mbid,
                        coalesce(json_agg(json_build_object(
-                         'title', tracks.title, 'duration_seconds', tracks.duration_seconds)
+                         'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+                         'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
                          order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
                          filter (where tracks.id is not null), '[]'::json) as tracks
                 from library.local_albums local_albums
@@ -359,9 +404,17 @@ class MusicBrainzEnrichmentPostgresRepository:
               ) sibling_rows
             ) siblings on true
             left join lateral (
-              -- A stored local artist MBID (Last.fm) is a search hint, not embedded evidence.
-              select array[artists.mbid::text] as hinted_artist_mbids
-              where artists.mbid is not null
+              -- A stored local artist MBID (Last.fm) and the MusicBrainz artists the Discogs
+              -- fallback led to (barcodes first) are search hints, not embedded evidence.
+              select array_agg(hint order by rank) as hinted_artist_mbids
+              from (
+                select artists.mbid::text as hint, 0 as rank where artists.mbid is not null
+                union all
+                select item->>'artist_mbid', case when item->>'via' = 'barcode' then 1 else 2 end
+                from library.local_artist_discogs_identities discogs
+                cross join jsonb_array_elements(discogs.musicbrainz_hints) item
+                where discogs.library_id = artists.library_id and discogs.local_artist_id = artists.id
+              ) hints
             ) identifiers on true
             left join lateral (
               select assertions.mbid::text as artist_mbid, assertions.confidence
@@ -373,9 +426,35 @@ class MusicBrainzEnrichmentPostgresRepository:
                        assertions.observed_at desc,
                        assertions.id desc
               limit 1
-            ) assertion on true;
+            ) assertion on true
+            -- With the context, in its one statement: where each album's files sit (the split name's folder
+            -- fallback), and which stored copy each file is of.
+            left join lateral (
+              select json_object_agg(held.album_id, held.folders) as album_folders
+              from library.local_albums albums
+              cross join lateral (""" + _FOLDERS_OF_ALBUM_SQL + """) held
+              where albums.library_id = active_library.library_id and albums.artist_id = artists.id
+            ) folders on true
+            left join lateral (
+              select json_agg(json_build_object(
+                       'id', stored.id, 'out_of_date', stored.out_of_date, 'tracks', stored.tracks)) as copies
+              from (""" + copies_sql("""(
+                select albums.id, albums.library_id, albums.album_key, albums.title from library.local_albums albums
+                where albums.library_id = active_library.library_id and albums.artist_id = artists.id) asked""") + """) stored
+            ) copies on true;
         """
-        row = self._execute_one(sql, params)
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(sql, params).fetchone())
+        albums = row.get("albums") or []
+        folders = row.pop("album_folders", None) or {}
+        apply_copies(albums, {int(stored["id"]): stored for stored in row.pop("copies", None) or []})
+        for album in albums:
+            album["folders"] = list(folders.get(str(album["id"])) or [])
+        for album in albums:
+            # An album held more than once counts each song once.
+            held = one_copy(album, stored=True)
+            album["tracks"] = [{key: track.get(key) for key in ("title", "duration_seconds")}
+                               for track in (held if held["copies"] else album)["tracks"]]
         return row or None
 
     def schedule_retry(
@@ -496,6 +575,21 @@ class MusicBrainzEnrichmentPostgresRepository:
                     ))
         return bool(row.get("updated"))
 
+    def artist_mbids_without_details(self, mbids: list[str]) -> set[str]:
+        """Those of the artists with no stored lookup or search answer (a release credit stores
+        a name alone, never a sort name)."""
+        with self._connect(self._database_url) as connection:
+            rows = connection.execute(
+                """
+                select requested.mbid::text as mbid
+                from unnest(%(mbids)s::uuid[]) as requested(mbid)
+                left join integration.musicbrainz_artists artists on artists.mbid = requested.mbid
+                where artists.sort_name is null
+                """,
+                {"mbids": [_mbid(mbid) for mbid in mbids]},
+            ).fetchall()
+        return {str(_row_mapping(row)["mbid"]) for row in rows}
+
     def replace_candidates(
         self,
         *,
@@ -525,7 +619,8 @@ class MusicBrainzEnrichmentPostgresRepository:
                 row = _row_mapping(connection.execute(_upsert_candidate_match_sql(), params).fetchone())
                 # A candidate outcome means no album was certain: earlier automatic
                 # album identities no longer hold.
-                connection.execute(_replace_album_identities_sql(), {**params, "album_identities": "[]"})
+                connection.execute(_replace_album_identities_sql(clear_suggestions=True), {
+                    **params, "album_identities": "[]", "unchecked_album_ids": []})
                 connection.execute(_mark_matcher_version_sql(), params)
                 connection.execute(_sync_problem_sql(), _problem_params(
                     local_artist_id=local_artist_id, observed_at=observed_at,
@@ -545,9 +640,24 @@ class MusicBrainzEnrichmentPostgresRepository:
         album_evidence: list[dict[str, object]] | None = None,
         album_identities: list[dict[str, object]] | None = None,
         identity_artists: list[dict[str, object]] | None = None,
+        album_suggestions: list[dict[str, object]] | None = None,
+        album_suggestions_unchecked: list[object] | None = None,
+        album_credit_status: str | None = None,
+        collaboration: list[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         """``album_identities`` are the albums a MusicBrainz artist certainly holds;
-        ``identity_artists`` names those artists (a split's)."""
+        ``identity_artists`` names those artists (a split's). ``album_suggestions`` are only
+        proposed for albums left undecided; ``album_suggestions_unchecked`` albums keep theirs.
+        ``album_credit_status``: a match its albums' release credits made, recorded with the match
+        row as it was, for Undo: 'unconfirmed' stays for the library owner's review, 'auto' (credited under
+        the local name) does not; one the library owner undid is not made again. ``collaboration``: the
+        credit a local collaboration is settled as (state 'collaboration'), recorded the same way;
+        an undone one is not made again."""
+        if album_credit_status not in {None, "unconfirmed", "auto"}:
+            raise ValueError("Album-credit match status is invalid.")
+        if (collaboration is not None) != (state == "collaboration") or (collaboration is not None and not (
+                2 <= len(collaboration) <= 32 and all(_optional_mbid(part.get("artist_mbid")) for part in collaboration))):
+            raise ValueError("Collaboration credit is invalid.")
         projection = _artist_projection(artist)
         aliases = projection["aliases"] if projection else []
         tags = projection["tags"] if projection else []
@@ -570,20 +680,74 @@ class MusicBrainzEnrichmentPostgresRepository:
                 connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
                 if params["artist_mbid"]:
                     connection.execute(_MUSICBRAINZ_ENTITY_LOCK_SQL, params)
+                if album_credit_status or collaboration:
+                    before = _row_mapping(connection.execute(
+                        _COLLABORATION_PRIOR_SQL if collaboration else _ALBUM_CREDIT_PRIOR_SQL, params).fetchone())
+                    if before.get("undone"):
+                        return {"protected": True}
                 row = _row_mapping(connection.execute(_automatic_outcome_sql(), params).fetchone())
                 connection.execute(_mark_matcher_version_sql(), params)
+                if (album_credit_status or collaboration) and not row.get("protected"):
+                    prior = (json.dumps(before.get("prior_match"), default=str)
+                             if before.get("prior_match") is not None else None)
+                    if collaboration:
+                        connection.execute(_RECORD_COLLABORATION_SQL, {
+                            **params, "prior_match": prior, "credit": json.dumps([
+                                {key: part.get(key) for key in ("artist_mbid", "name", "artist_name", "join_phrase")}
+                                for part in collaboration])})
+                    else:
+                        connection.execute(_RECORD_ALBUM_CREDIT_MATCH_SQL, {
+                            **params, "credit_status": album_credit_status, "prior_match": prior})
                 if not row.get("protected"):
                     connection.execute(_upsert_identity_artists_sql(), {
                         **params, "identity_artists": json.dumps([
                             {key: value for key, value in _artist_projection(item, required=True).items()
                              if key not in {"aliases", "tags"}}
                             for item in identity_artists or []])})
-                    connection.execute(_replace_album_identities_sql(), {
-                        **params, "album_identities": _album_identities(album_identities)})
+                    connection.execute(_replace_album_identities_sql(clear_suggestions=True), {
+                        **params, "album_identities": _album_identities(album_identities),
+                        "unchecked_album_ids": [
+                            _positive_id(album_id) for album_id in album_suggestions_unchecked or []]})
+                    suggested = _album_suggestions(album_suggestions)
+                    if suggested:
+                        connection.execute(_insert_album_suggestions_sql(), {
+                            **params, "album_suggestions": json.dumps(suggested)})
                 connection.execute(_sync_problem_sql(), _problem_params(
                     local_artist_id=params["local_artist_id"], observed_at=params["observed_at"],
                 ))
         return row
+
+    def load_album_credit_evidence(self, *, local_artist_id: int) -> dict[str, object]:
+        """The artist's name, match row (None if never checked), the MBID the library owner undid for it and
+        the MBID of its album-credit match still to confirm, and each of its albums matched to a
+        MusicBrainz release, with that release's credit."""
+        params = {"local_artist_id": _positive_id(local_artist_id)}
+        with self._connect(self._database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_album_credit_evidence_sql(), params).fetchall()]
+        first = rows[0] if rows else {}
+        return {"match": ({"state": first["match_state"], "decision_source": first["decision_source"]}
+                          if first.get("match_state") else None),
+                "undone_mbid": first.get("undone_mbid"), "unconfirmed_mbid": first.get("unconfirmed_mbid"),
+                "local_name": first.get("local_name"),
+                "albums": [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
+                            "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
+                            "songs": int(row["songs"] or 0), "longest_track_seconds": float(row["longest_track_seconds"] or 0), "credits": list(row["credits"] or [])}
+                           for row in rows if row.get("local_album_id")]}
+
+    def settle_album_credit_match(self, *, local_artist_id: int, artist_mbid: str, evidence_summary: str,
+                                  observed_at: datetime) -> bool:
+        """An unconfirmed album-credit match whose artist carries the local name leaves review
+        (status 'auto'); False when it is no longer the artist's match or not unconfirmed."""
+        params = {"local_artist_id": _positive_id(local_artist_id), "artist_mbid": str(artist_mbid),
+                  "evidence_summary": _bounded_text(evidence_summary, 2048, required=True),
+                  "observed_at": _aware_utc(observed_at)}
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                settled = connection.execute(_SETTLE_ALBUM_CREDIT_MATCH_SQL, params).fetchone() is not None
+                if settled:
+                    connection.execute(_sync_problem_sql(), _problem_params(
+                        local_artist_id=params["local_artist_id"], observed_at=params["observed_at"]))
+        return settled
 
     def assign_manual_match(
         self,
@@ -613,10 +777,7 @@ class MusicBrainzEnrichmentPostgresRepository:
             _manual_aliases_sql(),
             _manual_country_sql(),
             _manual_tags_sql(),
-            _manual_match_sql(),
-            _manual_job_completion_sql(),
-            _manual_assertion_sql(),
-            _manual_audit_sql(),
+            *_manual_decision_sql(),
         )
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
@@ -628,7 +789,82 @@ class MusicBrainzEnrichmentPostgresRepository:
                     connection.execute(_sync_problem_sql(), _problem_params(
                         local_artist_id=params["local_artist_id"], observed_at=params["observed_at"],
                     ))
+                    connection.execute(_COMPARE_ASSIGNED_ALBUMS_SQL, params)
         return bool(result.get("assigned"))
+
+    def list_album_credit_matches(self, *, limit: int = 100, after_artist_id: int = 0) -> list[dict[str, object]]:
+        """Unconfirmed artist matches made from album release credits, one page in artist order."""
+        params = {"limit": max(1, min(int(limit), _ALBUM_CREDIT_BATCH)), "after": max(0, int(after_artist_id))}
+        with self._connect(self._database_url) as connection:
+            rows = connection.execute(_album_credit_list_sql(), params).fetchall()
+        return [_row_mapping(row) for row in rows]
+
+    def keep_album_credit_matches(self, *, local_artist_ids: list[int], actor_account_id: int,
+                                  observed_at: datetime, request_ref: str) -> list[int]:
+        """The library owner keeps these unconfirmed album-credit matches: each becomes the library owner's own
+        assignment of the same MBID, as Keep in Problematic Files does. Returns the artists kept."""
+        kept = []
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                rows = connection.execute(_ALBUM_CREDIT_PENDING_SQL, {
+                    "local_artist_ids": _artist_batch(local_artist_ids)}).fetchall()
+                for row in map(_row_mapping, rows):
+                    params = {
+                        "local_artist_id": int(row["local_artist_id"]), "artist_mbid": row["artist_mbid"],
+                        "actor_account_id": _positive_id(actor_account_id), "confidence": 1.0,
+                        "evidence_summary": "Owner kept the MusicBrainz artist its albums credit.",
+                        "observed_at": _aware_utc(observed_at),
+                        "request_ref": _bounded_text(request_ref, 512, required=True),
+                    }
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    cursors = [connection.execute(sql, params) for sql in _manual_decision_sql()]
+                    if _row_mapping(cursors[-1].fetchone()).get("assigned"):
+                        connection.execute(_sync_problem_sql(), _problem_params(
+                            local_artist_id=params["local_artist_id"], observed_at=params["observed_at"]))
+                        kept.append(params["local_artist_id"])
+        return kept
+
+    def undo_album_credit_matches(self, *, local_artist_ids: list[int], observed_at: datetime) -> list[int]:
+        """Undo these unconfirmed album-credit matches: each artist's match row returns to what
+        it was (none if it had none) and the same match is never made again. A match changed
+        since (a re-check, the library owner's choice) is left alone. Returns the artists undone."""
+        undone = []
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                rows = connection.execute(_ALBUM_CREDIT_PENDING_SQL, {
+                    "local_artist_ids": _artist_batch(local_artist_ids)}).fetchall()
+                for row in map(_row_mapping, rows):
+                    params = {"local_artist_id": int(row["local_artist_id"]), "observed_at": observed}
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    if not connection.execute(_UNDO_ALBUM_CREDIT_MATCH_SQL, params).fetchone():
+                        continue
+                    connection.execute(_REMOVE_ALBUM_CREDIT_MATCH_SQL, params)
+                    connection.execute(_RESTORE_PRIOR_MATCH_SQL, params)
+                    connection.execute(_sync_problem_sql(), _problem_params(
+                        local_artist_id=params["local_artist_id"], observed_at=observed))
+                    undone.append(params["local_artist_id"])
+        return undone
+
+    def undo_collaborations(self, *, local_artist_ids: list[int], observed_at: datetime) -> list[int]:
+        """Undo these settled collaborations: each artist's match row returns to what it was and the
+        same collaboration is never made again. One changed since (a re-check, the library owner's choice)
+        is left alone. Returns the artists undone."""
+        undone = []
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                for local_artist_id in _artist_batch(local_artist_ids):
+                    params = {"local_artist_id": local_artist_id, "observed_at": observed}
+                    connection.execute(_ARTIST_ENRICHMENT_LOCK_SQL, params)
+                    if not connection.execute(_UNDO_COLLABORATION_SQL, params).fetchone():
+                        continue
+                    connection.execute(_REMOVE_ALBUM_CREDIT_MATCH_SQL, params)
+                    connection.execute(_RESTORE_COLLABORATION_PRIOR_SQL, params)
+                    connection.execute(_sync_problem_sql(), _problem_params(
+                        local_artist_id=local_artist_id, observed_at=observed))
+                    undone.append(local_artist_id)
+        return undone
 
     def refresh_artist_projection(
         self,
@@ -673,6 +909,28 @@ class MusicBrainzEnrichmentPostgresRepository:
                 _artist_attention_sql(problems_only=problems_only), _page_params(limit, after_id),
             ).fetchall()
         return [_attention_row(row) for row in rows]
+
+    def list_album_attention(
+        self, *, album_key: str | None = None, library_id: int | None = None,
+    ) -> list[dict[str, object]]:
+        """Present albums MusicBrainz has no info on (an automatic contribution flag, S5), with
+        a song set it has on no release (0288), or a split name's album left undecided with some
+        evidence ("MusicBrainz: artist undecided", 0259), all or one, each with its labels: the
+        owner's Problematic Files album rows. A caller that knows the library names it (``library_id``) and the
+        reads do not look the local library up."""
+        library = _active_library_cte() if library_id is None else _SYNC_LIBRARY_CTE
+        scope = {"album_key": album_key, "library_id": library_id}
+        with self._connect(self._database_url) as connection:
+            flagged = connection.execute(library + _ALBUM_ATTENTION_SQL, {
+                **scope, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
+            undecided = connection.execute(library + _ARTIST_UNDECIDED_SQL, scope).fetchall()
+        albums = {row["album_key"]: row for row in map(_row_mapping, flagged)}
+        for row in map(_row_mapping, undecided):
+            evidence = {field: row.pop(field, None) for field in ("track_count", "candidates")}
+            album = albums.setdefault(row["album_key"], {**row, "labels": []})
+            album["labels"] = [*(album.get("labels") or []), MUSICBRAINZ_ARTIST_UNDECIDED_LABEL]
+            album["artist_undecided"] = evidence
+        return list(albums.values())
 
     def read_artist_status(
         self, *, since: str = "", cursor: str = "", limit: int, changes: bool = False,
@@ -928,7 +1186,7 @@ def _enqueue_params(reason: object, observed_at: datetime, *, retry_recent_unres
         # a cool-off; the owner's explicit sync re-tries it immediately.
         "retry_recent_unresolved": retry_recent_unresolved,
         "matcher_version": MATCHER_VERSION,
-        "placeholder_names": list(_PLACEHOLDER_ARTIST_NAMES),
+        "placeholder_names": list(PLACEHOLDER_ARTIST_NAMES),
     }
 
 
@@ -943,6 +1201,232 @@ def _connect(database_url: str) -> Any:
     return pooled_connection(database_url, workload="background")
 
 
+# One artist: its name and match row, then each album the release stage matched to a release,
+# with that release's artist credit in credit order.
+def _album_credit_evidence_sql() -> str:
+    return _active_library_cte() + """
+    select artists.name as local_name, matches.state as match_state, matches.decision_source,
+           undone.artist_mbid::text as undone_mbid, unconfirmed.artist_mbid::text as unconfirmed_mbid,
+           albums.id as local_album_id, albums.title as local_title,
+           decisions.release_group_mbid::text as release_group_mbid, decisions.release_mbid::text as release_mbid,
+           (select count(distinct lower(tracks.title)) from library.local_tracks tracks
+            where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as songs,
+           (select coalesce(max(tracks.duration_seconds), 0)::float from library.local_tracks tracks
+            where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as longest_track_seconds,
+           -- With each looked-up artist's sort name and aliases: a collaboration's part may name it so.
+           coalesce((select json_agg(json_build_object(
+                       'artist_mbid', credits.artist_mbid::text, 'name', credits.credited_name,
+                       'artist_name', credits.artist_name, 'join_phrase', credits.join_phrase,
+                       'sort_name', remote.sort_name,
+                       'aliases', array(select aliases.alias_name from integration.musicbrainz_artist_aliases aliases
+                                        where aliases.artist_mbid = credits.artist_mbid
+                                        order by aliases.alias_normalized limit 64))
+                       order by credits.position)
+                     from library.local_album_musicbrainz_credits credits
+                     left join integration.musicbrainz_artists remote on remote.mbid = credits.artist_mbid
+                     where credits.library_id = decisions.library_id and credits.album_key = decisions.album_key),
+                    '[]'::json) as credits
+    from active_library
+    join library.local_artists artists
+      on artists.library_id = active_library.library_id and artists.id = %(local_artist_id)s
+    left join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    left join library.local_artist_musicbrainz_album_credit_matches undone
+      on undone.library_id = artists.library_id and undone.local_artist_id = artists.id and undone.status = 'undone'
+    left join library.local_artist_musicbrainz_album_credit_matches unconfirmed
+      on unconfirmed.library_id = artists.library_id and unconfirmed.local_artist_id = artists.id
+     and unconfirmed.status = 'unconfirmed' and matches.state = 'matched' and matches.decision_source = 'automatic'
+     and unconfirmed.artist_mbid = matches.artist_mbid
+    left join library.local_albums albums
+      on albums.library_id = artists.library_id and albums.artist_id = artists.id
+    -- An album matched to another artist's release has a wrong artist tag, and one read through
+    -- file names says nothing of its artist either: no evidence here.
+    left join library.local_album_musicbrainz_releases decisions
+      on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+     and decisions.state = 'release' and not (decisions.signals && array['artist_differs', 'file_names'])
+    where albums.id is null or decisions.album_key is not null
+    order by albums.id
+"""
+
+
+# An album-credit match: whether the library owner undid this MBID for this artist, and the match row as
+# it is before the match is made (Undo restores it).
+_ALBUM_CREDIT_PRIOR_SQL = """
+    select exists (
+             select 1 from library.local_artist_musicbrainz_album_credit_matches credit
+             where credit.local_artist_id = %(local_artist_id)s and credit.status = 'undone'
+               and credit.artist_mbid = %(artist_mbid)s::uuid) as undone,
+           (select to_jsonb(matches) from library.local_artists artists
+            join library.local_artist_musicbrainz_matches matches
+              on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+            where artists.id = %(local_artist_id)s) as prior_match
+"""
+
+# A collaboration settled as its albums' credit: whether the library owner undid one for this artist, and
+# the match row as it is before (Undo restores it).
+_COLLABORATION_PRIOR_SQL = """
+    select exists (
+             select 1 from library.local_artist_musicbrainz_collaborations collaboration
+             where collaboration.local_artist_id = %(local_artist_id)s and collaboration.status = 'undone') as undone,
+           (select to_jsonb(matches) from library.local_artists artists
+            join library.local_artist_musicbrainz_matches matches
+              on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+            where artists.id = %(local_artist_id)s) as prior_match
+"""
+
+_RECORD_COLLABORATION_SQL = """
+    insert into library.local_artist_musicbrainz_collaborations (
+      library_id, local_artist_id, credit, album_evidence, status, prior_match, matched_at
+    )
+    select artists.library_id, artists.id, %(credit)s::jsonb, coalesce(%(album_evidence)s::jsonb, '[]'), 'auto',
+           %(prior_match)s::jsonb, %(observed_at)s
+    from library.local_artists artists
+    where artists.id = %(local_artist_id)s
+    on conflict (library_id, local_artist_id) do update
+    set credit = excluded.credit, album_evidence = excluded.album_evidence, status = excluded.status,
+        prior_match = excluded.prior_match, matched_at = excluded.matched_at, reviewed_at = null
+"""
+
+_RECORD_ALBUM_CREDIT_MATCH_SQL = """
+    insert into library.local_artist_musicbrainz_album_credit_matches (
+      library_id, local_artist_id, artist_mbid, album_evidence, status, prior_match, matched_at
+    )
+    select artists.library_id, artists.id, %(artist_mbid)s::uuid, %(album_evidence)s::jsonb, %(credit_status)s,
+           %(prior_match)s::jsonb, %(observed_at)s
+    from library.local_artists artists
+    where artists.id = %(local_artist_id)s
+    on conflict (library_id, local_artist_id) do update
+    set artist_mbid = excluded.artist_mbid, album_evidence = excluded.album_evidence, status = excluded.status,
+        prior_match = excluded.prior_match, matched_at = excluded.matched_at, reviewed_at = null
+"""
+
+
+# A match the album credits made before the same-name rule, still the artist's match, whose artist
+# carries the local name: no longer to confirm, with the same-name decision note.
+_SETTLE_ALBUM_CREDIT_MATCH_SQL = """
+    with settled as (
+      update library.local_artist_musicbrainz_album_credit_matches credit
+      set status = 'auto'
+      from library.local_artists artists
+      join library.local_artist_musicbrainz_matches matches
+        on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+      where artists.id = %(local_artist_id)s
+        and credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+        and credit.status = 'unconfirmed' and credit.artist_mbid = %(artist_mbid)s::uuid
+        and matches.state = 'matched' and matches.decision_source = 'automatic'
+        and matches.artist_mbid = credit.artist_mbid
+      returning credit.library_id, credit.local_artist_id
+    )
+    update library.local_artist_musicbrainz_matches matches
+    set evidence_summary = %(evidence_summary)s, updated_at = %(observed_at)s
+    from settled
+    where matches.library_id = settled.library_id and matches.local_artist_id = settled.local_artist_id
+    returning matches.local_artist_id
+"""
+
+
+_ALBUM_CREDIT_BATCH = 200
+
+
+def _artist_batch(local_artist_ids: list[int]) -> list[int]:
+    """One bounded batch of distinct artist ids."""
+    ids = sorted({_positive_id(value) for value in local_artist_ids})
+    if len(ids) > _ALBUM_CREDIT_BATCH:
+        raise ValueError(f"At most {_ALBUM_CREDIT_BATCH} artists at once.")
+    return ids
+
+
+def _album_credit_list_sql() -> str:
+    return _active_library_cte() + """
+        select credit.local_artist_id, artists.name as local_artist_name, credit.artist_mbid::text as artist_mbid,
+               remote.canonical_name, credit.album_evidence, credit.matched_at
+        from active_library
+        join library.local_artist_musicbrainz_album_credit_matches credit
+          on credit.library_id = active_library.library_id and credit.status = 'unconfirmed'
+        join library.local_artists artists
+          on artists.library_id = credit.library_id and artists.id = credit.local_artist_id
+        -- Still the artist's match: a later check or the library owner may have changed it.
+        join library.local_artist_musicbrainz_matches matches
+          on matches.library_id = credit.library_id and matches.local_artist_id = credit.local_artist_id
+         and matches.state = 'matched' and matches.decision_source = 'automatic'
+         and matches.artist_mbid = credit.artist_mbid
+        left join integration.musicbrainz_artists remote on remote.mbid = credit.artist_mbid
+        where credit.local_artist_id > %(after)s
+        order by credit.local_artist_id
+        limit %(limit)s
+    """
+
+
+# The batch's artists whose album-credit match is still unconfirmed and still their match.
+_ALBUM_CREDIT_PENDING_SQL = """
+    select credit.local_artist_id, credit.artist_mbid::text as artist_mbid
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_album_credit_matches credit
+      on credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = credit.library_id and matches.local_artist_id = credit.local_artist_id
+    where artists.id = any(%(local_artist_ids)s::bigint[])
+      and credit.status = 'unconfirmed' and matches.state = 'matched'
+      and matches.decision_source = 'automatic' and matches.artist_mbid = credit.artist_mbid
+    order by credit.local_artist_id
+"""
+
+
+_UNDO_ALBUM_CREDIT_MATCH_SQL = """
+    update library.local_artist_musicbrainz_album_credit_matches credit
+    set status = 'undone', reviewed_at = %(observed_at)s
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s
+      and credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+      and credit.status = 'unconfirmed' and matches.state = 'matched'
+      and matches.decision_source = 'automatic' and matches.artist_mbid = credit.artist_mbid
+    returning credit.local_artist_id
+"""
+
+# Undo: the album-credit match row goes, and the match row as it was before returns (with its
+# own id); none when the artist had none.
+_REMOVE_ALBUM_CREDIT_MATCH_SQL = """
+    delete from library.local_artist_musicbrainz_matches matches
+    using library.local_artists artists
+    where artists.id = %(local_artist_id)s
+      and matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+"""
+
+_RESTORE_PRIOR_MATCH_SQL = """
+    insert into library.local_artist_musicbrainz_matches overriding system value
+    select (jsonb_populate_record(null::library.local_artist_musicbrainz_matches, credit.prior_match)).*
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_album_credit_matches credit
+      on credit.library_id = artists.library_id and credit.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s and credit.prior_match is not null
+"""
+
+# Undo a settled collaboration still the artist's match: never made again, and the match row as
+# it was before returns (none when the artist had none).
+_UNDO_COLLABORATION_SQL = """
+    update library.local_artist_musicbrainz_collaborations collaboration
+    set status = 'undone', reviewed_at = %(observed_at)s
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s
+      and collaboration.library_id = artists.library_id and collaboration.local_artist_id = artists.id
+      and collaboration.status = 'auto' and matches.state = 'collaboration' and matches.decision_source = 'automatic'
+    returning collaboration.local_artist_id
+"""
+
+_RESTORE_COLLABORATION_PRIOR_SQL = """
+    insert into library.local_artist_musicbrainz_matches overriding system value
+    select (jsonb_populate_record(null::library.local_artist_musicbrainz_matches, collaboration.prior_match)).*
+    from library.local_artists artists
+    join library.local_artist_musicbrainz_collaborations collaboration
+      on collaboration.library_id = artists.library_id and collaboration.local_artist_id = artists.id
+    where artists.id = %(local_artist_id)s and collaboration.prior_match is not null
+"""
+
+
 def _transaction(connection: Any) -> Any:
     transaction = getattr(connection, "transaction", None)
     return transaction() if callable(transaction) else nullcontext()
@@ -950,9 +1434,10 @@ def _transaction(connection: Any) -> Any:
 
 def _loose_name_key_sql(column: str) -> str:
     """A name without case, accents, a leading article or punctuation. Only finds
-    sibling candidates; the matcher compares their names with its own keys."""
+    sibling candidates; the matcher compares their names with its own keys. Lowered under
+    ICU, as library.fold_search_accents does: a C-locale lower() keeps "À" uppercase."""
     return (
-        "regexp_replace(regexp_replace(regexp_replace(normalize(lower(" + column + "), NFKD), "
+        "regexp_replace(regexp_replace(regexp_replace(normalize(lower(" + column + ' collate "und-x-icu"), NFKD), '
         "'[\\u0300-\\u036f]', '', 'g'), '^(the|a|an)[^[:alnum:]]+', ''), '[^[:alnum:]]+', '', 'g')"
     )
 
@@ -1031,6 +1516,9 @@ PROBLEM_LABELS = {
 }
 # Every other app surface, such as the Gallery, says only "Metadata pending".
 APP_PROBLEM_LABELS = {**PROBLEM_LABELS, **{reason: "Metadata pending" for reason in _PENDING_REASONS}}
+# C2: An artist MusicBrainz lacks (an automatic contribution flag).
+MUSICBRAINZ_HAS_NO_INFO_LABEL = "MusicBrainz has no info"
+MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = "MusicBrainz: artist undecided"
 
 
 def _problem_label_sql(column: str = "problem.reason_code") -> str:
@@ -1113,7 +1601,15 @@ def _artist_attention_sql(*, problems_only: bool = False) -> str:
     wanted = ("attention.problem_occurrence_id is not null" if problems_only
               else "(attention.problem_occurrence_id is not null or attention.pending)")
     return _active_library_cte() + f"""
-        select {_attention_columns_sql("true")}
+        select {_attention_columns_sql("true")},
+          exists (
+            select 1
+            from library.musicbrainz_contribution_flags flags
+            where flags.library_id = attention.library_id
+              and flags.target_kind = 'artist'
+              and flags.local_artist_id = attention.local_artist_id
+              and flags.source = 'automatic'
+          ) as musicbrainz_has_no_info
         from library.musicbrainz_artist_attention attention
         where attention.library_id = {_LIBRARY_ID_SQL}
           and attention.present_album_count > 0
@@ -1261,7 +1757,87 @@ _ATTENTION_FIELDS = (
     "problem_reason_code",
     "unresolved_reason",
     "local_album_count",
+    "musicbrainz_has_no_info",
 )
+
+
+# After a statement head defining ``active_library``.
+_ALBUM_ATTENTION_SQL = """
+    , flagged as (
+      -- "MusicBrainz has no info": no release of the artist has the album's title (S5).
+      select flags.library_id, flags.album_key, %(no_info)s::text as label
+      from active_library
+      join library.musicbrainz_contribution_flags flags
+        on flags.library_id = active_library.library_id and flags.target_kind = 'album'
+       and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
+       and (%(album_key)s::text is null or flags.album_key = %(album_key)s::text)
+      union
+      -- "MBID: Extra local tracks": a song set MusicBrainz has on no release (0288).
+      select leftovers.library_id, leftovers.album_key, %(extra)s::text
+      from active_library
+      join library.local_album_musicbrainz_leftovers leftovers
+        on leftovers.library_id = active_library.library_id and leftovers.outcome = 'none'
+       and (%(album_key)s::text is null or leftovers.album_key = %(album_key)s::text)
+    ), labelled as (
+      select library_id, album_key, array_agg(label order by label = %(no_info)s::text desc, label) as labels
+      from flagged group by library_id, album_key
+    )
+    select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
+           artists.id as local_artist_id, artists.name as artist_name, flags.labels
+    from labelled flags
+    join library.local_albums albums on albums.library_id = flags.library_id and albums.album_key = flags.album_key
+    join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    where exists (select 1 from library.local_tracks tracks
+                  where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+    order by albums.title, albums.album_key;
+"""
+
+
+# One album's candidate artists (``suggestions``), as "MusicBrainz: artist undecided" lists them, the favoured
+# first; each artist and its first country read by key. Shared with the Problematic Files index's label row.
+ARTIST_UNDECIDED_CANDIDATES_SQL = """
+      jsonb_agg(jsonb_build_object(
+        'artist_mbid', suggestions.artist_mbid, 'canonical_name', remote.canonical_name,
+        'disambiguation', remote.disambiguation, 'artist_kind', remote.artist_kind,
+        'country', (select countries.country_code from integration.musicbrainz_artist_countries countries
+                    where countries.artist_mbid = suggestions.artist_mbid order by countries.country_code limit 1),
+        'found', suggestions.found_count, 'sampled', suggestions.sampled_count,
+        'folder_album', suggestions.folder_album, 'favoured', suggestions.favoured)
+        order by suggestions.favoured desc, suggestions.found_count desc, suggestions.artist_mbid)"""
+
+
+# Starts from the stored suggestions (a handful of albums), never from the library. An album
+# decided since, the library owner's choice included, or whose name is no longer split, is not listed.
+_ARTIST_UNDECIDED_SQL = """
+    select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
+           albums.artist_id as local_artist_id, artists.name as artist_name,
+           album_tracks.track_count, proposed.candidates
+    from (
+      select suggestions.library_id, suggestions.album_key, """ + ARTIST_UNDECIDED_CANDIDATES_SQL + """ as candidates
+      from active_library
+      join library.local_album_artist_suggestions suggestions
+        on suggestions.library_id = active_library.library_id
+       and (%(album_key)s::text is null or suggestions.album_key = %(album_key)s::text)
+      join integration.musicbrainz_artists remote on remote.mbid = suggestions.artist_mbid
+      group by suggestions.library_id, suggestions.album_key
+    ) proposed
+    join library.local_albums albums
+      on albums.library_id = proposed.library_id and albums.album_key = proposed.album_key
+    left join library.local_artists artists
+      on artists.library_id = albums.library_id and artists.id = albums.artist_id
+    join library.local_artist_musicbrainz_matches matches
+      on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
+     and matches.state = 'per_album'
+    join lateral (
+      select count(*)::integer as track_count
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+    ) album_tracks on album_tracks.track_count > 0
+    where not exists (
+      select 1 from library.local_album_artist_identities identities
+      where identities.library_id = albums.library_id and identities.album_key = albums.album_key)
+    order by albums.title, albums.album_key;
+"""
 
 
 def _attention_row(row: object) -> dict[str, object]:
@@ -1348,7 +1924,7 @@ def _automatic_match_state(state: object, artist: dict[str, object] | None) -> s
     normalized = str(state or "").strip().casefold()
     if normalized == "matched" and artist:
         return "matched"
-    if normalized in {"ambiguous", "not_found", "conflict", "manual_review", "per_album"}:
+    if normalized in {"ambiguous", "not_found", "conflict", "manual_review", "per_album", "collaboration"}:
         return normalized
     return "pending"
 
@@ -1371,6 +1947,9 @@ def _artist_projection(
         "disambiguation": _bounded_text(artist.get("disambiguation"), 1024) or None,
         "country_code": _bounded_text(artist.get("country_code"), 8).upper() or None,
         "country_name": _bounded_text(artist.get("country_name"), 128) or None,
+        # 0257: where MusicBrainz names no country, the area it gives ("Springfield") labels a split name.
+        "area_mbid": _optional_mbid(artist.get("area_mbid")),
+        "area_name": _bounded_text(artist.get("area_name"), 256) or None,
         "discogs_artist_id": _discogs_artist_id(artist.get("discogs_artist_id")),
         "aliases": _alias_rows(artist.get("aliases")),
         "tags": _artist_tag_rows(artist),
@@ -1468,6 +2047,9 @@ def _candidate_rows(value: object) -> list[dict[str, object]]:
             "disambiguation": _bounded_text(raw.get("disambiguation"), 1024) or None,
             "artist_kind": _bounded_text(raw.get("artist_kind") or raw.get("artist_type"), 64) or None,
             "country_code": _country_code(raw.get("country_code")),
+            "sort_name": _bounded_text(raw.get("sort_name"), 512) or None,
+            "area_mbid": _optional_mbid(raw.get("area_mbid")),
+            "area_name": _bounded_text(raw.get("area_name"), 256) or None,
             "score": _confidence(score),
             "evidence": _bounded_text(raw.get("evidence_summary"), 2048, required=True),
             "rejection": _bounded_text(raw.get("rejection_reason"), 512) or None,
@@ -1488,6 +2070,8 @@ def _projection_params(projection: dict[str, object] | None) -> dict[str, object
         "disambiguation": projection.get("disambiguation"),
         "country_code": projection.get("country_code"),
         "country_name": projection.get("country_name"),
+        "area_mbid": projection.get("area_mbid"),
+        "area_name": projection.get("area_name"),
         "discogs_artist_id": projection.get("discogs_artist_id"),
     }
 
@@ -1525,6 +2109,9 @@ def _candidate_array_params(rows: list[dict[str, object]]) -> dict[str, object]:
         "candidate_disambiguations": [row["disambiguation"] for row in rows],
         "candidate_kinds": [row["artist_kind"] for row in rows],
         "candidate_countries": [row["country_code"] for row in rows],
+        "candidate_sort_names": [row["sort_name"] for row in rows],
+        "candidate_area_mbids": [row["area_mbid"] for row in rows],
+        "candidate_area_names": [row["area_name"] for row in rows],
         "candidate_scores": [row["score"] for row in rows],
         "candidate_evidence": [row["evidence"] for row in rows],
         "candidate_rejections": [row["rejection"] for row in rows],
@@ -1575,12 +2162,55 @@ def _album_identities(identities: object) -> str:
                 "release_mbid": _optional_mbid(item.get("release_mbid")),
                 "disc_position": _integer(item.get("disc_position")) or None,
                 "signals": sorted({str(signal) for signal in item.get("signals") or () if str(signal) in _ALBUM_SIGNALS}),
+                # A split name's undecided album: how it was decided.
+                **_undecided_album_evidence(item),
             },
         })
     return json.dumps(rows)
 
 
+def _album_suggestions(suggestions: object) -> list[dict[str, object]]:
+    """The artists proposed for each undecided album, one row each."""
+    rows = []
+    for item in suggestions if isinstance(suggestions, list) else []:
+        album_id = _integer(item.get("local_album_id"))
+        favoured = _optional_mbid(item.get("favoured_mbid"))
+        for artist in item.get("artists") or []:
+            mbid = _optional_mbid(artist.get("artist_mbid"))
+            if album_id and mbid:
+                rows.append({
+                    "local_album_id": album_id, "artist_mbid": mbid,
+                    "found_count": _integer(artist.get("found")), "sampled_count": _integer(artist.get("sampled")),
+                    "folder_album": _bounded_text(artist.get("folder_album"), 1024) or None,
+                    "favoured": mbid == favoured,
+                })
+    return rows
+
+
+_UNDECIDED_ALBUM_METHODS = frozenset({"recordings", "release", "folder"})
+
+
+def _undecided_album_evidence(item: Mapping[str, object]) -> dict[str, object]:
+    """The recordings sample and the counts it found, or the artist folder relative to its
+    library root (never an absolute path)."""
+    method = str(item.get("method") or "")
+    if method not in _UNDECIDED_ALBUM_METHODS:
+        return {}
+    evidence: dict[str, object] = {"method": method}
+    if method == "folder":
+        folder = _bounded_text(item.get("folder"), 512)
+        if folder and not (folder.startswith(("/", "\\")) or ":" in folder[:3]):
+            evidence["folder"] = folder
+        return evidence
+    found = item.get("found") if isinstance(item.get("found"), Mapping) else {}
+    evidence["sampled_titles"] = [_bounded_text(title, 512) for title in list(item.get("sampled_titles") or [])[:3]]
+    evidence["found"] = {mbid: int(count) for mbid, count in
+                         ((_optional_mbid(key), _integer(value)) for key, value in found.items()) if mbid}
+    return evidence
+
+
 def _optional_mbid(value: object) -> str | None:
+    """A secondary identifier: None when missing or malformed, never an error."""
     try:
         return _mbid(value) if value else None
     except ValueError:
@@ -1628,6 +2258,8 @@ def _sync_problem_sql() -> str:
               when matches.state = 'ambiguous' then 'musicbrainz_artist_ambiguous'
               when matches.state = 'conflict' then 'musicbrainz_artist_metadata_conflict'
               when matches.state = 'manual_review' then 'musicbrainz_manual_review_required'
+              -- A match its albums' release credits made stays to confirm until the library owner keeps it.
+              when album_credit.unconfirmed then 'musicbrainz_manual_review_required'
               when matches.state is null or matches.state = 'pending'
                 then %(provider_reason)s::text
               else null
@@ -1635,6 +2267,7 @@ def _sync_problem_sql() -> str:
             left(
               case
                 when matches.state in ('not_found', 'ambiguous', 'conflict', 'manual_review')
+                     or album_credit.unconfirmed
                   then matches.evidence_summary
                 else %(provider_context)s
               end,
@@ -1653,6 +2286,17 @@ def _sync_problem_sql() -> str:
           left join library.local_artist_musicbrainz_matches matches
             on matches.library_id = active_library.library_id
            and matches.local_artist_id = artists.id
+          cross join lateral (
+            select exists (
+              select 1 from library.local_artist_musicbrainz_album_credit_matches credit
+              where credit.library_id = active_library.library_id
+                and credit.local_artist_id = artists.id
+                and credit.status = 'unconfirmed'
+                and matches.state = 'matched'
+                and matches.decision_source = 'automatic'
+                and credit.artist_mbid = matches.artist_mbid
+            ) as unconfirmed
+          ) album_credit
         ), resolved as (
           update library.metadata_enrichment_problems problems
           set lifecycle_state = 'resolved',
@@ -1661,6 +2305,7 @@ def _sync_problem_sql() -> str:
                 when desired.match_state = 'matched'
                   then coalesce(desired.decision_source, 'automatic') || '_match'
                 when desired.match_state = 'per_album' then 'automatic_per_album'
+                when desired.match_state = 'collaboration' then 'automatic_collaboration'
                 else 'reclassified'
               end
           from desired
@@ -1669,7 +2314,7 @@ def _sync_problem_sql() -> str:
             and problems.target_kind = 'artist'
             and problems.lifecycle_state = 'active'
             and problems.reason_code is distinct from desired.reason_code
-            and (desired.match_state in ('matched', 'per_album') or desired.reason_code is not null)
+            and (desired.match_state in ('matched', 'per_album', 'collaboration') or desired.reason_code is not null)
           returning problems.id
         )
         insert into library.metadata_enrichment_problems (
@@ -1696,30 +2341,59 @@ def _sync_problem_sql() -> str:
 
 
 def _upsert_identity_artists_sql() -> str:
-    """The MusicBrainz artists a split artist's albums belong to, so their identities resolve."""
+    """The MusicBrainz artists a split artist's albums belong to, so their identities resolve,
+    with their country codes (the "Twin Name (Poland)" label needs it). A re-check that brings no
+    country never removes a stored one."""
     return """
-        insert into integration.musicbrainz_artists (
-          mbid, canonical_name, sort_name, preferred_native_name, artist_kind,
-          disambiguation, discogs_artist_id, refreshed_at, created_at, updated_at
+        with rows as (
+          select * from jsonb_to_recordset(%(identity_artists)s::jsonb) as rows(
+            mbid uuid, canonical_name text, sort_name text, preferred_native_name text, artist_kind text,
+            disambiguation text, discogs_artist_id bigint, country_code text, area_mbid uuid, area_name text)
+        ), upserted as (
+          insert into integration.musicbrainz_artists (
+            mbid, canonical_name, sort_name, preferred_native_name, artist_kind,
+            disambiguation, discogs_artist_id, area_mbid, area_name, refreshed_at, created_at, updated_at
+          )
+          select rows.mbid, rows.canonical_name, rows.sort_name, rows.preferred_native_name, rows.artist_kind,
+                 rows.disambiguation, rows.discogs_artist_id, rows.area_mbid, rows.area_name,
+                 %(observed_at)s, %(observed_at)s, %(observed_at)s
+          from rows
+          on conflict (mbid) do update
+          -- A listing from album credits alone never blanks what a full lookup stored.
+          set canonical_name = excluded.canonical_name,
+              sort_name = coalesce(excluded.sort_name, integration.musicbrainz_artists.sort_name),
+              artist_kind = coalesce(excluded.artist_kind, integration.musicbrainz_artists.artist_kind),
+              disambiguation = coalesce(excluded.disambiguation, integration.musicbrainz_artists.disambiguation),
+              area_mbid = coalesce(excluded.area_mbid, integration.musicbrainz_artists.area_mbid),
+              area_name = coalesce(excluded.area_name, integration.musicbrainz_artists.area_name),
+              updated_at = excluded.updated_at
+          returning mbid
         )
-        select rows.mbid, rows.canonical_name, rows.sort_name, rows.preferred_native_name, rows.artist_kind,
-               rows.disambiguation, rows.discogs_artist_id, %(observed_at)s, %(observed_at)s, %(observed_at)s
-        from jsonb_to_recordset(%(identity_artists)s::jsonb) as rows(
-          mbid uuid, canonical_name text, sort_name text, preferred_native_name text, artist_kind text,
-          disambiguation text, discogs_artist_id bigint)
-        on conflict (mbid) do update
-        -- A listing from album credits alone never blanks what a full lookup stored.
-        set canonical_name = excluded.canonical_name,
-            sort_name = coalesce(excluded.sort_name, integration.musicbrainz_artists.sort_name),
-            artist_kind = coalesce(excluded.artist_kind, integration.musicbrainz_artists.artist_kind),
-            disambiguation = coalesce(excluded.disambiguation, integration.musicbrainz_artists.disambiguation),
-            updated_at = excluded.updated_at;
+        insert into integration.musicbrainz_artist_countries (artist_mbid, country_code, provenance, observed_at)
+        select rows.mbid, rows.country_code, 'musicbrainz', %(observed_at)s
+        from rows
+        join upserted on upserted.mbid = rows.mbid
+        where rows.country_code is not null
+        on conflict (artist_mbid, country_code) do nothing;
     """
 
 
-def _replace_album_identities_sql() -> str:
+def _replace_album_identities_sql(*, clear_suggestions: bool = False) -> str:
     """An artist's automatic album identities become exactly this re-check's certain albums;
-    an owner's own album choice is kept."""
+    a library owner's own album choice is kept. Only rows that change are written: 0258 marks the
+    gallery out of date when an identity is added, removed or names another artist, so a
+    re-check that decides the same albums must leave them untouched.
+
+    ``clear_suggestions``: the re-check's suggestions replace the artist's in the same statement, apart from
+    albums it could not check (``%(unchecked_album_ids)s``)."""
+    cleared = """
+        ), cleared as (
+          delete from library.local_album_artist_suggestions suggestions
+          using artist_albums
+          where suggestions.library_id = artist_albums.library_id
+            and suggestions.album_key = artist_albums.album_key
+            and not (artist_albums.id = any(%(unchecked_album_ids)s::bigint[]))
+          returning 1""" if clear_suggestions else ""
     return _active_library_cte() + """
         , artist_albums as (
           select albums.id, albums.library_id, albums.album_key
@@ -1727,31 +2401,88 @@ def _replace_album_identities_sql() -> str:
           join library.local_albums albums
             on albums.library_id = active_library.library_id
            and albums.artist_id = %(local_artist_id)s
+        ), wanted as (
+          select artist_albums.library_id, artist_albums.album_key, rows.artist_mbid, rows.evidence, rows.tag_differs
+          from jsonb_to_recordset(%(album_identities)s::jsonb)
+            as rows(local_album_id bigint, artist_mbid uuid, tag_differs boolean, evidence jsonb)
+          join artist_albums on artist_albums.id = rows.local_album_id
         ), removed as (
           delete from library.local_album_artist_identities identities
           using artist_albums
           where identities.library_id = artist_albums.library_id
             and identities.album_key = artist_albums.album_key
             and identities.decision_source = 'automatic'
-          returning 1
+            -- A split name's album filed by its own certain release (the release matcher's) stays.
+            and identities.evidence ->> 'method' is distinct from 'release'
+            and not exists (select 1 from wanted where wanted.library_id = identities.library_id
+                                                   and wanted.album_key = identities.album_key)
+          returning 1""" + cleared + """
         )
         insert into library.local_album_artist_identities (
           library_id, album_key, artist_mbid, decision_source, evidence, tag_differs,
           matcher_version, created_at, updated_at
         )
-        select artist_albums.library_id, artist_albums.album_key, rows.artist_mbid, 'automatic',
-               rows.evidence, rows.tag_differs, %(matcher_version)s, %(observed_at)s, %(observed_at)s
+        select wanted.library_id, wanted.album_key, wanted.artist_mbid, 'automatic',
+               wanted.evidence, wanted.tag_differs, %(matcher_version)s, %(observed_at)s, %(observed_at)s
         from (select count(*) from removed) removed_count
-        cross join jsonb_to_recordset(%(album_identities)s::jsonb)
-          as rows(local_album_id bigint, artist_mbid uuid, tag_differs boolean, evidence jsonb)
-        join artist_albums on artist_albums.id = rows.local_album_id
+        cross join wanted
         on conflict (library_id, album_key) do update
         set artist_mbid = excluded.artist_mbid,
             evidence = excluded.evidence,
             tag_differs = excluded.tag_differs,
             matcher_version = excluded.matcher_version,
             updated_at = excluded.updated_at
-        where library.local_album_artist_identities.decision_source <> 'manual';
+        where library.local_album_artist_identities.decision_source <> 'manual'
+          and (library.local_album_artist_identities.artist_mbid, library.local_album_artist_identities.evidence,
+               library.local_album_artist_identities.tag_differs, library.local_album_artist_identities.matcher_version)
+              is distinct from (excluded.artist_mbid, excluded.evidence, excluded.tag_differs, excluded.matcher_version);
+    """
+
+
+# The folders holding the files of the album ``albums`` names, as "<root id>:<path under that root>" with forward
+# slashes: one row, or none for an album with no file under its root. No absolute path.
+_FOLDERS_OF_ALBUM_SQL = """
+    select album_tracks.album_id,
+           json_agg(distinct roots.id::text || ':' || case
+             when strpos(under_root.rest, '/') > 0
+             then regexp_replace(under_root.rest, '/[^/]*$', '') else '' end) as folders
+    from library.local_tracks album_tracks
+    join library.local_track_files files
+      on files.track_id = album_tracks.id and files.scan_cache_stale is false
+    join library.library_roots roots on roots.id = files.library_root_id
+    cross join lateral (
+      select substr(translate(files.private_path, chr(92), '/'),
+                    length(rtrim(translate(roots.root_path, chr(92), '/'), '/')) + 2) as rest
+    ) under_root
+    where album_tracks.library_id = albums.library_id and album_tracks.album_id = albums.id
+      and starts_with(lower(translate(files.private_path, chr(92), '/')),
+                      lower(rtrim(translate(roots.root_path, chr(92), '/'), '/')) || '/')
+    group by album_tracks.album_id
+"""
+
+
+def _insert_album_suggestions_sql() -> str:
+    """Only for the artist's albums still without an identity: one decided since, the library owner's
+    choice included, gets no suggestion. Writes no identity."""
+    return _active_library_cte() + """
+        insert into library.local_album_artist_suggestions (
+          library_id, album_key, artist_mbid, found_count, sampled_count, folder_album, favoured,
+          matcher_version, observed_at
+        )
+        select albums.library_id, albums.album_key, remote.mbid, rows.found_count, rows.sampled_count,
+               rows.folder_album, rows.favoured, %(matcher_version)s, %(observed_at)s
+        from jsonb_to_recordset(%(album_suggestions)s::jsonb) as rows(
+          local_album_id bigint, artist_mbid uuid, found_count integer, sampled_count integer,
+          folder_album text, favoured boolean)
+        cross join active_library
+        join library.local_albums albums
+          on albums.id = rows.local_album_id and albums.library_id = active_library.library_id
+         and albums.artist_id = %(local_artist_id)s
+        join integration.musicbrainz_artists remote on remote.mbid = rows.artist_mbid
+        where not exists (
+          select 1 from library.local_album_artist_identities identities
+          where identities.library_id = albums.library_id and identities.album_key = albums.album_key)
+        on conflict (library_id, album_key, artist_mbid) do nothing;
     """
 
 
@@ -1787,20 +2518,25 @@ def _upsert_candidate_artists_sql() -> str:
           cross join unnest(
             %(candidate_mbids)s::uuid[], %(candidate_names)s::text[],
             %(candidate_disambiguations)s::text[], %(candidate_kinds)s::text[],
-            %(candidate_countries)s::text[]
-          ) as rows(mbid, canonical_name, disambiguation, artist_kind, country_code)
+            %(candidate_countries)s::text[], %(candidate_sort_names)s::text[],
+            %(candidate_area_mbids)s::uuid[], %(candidate_area_names)s::text[]
+          ) as rows(mbid, canonical_name, disambiguation, artist_kind, country_code,
+                    sort_name, area_mbid, area_name)
         ), upserted as (
           insert into integration.musicbrainz_artists (
-            mbid, canonical_name, disambiguation, artist_kind,
+            mbid, canonical_name, disambiguation, artist_kind, sort_name, area_mbid, area_name,
             refreshed_at, created_at, updated_at
           )
-          select mbid, canonical_name, disambiguation, artist_kind,
+          select mbid, canonical_name, disambiguation, artist_kind, sort_name, area_mbid, area_name,
                  %(observed_at)s, %(observed_at)s, %(observed_at)s
           from candidate_rows
           on conflict (mbid) do update
           set canonical_name = excluded.canonical_name,
               disambiguation = coalesce(excluded.disambiguation, integration.musicbrainz_artists.disambiguation),
               artist_kind = coalesce(excluded.artist_kind, integration.musicbrainz_artists.artist_kind),
+              sort_name = coalesce(excluded.sort_name, integration.musicbrainz_artists.sort_name),
+              area_mbid = coalesce(excluded.area_mbid, integration.musicbrainz_artists.area_mbid),
+              area_name = coalesce(excluded.area_name, integration.musicbrainz_artists.area_name),
               refreshed_at = excluded.refreshed_at,
               updated_at = excluded.updated_at
           returning mbid
@@ -1903,11 +2639,12 @@ def _automatic_outcome_sql() -> str:
         ), upsert_artist as (
           insert into integration.musicbrainz_artists (
             mbid, canonical_name, sort_name, preferred_native_name, artist_kind,
-            disambiguation, discogs_artist_id, refreshed_at, created_at, updated_at
+            disambiguation, discogs_artist_id, area_mbid, area_name, refreshed_at, created_at, updated_at
           )
           select %(artist_mbid)s::uuid, %(canonical_name)s, %(sort_name)s,
                  %(preferred_native_name)s, %(artist_kind)s, %(disambiguation)s,
-                 %(discogs_artist_id)s::bigint, %(observed_at)s, %(observed_at)s, %(observed_at)s
+                 %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
+                 %(observed_at)s, %(observed_at)s, %(observed_at)s
           from active_artist
           where %(artist_mbid)s::uuid is not null
           on conflict (mbid) do update
@@ -1917,6 +2654,9 @@ def _automatic_outcome_sql() -> str:
               artist_kind = excluded.artist_kind,
               disambiguation = excluded.disambiguation,
               discogs_artist_id = excluded.discogs_artist_id,
+              -- 0257: a lookup without an area never blanks a stored one.
+              area_mbid = coalesce(excluded.area_mbid, integration.musicbrainz_artists.area_mbid),
+              area_name = coalesce(excluded.area_name, integration.musicbrainz_artists.area_name),
               refreshed_at = excluded.refreshed_at,
               updated_at = excluded.updated_at
           returning mbid
@@ -2017,6 +2757,11 @@ def _automatic_outcome_sql() -> str:
               and library.local_artist_musicbrainz_matches.artist_mbid is not null
               and %(match_state)s not in ('matched', 'per_album')
             )
+            -- A settled collaboration gives way only to a confident outcome.
+            and not (
+              library.local_artist_musicbrainz_matches.state = 'collaboration'
+              and %(match_state)s not in ('matched', 'per_album', 'collaboration')
+            )
           returning 1
         )
         select
@@ -2036,11 +2781,12 @@ def _manual_artist_sql() -> str:
     return _authorized_artist_cte() + """
         insert into integration.musicbrainz_artists (
           mbid, canonical_name, sort_name, preferred_native_name, artist_kind,
-          disambiguation, discogs_artist_id, refreshed_at, created_at, updated_at
+          disambiguation, discogs_artist_id, area_mbid, area_name, refreshed_at, created_at, updated_at
         )
         select %(artist_mbid)s::uuid, %(canonical_name)s, %(sort_name)s,
                %(preferred_native_name)s, %(artist_kind)s, %(disambiguation)s,
-               %(discogs_artist_id)s::bigint, %(observed_at)s, %(observed_at)s, %(observed_at)s
+               %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
+                 %(observed_at)s, %(observed_at)s, %(observed_at)s
         from authorized_artist
         on conflict (mbid) do update
         set canonical_name = excluded.canonical_name,
@@ -2049,6 +2795,9 @@ def _manual_artist_sql() -> str:
             artist_kind = excluded.artist_kind,
             disambiguation = excluded.disambiguation,
             discogs_artist_id = excluded.discogs_artist_id,
+            -- 0257: a lookup without an area never blanks a stored one.
+            area_mbid = coalesce(excluded.area_mbid, integration.musicbrainz_artists.area_mbid),
+            area_name = coalesce(excluded.area_name, integration.musicbrainz_artists.area_name),
             refreshed_at = excluded.refreshed_at,
             updated_at = excluded.updated_at;
     """
@@ -2073,11 +2822,12 @@ def _refresh_artist_sql() -> str:
         , refreshed_artist as (
           insert into integration.musicbrainz_artists (
             mbid, canonical_name, sort_name, preferred_native_name, artist_kind,
-            disambiguation, discogs_artist_id, refreshed_at, created_at, updated_at
+            disambiguation, discogs_artist_id, area_mbid, area_name, refreshed_at, created_at, updated_at
           )
           select artist_mbid, %(canonical_name)s, %(sort_name)s,
                  %(preferred_native_name)s, %(artist_kind)s, %(disambiguation)s,
-                 %(discogs_artist_id)s::bigint, %(observed_at)s, %(observed_at)s, %(observed_at)s
+                 %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
+                 %(observed_at)s, %(observed_at)s, %(observed_at)s
           from matched_artist
           on conflict (mbid) do update
           set canonical_name = excluded.canonical_name,
@@ -2086,6 +2836,9 @@ def _refresh_artist_sql() -> str:
               artist_kind = excluded.artist_kind,
               disambiguation = excluded.disambiguation,
               discogs_artist_id = excluded.discogs_artist_id,
+              -- 0257: a lookup without an area never blanks a stored one.
+              area_mbid = coalesce(excluded.area_mbid, integration.musicbrainz_artists.area_mbid),
+              area_name = coalesce(excluded.area_name, integration.musicbrainz_artists.area_name),
               refreshed_at = excluded.refreshed_at,
               updated_at = excluded.updated_at
           returning true as refreshed
@@ -2212,6 +2965,12 @@ def _manual_tags_sql() -> str:
     """ + _insert_artist_tags_sql(source="authorized_artist", barrier="removed")
 
 
+def _manual_decision_sql() -> tuple[str, ...]:
+    """The library owner's assignment of an artist already stored: the match, its job, then the assertion,
+    album-credit review and audit (it answers whether the assignment was made)."""
+    return _manual_match_sql(), _manual_job_completion_sql(), _manual_record_sql()
+
+
 def _manual_match_sql() -> str:
     return _authorized_artist_cte() + """
         insert into library.local_artist_musicbrainz_matches (
@@ -2257,26 +3016,49 @@ def _manual_job_completion_sql() -> str:
         where jobs.library_id = authorized_artist.library_id
           and jobs.local_artist_id = authorized_artist.local_artist_id
           and jobs.target_kind = 'artist'
+          and jobs.job_kind <> '""" + ALBUM_COMPARISON_JOB_KIND + """'
           and jobs.state in ('queued', 'leased', 'retry_wait');
     """
 
 
-def _manual_assertion_sql() -> str:
-    return _authorized_artist_cte() + """
-        insert into library.local_artist_mbid_assertions (
-          artist_id, evidence_source, mbid, mbid_assertion_state, confidence,
-          explanation, observed_at, source_payload
-        )
-        select local_artist_id, 'manual_musicbrainz_review', %(artist_mbid)s::uuid,
-               'confirmed', %(confidence)s, %(evidence_summary)s,
-               %(observed_at)s, '{}'::jsonb
-        from authorized_artist;
-    """
+# The assigned artist's albums are compared again at once, as after an automatic match. One row by its key: a
+# comparison already waiting is due now, and one at work starts again, its worker's lease gone, since it compares
+# under the match before this one. An artist with no album to compare leaves a job that finds nothing to do.
+_COMPARE_ASSIGNED_ALBUMS_SQL = _active_library_cte() + """
+    insert into ops.metadata_enrichment_jobs (
+      library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select library_id, %(local_artist_id)s, 'artist', '""" + ALBUM_COMPARISON_JOB_KIND + """',
+           'artist_identity_changed', 'queued', %(observed_at)s, %(observed_at)s, %(observed_at)s
+    from active_library
+    on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+    do update set reason = excluded.reason, state = 'queued', lease_owner = null, lease_expires_at = null,
+                  next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
+"""
 
 
-def _manual_audit_sql() -> str:
+def _manual_record_sql() -> str:
+    """What a manual match leaves behind, in one statement so the artist is read once: its assertion, the review
+    of an unconfirmed or automatic album-credit match (kept when the library owner chose the same MBID, else
+    undone and never made again) and the audit event."""
     return _authorized_artist_cte() + """
-        , audited as (
+        , asserted as (
+          insert into library.local_artist_mbid_assertions (
+            artist_id, evidence_source, mbid, mbid_assertion_state, confidence,
+            explanation, observed_at, source_payload
+          )
+          select local_artist_id, 'manual_musicbrainz_review', %(artist_mbid)s::uuid,
+                 'confirmed', %(confidence)s, %(evidence_summary)s,
+                 %(observed_at)s, '{}'::jsonb
+          from authorized_artist
+        ), reviewed as (
+          update library.local_artist_musicbrainz_album_credit_matches credit
+          set status = case when credit.artist_mbid = %(artist_mbid)s::uuid then 'kept' else 'undone' end,
+              reviewed_at = %(observed_at)s
+          from authorized_artist
+          where credit.library_id = authorized_artist.library_id
+            and credit.local_artist_id = authorized_artist.local_artist_id
+            and credit.status in ('unconfirmed', 'auto')
+        ), audited as (
           insert into app.security_audit_events (
             actor_account_id, target_account_id, event_category, outcome,
             reason_code, request_ref, occurred_at, metadata

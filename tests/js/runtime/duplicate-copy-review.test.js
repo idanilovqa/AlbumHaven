@@ -177,7 +177,7 @@ test('actual Problematic Files detail composes the real shared review output', (
     buildAlbumDisplayCoverUrl: () => '',
     getAvailableAlbumMoveActions: () => [],
     buildUtilityAlbumArtbox: () => '<span>Existing cover</span>',
-    buildDetectedProblemsHtml: () => '<p>Existing problem list</p>',
+    buildDetectedProblemsHtml: (_album, _musicBrainz, sections = '') => `<p>Existing problem list</p>${sections}`,
     ButtonComponent: { renderActionButton: (config) => { actions.push(config); return '<button>Existing action</button>'; } },
   });
   const input = album();
@@ -225,12 +225,11 @@ function loadAlbumComposition() {
   return { c, els, renderedTracks };
 }
 
-test('actual Album Details appends safe review for redacted paths without replacing ordinary tracks', () => {
+test('actual Album Details never shows the duplicate copies review table; it belongs to Problematic Files', () => {
   const { c, els, renderedTracks } = loadAlbumComposition();
   const input = { ...album(), key: 'release', duplicate_sources: [], tracks: [{ track_ref: 'ordinary-ref', title: 'Ordinary' }] };
-  const expected = c.buildDuplicateCopyReviewHtml(input, 'album-duplicate-review');
   c.renderTrackModalRelease(input);
-  assert.equal(els.list.innerHTML, '<div data-existing-tracks>Existing playback tracks</div>' + expected);
+  assert.equal(els.list.innerHTML, '<div data-existing-tracks>Existing playback tracks</div>');
   assert.equal(renderedTracks.length, 1);
   assert.equal(renderedTracks[0], input.tracks);
   assert.equal(input.tracks[0].track_ref, 'ordinary-ref');
@@ -345,7 +344,7 @@ function loadProblematicDisclosureLifecycle() {
     buildAlbumDisplayCoverUrl: () => '',
     getAvailableAlbumMoveActions: () => [],
     buildUtilityAlbumArtbox: () => '<span>Existing cover</span>',
-    buildDetectedProblemsHtml: () => '<p>Existing problem list</p>',
+    buildDetectedProblemsHtml: (_album, _musicBrainz, sections = '') => `<p>Existing problem list</p>${sections}`,
     ButtonComponent: { renderActionButton: () => '<button>Existing action</button>' },
     // A max-width:900px utility-layout rerender can occur while the page still
     // uses desktop navigation. Invoke that renderer path, without geometry claims.
@@ -447,6 +446,7 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { refreshes.push(['problematic', ...args]); c.state.utility.problematicFiles = []; };
@@ -477,6 +477,69 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   assert.equal(detailRenders, 2);
 });
 
+function loadExtraFilesRemoval(answer) {
+  const requests = [];
+  const forms = [];
+  const confirmations = [];
+  const c = {
+    console, URL, state: { view: {}, utility: { problematicFiles: [{ key: 'album:key' }] } },
+    showToast: () => {},
+    buildApiUrl: () => '/view-data',
+    fetchAndRender: async () => {},
+    loadProblematicFiles: async () => {},
+    buildUtilityCompactTable: options => `<table>${options.rows.map(row => `<tr><td>${row.cells.file}</td></tr>`).join('')}</table>`,
+    escapeHtml: value => String(value),
+    showAppFormDialog: async options => { forms.push(options); return answer; },
+    showAppConfirmDialog: async options => { confirmations.push(options); return true; },
+    fetch: async (url, options = {}) => {
+      requests.push([url, options]);
+      if (requests.length === 1) return { ok: true, json: async () => ({ ok: true, preview: {
+        folder_name: '2007 - Second copy', indexed_audio_file_count: 3, folder_audio_file_count: 3,
+        folder_other_file_count: 0, surviving_copy_count: 1, confirmation_ref: 'dcc1.7.confirm',
+        extra_files: ['03 - Bonus Song.flac'], extra_target_folder: '2007 - First copy',
+      } }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { retired_file_count: 3 } }) };
+    },
+  };
+  c.window = c;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+    { filename: 'utility-loaders-and-cover-lookup.js' });
+  return { c, requests, forms, confirmations };
+}
+
+test('a copy holding a song the other lacks asks to copy it to the remaining folder, and Yes sends it', async () => {
+  const { c, requests, forms, confirmations } = loadExtraFilesRemoval(true);
+
+  assert.equal(await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' }), true);
+
+  // The shared dialog, the file listed, Yes or No.
+  assert.equal(forms.length, 1);
+  assert.equal(forms[0].title, 'Copy the extra file to the remaining folder?');
+  assert.equal(forms[0].description, 'The remaining copy is in "2007 - First copy".');
+  assert.match(forms[0].contentHtml, /03 - Bonus Song\.flac/);
+  assert.equal(forms[0].submitLabel, 'Yes');
+  assert.equal(forms[0].cancelLabel, 'No');
+  assert.equal(confirmations[0].message,
+    'Delete the folder "2007 - Second copy" with its 3 audio files? This cannot be undone; 1 other copy remains. '
+    + '1 extra music file is copied to "2007 - First copy" first.');
+  assert.deepEqual(JSON.parse(requests[1][1].body), {
+    album_key: 'album:key', copy_ref: 'dcr1.7.copy', confirmation_ref: 'dcc1.7.confirm', confirmed: true,
+    copy_extra_files: true,
+  });
+});
+
+test('No to copying the extra file still asks to delete, and deletes without copying', async () => {
+  const { c, requests, confirmations } = loadExtraFilesRemoval(null);
+
+  await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' });
+
+  assert.equal(confirmations[0].message,
+    'Delete the folder "2007 - Second copy" with its 3 audio files? This cannot be undone; 1 other copy remains.');
+  assert.equal(JSON.parse(requests[1][1].body).copy_extra_files, false);
+});
+
 test('the Delete dialog never says "0 other files" for a folder that holds only audio', async () => {
   const confirmations = [];
   const c = {
@@ -490,6 +553,7 @@ test('the Delete dialog never says "0 other files" for a folder that holds only 
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' });
@@ -508,6 +572,7 @@ test('the Delete dialog names a folder its one-time count has not reached withou
     } }) }) };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
 
@@ -535,6 +600,7 @@ test('a failed duplicate removal restores the list, selection and loaded detail 
     } };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { reloads.push(['problematic', ...args]); };
@@ -568,6 +634,46 @@ test('a failed duplicate removal restores the list, selection and loaded detail 
   assert.deepEqual(toasts.at(-1).slice(0, 2), ['Folder is in use.', 'error']);
 });
 
+test('copies rated differently ask which rating to keep: the choice goes with the delete, Cancel deletes nothing', async () => {
+  for (const cancel of [false, true]) {
+    const toasts = [];
+    const bodies = [];
+    const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
+      showToast: (...args) => { toasts.push(args); }, showAppConfirmDialog: async () => true, renderUtilityModalContent: () => {},
+      fetch: async (url, options) => {
+        if (/preview/.test(url)) return { ok: true, json: async () => ({ ok: true, preview: { confirmation_ref: 'c' } }) };
+        bodies.push(JSON.parse(options.body));
+        return bodies.length === 1
+          ? { ok: false, status: 409, json: async () => ({ ok: false, error: 'rating_choice_required', ratings_ref: 'rc1.1.d',
+            copies: [{ ref: 'copy-0', rating: 8 }, { ref: 'copy-1', rating: 6 }] }) }
+          : { ok: true, json: async () => ({ ok: true, result: {} }) };
+      } };
+    c.window = c;
+    vm.createContext(c);
+    vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
+    vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+      { filename: 'utility-loaders-and-cover-lookup.js' });
+    c.loadProblematicFiles = async () => {};
+    c.buildUtilityAlbumArtbox = () => '';
+    c.chooseRatingToKeep = async payload => (cancel ? null : { copy_ref: 'copy-0', ratings_ref: payload.ratings_ref });
+    const entry = { key: 'album:key', detail_loaded: true };
+    c.state.utility.problematicFiles = [entry];
+    c.state.utility.selectedProblematicKey = 'album:key';
+
+    assert.equal(await c.performDuplicateCopyRemoval(entry, { copy_ref: 'r' }), !cancel);
+    assert.deepEqual(bodies.map(body => body.rating_choice), cancel
+      ? [undefined] : [undefined, { copy_ref: 'copy-0', ratings_ref: 'rc1.1.d' }]);
+    if (cancel) {
+      assert.deepEqual(toasts, [], 'Cancel is no failure');
+      assert.equal(c.state.utility.problematicFiles[0], entry, 'the entry is back with its loaded detail');
+      assert.equal(c.state.utility.selectedProblematicKey, 'album:key');
+      assert.equal(c.state.utility.duplicateCopyRemovalPending, null);
+    } else {
+      assert.deepEqual(toasts.at(-1).slice(0, 2), ['Duplicate copy deleted.', 'success']);
+    }
+  }
+});
+
 test('a failed duplicate removal keeps an entry the owner selected meanwhile and the list it browsed', async () => {
   const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
     showToast: () => {}, showAppConfirmDialog: async () => true };
@@ -580,6 +686,7 @@ test('a failed duplicate removal keeps an entry the owner selected meanwhile and
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async () => { throw new Error('no reload expected'); };
@@ -601,4 +708,36 @@ test('utility delegation consumes duplicate Delete without toggling its disclosu
   assert.match(source, /closest\('\[data-delete-duplicate-copy\]'\)/);
   assert.match(source, /deleteDuplicateCopyButton[\s\S]*?preventDefault\(\)[\s\S]*?stopPropagation\(\)/);
   assert.match(source, /performDuplicateCopyRemoval\(album, copy\)/);
+});
+
+test('each copy names its album, and a Duplicate files row names its song in the other copies as text links', () => {
+  const c = load();
+  const input = { duplicate_copy_review: [
+    { copy_number: 1, album_title: 'Full <Album>', folder_name: 'Full', track_count: 2, tracks: [
+      { title: 'Morning Bell', file_name: '01.flac', path: '/m/Full/01.flac', track_number: 1 },
+      { title: 'Harbor Lights', file_name: '02.flac', path: '/m/Full/02.flac', track_number: 2 }] },
+    { copy_number: 2, album_title: 'Part Copy', folder_name: 'Part', track_count: 1, tracks: [
+      { title: 'Harbor Lights', file_name: '02.flac', path: '/m/Part/02.flac', track_number: 2 }] },
+    { copy_number: 3, folder_name: 'Elsewhere', track_count: 1, tracks: [
+      { title: 'Harbor Lights', file_name: '05.flac', path: '/m/Elsewhere/05.flac', track_number: 5 }] },
+  ] };
+
+  const review = c.buildDuplicateCopyReviewHtml(input);
+  assert.match(review, /<strong>Copy 1<\/strong> · Full &lt;Album&gt; · 2 tracks/);
+  assert.match(review, /<strong>Copy 2<\/strong> · Part Copy · 1 track/);
+
+  const links = c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Part/02.flac', filename: '02.flac' });
+  assert.match(links, /^<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in /);
+  assert.match(links, /<button class="ui-text-link" type="button" data-open-duplicate-copy="problematic-duplicate-review-1">Copy 1<\/button><span class="utility-detail-meta">Full &lt;Album&gt; · 2\. Harbor Lights<\/span>/);
+  // The same song at another track number is not the same song.
+  assert.doesNotMatch(links, /Copy 3|Copy 2/);
+  assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Elsewhere/05.flac', filename: '05.flac' }), '');
+  assert.equal(c.buildDuplicateOtherCopiesHtml(input, { path: '/m/Unknown.flac', filename: 'Unknown.flac' }), '');
+});
+
+test('an open entry shows its Duplicate copies before its Detected problems', () => {
+  const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
+  // The copies follow the entry's problem-label row and come before Detected problems (buildDetectedProblemsHtml's sections).
+  assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),\s*buildDuplicateCopyReviewHtml\(album\)/);
+  assert.match(source, /<div class="utility-album-problem-labels">\$\{albumProblems\}<\/div>\s*\$\{sectionsHtml\}\s*\$\{table \|\| musicBrainzHtml \? '<h4 class="utility-detail-section-title">Detected problems/);
 });

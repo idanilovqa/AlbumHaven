@@ -82,6 +82,7 @@ def test_asgi_status_route_preserves_current_payload_shape(app):
     assert payload["problematic_index_in_progress"] is False
     assert payload["loose_tracks_preparation"] is None, "no library database: no Loose Tracks note"
     assert payload["folder_file_counts_backfill"] is None, "no one-time folder file count is running"
+    assert payload["cover_credits_backfill"] is None, "no first pass over the albums' track recordings is running"
 
 
 def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
@@ -210,6 +211,14 @@ def test_status_payload_keeps_post_scan_cover_handoff_busy():
     assert payload["covers_in_progress"] is True
     assert payload["covers_cancelable"] is False
     assert payload["covers_phase"] == "preparing"
+
+
+def test_status_reports_the_gallery_process_revision(monkeypatch):
+    from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
+    from music_app.services import gallery_projection_postgres as gallery
+
+    monkeypatch.setattr(gallery, "_PROCESS_REVISION", 5)
+    assert _build_status_payload_from_state({})["gallery_process_revision"] == 5
 
 
 def test_status_payload_reports_whether_the_startup_warmup_has_finished():
@@ -4839,7 +4848,7 @@ def test_asgi_bounded_problematic_files_page_does_not_wait_for_artist_attention(
         def __init__(self, _config):
             pass
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert limit == 50
             assert cursor == "page-2"
             return {
@@ -4883,7 +4892,7 @@ def test_asgi_problematic_files_page_logs_each_phase_once(app, asgi_app, monkeyp
         def __init__(self, _config):
             self.last_problematic_page_phase_ms = {}
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             self.last_problematic_page_phase_ms = {"index_refresh": 1.0, "read": 2.0, "initial_detail": 3.0}
             return {"count": 1, "items": [{"key": "album", "detail_loaded": False}], "complete": False}
 
@@ -4922,7 +4931,7 @@ def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page
         def __init__(self, _config):
             pass
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert (limit, cursor) == (2, "")
             return {"count": 1, "items": [{"key": "bounded-album", "name": "M Album"}],
                     "complete": False, "has_more": True, "next_cursor": "page-2"}
@@ -5021,7 +5030,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
         def build_problematic_files_payload(self):
             raise AssertionError("a request without a limit gets one page, never the whole list")
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             assert limit == 50
             assert cursor == ""
             page_reasons.append(reasons)
@@ -5035,7 +5044,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 "view_data_source": "postgres_library_browse",
             }
 
-        def build_problematic_files_search(self, query, *, limit=50, cursor="", reasons=()):
+        def build_problematic_files_search(self, query, *, limit=50, cursor="", reasons=(), musicbrainz_owner=False):
             assert query == "needle"
             assert limit == 50
             assert cursor == ""
@@ -5054,7 +5063,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 return None
             return {"key": "track-album", "focused_path": track_path, "detail_loaded": True}
 
-        def build_problematic_file_detail_payload(self, album_key):
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
             if album_key == "missing":
                 return None
             return {
@@ -5709,6 +5718,91 @@ def test_album_search_guard_rejects_malformed_structured_tokens(query):
     assert _query_requires_file_backed_search_semantics(query) is True
 
 
+def _postgres_selection(seam_id, _config):
+    return type("Selection", (), {"seam_id": seam_id, "effective_backend": "postgres"})()
+
+
+def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    calls = []
+    series = "520f6fcd-251d-46cd-83a9-0bc725d42333"
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_series_payload(self, *, query_params=None):
+            calls.append(query_params.get("series"))
+            return {"selected_series": series, "artist_groups": [], "album_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": series, "surface": "albums"})
+    assert status == 200
+    assert _decode_json(body) == {"selected_series": series, "artist_groups": [], "album_count": 0,
+                                  "inventory_mutation_revision": 0}
+    assert calls == [series]
+
+
+def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_app, monkeypatch):
+    """The rail's Series button switches the tree; the gallery stays."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services.private_route_boundary import private_action_for_route
+
+    calls = []
+    tree = [{"mbid": "520f6fcd-251d-46cd-83a9-0bc725d42333", "name": "Cendrel Projects", "count": 4,
+             "kind": "series", "owner_kind": None}]
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, config):
+            assert config is app.config
+
+        def build_series_tree(self, *, query_params=None):
+            calls.append(query_params.getlist("category"))
+            return {"series_sidebar": tree}
+
+        def build_series_payload(self, **_kwargs):
+            raise AssertionError("The tree never builds a gallery")
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
+    assert private_action_for_route("GET", "/series-tree") == "library.browse.read"
+
+    status, headers, body = _run_asgi_request(asgi_app, "GET", "/series-tree", query={"category": "hoard"})
+    assert (status, _decode_json(body)) == (200, {"series_sidebar": tree})
+    assert headers["cache-control"] == "no-store"
+    assert calls == [["hoard"]]
+    status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/series-tree", query={"series": "all"})
+    assert status == 400
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter",
+                        lambda seam_id, _config: type("Selection", (), {"effective_backend": "file"})())
+    assert _run_asgi_request(asgi_app, "GET", "/series-tree")[0] == 409
+
+
+def test_asgi_series_view_refuses_search_or_artist_parameters_and_file_backed_libraries(
+    app, asgi_app, monkeypatch,
+):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class FailingRepository:
+        def __init__(self, _config):
+            raise AssertionError("A refused series request never reads the library")
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FailingRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
+    for query in ({"series": "all", "q": "cendrel"}, {"series": "all", "artist": "X"},
+                  {"series": "all", "surface": "playlists"}):
+        status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/view-data", query=query)
+        assert status == 400
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter",
+                        lambda seam_id, _config: type("Selection", (), {"effective_backend": "file"})())
+    status, _headers, _body = _run_asgi_request(asgi_app, "GET", "/view-data", query={"series": "all"})
+    assert status == 409
+
+
 def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
     from starlette.datastructures import QueryParams
 
@@ -5981,7 +6075,7 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
         def __init__(self, config):
             pass
 
-        def build_problematic_file_detail_payload(self, album_key):
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
             return _problematic_detail_with_copies()
 
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
@@ -6031,10 +6125,10 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
         def __init__(self, _config):
             self.last_problematic_page_phase_ms = {}
 
-        def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
+        def build_problematic_files_page(self, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             return {"count": 1, "items": [sheet()], "complete": True}
 
-        def build_problematic_files_search(self, query, *, limit, cursor="", reasons=()):
+        def build_problematic_files_search(self, query, *, limit, cursor="", reasons=(), musicbrainz_owner=False):
             return {"count": 1, "items": [sheet()], "complete": True}
 
     actions = {"library.paths.read": can_read_paths, "library.files.open_location": can_open_location}

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
 from time import perf_counter, sleep
+from typing import NamedTuple
 import uuid
 
 from music_app.services.album_exception_rule import AlbumExceptionConflict, resolve_album_exception
@@ -41,10 +42,18 @@ _RESTORE_ATTEMPTS = 5
 _RESTORE_RETRY_SECONDS = 0.2
 
 
+class _RetriedWrite(NamedTuple):
+    path: str
+    tries: int
+    waited_seconds: float
+    error: str
+
+
 def restore_media_tag_values(
     apply_repairs_worker: RepairWorker,
     path: str,
     previous_values: dict[str, str],
+    retried: list[_RetriedWrite] | None = None,
 ) -> None:
     """Write previous tag values back; the writer reads them back and raises on a mismatch.
 
@@ -53,7 +62,7 @@ def restore_media_tag_values(
     restore is retried before it counts as failed.
     """
     _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
-        apply_repairs_worker, path, previous_values,
+        apply_repairs_worker, path, previous_values, retried,
     )
     if not changed or set(changed_fields) != set(previous_values):
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
@@ -88,22 +97,46 @@ def write_media_tags_retrying_transient_errors(
     apply_repairs_worker: RepairWorker,
     path: str,
     values: dict[str, str],
+    retried: list[_RetriedWrite] | None = None,
 ) -> tuple[str, bool, list[str]]:
     """One tag write; an OS error (a file another program holds for a moment, as Windows' indexer or a virus
     scanner does right after a save: "[Errno 13] Permission denied", sandbox1 2026-12-06) is retried with
-    back-off (about 3 s in all) before it counts as failed."""
+    back-off (about 3 s in all) before it counts as failed. A write that waited is added to ``retried``."""
+    waited_seconds, error = 0.0, ""
     for attempt in range(_RESTORE_ATTEMPTS):
         try:
-            return apply_repairs_worker(path, values)
+            result = apply_repairs_worker(path, values)
         except Exception as exc:
             # A missing file does not come back by waiting, so only a passing lock is retried.
             transient = (
                 isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
             ) and not _is_missing_file(exc)
+            if transient:
+                error = type(exc if isinstance(exc, OSError) else exc.__cause__).__name__
             if not transient or attempt + 1 == _RESTORE_ATTEMPTS:
+                if attempt and retried is not None:
+                    retried.append(_RetriedWrite(path, attempt + 1, waited_seconds, error))
                 raise
-        sleep(_RESTORE_RETRY_SECONDS * (2 ** attempt))
+        else:
+            if attempt and retried is not None:
+                retried.append(_RetriedWrite(path, attempt + 1, waited_seconds, error))
+            return result
+        wait_seconds = _RESTORE_RETRY_SECONDS * (2 ** attempt)
+        sleep(wait_seconds)
+        waited_seconds += wait_seconds
     raise AssertionError("unreachable")
+
+
+def _log_retried_media_writes(logger: object, retried: list[_RetriedWrite]) -> None:
+    """One line for a save whose tag writes were retried: the waits are summed over its files, which are written
+    beside each other, and no path is named."""
+    if retried:
+        logger.warning(
+            "Edit Tags media writes retried files=%d tries=%d waited_ms=%d errors=%s",
+            len({write.path for write in retried}), sum(write.tries for write in retried),
+            round(sum(write.waited_seconds for write in retried) * 1000),
+            ",".join(sorted({write.error for write in retried})),
+        )
 
 
 def previous_tag_values(entry: JsonDict, fields) -> dict[str, str]:
@@ -265,13 +298,13 @@ def _log_intent_checkpoint_failure(
                 pass
 
 
-def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs):
+def _write_media_tags(apply_repairs_worker, verified_media_write, raw_path, entry, repairs, retried=None):
     """Write one file's tags; under a media-write reservation, only once its identity matches the track the editor
     loaded (design 2026-12-08, section 4)."""
     if verified_media_write is None:
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs, retried)
     with verified_media_write(raw_path, entry):
-        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs)
+        return write_media_tags_retrying_transient_errors(apply_repairs_worker, raw_path, repairs, retried)
 
 
 def _run_edit_jobs(
@@ -302,10 +335,11 @@ def _run_edit_jobs(
     future_map = {}
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
+    retried: list[_RetriedWrite] = []
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs, retried,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
 
@@ -364,7 +398,7 @@ def _run_edit_jobs(
                     continue
                 try:
                     restore_media_tag_values(
-                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields),
+                        apply_repairs_worker, raw_path, previous_tag_values(entry, fields), retried,
                     )
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
@@ -380,6 +414,7 @@ def _run_edit_jobs(
         )
         if not partial:
             put_back(change for change in completed_changes if change[1] not in failed_paths)
+        _log_retried_media_writes(logger, retried)
 
         _job_index, failed_path, failure = min(failures)
         error_text = f"{failure_prefix} {failed_path}: {failure}"
@@ -430,6 +465,7 @@ def _run_edit_jobs(
             )
         return [], [], failure_payload
 
+    _log_retried_media_writes(logger, retried)
     return _keep_completed_changes(
         completed_changes, updated_file_cache, update_cache_entry_after_repairs,
     ), skipped_files, None
@@ -724,9 +760,14 @@ def _handle_edit_tags_request_after_reservation(
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
+    check_rating_choice: Callable[[JsonDict], object] | None = None,
+    album_rating_writer: object | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
 ) -> JsonDict | tuple[JsonDict, int]:
+    from music_app.services.edit_tags_album_rating import parse_album_rating
+
+    validation_started = perf_counter()
     st = get_state()
     if validate_proposals is not None:
         try:
@@ -740,22 +781,31 @@ def _handle_edit_tags_request_after_reservation(
     repair_jobs: list[tuple[str, JsonDict, dict[str, str]]] = []
     skipped_files: list[str] = []
     exception_updates: list[tuple[str, JsonDict, dict[str, str]]] = []
+    # The typed Album Rating, by track: this account's app rating, never a file tag (edit_tags_album_rating).
+    rating_updates: dict[str, int | None] = {}
 
     for raw_path, raw_edits in updates.items():
         path = str(raw_path or "")
         if not path or not isinstance(raw_edits, dict):
             continue
+        if "album_rating" in raw_edits:
+            # Rates the track's album; it needs no file entry.
+            try:
+                rating_updates[path] = parse_album_rating(raw_edits["album_rating"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, 400
 
         entry = file_cache.get(path)
         if not isinstance(entry, dict):
-            skipped_files.append(path)
+            if path not in rating_updates:
+                skipped_files.append(path)
             continue
 
         repairs: dict[str, str] = {}
         app_owned_updates: dict[str, str] = {}
         for field, value in raw_edits.items():
             field_name = str(field or "")
-            if field_name not in _ALLOWED_TAG_EDIT_FIELDS:
+            if field_name not in _ALLOWED_TAG_EDIT_FIELDS or field_name == "album_rating":
                 continue
             text_value = normalize_exception_value(value) if field_name == "exception_type" else str(value or "").strip()
             current_value = str(entry.get(field_name) or "").strip()
@@ -803,10 +853,16 @@ def _handle_edit_tags_request_after_reservation(
             exception_updates.append((path, entry, app_owned_updates))
 
         if not repairs and not app_owned_updates:
-            skipped_files.append(path)
+            if path not in rating_updates:
+                skipped_files.append(path)
             continue
         if repairs:
             repair_jobs.append((path, entry, repairs))
+
+    if rating_updates and album_rating_writer is None:
+        return {"ok": False, "error": "Sign in to rate albums."}, 403
+    # A save that changes only the album rating reads no album and writes no file.
+    rating_only = bool(rating_updates) and not repair_jobs and not exception_updates
 
     if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
@@ -877,6 +933,20 @@ def _handle_edit_tags_request_after_reservation(
         path: dict(repairs)
         for path, _entry, repairs in repair_jobs
     }
+    # Right before anything is journaled or written: a save that joins albums rated differently asks which
+    # rating to keep (409), and a choice made on ratings that have changed since asks again.
+    from music_app.services.edit_tags_rating_choice import without_unsaved
+
+    rating_choice = None
+    rating_question_started = perf_counter()
+    if check_rating_choice is not None:
+        from music_app.services.rating_choice import RatingChoiceRequired
+
+        try:
+            rating_choice = check_rating_choice(updates)
+        except RatingChoiceRequired as exc:
+            return {"ok": False, **exc.payload}, 409
+    rating_question_ms = (perf_counter() - rating_question_started) * 1000.0
     tag_edit_intent_id = ""
     intent_prepare_ms = 0.0
     if prepare_tag_edit_intent is not None:
@@ -1118,8 +1188,9 @@ def _handle_edit_tags_request_after_reservation(
         for field in item.get("fields", [])
         if str(field or "")
     }
-    separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
-    updated_albums = build_affected_album_dicts(
+    separate_release_keys = set() if rating_only else set(
+        st.get("separate_release_keys") or load_separate_release_keys(config))
+    updated_albums = [] if rating_only else build_affected_album_dicts(
         file_cache,
         updated_file_cache,
         requested_track_paths,
@@ -1134,6 +1205,8 @@ def _handle_edit_tags_request_after_reservation(
         for phase, elapsed_ms in (request_phases_ms or {}).items():
             timing_recorder.record(phase, elapsed_ms)
         timing_recorder.record("reservation_wait", reservation_wait_ms)
+        timing_recorder.record("edit_validation", (rating_question_started - validation_started) * 1000.0)
+        timing_recorder.record("rating_question", rating_question_ms)
         timing_recorder.record("intent_prepare", intent_prepare_ms)
         timing_recorder.record("media_writes", media_writes_ms)
         timing_recorder.record(
@@ -1160,8 +1233,15 @@ def _handle_edit_tags_request_after_reservation(
             timing_recorder=timing_recorder,
             tag_edit_intent_id=tag_edit_intent_id,
             exception_updates=dict(normalized_exception_updates),
+            # A join one of whose moved files was not saved leaves its album a track: it is not made, so it
+            # carries no choice.
+            **({"rating_choice": kept_choice} if (kept_choice := without_unsaved(rating_choice, unsaved_paths))
+               else {}),
             # The finalizer drops the unsaved files from the record in the statement that finishes it.
             **({"tag_edit_unsaved_paths": unsaved_paths} if unsaved_paths else {}),
+            # Written last in the save's transaction, on the albums the tracks end in.
+            **({"album_ratings": {"account_id": album_rating_writer.account_id, "ratings": dict(rating_updates)}}
+               if rating_updates else {}),
             log_entry={
                 "id": uuid.uuid4().hex,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1172,23 +1252,33 @@ def _handle_edit_tags_request_after_reservation(
             },
             **finalizer_options,
         )
+    elif rating_updates:
+        # No file changes: the rating is written now, and the save makes no save task.
+        try:
+            album_rating_writer.write(rating_updates)
+        except Exception as exc:
+            logger.warning("Album rating save failed: %s", type(exc).__name__)
+            return {"ok": False, "error": "The album rating could not be saved. Try again."}, 500
 
+    committed_values = {
+        path: {
+            field: str(
+                ""
+                if (updated_file_cache.get(path) or {}).get(field) is None
+                else (updated_file_cache.get(path) or {}).get(field)
+            ).strip()
+            for field in raw_edits
+            if field in _ALLOWED_TAG_EDIT_FIELDS and field != "album_rating"
+        }
+        for path, raw_edits in updates.items()
+        if path in changed_file_map and isinstance(raw_edits, dict)
+    }
+    for path, rating in rating_updates.items():
+        committed_values.setdefault(path, {})["album_rating"] = "" if rating is None else str(rating)
     return {
         "ok": True,
         "changed_files": changed_files,
-        "committed_values": {
-            path: {
-                field: str(
-                    ""
-                    if (updated_file_cache.get(path) or {}).get(field) is None
-                    else (updated_file_cache.get(path) or {}).get(field)
-                ).strip()
-                for field in raw_edits
-                if field in _ALLOWED_TAG_EDIT_FIELDS
-            }
-            for path, raw_edits in updates.items()
-            if path in changed_file_map and isinstance(raw_edits, dict)
-        },
+        "committed_values": committed_values,
         "skipped_files": skipped_files,
         "changed_count": len(changed_files),
         "updated_album": updated_albums[0] if updated_albums else None,

@@ -1,0 +1,284 @@
+"""MusicBrainz data corrections and the Edits Queue (Delivery 2, S4).
+
+Problematic Files labels an album "Data Correction Needed" when its tags differ from the
+release it certainly is. Trivial changes apply automatically and the Edits Queue lists them as
+"Applied automatically", with Undo; the rest wait there for approval, and an approved row stays
+there until it is written. Rows are decided one by one, as a selection, or all of a section at once
+(Approve all never approves artist changes or albums under review whole: those are approved by
+row). "Applied" is display only until Bulk Correction (which depends on PR 65) writes tags; nothing
+here writes tags.
+"""
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timedelta, timezone
+
+DATA_CORRECTION_LABEL = "Data Correction Needed"
+AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
+SECTIONS = frozenset({"applied", "review"})
+# An Edits Queue page: at most 50 albums, ending at about 50 rows (an album with more rows is a page of its own).
+EDITS_QUEUE_PAGE_ALBUMS = 50
+EDITS_QUEUE_PAGE_ROWS = 50
+# What each Edits Queue action records (None clears an approval) and the states it decides, by section.
+ROW_ACTIONS = {
+    "approve": ("approved", {"review": ("pending",)}),
+    "unapprove": (None, {"review": ("approved",)}),
+    "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
+}
+_FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
+                 "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
+                 "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
+                 "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "bonus_disc": "bonus disc"}
+
+
+def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """Each row with its label: "Album title", "Track 3 title", "Disc 2, track 1 artist"; a row of the
+    track order names its song alone ("Low Tide"), whose numbers are in their own columns."""
+    rows = [dict(row) for row in rows]
+    several_discs = len({row["disc_number"] for row in rows if row.get("track_number")}) > 1
+    for row in rows:
+        if row.get("kind") == "track_order":
+            row["label"] = str(row.get("track_title") or "")
+        elif not row.get("track_number"):
+            label = _FIELD_LABELS[row["field"]]
+            row["label"] = label[:1].upper() + label[1:]
+        else:
+            place = f"Disc {row['disc_number']}, track" if several_discs else "Track"
+            row["label"] = f"{place} {row['track_number']} {_FIELD_LABELS[row['field']]}"
+    return rows
+
+
+def next_auto_submit_at(settings: Mapping[str, object], now: datetime) -> datetime | None:
+    """While "Auto submit bulks" is on, the queue is due every hour from when it was
+    switched on."""
+    changed_at = settings.get("changed_at")
+    if not settings.get("auto_submit_bulks") or not isinstance(changed_at, datetime):
+        return None
+    hours = max(1, math.ceil((now - changed_at) / AUTO_SUBMIT_INTERVAL))
+    return changed_at + hours * AUTO_SUBMIT_INTERVAL
+
+
+def holds_dsd(path: str) -> bool:
+    """Whether a file the app converts is DSD, by one read of its header (a .dsf always is)."""
+    if path.casefold().endswith(".dsf"):
+        return True
+    from music_app.services.playback_own_lossless import wavpack_holds_dsd
+
+    try:
+        return wavpack_holds_dsd(Path(path))
+    except (OSError, ValueError):
+        return False
+
+
+class MusicBrainzCorrectionService:
+    """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
+
+    def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None) -> None:
+        self._repository = repository
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        # Where a one-file album's songs start (OneFileSteps.song_starts): the sheet write's own.
+        self._song_starts = song_starts
+
+    def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
+                                  after: tuple[str, str] | None = None) -> dict[str, object]:
+        """Stored counts for Problematic Files (no comparison): the listed albums' labels, or
+        a page of the albums needing a correction, with the total."""
+        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after)
+
+    def get_correction(self, *, album_key: str) -> dict[str, object] | None:
+        """One album's stored rows with their kind, mode and state (album detail)."""
+        rows = self._repository.album_rows(album_key=album_key)
+        if not rows:
+            return None
+        album = {"album_key": album_key, "corrections": label_rows(rows)}
+        if any(row.get("mode") == "auto" for row in rows):
+            # The library's Data Corrections setting, read with the rows: whether these are written.
+            album["writes_automatic"] = rows[0].get("writes_automatic") is True
+        return album
+
+    def edits_queue(self, *, section: str, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+        """The "Applied automatically" history or the rows waiting for approval, by kind, how many rows
+        Write to files writes, and the first page of each kind not ``collapsed``, read together."""
+        _section(section)
+        kinds, write_count = self._repository.kinds(section=section)
+        shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+        settings = self._repository.settings()
+        return {"section": section, "kinds": kinds, "write_count": write_count,
+                "settings": self._settings_payload(settings), "refreshing": _queue_progress(settings),
+                "measuring": _measuring_progress(settings),
+                "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
+                if shown else {}}
+
+    def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
+        """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
+        ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
+        sections, write_count = {}, 0
+        for section in ("review", "applied"):
+            kinds, write_count = self._repository.kinds(section=section)
+            shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+            sections[section] = {"kinds": kinds, "pages": self._pages(
+                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+        settings = self._repository.settings()
+        return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
+                "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings)}
+
+    def write_count(self) -> int:
+        """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
+        return self._repository.kinds(section="applied")[1]
+
+    def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
+                         limit: int, through: str | None = None) -> dict[str, object]:
+        """One kind's next page: at most ``limit`` albums, ending at about EDITS_QUEUE_PAGE_ROWS rows;
+        ``reached`` once no page after it holds the album ``through`` (the queue opened at its row)."""
+        _section(section)
+        return self._pages(section=section, kinds=[kind], after=after, limit=limit, through=through)[kind]
+
+    def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
+               limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
+        through_album = {"through": through} if through is not None else {}
+        pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
+                                            rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
+        return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
+                       "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
+                for kind, page in pages.items()}
+
+    def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
+                    actor_account_id: int | None, split_format: str | None = None) -> int:
+        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, or with None every
+        row of it; remembered. Only the albums of the decided rows are read and written. An album in one file,
+        approved alone from its dialog, keeps the plan the dialog showed (``approved_plan``); ``split_format`` is
+        the format that dialog named."""
+        _section(section)
+        decision, states = ROW_ACTIONS[action]
+        if section not in states:
+            raise ValueError("This section has no such action.")
+        plan = self.approved_plan(rows, chosen=split_format) if decision == "approved" and rows else None
+        return self._repository.decide(
+            decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
+            actor_account_id=actor_account_id, observed_at=self._now(), plan=plan)
+
+    def approved_plan(self, rows: list[Mapping[str, object]], *, chosen: str | None) -> dict[str, object] | None:
+        """What an approval of one album in one file keeps (0467), or None for any other approval: the format of a
+        file that is converted (``chosen``, the dialog's, when it is one of the two; else the library's choice, as
+        an older client sends none), the starts (none yet: worked out from the track lengths when written), and the
+        file's size and modification time, read once, so a file changed before it is written is not written."""
+        from music_app.services.library_roots import RARE_LOSSLESS_FORMATS
+        from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD, split_format
+
+        if len(rows) != 1 or rows[0].get("field") not in (SPLIT_FIELD, CUE_FIELD, CUE_REPLACE_FIELD):
+            return None
+        plan = self._repository.one_file_plan(library_id=None, album_key=str(rows[0]["album_key"]),
+                                              part=int(rows[0].get("track_number") or 0))
+        if plan is None:
+            return None
+        path = str(plan["path"])
+        converted = rows[0]["field"] == SPLIT_FIELD and split_format(path) == "convert"
+        try:
+            stat = os.stat(path)
+            file = {"file_size_bytes": stat.st_size, "file_mtime_ns": stat.st_mtime_ns}
+        except OSError:
+            # Unreadable now: the write finds out, as it does for any approval.
+            file = {"file_size_bytes": None, "file_mtime_ns": None}
+        return {"split_format": (chosen if chosen in RARE_LOSSLESS_FORMATS
+                                 else plan.get("format") or RARE_LOSSLESS_FORMATS[0]) if converted else None,
+                "approved_starts": None, **file}
+
+    def clear_applied(self, *, actor_account_id: int | None) -> int:
+        """Clear applied: how many applied, written or undone rows left the Edits Queue."""
+        return self._repository.clear_applied(actor_account_id=actor_account_id, observed_at=self._now())
+
+    def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
+                         folder_name_custom: bool, actor_account_id: int | None) -> bool:
+        """Save (or with no parent, clear) the folder a user named for a found track; False when the track has no
+        folder row to move by."""
+        return self._repository.save_move_target(
+            album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
+            folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
+
+    def split_plan(self, *, album_key: str, part: int = 0) -> dict[str, object] | None:
+        """What the album's one file becomes (its Split dialog; of several files, the file of ``part``), read by the
+        album's key: the files a split makes, or
+        for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name, length, start (CUE
+        frames, as its CUE sheet and split place them; None when they cannot be placed) and note ("best_guess": a cut
+        where no gap was found), and
+        ``format``, how they are made: "copy" (an MP3 cut as it is), "flac" or "mp3" (a converted file: its
+        approval's format, else the library's choice), and ``dsd``, whether a converted file is DSD, whose FLAC parts
+        are 24-bit PCM rather than its exact audio. None when the album is not one file."""
+        from music_app.services.musicbrainz_one_file import file_name, part_format, part_names, split_format
+
+        plan = self._repository.one_file_plan(library_id=None, album_key=album_key, part=part)
+        if plan is None:
+            return None
+        how = split_format(str(plan["path"]))
+        tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
+        made = part_format(how, plan.get("format")) if how else None
+        names = part_names(tracks, f".{made}") if how else [str(track.get("title") or "") for track in tracks]
+        found = self._song_starts(plan, list(tracks)) if self._song_starts is not None else None
+        starts = (found.starts if found else None) or [None] * len(tracks)
+        notes = [("best_guess" if guess else None) for guess in found.best_guess] if found and found.starts \
+            else [None] * len(tracks)
+        return {"file_name": file_name(str(plan["path"])), "cue": how is None,
+                "format": None if how is None else "copy" if how == "copy" else made,
+                "dsd": how == "convert" and holds_dsd(str(plan["path"])),
+                "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000),
+                           "start": start, "note": note}
+                          for name, track, start, note in zip(names, tracks, starts, notes)]}
+
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
+        return self._settings_payload(self._repository.save_queue_settings(
+            auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))
+
+    def submit_due_bulk_corrections(self) -> int:
+        """The hourly "Auto submit bulks" run. A no-op until Bulk Correction exists.
+
+        TODO(PR 65): when the setting is on and a run is due, write the applied changes through
+        that PR's run_edit_tags_payload. next_auto_submit_at is always ahead of now, so being due
+        needs a stored last run. Never write tags from here before then."""
+        return 0
+
+    def settings(self) -> dict[str, object]:
+        return self._settings_payload(self._repository.settings())
+
+    def matcher_notice(self) -> dict[str, object] | None:
+        """The notification for changes waiting for approval, while it stands."""
+        return self._repository.matcher_notice()
+
+    def dismiss_matcher_notice(self) -> bool:
+        return self._repository.dismiss_matcher_notice(observed_at=self._now())
+
+    def _settings_payload(self, settings: Mapping[str, object]) -> dict[str, object]:
+        return {"auto_submit_bulks": bool(settings.get("auto_submit_bulks")),
+                "next_run_at": next_auto_submit_at(settings, self._now())}
+
+
+def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
+    """How far an open refresh of every compared album is (0456's run row, read with the settings), or None."""
+    total = int(settings.get("refresh_total") or 0)
+    return {"checked": min(total, int(settings.get("refresh_checked") or 0)), "total": total} if total else None
+
+
+def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
+    """How far the measuring of one-file albums' files is (0466, read with the settings), or None: also while no lane
+    in this process can measure (no FFmpeg, or the worker off), so nothing shows a count that never moves."""
+    from music_app.services.one_file_levels_jobs import measuring_available
+
+    if not measuring_available():
+        return None
+    total = int(settings.get("measuring_total") or 0)
+    return {"checked": min(total, int(settings.get("measuring_checked") or 0)), "total": total} if total else None
+
+
+def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
+                                        song_starts=OneFileSteps(config).song_starts)
+
+
+def _section(section: str) -> None:
+    if section not in SECTIONS:
+        raise ValueError("Unknown Edits Queue section.")

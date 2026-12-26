@@ -247,6 +247,7 @@
   ]
  },
  "workList": [
+  "series-tree-navigation.treeOpenMs, series-tree-navigation.seriesGalleryMs and problematic-files-focused.editsQueueUsableMs have no recorded run yet, so their \"ci\" budgets equal the local contract. Make sure each is written as a report row, record five green runs, then lower them by this rule.",
   "search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
   "notification-history.searchGalleryReadyMs, notification-history.treeGalleryReadyMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, selected-artist.selectedArtistApiMs and edit-tags-post-edit.treeGalleryReadyMs end on the shown gallery from 0.12.223 on; the runs of 0.12.222 hold the end before it. Before any of them is lowered, count its runs from the release that changed the end."
  ]

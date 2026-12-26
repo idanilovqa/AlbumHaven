@@ -77,6 +77,13 @@ test('renamed fixture albums carry the intended file tag artist', () => {
   );
 });
 
+test('an undecided name carries the key its band label is read by', () => {
+  const fixture = read('tests/e2e/helpers/musicbrainzIdentityFixture.js');
+  const undecidedAlbum = fixture.slice(fixture.indexOf('async undecidedAlbum('), fixture.indexOf('async infoAlbums('));
+
+  assert.match(undecidedAlbum, /update library\.local_artists set artist_key = \$\{literal\(name\.toLowerCase\(\)\)\}/);
+});
+
 test('renamed matched albums seed the MusicBrainz identity used by Album Details', () => {
   const fixture = read('tests/e2e/helpers/musicbrainzIdentityFixture.js');
   const renamedStart = fixture.indexOf('async renamedMatchedArtist');
@@ -110,13 +117,13 @@ test('the links case opens the artist that owns the zero-vote Discogs fixture', 
   assert.match(step, /MBID\.zeroVote/);
 });
 
-test('the Shamaani Duo album assertion locates the canonical Korpiklaani heading', () => {
+test('the Quillmere Duo album assertion locates the canonical Brackenfold Choir heading', () => {
   const spec = read('tests/e2e/specs/musicbrainzArtistIdentity.spec.js');
   const start = spec.indexOf('MBD1-40:');
   const step = spec.slice(start, spec.indexOf('FTC-MBID-002', start));
 
-  assert.match(step, /albumDetailsTags\(\{ galleryActions, trackModalActions \}, 'Korpiklaani', 'Hunka lunka'\)/);
-  assert.match(step, /toContain\('Tagged as Shamaani Duo'\)/);
+  assert.match(step, /albumDetailsTags\(\{ galleryActions, trackModalActions \}, 'Brackenfold Choir', 'First Embers'\)/);
+  assert.match(step, /tag\.startsWith\('Tagged as'\)\)\)\.toEqual\(\[\]\)/);
 });
 
 test('the held hydration case uses the scrollable compilation artist fixture', () => {
@@ -178,7 +185,7 @@ test('metadata-conflict persistence is asserted on the family member information
   assert.match(step, /page\.reload\(\)[\s\S]*openArtistInfoPanel\(CONFLICT_ASSIGN\)/);
   assert.match(step, /heading: CONFLICT_ASSIGN/);
   assert.match(step, /countries: \['Finland'\]/);
-  assert.match(step, /genres: \['Genre unavailable'\]/);
+  assert.match(step, /genres: \[\], \/\/ No genre shows no pill or text/);
   assert.match(step, /musicbrainz\.org\/artist\/\$\{MBID\.conflictAssign\}/);
   assert.doesNotMatch(step, /readArtistContextMetadata/);
 });
@@ -229,10 +236,10 @@ test('MusicBrainz owner-registry contracts are mapped to the existing three comp
     .map((row) => [row.case.slice(0, 12), row]));
 
   assert.ok(byId.get('FTC-MBID-001').expectedContracts.includes('mbd1-04-header-info-hydration-race'));
-  assert.ok(byId.get('FTC-MBID-001').expectedContracts.includes('mbd1-40-shamaani-duo-korpiklaani'));
+  assert.ok(byId.get('FTC-MBID-001').expectedContracts.includes('mbd1-40-credited-duo-renamed-main'));
   assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-14-provider-outage-retry-timing'));
   assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-39-resolved-row-disappears'));
-  assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-43-file-rating-mismatch-no-mutation'));
+  assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-43-app-rating-wins-over-file-tag'));
 });
 
 test('the header race holds provider hydration, opens info first, then releases and verifies the populated panel', () => {
@@ -280,4 +287,35 @@ test('provider retry clears the outage filter before asserting global row remova
 
   assert.ok(clearIndex >= 0);
   assert.ok(searchIndex > clearIndex);
+});
+
+test('MusicBrainz Info pastes the provider fixture release: ids, band and tracks agree', async () => {
+  const provider = read('tests/e2e/support/isolatedLibraryApp.py');
+  const { MUSICBRAINZ_INFO } = await import('../e2e/helpers/musicbrainzIdentityFixture.js');
+  const constant = (name) => provider.match(new RegExp(`^MUSICBRAINZ_INFO_${name} = "([^"]+)"$`, 'm'))?.[1];
+  const { pasted } = MUSICBRAINZ_INFO;
+
+  assert.deepEqual(
+    [constant('ARTIST_MBID'), constant('ARTIST'), constant('GROUP_MBID'), constant('RELEASE_MBID'), constant('TITLE')],
+    [pasted.artist.mbid, pasted.artist.name, pasted.group, pasted.release, pasted.title],
+  );
+  const tracks = [...provider.slice(provider.indexOf('MUSICBRAINZ_INFO_TRACKS = ('))
+    .slice(0, provider.slice(provider.indexOf('MUSICBRAINZ_INFO_TRACKS = (')).indexOf('\n)'))
+    .matchAll(/\("((?:[^"\\]|\\.)*)", (\d+)\)/g)].map(([, title, seconds]) => [title, Number(seconds)]);
+  assert.deepEqual(tracks, pasted.tracks);
+  assert.match(provider, new RegExp(`"${pasted.artist.mbid}": \\("${pasted.artist.name}", "[A-Z]{2}"\\)`),
+    'saving looks the band up when the library has not stored it');
+});
+
+// The shard runner seeds a "musicbrainz:" case before its app starts and turns the MusicBrainz workers on for it;
+// a case the fixture lacks stops its whole lane. A case that seeds its own rows takes another scenario prefix.
+test('exactly the cases with a "musicbrainz:" scenario have a pre-start MusicBrainz fixture', async () => {
+  const { MUSICBRAINZ_FIXTURE_CASES } = await import('../e2e/helpers/musicbrainzIdentityFixture.js');
+  const matrix = JSON.parse(read('tests/ci/test-data-matrix.json'));
+  const rows = Array.isArray(matrix) ? matrix : Object.values(matrix).find(Array.isArray);
+  const seeded = rows
+    .filter((row) => (row.databaseScenarios || []).some((scenario) => scenario.startsWith('musicbrainz:')))
+    .map((row) => row.case.split(' ')[0]);
+
+  assert.deepEqual(seeded.sort(), [...MUSICBRAINZ_FIXTURE_CASES].sort());
 });

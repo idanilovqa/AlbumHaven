@@ -874,6 +874,15 @@ function pageOwnsViewRequestInFlight() {
     && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
 }
 
+// An open artist information panel shows the view it was opened over: every applied background refresh redraws it,
+// also one opened while the refresh ran, once the refresh's own layout movement has settled.
+function redrawArtistInfoAfterRefresh(openArtistInfo) {
+  scheduleBrowserAnimationFrame(() => {
+    if (openArtistInfo) restoreOpenGalleryArtistInfo(openArtistInfo);
+    else if (typeof refreshOpenGalleryArtistInfo === 'function') refreshOpenGalleryArtistInfo();
+  });
+}
+
 // replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
 // copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
 // A request the user started is never replaced.
@@ -892,13 +901,17 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       return false;
     }
     const originatingRevision = readViewStateRevision();
+    const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function' ? captureOpenGalleryArtistInfo() : null;
     const refreshApplied = await fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view), { rootFullPayload: true }), false, {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
     });
-    if (refreshApplied) return true;
+    if (refreshApplied) {
+      redrawArtistInfoAfterRefresh(openArtistInfo);
+      return true;
+    }
     if (
       readViewStateRevision() === originatingRevision
       || state.busy
@@ -1278,6 +1291,7 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   });
   if (!response) return;
   const data = await response.json();
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   const rows = windowed ? data?.artists : data?.artists_sidebar;
   if (!response.ok || !Array.isArray(rows)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -1329,6 +1343,7 @@ async function loadDeferredRootArtistTree() {
       return;
     }
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -1429,6 +1444,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '', wanted = null, s
     }, () => { loadSidebarArtistWindow(from, to, { artist, wanted, shown }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -1501,6 +1517,7 @@ async function readGalleryResponse(response, ownsResponse) {
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || `View request failed: ${response.status}`);
   }
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   // The tree in a response doesn't hold the saves this page is still writing.
   if (Array.isArray(data?.artists_sidebar)) withPendingArtistTreeEditsInView(data);
   return data;
@@ -2814,6 +2831,7 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
+  const knownGalleryProcessRevision = knownStatus.gallery_process_revision;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -2888,6 +2906,13 @@ async function pollStatus() {
       state.ui.appliedArtistTreeRevision = statusTreeRevision;
     } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
       state.ui.pendingArtistTreeRefresh = true;
+    }
+    // A republished gallery (a MusicBrainz label for a split name, say) reloads the tree once.
+    // Any change counts: the server's count restarts with its process.
+    if (Number.isSafeInteger(knownGalleryProcessRevision)
+      && Number.isSafeInteger(normalizedStatus.gallery_process_revision)
+      && normalizedStatus.gallery_process_revision !== knownGalleryProcessRevision) {
+      state.ui.pendingInventoryMutationViewRefresh = true;
     }
     // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
     // and the inventory tree from this poll's own calls below, a view's tree through its resume.
@@ -3082,6 +3107,8 @@ async function pollStatus() {
       && inventoryRefreshAllowed
       && !coverBusyNow
       && !state.busy
+      // The reload would cancel a gallery page in flight: a later poll runs it.
+      && !isRootGalleryPageRequestLoading()
       && !hasPendingSidebarNavigation()
     ) {
       state.ui.pendingInventoryMutationViewRefresh = false;

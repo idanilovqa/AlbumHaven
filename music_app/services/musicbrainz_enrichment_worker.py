@@ -4,7 +4,13 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 
+from music_app.services.enrichment_job_leases import RENEW_SECONDS, EnrichmentLeaseRepository, lane_at_work
+from music_app.services.gallery_projection_postgres import (
+    queue_journaled_relation_drain,
+    refresh_gallery_projection_if_out_of_date,
+)
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_enrichment import (
     MusicBrainzArtistEnrichmentProcessor,
@@ -14,6 +20,17 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MusicBrainzEnrichmentPostgresRepository,
 )
 from music_app.services.musicbrainz_http import _set_block
+from music_app.services.musicbrainz_lookup_queue_postgres import (
+    MANUAL_LOOKUP_PRIORITY,
+    MusicBrainzLookupQueuePostgresRepository,
+)
+from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
+from music_app.services.musicbrainz_decision_passes import OneTimeDecisionPasses
+from music_app.services.musicbrainz_release_identity_postgres import (
+    MusicBrainzReleaseIdentityPostgresRepository,
+)
+from music_app.services.musicbrainz_series_wikipedia import SeriesWikipediaProcessor
+from music_app.services.musicbrainz_series_wikipedia_postgres import SeriesWikipediaPostgresRepository
 
 
 class MusicBrainzEnrichmentWorker:
@@ -27,6 +44,9 @@ class MusicBrainzEnrichmentWorker:
         set_provider_cooldown: Callable[[float], None] | None = None,
         logger=None,
         concurrency: int = 1,
+        after_busy_pass: Callable[[], object] | None = None,
+        leases: EnrichmentLeaseRepository | None = None,
+        renew_seconds: float = RENEW_SECONDS,
     ) -> None:
         if (
             isinstance(batch_size, bool)
@@ -49,6 +69,9 @@ class MusicBrainzEnrichmentWorker:
         self._poll_seconds = float(poll_seconds)
         self._set_provider_cooldown = set_provider_cooldown or (lambda _seconds: None)
         self._logger = logger or logging.getLogger(__name__)
+        self._after_busy_pass = after_busy_pass
+        self._leases = leases
+        self._renew_seconds = float(renew_seconds)
         self._stopping = asyncio.Event()
         self.task: asyncio.Task | None = None
 
@@ -62,10 +85,7 @@ class MusicBrainzEnrichmentWorker:
             "exhausted": 0,
             "rate_limited": 0,
         }
-        lanes = [
-            self._worker_id if self._concurrency == 1 else f"{self._worker_id}-lane{lane}"
-            for lane in range(self._concurrency)
-        ]
+        lanes = lane_ids(self._worker_id, self._concurrency)
         await asyncio.gather(*(self._run_lane(worker_id, summary) for worker_id in lanes))
         return summary
 
@@ -73,10 +93,7 @@ class MusicBrainzEnrichmentWorker:
         for _index in range(self._batch_size):
             if self._stopping.is_set() or summary["rate_limited"]:
                 break
-            result = await asyncio.to_thread(
-                self._processor.process_next,
-                worker_id=worker_id,
-            )
+            result = await self._process_next(worker_id)
             if not result.get("processed"):
                 break
             summary["processed"] += 1
@@ -87,6 +104,19 @@ class MusicBrainzEnrichmentWorker:
                 summary["rate_limited"] += 1
                 self._set_provider_cooldown(float(result.get("cooldown_seconds") or 30))
                 break
+
+    async def _process_next(self, worker_id: str) -> dict[str, object]:
+        """One step of a lane; its job's lease is renewed for as long as the step takes."""
+        with lane_at_work():
+            step = asyncio.create_task(asyncio.to_thread(self._processor.process_next, worker_id=worker_id))
+            while not (await asyncio.wait({step}, timeout=self._renew_seconds))[0]:
+                if self._leases is None:
+                    continue
+                try:
+                    await asyncio.to_thread(self._leases.renew, worker_id=worker_id, now=datetime.now(timezone.utc))
+                except Exception as error:
+                    self._logger.warning(f"MusicBrainz job lease was not renewed ({type(error).__name__}).")
+            return step.result()
 
     def start(self) -> None:
         if self.task is None and not self._stopping.is_set():
@@ -113,6 +143,8 @@ class MusicBrainzEnrichmentWorker:
                 summary = await self.run_once()
                 # Work was found and nothing asked to back off: claim the next batch at once.
                 busy = summary["processed"] > 0 and not summary["rate_limited"]
+                if summary["processed"] and self._after_busy_pass is not None:
+                    await asyncio.to_thread(self._after_busy_pass)
             except Exception as error:
                 # Name the error type only: its message can carry a provider payload.
                 self._logger.warning(
@@ -129,28 +161,193 @@ class MusicBrainzEnrichmentWorker:
                 pass
 
 
+def lane_ids(worker_id: str, concurrency: int) -> list[str]:
+    """The lease owner of each lane of a worker; a lone lane is the worker itself."""
+    return [worker_id] if concurrency == 1 else [f"{worker_id}-lane{lane}" for lane in range(concurrency)]
+
+
+class MusicBrainzEnrichmentChain:
+    """Artists first (Delivery 1), then their albums (Delivery 2), then the one-time original-year
+    repair while it runs, then the Discogs fallback
+    for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
+    artist's albums are decided), then the Wikipedia introductions of the library's series,
+    in one enrichment queue. The library owner's manual lookups (S5)
+    go first: each step starts the due lookup queue and settles finished lookups, manual
+    album jobs run before the artist backlog, and manual artist jobs lead it by priority.
+
+    The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
+    first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
+    lane asks Discogs while MusicBrainz work is queued, so none waits on Discogs' request pacing."""
+
+    def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
+                 now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
+                 album_discogs_processor=None, discogs_identity_processor=None, discogs_lane: str | None = None,
+                 lone_lane: bool = False) -> None:
+        self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
+        self._artists = artist_processor
+        self._albums = album_processor
+        self._fallback = fallback_processor
+        self._album_discogs = album_discogs_processor
+        self._discogs_identity = discogs_identity_processor
+        self._series = series_processor
+        self._decision_passes = decision_passes
+        self._lookups = lookups
+        self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def process_next(self, *, worker_id: str) -> dict[str, object]:
+        if self._lookups is not None:
+            self._lookups.advance(observed_at=self._now())
+            result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
+            if result.get("processed"):
+                return self._after_albums(result)
+        if self._album_discogs is not None and worker_id == self._discogs_lane \
+                and not (self._lone_lane and self._discogs_was_last):
+            result = self._album_discogs.process_next(worker_id=worker_id)
+            if result.get("processed"):
+                self._discogs_was_last = True
+                return self._after_idle_step(self._album_discogs, result)
+        self._discogs_was_last = False
+        result = self._artists.process_next(worker_id=worker_id)
+        if result.get("processed"):
+            if result.get("state") == "succeeded" and result.get("local_artist_id"):
+                self._albums.queue_artist(int(result["local_artist_id"]))
+                self._queue_identity(result["local_artist_id"])
+            return result
+        result = self._albums.process_next(worker_id=worker_id)
+        if result.get("processed"):
+            return self._after_albums(result)
+        for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
+                          self._series):
+            if idle_step is not None:
+                result = idle_step.process_next(worker_id=worker_id)
+                if result.get("processed"):
+                    return self._after_idle_step(idle_step, result)
+        return result
+
+    def _after_idle_step(self, idle_step, result: dict[str, object]) -> dict[str, object]:
+        found_discogs = (idle_step is self._fallback and result.get("classification") == "found") \
+            or (idle_step is self._album_discogs and result.get("found"))
+        if found_discogs and result.get("local_artist_id"):
+            # The MusicBrainz release each found Discogs release is may decide its album (0446).
+            self._albums.queue_discogs_found(int(result["local_artist_id"]))
+        if idle_step is self._fallback and self._album_discogs is not None \
+                and result.get("classification") in ("found", "not_found") and result.get("local_artist_id"):
+            # Discogs answered for the artist MusicBrainz lacks: each album is asked of Discogs too, on
+            # its own when Discogs did not find the artist either (G8).
+            self._album_discogs.queue_artist(int(result["local_artist_id"]))
+        if idle_step is self._album_discogs and result.get("found"):
+            # The albums' Discogs releases may name the artist's Discogs identity.
+            self._queue_identity(result.get("local_artist_id"))
+        return result
+
+    def _queue_identity(self, local_artist_id) -> None:
+        """The artist's Discogs identity, once its MusicBrainz match or its albums' Discogs releases change."""
+        if self._discogs_identity is not None and local_artist_id:
+            self._discogs_identity.queue_artist(int(local_artist_id))
+
+    def _after_albums(self, result: dict[str, object]) -> dict[str, object]:
+        """Albums that all credit one MusicBrainz artist match their artist, whose albums are
+        then compared again under that match, as after any artist check."""
+        local_artist_id, local_album_id = result.get("local_artist_id"), result.get("local_album_id")
+        if result.get("state") == "succeeded" and self._album_discogs is not None:
+            if local_artist_id:
+                self._album_discogs.queue_artist(int(local_artist_id))
+            elif local_album_id:
+                self._album_discogs.queue_album(int(local_album_id))
+        if result.get("state") == "succeeded" and local_artist_id:
+            if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
+                self._albums.queue_artist(int(local_artist_id))
+        return result
+
+
 def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
     repository = MusicBrainzEnrichmentPostgresRepository(config)
     client = MusicBrainzClient(
         base_url=str(config.get("MUSICBRAINZ_BASE_URL") or ""),
         user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"),
     )
-    processor = MusicBrainzArtistEnrichmentProcessor(
-        repository=repository,
-        client=client,
-        resolve_artist=resolve_artist,
+    discogs = _discogs_client(config)
+    worker_id = f"musicbrainz-{uuid.uuid4()}"
+    concurrency = int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1)
+    processor = MusicBrainzEnrichmentChain(
+        MusicBrainzArtistEnrichmentProcessor(
+            repository=repository,
+            client=client,
+            resolve_artist=resolve_artist,
+        ),
+        MusicBrainzAlbumReleaseProcessor(
+            repository=MusicBrainzReleaseIdentityPostgresRepository(config),
+            client=client,
+            discogs=discogs,
+        ),
+        _discogs_fallback_processor(config, client, discogs),
+        MusicBrainzLookupQueuePostgresRepository(config),
+        album_discogs_processor=_album_discogs_processor(config, discogs),
+        discogs_identity_processor=_discogs_identity_processor(config, discogs),
+        series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
+                                                  musicbrainz=client),
+        decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
+        discogs_lane=lane_ids(worker_id, concurrency)[0], lone_lane=concurrency == 1,
     )
     return MusicBrainzEnrichmentWorker(
         processor=processor,
-        worker_id=f"musicbrainz-{uuid.uuid4()}",
+        worker_id=worker_id,
         batch_size=int(config.get("MUSICBRAINZ_ENRICHMENT_BATCH_SIZE") or 10),
         poll_seconds=float(config.get("MUSICBRAINZ_ENRICHMENT_POLL_SECONDS") or 30),
-        concurrency=int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1),
+        concurrency=concurrency,
         set_provider_cooldown=lambda seconds: _set_block(
             "rate_limited",
             cooldown_seconds=seconds,
         ),
+        after_busy_pass=lambda: _publish_after_pass(config),
+        leases=EnrichmentLeaseRepository(config),
     )
+
+
+def _publish_after_pass(config):
+    """A match can label a split name ("Twin Name (Poland)"): the albums it relabels are journaled (0424) and
+    published by key; a source that still invalidates the whole gallery republishes the tree for open pages."""
+    queue_journaled_relation_drain(config)
+    refresh_gallery_projection_if_out_of_date(config)
+
+
+def _discogs_client(config: Mapping[str, object]):
+    """Only with the operator's Discogs key: Discogs is asked only about what MusicBrainz lacks."""
+    if not (str(config.get("DISCOGS_CONSUMER_KEY") or "").strip()
+            and str(config.get("DISCOGS_CONSUMER_SECRET") or "").strip()):
+        return None
+    from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json
+
+    user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven")
+    return DiscogsMetadataClient(lambda path, params: discogs_get_json(path, params, user_agent=user_agent))
+
+
+def _discogs_fallback_processor(config: Mapping[str, object], client: MusicBrainzClient, discogs):
+    if discogs is None:
+        return None
+    from music_app.services.musicbrainz_discogs_fallback import DiscogsFallbackProcessor
+    from music_app.services.musicbrainz_discogs_fallback_postgres import DiscogsFallbackPostgresRepository
+
+    return DiscogsFallbackProcessor(repository=DiscogsFallbackPostgresRepository(config), discogs=discogs,
+                                    musicbrainz=client)
+
+
+def _album_discogs_processor(config: Mapping[str, object], discogs):
+    if discogs is None:
+        return None
+    from music_app.services.musicbrainz_album_discogs_lookup import AlbumDiscogsLookupProcessor
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import AlbumDiscogsLookupPostgresRepository
+
+    return AlbumDiscogsLookupProcessor(repository=AlbumDiscogsLookupPostgresRepository(config), discogs=discogs)
+
+
+def _discogs_identity_processor(config: Mapping[str, object], discogs):
+    if discogs is None:
+        return None
+    from music_app.services.discogs_artist_identity import DiscogsArtistIdentityProcessor
+    from music_app.services.discogs_artist_identity_postgres import DiscogsArtistIdentityPostgresRepository
+
+    return DiscogsArtistIdentityProcessor(repository=DiscogsArtistIdentityPostgresRepository(config), discogs=discogs)
 
 
 def start_musicbrainz_enrichment_worker(app):

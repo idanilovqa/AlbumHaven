@@ -85,7 +85,7 @@ async function mount(page, {
     await page.evaluate(() => { window.state.player.current.coverRef = 'component-artwork'; });
   }
   for (const file of ['modal-and-overlay-helpers.js', 'client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
-    'compact-player-controller.js', 'shell-navigation-drawer.js']) {
+    'compact-player-controller.js', 'view-state-helpers.js', 'shell-navigation-drawer.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
   }
   await page.evaluate((shouldForceCompact) => {

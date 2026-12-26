@@ -139,6 +139,7 @@ from music_app.services.policy import ResourceScope
 from music_app.services.policy_asgi import require_action
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+from music_app.services.musicbrainz_correction_display import project_correction_display
 from music_app.services.save_tasks import (
     latest_structural_tag_edit_destination,
     structural_tag_edit_resource_keys,
@@ -1025,12 +1026,14 @@ async def _cover_lookup_album_split_response(
     # gallery already shows every release the split produced.
     if not task_track_paths:
         return None
-    return _cover_lookup_lineage_split_response(lineage_choices) or await _cover_lookup_track_split_response(
+    return await _cover_lookup_lineage_split_response(config, lineage_choices) or await _cover_lookup_track_split_response(
         config, task_track_paths,
     )
 
 
-def _cover_lookup_lineage_split_response(lineage_choices: object) -> tuple[JsonDict, int] | None:
+async def _cover_lookup_lineage_split_response(
+    config: Mapping[str, object], lineage_choices: object,
+) -> tuple[JsonDict, int] | None:
     if isinstance(lineage_choices, list) and len(lineage_choices) > 1:
         current_releases = [
             {
@@ -1042,6 +1045,7 @@ def _cover_lookup_lineage_split_response(lineage_choices: object) -> tuple[JsonD
             if isinstance(choice, Mapping)
         ]
         if len(current_releases) > 1:
+            await run_in_threadpool(project_correction_display, config, current_releases)
             return (
                 {
                     "ok": False,
@@ -1131,6 +1135,7 @@ async def _cover_lookup_track_split_response(
         )
     if len(current_releases) < 2 or covered_paths != library_task_paths:
         return None
+    await run_in_threadpool(project_correction_display, config, current_releases)
     return (
         {
             "ok": False,
@@ -1326,7 +1331,7 @@ async def utilities_cover_lookup_gallery(request: Request) -> JSONResponse:
     async def split_response_for(resolved_album: Mapping[str, object]) -> tuple[JsonDict, int] | None:
         if track_split is None:
             return None
-        lineage_split = _cover_lookup_lineage_split_response(resolved_album.get("_identity_split_choices"))
+        lineage_split = await _cover_lookup_lineage_split_response(config, resolved_album.get("_identity_split_choices"))
         return lineage_split or await track_split
 
     chosen_release_id = _album_id(album) if album.get("identity_resolution") == "album_split_choice" else None

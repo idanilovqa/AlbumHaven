@@ -503,6 +503,13 @@ function buildLooseTracksOpenSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildSeriesTreeNavigationSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Series Tree Open', 'treeOpenMs', 'View rail click to every tree row, the slower of cold and warm'],
+    ['Series Gallery', 'seriesGalleryMs', 'Tree row click to the series name and its first card, the slowest of three opens'],
+  ]);
+}
+
 function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
@@ -1528,6 +1535,21 @@ export const test = base.extend({
         'loose-tracks-open.libraryWideReopenLongTaskMs',
         'loose-tracks-open.artistOpenLongTaskMs',
         'loose-tracks-open.artistPhoneOpenLongTaskMs',
+      ],
+    });
+  },
+
+  seriesTreeNavigationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'series-tree-navigation-local',
+      reportId: 'seriesTreeNavigationLocal',
+      caseId: 'FTC-SERIES-NAV-001P',
+      title: 'Series Tree Navigation Benchmark',
+      intro: 'This synthetic performance report records opening the Series tree (cold and warm) and a series gallery from it (a list of 100 albums cold and warm, a series of five warm), over 3,000 decided albums in 410 series and lists.',
+      buildSummaryCards: buildSeriesTreeNavigationSummaryCards,
+      expectedTimingMetricIds: [
+        'series-tree-navigation.treeOpenMs',
+        'series-tree-navigation.seriesGalleryMs',
       ],
     });
   },

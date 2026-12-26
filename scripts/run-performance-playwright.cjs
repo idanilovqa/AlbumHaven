@@ -130,6 +130,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'paired-search-calibration',
     'scan-error',
     'notification-history',
+    'series-tree-navigation',
     'edit-tags-split-merge',
     'edit-tags-api-consecutive',
     'cold-start',
@@ -156,6 +157,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'search-browse',
     'artist-tree-scroll-navigation',
     'notification-history',
+    'series-tree-navigation',
   ],
   'idle-memory': [
     'idle-memory',
@@ -694,6 +696,25 @@ PERFORMANCE_TARGETS['notification-history'] = {
   aliasNames: ['notification-history', 'notifications-performance'],
   reportId: 'notificationHistoryLocal',
   casePattern: 'FTC-NOTIFICATIONS-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// The Series tree and a series gallery on the production-calibration library,
+// with series the spec seeds into its own isolated copy and removes afterwards.
+PERFORMANCE_TARGETS['series-tree-navigation'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'PostgreSQL-backed Series tree open and series gallery navigation over the persisted Series tree projection, 3,000 decided albums in 410 series and lists.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js',
+  grep: 'FTC-SERIES-NAV-001P',
+  aliasNames: ['series-tree-navigation', 'series-tree'],
+  reportId: 'seriesTreeNavigationLocal',
+  casePattern: 'FTC-SERIES-NAV-001P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
@@ -1514,11 +1535,15 @@ function resolveTargetName(target) {
   return Object.keys(PERFORMANCE_TARGETS).find((name) => PERFORMANCE_TARGETS[name] === target) || null;
 }
 
+function readMeasuredTestTimeouts() {
+  return JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+}
+
 // The performance shard runs every target under the timeout measured for it in
 // tests/ci/performance-test-timeouts.json, so a hung test fails in minutes instead of
 // after the uniform default. A timeout is not a budget; budgets never change here.
 function resolveMeasuredTestTimeoutMs(targets) {
-  const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+  const table = readMeasuredTestTimeouts();
   return Math.max(...targets.map((target) => {
     // A piece of a split target runs under its target's timeout.
     const timeoutMs = table[target.piece?.target || resolveTargetName(target)]?.timeoutMs;
@@ -1858,6 +1883,14 @@ function announceInJobSummary(lines) {
   for (const line of lines) console.log(line);
   const summaryPath = String(process.env.GITHUB_STEP_SUMMARY || '').trim();
   if (lines.length && summaryPath) fs.appendFileSync(summaryPath, lines.map((line) => `- ${line}\n`).join(''));
+}
+
+// A new target runs under the default hang limit until enough hosted runs measured it; its budgets already apply.
+function announceUnmeasuredTimeouts(targets) {
+  const table = readMeasuredTestTimeouts();
+  announceInJobSummary(targets.map(resolveTargetName).filter((name) => table[name]?.unmeasured).map((name) => (
+    `[performance-timeout] ${name} unmeasured: default ${table[name].timeoutMs} ms`
+  )));
 }
 
 // Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
@@ -2469,6 +2502,42 @@ function reloadPreloadedFixtureForAttempt(
   }
 }
 
+// A measured attempt starts as a settled server does. A one-time pass still pending in its ready state would run,
+// on the whole library, beside the measures: the attempt fails before it starts and names the pass. The cold
+// start runs the passes at its first start, as a deploy does; a target with a fixture of its own is not asked.
+function assertOneTimePassesSettled(target, env, spawnSync = childProcess.spawnSync) {
+  if (target.fixtureMode !== PRELOADED_RELEASE_FIXTURE_MODE || target.fixtureState) return;
+  const label = target.aliasNames?.[0] || target.specPath;
+  const python = String(env.PLAYWRIGHT_PYTHON || '').trim();
+  const rawDatabaseUrl = String(env.DATABASE_MIGRATOR_URL || '').trim();
+  if (!python || !rawDatabaseUrl) {
+    throw new Error(
+      `Performance target ${label} cannot check its one-time passes: `
+      + 'PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required.',
+    );
+  }
+  const databaseUrl = assertFixtureDatabaseUrlSafe(rawDatabaseUrl);
+  const result = spawnSync(python, [
+    goldenImagePath, '--mode=one-time-passes', `--database-url=${databaseUrl}`,
+  ], { cwd: repoRoot, env, encoding: 'utf8', windowsHide: true });
+  if (result?.error) throw result.error;
+  if (result?.stdout) process.stdout.write(result.stdout);
+  if (result?.status === 0 && !result?.signal) return;
+  if (result?.stderr) process.stderr.write(result.stderr);
+  let pending = [];
+  for (const line of String(result?.stdout || '').split(/\r?\n/).reverse()) {
+    try {
+      const report = JSON.parse(line);
+      if (report?.golden_image === 'one-time-passes') { pending = report.pending_in_image || []; break; }
+    } catch { /* not the report line */ }
+  }
+  throw new Error(pending.length
+    ? `Performance target ${label} would run beside one-time passes still pending in its ready state: `
+      + `${pending.join(', ')}.`
+    : `Performance target ${label} could not check its one-time passes `
+      + `(status=${String(result?.status)}, signal=${String(result?.signal || 'none')}).`);
+}
+
 function runPerformanceAttempt(
   target,
   runnerArgs,
@@ -2499,6 +2568,7 @@ function runPerformanceAttempt(
   if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
   }
+  assertOneTimePassesSettled(target, attemptEnv);
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
@@ -3267,6 +3337,7 @@ function runSequentialPerformanceSuite(options) {
   if (targets.length === 0) {
     return 0;
   }
+  if (options.measuredTestTimeouts) announceUnmeasuredTimeouts(targets);
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
@@ -3307,7 +3378,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, series-tree-navigation, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');
@@ -3318,6 +3389,7 @@ function printUsage() {
 module.exports = {
   _private: {
     reloadPreloadedFixtureForAttempt,
+    assertOneTimePassesSettled,
     applyTargetEnvOverrides,
     buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,
@@ -3332,6 +3404,7 @@ module.exports = {
     buildScanStatusSamplesEnv,
     cleanupManagedScanStatusSamples,
     resolveAttemptTimeoutMs,
+    announceUnmeasuredTimeouts,
     resolveMeasuredTestTimeoutMs,
     groupTargetsForFullSuite,
     resolveBatchTargetStatus,

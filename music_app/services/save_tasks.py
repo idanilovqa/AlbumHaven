@@ -831,13 +831,15 @@ def finalize_structural_tag_edit_save_task(
     """``lock_wait_seconds`` bounds the save's wait for the inventory lock. Past it the save raises
     EditSaveLockBusy with its files written and intent stored, keeping its reservation for the
     background completion (row B2); None waits as long as the publication takes."""
-    from music_app.services.scan_cache_persistence import EditSaveLockBusy, edit_save_lock_wait
+    from music_app.services.scan_cache_persistence import EditSaveLockBusy, edit_save_actor, edit_save_lock_wait
 
     finalize_started = perf_counter()
     finishing = False
     try:
         try:
             persistence_started = perf_counter()
+            # The account that asked for the save: a merge it makes is recorded as its decision.
+            actor = (save_task_projection_context(task_id) or {}).get("account_id")
             persistence_options = (
                 {"before_commit": before_persistence_commit}
                 if before_persistence_commit is not None
@@ -847,7 +849,7 @@ def finalize_structural_tag_edit_save_task(
                 timing_recorder.measure("postgres_commit")
                 if timing_recorder is not None
                 else nullcontext()
-            ), collect_persistence_stages() as persistence_stages, edit_save_lock_wait(lock_wait_seconds):
+            ), collect_persistence_stages() as persistence_stages, edit_save_lock_wait(lock_wait_seconds), edit_save_actor(actor):
                 try:
                     persistence_result = persist_structural_tag_edit(
                         changed_paths=set(changed_paths),

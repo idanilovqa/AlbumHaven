@@ -326,6 +326,26 @@ def test_cue_track_rows_preserve_source_independent_identity_across_reorder():
     assert [row["program_ordinal"] for row in reordered] == [0, 1]
 
 
+def test_a_folded_pregap_keeps_every_tracks_identity():
+    """Track 1 starts at frame 0 once its short pregap plays as its start; its identity still measures from the
+    sheet's INDEX 01, so its row (with its loops and history) and every later track's are the same rows."""
+    from dataclasses import replace
+
+    from music_app.services.cue_program import parse_cue_program, resolve_cue_timeline
+    from music_app.services.scan_cache_persistence import _cue_track_rows
+
+    sheet = ('TITLE "Album"\nPERFORMER "Artist"\nFILE image.flac WAVE\n  TRACK 01 AUDIO\n    TITLE "First"\n'
+             '    INDEX 01 00:00:30\n  TRACK 02 AUDIO\n    TITLE "Second"\n    INDEX 01 01:00:00\n')
+    folded = resolve_cue_timeline(parse_cue_program(sheet, source_name="album.cue"), media_frames={"image.flac": 9_000})
+    first, second = folded.tracks
+    assert first.start_frame == 0
+    unfolded = replace(folded, tracks=(replace(first, start_frame=30), second))
+
+    assert [row["track_key"] for row in _cue_track_rows(folded)] == [
+        row["track_key"] for row in _cue_track_rows(unfolded)]
+    assert [row["duration_frames"] for row in _cue_track_rows(folded)] == [4_500, 4_500]
+
+
 def test_cue_track_rows_disambiguate_duplicate_evidence_and_reject_unresolved_tracks():
     from music_app.services.cue_program import CueProgram, CueTrack
     from music_app.services.scan_cache_persistence import _cue_track_rows
@@ -399,7 +419,7 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
             if "insert into library.cue_programs" in normalized:
                 return FakeCursor([{"id": 6}])
             if "insert into library.cue_media_sources" in normalized:
-                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+                return FakeCursor([{"id": 20, "private_path": params["private_path"], "disc_number": 2}])
             if "insert into library.local_tracks" in normalized:
                 return FakeCursor([{
                     "id": 10 if params["track_key"] == track_rows[0]["track_key"] else 11,
@@ -436,6 +456,9 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
     track_params = [params for sql, params in connection.executed
                     if "insert into library.local_tracks" in _normalized_sql(sql)]
     assert {params["artist_id"] for params in track_params} == {44}
+    # Each track is on the disc of the image it plays, a stored one included.
+    assert [params["disc_number"] for params in track_params] == [2, 2]
+    assert "disc_number = excluded.disc_number" in track_insert
     segment_params = [params for sql, params in connection.executed
                       if "insert into library.cue_track_segments" in _normalized_sql(sql)]
     assert all(isinstance(json.loads(params["provenance"]), dict) for params in segment_params),         "cue_track_segments.provenance must be a JSON object (migration 0181)"
@@ -2513,7 +2536,7 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
     drained = []
     monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
-                        lambda config, **_kwargs: drained.append(config) or {"initialized": True})
+                        lambda owner, **_kwargs: drained.append(owner) or {"initialized": True})
     monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
                         lambda *_a, **_k: pytest.fail("a cover save queued a whole-scope gallery rebuild"))
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://cover-save-owner-{rows}"}
@@ -2523,14 +2546,16 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     )
 
     assert result == {"album_rows_updated": rows}, "the save returned while its owner is still queued"
-    assert drained == [], "the save does not run the drain itself"
+    assert config not in drained, "the save does not run the drain itself"
     if not rows:
         assert submitted == [], "a save that changed nothing hands nothing to the owner"
         return
     assert len(submitted) == 1, "one owner queued after the commit"
     action, future = submitted[0]
     future.set_result(action())
-    assert drained == [config], "the queued owner drains the journaled album with no browse request"
+    # An earlier test's background owner may still be running and drain its own library here.
+    assert [owner for owner in drained if owner == config] == [config], (
+        "the queued owner drains the journaled album with no browse request")
 
 
 def test_a_cover_save_owner_returns_quietly_before_the_relation_projection_is_initialized(monkeypatch, caplog):
@@ -3265,12 +3290,28 @@ def test_set_based_track_upsert_skips_unchanged_conflict_rows():
     ) in sql
 
 
+def test_every_track_write_passes_an_images_disc_to_its_sheets_tracks():
+    from music_app.services import scan_cache_persistence as persistence
+
+    for sql, source in (
+        (persistence._upsert_local_track_sql(), "upserted_tracks"),
+        (persistence._finalize_detached_album_restore_sql(), "updated_tracks"),
+        (persistence._persist_targeted_inventory_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(updates_release_year=True), "updated_tracks"),
+    ):
+        assert persistence._cue_tracks_follow_image_disc_cte(source) in sql
+
+
 def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     from music_app.services import scan_cache_persistence
 
     sql = _normalized_sql(scan_cache_persistence._upsert_local_track_sql())
 
-    assert "returning library.local_tracks.id, library.local_tracks.album_id )" in sql
+    assert (
+        "returning library.local_tracks.id, library.local_tracks.album_id, "
+        "library.local_tracks.library_id, library.local_tracks.disc_number )"
+    ) in sql
     assert (
         "select distinct previous_track.album_id as vacated_album_id, "
         "upserted_tracks.album_id as successor_album_id from upserted_tracks "
@@ -3278,6 +3319,10 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
         "where previous_track.album_id is not null "
         "and previous_track.album_id is distinct from upserted_tracks.album_id;"
     ) in sql
+
+
+# The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
+_EMPTIED_HOLDING_ALL = [{"holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
 
 
 def _move(vacated, successor):
@@ -3303,6 +3348,8 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     class VacatingConnection(FakeConnection):
         def execute(self, sql, params=None):
             result = super().execute(sql, params)
+            if "holds_album_rating" in sql:
+                return FakeCursor(_EMPTIED_HOLDING_ALL)
             return FakeCursor(next(batches)) if "vacated_album_id" in sql else result
 
     connection = VacatingConnection()
@@ -3323,14 +3370,18 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
         assert carry_params == delete_params == expected
 
 
-def test_retirement_carries_ratings_then_deletes_only_unowned_empty_albums():
+def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty():
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
-    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params)))
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
+                                 or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) == 1 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
+    (read_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    for sql in (read_sql, dropped_sql):
+        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
     identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)
@@ -3338,13 +3389,10 @@ def test_retirement_carries_ratings_then_deletes_only_unowned_empty_albums():
     assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_carry
     assert "on conflict (library_id, album_key) do nothing" in identity_carry
     assert "state.provenance" in carry and "state.provenance" in disc_carry and "state.tag_differs" in identity_carry
-    assert "carried.rating is not distinct from state.rating" in delete
-    assert "and carried.disc_key = state.disc_key" in delete
-    assert "carried.artist_mbid is not distinct from state.artist_mbid" in delete
-    carried_guards = {"rating", "disc_rating", "artist_identity"}
-    for name, clause in retirement.RETIREMENT_GUARDS:
-        for sql in (delete, carry, disc_carry, identity_carry):
-            assert (_normalized_sql(clause) in sql) is (name not in carried_guards)
+    # An empty row goes whatever it holds; only a track keeps it.
+    for sql in (delete, carry, disc_carry, identity_carry):
+        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in sql
+    assert "carried." not in delete
 
 
 def test_set_based_track_file_sql_preserves_scoped_upsert_contract():
@@ -4009,6 +4057,9 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
 
 
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4043,6 +4094,9 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
 
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4066,6 +4120,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 

@@ -278,6 +278,48 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
     assert shared_cache == {"unrelated": {"title": "Unrelated track"}}
 
 
+def test_an_edit_tags_save_is_accepted_while_the_library_updates(app, asgi_app, monkeypatch, tmp_path):
+    # A library update (scan) in progress never refuses a save: the save goes on to the handler as usual. A
+    # save the page gets no answer for waits in the page's pending saves and is sent again.
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    track_path = str(tmp_path / "song.flac")
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    asgi_app.state.library_state["scan_in_progress"] = True
+    reached = []
+
+    def handle(**kwargs):
+        reached.append(kwargs["updates"])
+        release = getattr(kwargs.get("structural_tag_edit_reservation"), "release", None)
+        if callable(release):
+            release()
+        return {"ok": True, "changed_count": 1}
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, _paths):
+            return [{"key": "album-alpha", "tracks": [{"path": track_path}]}]
+
+        def build_track_file_entries_by_paths(self, paths):
+            return {path: {"path": path, "title": "Old Title", "album": "Album", "album_artist": "Artist"} for path in paths}
+
+    monkeypatch.setattr(routes, "PostgresLibraryBrowseRepository", Repository)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", handle)
+    monkeypatch.setattr(routes, "validate_structural_tag_edit_for_config", lambda *_args, **_kwargs: None)
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True,
+        "album": {"key": "album-alpha", "name": "Album", "album_artist": "Artist", "tracks": [{"path": track_path}]},
+        "updates": {track_path: {"title": "New Title"}},
+    })
+    assert status == 200, _decode_json(body)
+    assert _decode_json(body)["ok"] is True
+    assert reached == [{track_path: {"title": "New Title"}}]
+    assert asgi_app.state.library_state["scan_in_progress"] is True
+
+
 def _complete_mocked_edit_tags_save_task(**kwargs):
     from music_app.services.save_tasks import update_save_task
     from music_app.services.exception_overrides import set_track_exception_overrides
@@ -701,7 +743,7 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
     root_path = str(Path(app.config["MUSIC_DIR"]).resolve())
     main_root = {"id": "main-1", "path": root_path, "layout_mode": "artist"}
     save_library_root_settings(
-        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags"},
+        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags", "rare_lossless_format": "mp3"},
         library_id=owner["library_id"], media_host_library_id=owner["library_id"],
     )
     refresh_calls = []
@@ -710,7 +752,8 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
         lambda _state, _config, _logger, **kwargs: refresh_calls.append(kwargs),
     )
 
-    # A client that does not send the corrections mode (an older build, or a save of the roots only).
+    # A client that sends neither the corrections mode nor the rare lossless format (an older build, or a save of the
+    # roots only).
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/library-settings", json_body={"settings": {"main_library_roots": [main_root]}},
     )
@@ -718,23 +761,27 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
 
     payload = _decode_json(body)
     assert (status, payload["ok"]) == (200, True)
-    assert payload["settings"]["metadata_corrections"] == "write_tags"
+    assert (payload["settings"]["metadata_corrections"], payload["settings"]["rare_lossless_format"]) == ("write_tags", "mp3")
     assert _decode_json(get_body)["settings"]["metadata_corrections"] == "write_tags"
+    assert _decode_json(get_body)["settings"]["rare_lossless_format"] == "mp3"
     with ledger["connect"]() as connection:
         persisted = connection.execute(
             "select settings_payload from library.library_root_settings where library_id=%s", (owner["library_id"],),
         ).fetchone()
     assert persisted["settings_payload"]["metadata_corrections"] == "write_tags"
+    assert persisted["settings_payload"]["rare_lossless_format"] == "mp3"
     # The roots are the ones already scanned, so the save starts no scan.
     assert (payload["refresh_started"], payload["refresh_queued"]) == (False, False)
     assert refresh_calls == []
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/library-settings",
-        json_body={"settings": {"main_library_roots": [main_root], "metadata_corrections": "display_only"}},
+        json_body={"settings": {"main_library_roots": [main_root], "metadata_corrections": "display_only",
+                                "rare_lossless_format": "flac"}},
     )
     payload = _decode_json(body)
     assert payload["settings"]["metadata_corrections"] == "display_only", "an explicit choice is still saved"
+    assert payload["settings"]["rare_lossless_format"] == "flac", "an explicit choice is still saved"
     assert payload["refresh_started"] is False and refresh_calls == [], "a mode change reads no file again"
 
 
@@ -4304,6 +4351,34 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     assert answer(asked, completed) == completed
 
 
+def test_the_steps_after_a_save_task_are_timed_in_the_answer_and_in_one_log_line():
+    """The save task logs its line when it completes; what the request still does then must not hide."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.edit_tag_timings import EditTagTimingRecorder
+    from music_app.services.save_tasks import create_save_task, update_save_task
+
+    task_id = create_save_task("edit-tags")
+    recorder = EditTagTimingRecorder(task_id)
+    recorder.record("postgres_commit", 4.25)
+    update_save_task(task_id, status="completed", _timing_recorder=recorder)
+    lines: list[str] = []
+    logger = SimpleNamespace(info=lambda message, *values: lines.append(message % values))
+    completed = {"ok": True, "save_task_id": task_id, "save_task_status": "completed"}
+
+    answer = asgi_routes._with_response_step_timings(
+        completed, {"problematic_origin_album": 1.5, "committed_folds": 2.0}, total_ms=30.0, logger=logger)
+
+    assert answer["phase_timings_ms"] == {
+        "postgres_commit": 4.25, "problematic_origin_album": 1.5, "committed_folds": 2.0}
+    assert lines == ["Edit Tags save response timings request_ms=30.00"
+                     " phases={'problematic_origin_album': 1.5, 'committed_folds': 2.0}"]
+
+    # A refused or unfinished save has no such steps.
+    refused = ({"ok": False, "error": "no"}, 409)
+    assert asgi_routes._with_response_step_timings(refused, {}, total_ms=1.0, logger=logger) is refused
+    assert len(lines) == 1
+
+
 def test_postgres_exception_edit_state_hydrates_requested_paths_without_replacing_full_runtime_cache(
     app, asgi_app, monkeypatch
 ):
@@ -5548,7 +5623,7 @@ def test_postgres_media_edit_reads_the_tags_it_compares_only_once_it_holds_its_a
         events.append("reserved")
         return Lease()
 
-    def load_edit_state(_request, _payload):
+    def load_edit_state(_request, _payload, _moved_out=None):
         events.append("read tags")
         if missing_tracks:
             raise asgi_routes.EditTagsTracksNotInLibrary("song")
@@ -6033,6 +6108,113 @@ def test_edit_tag_reservation_releases_intent_and_structural_owners_even_on_fail
     assert releases == ["intent", "structural"]
 
 
+# An album shown from details loaded before a move still lists the moved file. A save from it
+# must not write that file: the server checks each edited file against the album's current
+# members, grouped as the gallery groups them.
+def _membership_repository(albums):
+    class Repository:
+        def __init__(self, config):
+            pass
+
+        def build_album_payloads_by_track_paths(self, paths):
+            return [album for album in albums
+                    if {track["path"] for track in album["tracks"]} & set(paths)]
+
+    return Repository
+
+
+def _moved_file_save(app, monkeypatch, tmp_path):
+    """A stale album lists 01 (still its own) and 02 (moved to another album)."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    stays, moved = tmp_path / "01 - Stays.mp3", tmp_path / "02 - Moved.mp3"
+    for path in (stays, moved):
+        path.write_bytes(b"original tags")
+    source = {"key": "artist::source", "album_id": 55, "tracks": [{"path": str(stays)}]}
+    destination = {"key": "artist::source 2", "album_id": 56, "tracks": [{"path": str(moved)}]}
+    repository = _membership_repository([source, destination])
+    repository.build_track_file_entries_by_paths = lambda _self, paths: {
+        path: {"path": path, "album": "Source"} for path in paths}
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    app.config["PERSISTENCE_BACKENDS"] = {"library_browse": "postgres"}
+    monkeypatch.setattr(routes, "PostgresLibraryBrowseRepository", repository)
+    stale = {**source, "name": "Source", "tracks": [{"path": str(stays)}, {"path": str(moved)}]}
+    return routes, stays, moved, stale
+
+
+def test_tag_save_writes_files_still_in_the_album_and_skips_one_that_moved(app, asgi_app, monkeypatch, tmp_path):
+    # The files that can be written are written; one that moved never blocks the rest.
+    routes, stays, moved, stale = _moved_file_save(app, monkeypatch, tmp_path)
+    handled = []
+
+    def handle(**options):
+        handled.append(options)
+        options["structural_tag_edit_reservation"].release()
+        return {"ok": True, "changed_files": [{"path": str(stays), "fields": ["album"]}], "changed_count": 1}
+
+    monkeypatch.setattr(routes, "handle_edit_tags_request", handle)
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True, "album": stale,
+        "updates": {str(stays): {"album": "Renamed"}, str(moved): {"album": "Renamed"}},
+    })
+
+    payload = _decode_json(body)
+    assert status == 200 and payload["ok"] is True
+    assert payload["moved_files"] == ["02 - Moved.mp3"]
+    assert [list(options["updates"]) for options in handled] == [[str(stays)]]
+    assert [track["path"] for track in handled[0]["album"]["tracks"]] == [str(stays)]
+    assert str(moved) not in handled[0]["requested_track_paths"]
+    assert moved.read_bytes() == b"original tags"
+
+
+def test_tag_save_whose_every_file_moved_changes_nothing(app, asgi_app, monkeypatch, tmp_path):
+    routes, _stays, moved, stale = _moved_file_save(app, monkeypatch, tmp_path)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", lambda **_options: pytest.fail("nothing to write"))
+
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True, "album": stale, "updates": {str(moved): {"album": "Renamed"}},
+    })
+
+    payload = _decode_json(body)
+    assert status == 409
+    assert payload["ok"] is False and payload["error_code"] == "tag_edit_files_moved"
+    assert payload["moved_files"] == ["02 - Moved.mp3"]
+    assert "02 - Moved.mp3" in payload["error"] and str(tmp_path) not in payload["error"]
+    assert moved.read_bytes() == b"original tags"
+
+
+def test_tag_save_membership_check_keeps_combined_optimistic_and_unknown_albums():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    combined = {"key": "artist::album", "album_id": 7,
+                "tracks": [{"path": "C:/a/01.mp3"}, {"path": "C:/b/02.mp3"}]}
+    other = {"key": "artist::other", "album_id": 9, "tracks": [{"path": "C:/c/03.mp3"}]}
+    repository = _membership_repository([combined, other])(None)
+
+    def check(album, paths):
+        current = repository.build_album_payloads_by_track_paths(
+            set(paths) | {track["path"] for track in album.get("tracks", [])})
+        return routes._edit_tags_files_outside_album(album, set(paths), current)
+
+    # One gallery album made of two stored rows: both files are its own.
+    assert check({"key": "artist::album", "album_id": 7}, ["C:/a/01.mp3", "C:/b/02.mp3"]) == []
+    # An optimistic album carries its source's id under its own key: the key decides.
+    assert check({"key": "artist::other", "album_id": 7}, ["C:/c/03.mp3"]) == []
+    # Matched by id alone when the key is unknown.
+    assert check({"album_id": 9}, ["C:/c/03.mp3"]) == []
+    assert check({"album_id": 9, "tracks": [{"path": "C:/c/03.mp3"}, {"path": "C:/a/01.mp3"}]},
+                 ["C:/a/01.mp3"]) == ["C:/a/01.mp3"]
+    # Two current albums answering to the opened key both count as the opened album.
+    twin = {"key": "artist::album", "album_id": 8, "tracks": [{"path": "C:/d/04.mp3"}]}
+    twins = _membership_repository([combined, twin, other])(None)
+    assert routes._edit_tags_files_outside_album(
+        {"key": "artist::album", "album_id": 7}, {"C:/d/04.mp3"},
+        twins.build_album_payloads_by_track_paths({"C:/d/04.mp3", "C:/a/01.mp3"})) == []
+    # No identity, or an album that no longer exists: left to the save's own checks.
+    assert check({}, ["C:/a/01.mp3"]) == []
+    assert check({"key": "artist::gone", "album_id": 99}, ["C:/a/01.mp3"]) == []
+
+
 def test_collection_tag_edit_resolves_opaque_track_refs_before_existing_workflow(
     monkeypatch,
 ):
@@ -6459,6 +6641,8 @@ def test_opaque_edit_task_route_binds_scoped_path_free_poll(asgi_app, monkeypatc
     assert poll["committed_values"] == {media_ref: {"title": "Corrected"}}
     assert "updated_album" not in poll
     assert raw_path not in repr(poll)
+
+
 _RESENT_SAVE_ID = "8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b"
 
 

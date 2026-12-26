@@ -12,6 +12,17 @@
 /* A dialog that asks the user to pick one album lists them as wide items in this scrolling column. */
 .navigation-tree--choice { display: grid; gap: 4px; max-height: min(60vh, 420px); margin-top: 12px; overflow-y: auto; }
 .navigation-tree-item { min-width: 0; position: relative; }
+/* A wide item with a third line: album, artist and path, each one line cut with an ellipsis; the path is cut at its
+   start (its last part tells copies apart) after a lead that is never cut. The full text is the item's tooltip. */
+.navigation-tree-item--detailed :is(.utility-list-item-title, .utility-list-item-meta) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.navigation-tree-detail { display: flex; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.navigation-tree-detail__lead { flex: 0 0 auto; }
+.navigation-tree-detail__lead::after { content: "\00a0·\00a0"; }
+.navigation-tree-detail__path { flex: 1 1 auto; min-width: 0; overflow: hidden; unicode-bidi: isolate; }
+/* An item's rating, in the app's rating colours: the filled star and its "N/10" at full contrast, never cut. */
+.navigation-tree-rating { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto;
+  color: var(--text); font-size: 1.05rem; font-weight: 800; white-space: nowrap; }
+.navigation-tree-rating__star { color: var(--star-on); font-size: 1.15em; line-height: 1; }
 .navigation-tree-empty { margin: 0; padding: 8px 13px; color: var(--muted); text-align: center; }
 .navigation-tree-item:disabled, .navigation-tree-item[aria-disabled="true"] { opacity: .45; cursor: default; pointer-events: none; }
 /* Loading placeholders occupy the same row height as items, then are replaced in place. */
@@ -42,7 +53,17 @@
 button.navigation-tree-item[data-navigation-tree-item="panel"] {
   width: 100%; text-align: left; font: inherit; cursor: pointer;
 }
+/* A collapsible group heading made from the same item: dimmed, never selected. */
+button.navigation-tree-item.navigation-tree-group-heading { color: var(--muted); }
+/* Its arrow is the artist tree's fold arrow: down while the group is open, right when folded. */
+.navigation-tree-group-heading__chevron { display: inline-flex; flex: 0 0 auto; align-self: center; }
+.navigation-tree-group-heading__chevron svg { transform: rotate(-90deg); transition: transform 150ms ease; }
+.navigation-tree-group-heading[aria-expanded="false"] .navigation-tree-group-heading__chevron svg { transform: rotate(180deg); }
 .navigation-tree-label { min-width: 0; }
+/* A dimmed second name after the label, e.g. a romanized artist name (approved J3). */
+.navigation-tree-label-secondary { color: var(--muted); }
+/* With it the row stays one line at its normal height, cut with an ellipsis. */
+.artist-link .navigation-tree-label:has(> .navigation-tree-label-secondary) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .navigation-tree-icon { flex: 0 0 22px; text-align: center; }
 /* Use a real edge, independent of filled selection/focus paint. Account-owned
    accent color/disable overrides still apply to every NavigationTree consumer. */

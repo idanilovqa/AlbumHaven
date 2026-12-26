@@ -553,7 +553,6 @@
   "tests/py/test_remote_covers_http.py": 0.2,
   "tests/py/test_render_capabilities_demo.py": 0.2,
   "tests/py/test_repair_previews.py": 0.0,
-  "tests/py/test_retire_empty_local_albums_live.py": 13.3,
   "tests/py/test_root_change_bounded_contracts.py": 46.6,
   "tests/py/test_root_change_reconciliation.py": 0.0,
   "tests/py/test_root_change_replay_conflict_postgres.py": 11.2,

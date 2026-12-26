@@ -1,0 +1,228 @@
+// FTC-SERIES-NAV-002/003: the library trees between Series and Artists, through the real UI.
+// - All artists opens the All artists gallery from a series gallery. It used to ask for the series again: the All
+//   artists view kept the series it was built from, so nothing changed on screen.
+// - A tree marks only the entry for the view on screen: with a series shown, the Artists tree marks nothing, not
+//   even All artists (it used to fall back to All artists), and with an artist shown the Series tree marks nothing.
+// - On a phone, every tap on an entry that opens a view closes the tree once the view shows, and the tree no longer
+//   covers it.
+// - FTC-SERIES-NAV-004: collapsing the desktop side bar marks the tree of the page on screen. A tree only opened,
+//   with no item picked, used to stay marked in the collapsed rail over a gallery it does not own. (A phone has no
+//   collapsed rail: its trees live in the drawer.)
+import { expect, test } from '../support/baseFixtures.js';
+import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
+import { expectSeriesTreeAnswers, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
+
+const tag = { tag: '@area:series' };
+
+// Drives the trees for one viewport; `phone` opens and checks the drawer around each tap.
+function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
+  const mobile = new MobileLayoutPage(page);
+  const panel = navigationPanelActions.navigationPanel;
+  const { galleryBar, galleryContextName: contextName, allArtistsTreeEntry: allArtists, selectedTreeEntries: selectedEntries } = mobile;
+  const series = seeded.largestSeries;
+
+  const openTree = async () => {
+    if (!phone) return;
+    if ((await mobile.libraryButton.getAttribute('aria-expanded')) !== 'true') await mobile.libraryButton.tap();
+    await expect(mobile.artistRail).toBeVisible();
+    await expect(panel.sidebarList).toBeVisible();
+  };
+  // The view buttons hide while idle; on a phone scrolling the tree brings them back, on a desktop its edge does.
+  const showTree = async (mode, button) => {
+    await openTree();
+    if ((await panel.sidebarList.getAttribute('data-navigation-tree')) === mode) return;
+    if (phone) {
+      await expect(async () => {
+        if (await button.isVisible()) return;
+        await panel.sidebarList.hover();
+        await page.mouse.wheel(0, 40);
+        await expect(button).toBeVisible({ timeout: 2000 });
+      }).toPass({ timeout: 15000 });
+      await button.tap();
+    } else {
+      await navigationPanelActions.revealLibraryViewButton(button);
+      await button.click();
+    }
+    await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', mode);
+  };
+  const choose = (entry) => (phone ? entry.tap() : entry.click());
+  // After a tap that opens a view: on a phone the tree is closed and off the view.
+  const expectTreeOutOfTheWay = async () => {
+    if (!phone) return;
+    await expect(mobile.libraryButton).toHaveAttribute('aria-expanded', 'false');
+    await expect(mobile.artistRail).not.toBeInViewport();
+  };
+  const expectOnlySelected = async (entry) => {
+    await openTree();
+    await expect(selectedEntries).toHaveCount(1);
+    await expect(entry).toHaveAttribute('aria-current', 'true');
+  };
+
+  return {
+    async start() {
+      await page.goto('/albums');
+      // A phone opens on Home, which draws no gallery card; a desktop opens on the gallery.
+      await expect(phone ? mobile.home : mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
+      await expectSeriesTreeAnswers(page, expect);
+    },
+    async openSeries() {
+      await showTree('series', panel.seriesViewButton);
+      const row = panel.seriesTreeItems.filter({ hasText: series.name }).first();
+      await expect(row).toBeVisible({ timeout: 60000 });
+      await choose(row);
+      await expect(page).toHaveURL(new RegExp(`[?&]series=${series.mbid}`));
+      await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'series', { timeout: 60000 });
+      await expect(contextName).toHaveText(series.name);
+      await expect(mobile.galleryCards).toHaveCount(series.count, { timeout: 60000 });
+      await expectTreeOutOfTheWay();
+      await expectOnlySelected(row);
+    },
+    // The Artists tree, opened over a view it does not own, marks nothing.
+    async expectArtistsTreeUnmarked() {
+      await showTree('artists', panel.artistsViewButton);
+      await expect(allArtists).toBeVisible();
+      await expect(selectedEntries).toHaveCount(0);
+      await expect(allArtists).not.toHaveAttribute('aria-current');
+    },
+    async expectSeriesTreeUnmarked() {
+      await showTree('series', panel.seriesViewButton);
+      await expect(panel.seriesTreeItems.first()).toBeVisible({ timeout: 60000 });
+      await expect(selectedEntries).toHaveCount(0);
+    },
+    async openAllArtists() {
+      await showTree('artists', panel.artistsViewButton);
+      await expect(allArtists).toBeVisible();
+      await choose(allArtists);
+      await expect(page).not.toHaveURL(/[?&]series=/u, { timeout: 60000 });
+      // The page chrome names the whole library's gallery, not the series.
+      await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'gallery', { timeout: 60000 });
+      await expect(contextName).toHaveText('Gallery');
+      // The whole library's gallery: more cards than the series held.
+      await expect.poll(() => mobile.galleryCards.count(), { timeout: 60000 }).toBeGreaterThan(series.count);
+      await expect(mobile.galleryCards.first()).toBeVisible();
+      await expectTreeOutOfTheWay();
+      await expectOnlySelected(allArtists);
+    },
+    async openArtist() {
+      await showTree('artists', panel.artistsViewButton);
+      const row = mobile.artistTreeEntries.nth(1);
+      const name = await row.getAttribute('title');
+      const key = await row.getAttribute('data-sidebar-artist');
+      await choose(row);
+      await expect(page).toHaveURL(/[?&]artist=/u, { timeout: 60000 });
+      await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', /^(single-)?artist$/u, { timeout: 60000 });
+      await expect(contextName).toHaveText(name);
+      await expect(mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
+      await expectTreeOutOfTheWay();
+      const marked = mobile.markedArtistTreeEntry;
+      await expectOnlySelected(marked);
+      await expect(marked).toHaveAttribute('data-sidebar-artist', key);
+    },
+  };
+}
+
+async function runTreeJourney({ navigationPanelActions, page, stepLogger }, phone) {
+  test.setTimeout(300000);
+  const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+  try {
+    const trees = libraryTrees({ page, navigationPanelActions, phone, seeded });
+    await stepLogger.step('Open the library and let the Series projection answer', () => trees.start());
+    await stepLogger.step('Series tree → a series: the series gallery shows and only its row is marked', () => trees.openSeries());
+    await stepLogger.step('The Artists tree over the series marks nothing, All artists included', () => trees.expectArtistsTreeUnmarked());
+    await stepLogger.step('All artists opens the All artists gallery and is the only marked entry', () => trees.openAllArtists());
+    await stepLogger.step('A second tap on All artists keeps the All artists gallery', () => trees.openAllArtists());
+    await stepLogger.step('An artist opens its gallery and is the only marked entry', () => trees.openArtist());
+    await stepLogger.step('The Series tree over the artist marks nothing', () => trees.expectSeriesTreeUnmarked());
+    await stepLogger.step('Back to a series, then All artists again', async () => {
+      await trees.openSeries();
+      await trees.openAllArtists();
+    });
+  } finally {
+    await removeSeriesTreeSeries();
+  }
+}
+
+test.describe('FTC-SERIES-NAV-002 phone library trees', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry', tag,
+    ({ navigationPanelActions, page, stepLogger }) => runTreeJourney({ navigationPanelActions, page, stepLogger }, true));
+});
+
+test.describe('FTC-SERIES-NAV-003 desktop library trees', () => {
+  test('FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen', tag,
+    ({ navigationPanelActions, page, stepLogger }) => runTreeJourney({ navigationPanelActions, page, stepLogger }, false));
+});
+
+// The collapsed rail's view buttons: exactly the expected one is drawn and announced as selected.
+async function expectCollapsedRailMarks(mobile, navigationPanelActions, mode) {
+  await navigationPanelActions.setArtistTreeFolded(true);
+  await expect(mobile.collapsedRailViewButtons.first()).toBeVisible();
+  for (const other of ['artists', 'series', 'custom-collections']) {
+    const button = mobile.collapsedRailViewButton(other);
+    if (!(await button.count())) continue;
+    await expect(button).toHaveAttribute('aria-pressed', other === mode ? 'true' : 'false');
+    if (other === mode) await expect(button).toHaveClass(/(?:^|\s)is-active(?:\s|$)/u);
+    else await expect(button).not.toHaveClass(/(?:^|\s)is-active(?:\s|$)/u);
+  }
+  await navigationPanelActions.setArtistTreeFolded(false);
+}
+
+test.describe('FTC-SERIES-NAV-004 desktop collapsed side bar', () => {
+  test('FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+      try {
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const panel = navigationPanelActions.navigationPanel;
+        const mobile = new MobileLayoutPage(page);
+        const { galleryBar, looseTracksPage } = mobile;
+        const showOnly = async (mode, button) => {
+          await navigationPanelActions.revealLibraryViewButton(button);
+          await button.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', mode);
+        };
+        const expectGallery = async () => {
+          await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'gallery');
+          await expect(mobile.galleryContextName).toHaveText('Gallery');
+          await expect(looseTracksPage).toBeHidden();
+        };
+        await stepLogger.step('Open the library', () => trees.start());
+        await stepLogger.step('Artists tree on the gallery: collapsed, the Artists button is the marked one', async () => {
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await expectGallery();
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
+        });
+        await stepLogger.step('Series tree opened, no series picked: collapsed, the gallery stays and Artists is marked', async () => {
+          await showOnly('series', panel.seriesViewButton);
+          await expect(panel.seriesTreeItems.first()).toBeVisible({ timeout: 60000 });
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
+          await expectGallery();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+        });
+        await stepLogger.step('Custom Collections opened, nothing picked: collapsed, the gallery stays and Artists is marked', async () => {
+          await showOnly('custom-collections', panel.viewRailLooseTracksEntryPoint);
+          await expect(panel.allLooseTracksTreeItem).toBeVisible({ timeout: 60000 });
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'artists');
+          await expectGallery();
+        });
+        await stepLogger.step('A series picked: collapsed, the series gallery stays and Series is marked', async () => {
+          await trees.openSeries();
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'series');
+          await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'series');
+          await expect(page).toHaveURL(new RegExp(`[?&]series=${seeded.largestSeries.mbid}`));
+        });
+        await stepLogger.step('All Loose Tracks picked: collapsed, the Loose Tracks page stays and Custom Collections is marked', async () => {
+          await showOnly('custom-collections', panel.viewRailLooseTracksEntryPoint);
+          await panel.allLooseTracksTreeItem.click();
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
+          await expect(panel.allLooseTracksTreeItem).toHaveAttribute('aria-current', 'true');
+          await expectCollapsedRailMarks(mobile, navigationPanelActions, 'custom-collections');
+          await expect(looseTracksPage).toBeVisible();
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});

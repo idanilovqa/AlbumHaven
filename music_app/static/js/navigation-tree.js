@@ -4,16 +4,20 @@
   if (window.NavigationTree) return;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   // HTML slots contain component-rendered markup; resource text uses escaped fields.
-  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '', disabled = false } = {}) {
+  function renderItem({ label, href = '#', key = '', selected = false, icon = '', count = null, variant = 'artists', attributes = {}, action = false, artworkHtml = '', subtitle = '', year = '', countHidden = false, trailingHtml = '', draggable = false, className = '', secondaryLabel = '', expanded = null, disabled = false, detail = '', detailLead = '', rating = null } = {}) {
     const template = document.getElementById('navigation-tree-item-template')?.textContent;
     if (!template) throw new Error('NavigationTreeItem template is missing.');
     const settings = variant === 'settings';
     const wide = variant === 'wide';
     const panel = variant === 'panel' || wide;
+    // A wide item may carry a third line, a path after a lead that is never cut ("7 tracks"); fitPaths cuts the
+    // path at its start so that its last part stays readable. Its other lines are cut with an ellipsis.
+    const detailed = wide && String(detail || '').trim() !== '';
+    const rated = Number.isInteger(rating) && rating >= 1 && rating <= 10;
     const legacy = settings ? 'settings-nav-item' : 'artist-link';
     const tag = action ? 'button' : 'a';
     const values = {
-      class: legacy + (selected ? (settings ? ' is-active' : ' active') : '') + ' navigation-tree-item' + (wide ? ' navigation-tree-item--wide utility-list-item' : '') + (selected ? ' is-selected' + (wide ? ' is-active' : '') : '') + (className ? ' ' + className : ''),
+      class: legacy + (selected ? (settings ? ' is-active' : ' active') : '') + ' navigation-tree-item' + (wide ? ' navigation-tree-item--wide utility-list-item' : '') + (detailed ? ' navigation-tree-item--detailed' : '') + (selected ? ' is-selected' + (wide ? ' is-active' : '') : '') + (className ? ' ' + className : ''),
       'data-navigation-tree-item': wide ? 'wide' : panel ? 'panel' : (settings ? 'settings' : 'artists'),
       'data-navigation-tree-key': key,
     };
@@ -28,12 +32,20 @@
       if (/^data-[a-z0-9-]+$/.test(name) && !name.startsWith('data-navigation-tree-')) values[name] = value;
     }
     if (selected) values['aria-current'] = settings ? 'page' : 'true';
+    // A collapsible heading made from the item says whether its group is open.
+    if (typeof expanded === 'boolean') values['aria-expanded'] = String(expanded);
     // Rows keep one line and truncate (owner 2026-11-18); the full name shows on hover.
     if (!wide && String(label || '').trim()) values.title = String(label);
+    else if (detailed) values.title = [label, subtitle, [detailLead, detail].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
     const attrs = Object.entries(values).map(([name, value]) => name + '="' + escape(value) + '"').join(' ');
-    const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>' : escape(label);
+    const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>'
+      + (detailed ? '<span class="navigation-tree-detail">' + (detailLead ? '<span class="navigation-tree-detail__lead">' + escape(detailLead) + '</span>' : '')
+        + '<span class="navigation-tree-detail__path" dir="ltr" data-navigation-tree-path="' + escape(detail) + '">' + escape(detail) + '</span></span>' : '') : escape(label) + (secondaryLabel ? ' <span class="navigation-tree-label-secondary">' + escape(secondaryLabel) + '</span>' : '');
     const slots = [tag, attrs, wide ? '<span class="navigation-tree-artwork">' + artworkHtml + '</span>' : icon ? '<span class="navigation-tree-icon" aria-hidden="true">' + escape(icon) + '</span>' : '', identity,
-      (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>') + (wide ? trailingHtml : ''), tag];
+      (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>')
+        // The app's rating, prominent: its filled star and "N/10", never cut.
+        + (rated ? '<span class="navigation-tree-rating" role="img" aria-label="Rated ' + rating + ' out of 10"><span class="navigation-tree-rating__star" aria-hidden="true">&#9733;</span>' + rating + '/10</span>' : '')
+        + trailingHtml, tag];
     let index = 0;
     return template.replace(/%s/g, () => slots[index++]);
   }
@@ -44,11 +56,15 @@
   function renderEmpty({ text } = {}) {
     return '<p class="navigation-tree-empty" role="status">' + escape(text) + '</p>';
   }
-  // Placeholder rows where items will appear while a tree's catalog is still loading.
-  function renderSkeleton({ count = 4 } = {}) {
+  // Placeholder rows where items will appear while a tree's catalog is still loading; a `status` (a catalog
+  // being prepared, with its progress) stands above them in the empty answer's style.
+  function renderSkeleton({ count = 4, status = '' } = {}) {
     const row = '<div class="navigation-tree-skeleton" data-navigation-tree-skeleton aria-hidden="true">'
       + '<span class="navigation-tree-skeleton__label"></span><span class="navigation-tree-skeleton__count"></span></div>';
-    return '<div class="navigation-tree-skeletons" role="status" aria-label="Loading">' + row.repeat(Math.max(1, count)) + '</div>';
+    const label = status ? escape(status) : 'Loading';
+    const text = status ? '<p class="navigation-tree-empty" aria-hidden="true">' + label + '</p>' : '';
+    return '<div class="navigation-tree-skeletons" role="status" aria-label="' + label + '">' + text
+      + row.repeat(Math.max(1, count)) + '</div>';
   }
   function setItemSelected(item, selected) {
     if (!item?.classList) return;
@@ -112,6 +128,42 @@
     root.toggleAttribute('data-navigation-tree-pending', Boolean(pending));
     root.setAttribute('aria-busy', pending ? 'true' : 'false');
   }
+  // The end of a path that fits, cut at its start before a whole character (a grapheme) and led by "…" as text:
+  // the path keeps its own order, brackets and direction. `fits` says whether a candidate fits its line.
+  const graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  function cutPathStart(text, fits) {
+    const value = String(text || '');
+    if (fits(value)) return value;
+    const characters = graphemes ? Array.from(graphemes.segment(value), part => part.segment) : Array.from(value);
+    let low = 1;
+    let high = characters.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (fits('\u2026' + characters.slice(middle).join(''))) high = middle;
+      else low = middle + 1;
+    }
+    return '\u2026' + characters.slice(low).join('');
+  }
+  // Cuts the path lines under `root` to their width now and whenever `root` is resized: one measured cut per path,
+  // a few layout reads each, for the handful of items a choice shows.
+  function fitPaths(root) {
+    const paths = Array.from(root?.querySelectorAll?.('[data-navigation-tree-path]') || []);
+    const fit = () => paths.forEach(node => {
+      node.textContent = cutPathStart(node.getAttribute('data-navigation-tree-path'), candidate => {
+        node.textContent = candidate;
+        return node.scrollWidth <= node.clientWidth;
+      });
+    });
+    fit();
+    if (!paths.length || typeof ResizeObserver !== 'function') return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (!root.isConnected) return observer.disconnect();
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; fit(); });
+    });
+    observer.observe(root);
+  }
   // A list read a window at a time (the artist tree, migration 0374): `rows` are positions [start, start + rows.length)
   // of `count` items. A position outside the window is unknown here (null), never assumed absent. A plain list is
   // the window of itself. Lists and windows answer `length`, `slice` and `findIndex` alike, in positions.
@@ -138,7 +190,7 @@
     return { start, size };
   }
   window.NavigationTree = {
-    renderItem, renderItems: items => items.map(renderItem).join(''), renderSeparator, renderEmpty, renderSkeleton,
+    cutPathStart, fitPaths, renderItem, renderItems: items => items.map(renderItem).join(''), renderSeparator, renderEmpty, renderSkeleton,
     updateItem, setItemSelected, setSelection, setPending, windowedList, windowRequest,
   };
 })();

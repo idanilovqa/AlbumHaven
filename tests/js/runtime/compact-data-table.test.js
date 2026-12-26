@@ -205,7 +205,7 @@ test('mobile stack keeps semantic header associations without adding visible mob
     );
   }
   const mobileHeaderRule = css.match(
-    /\.compact-data-table\[data-cdt-mobile="stack"\] \.compact-data-table-header\s*\{([^}]*)\}/s,
+    /\.compact-data-table\[data-cdt-mobile="stack"\] \.compact-data-table-header[^{]*\{([^}]*)\}/s,
   )?.[1] || '';
   assert.doesNotMatch(
     mobileHeaderRule,
@@ -453,6 +453,21 @@ test('problematic mutation spinner stops animating for reduced motion while reta
   assert.match(shared, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.ui-spinner\s*\{[^}]*animation:\s*none/s);
 });
 
+test('a grouped table whose rows read on their own keeps its headers for screen readers only on phones', () => {
+  const buildCompactDataTable = loadRenderer();
+  const config = { mobile: 'grouped', columnsConfig: [{ key: 'name', label: 'Name', visibility: 'desktop' },
+    { key: 'summary', label: 'Change', visibility: 'mobile' }], rows: [{ key: 'one', cells: { name: 'A', summary: 'A' } }] };
+  assert.match(String(buildCompactDataTable({ ...config, mobileHeaders: 'hidden' })), /data-cdt-mobile-headers="hidden"/);
+  assert.doesNotMatch(String(buildCompactDataTable(config)), /data-cdt-mobile-headers/);
+  const css = fs.readFileSync(componentCssPath, 'utf8');
+  const at = css.indexOf('[data-cdt-mobile-headers="hidden"] .compact-data-table-header');
+  const rule = css.slice(at).match(/\{([^}]*)\}/)?.[1] || '';
+  assert.match(rule, /position:\s*absolute/);
+  assert.match(rule, /clip:\s*rect\(0, 0, 0, 0\)/);
+  assert.doesNotMatch(rule, /display:\s*none/, 'still in the accessibility tree');
+  assert.equal(css.slice(0, at).match(/@media ([^{]+)\{[^@]*$/)?.[1], '(max-width: 720px) ', 'on phones only');
+});
+
 test('a grouped table hides a desktop-only absent header cell on phones like its body cells', () => {
   // Owner FIX-TABLE-02: on mobile Loose Tracks "Length" wrapped under "#" because this placeholder took a cell.
   const buildCompactDataTable = loadRenderer();
@@ -466,4 +481,37 @@ test('a grouped table hides a desktop-only absent header cell on phones like its
     rows: [{ key: 'one', cells: { number: '1', problem: '', duration: '3:00' } }],
   });
   assert.match(String(html), /<div data-cdt-column="problem" data-cdt-action data-cdt-visibility="desktop" aria-hidden="true"><\/div>/);
+});
+
+test('in mobile stack mode the action cell spans the stacked rows, so its divider runs the full row height', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../../../music_app/static/css/runtime/compact-data-table.css'), 'utf8');
+  const actionRule = css.match(
+    /\.compact-data-table\[data-cdt-mobile="stack"\] \[data-cdt-action\]\s*\{([^}]*)\}/s,
+  )?.[1] || '';
+  assert.match(actionRule, /grid-row:\s*1\s*\/\s*span 2/, 'the action cell must cover the identity and the evidence line');
+  assert.match(actionRule, /align-self:\s*stretch/);
+});
+
+test('a full-span row attached to the row above renders as its sub-line: no divider, indented, with a connector', () => {
+  const buildCompactDataTable = loadRenderer();
+  const html = buildCompactDataTable({
+    ariaLabel: 'Changes',
+    columnsConfig: [{ key: 'track', label: 'Track' }],
+    rows: [
+      { key: 'track-7', cells: { track: '7 · Lantern Song' } },
+      { key: 'track-7:move', fullSpanContent: '<span>Sub-line</span>', attached: true },
+      { key: 'track-8', fullSpanContent: '<span>Detached</span>' },
+    ],
+  });
+  assert.match(html, /class="compact-data-table-row compact-data-table-row--full-span compact-data-table-row--attached" data-cdt-row-key="track-7:move"/);
+  assert.doesNotMatch(html, /data-cdt-row-key="track-8"[^>]*--attached|--attached[^>]*data-cdt-row-key="track-8"/);
+  const css = fs.readFileSync(componentCssPath, 'utf8');
+  // The divider rule is overridden for the attached row, which is indented and draws its connector itself.
+  assert.match(css, /\.compact-data-table-row \+ \.compact-data-table-row--attached\s*\{[^}]*border-top:\s*0/);
+  assert.match(css, /\.compact-data-table-row--attached \[data-cdt-full-span\]\s*\{[^}]*padding-inline-start:\s*var\(--cdt-attached-indent/);
+  assert.match(css, /\.compact-data-table-row--attached::before\s*\{[^}]*border-inline-start:[^}]*border-block-end:/);
+  // Equal specificity: the attached rules must come after the divider and cell padding rules they override.
+  const attachedAt = css.indexOf('.compact-data-table-row + .compact-data-table-row--attached');
+  assert.ok(attachedAt > css.indexOf('.compact-data-table-row + .compact-data-table-row {'), 'after the divider rule');
+  assert.ok(attachedAt > css.indexOf('.compact-data-table [role="cell"] {'), 'after the cell padding rule');
 });

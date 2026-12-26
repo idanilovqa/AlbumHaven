@@ -24,8 +24,13 @@ export class LibrarySettingsActions {
           checked: input.checked,
           disabled: input.disabled,
         })),
-        // Album ratings was removed (owner, 2026-12-04): data corrections is the last section.
-        lastSection: Boolean(section) && Array.from(document.querySelectorAll(selectors.sections)).at(-1) === section,
+        // The headings of the sections below it, in page order: none when the section is missing.
+        sectionsBelow: (() => {
+          const sections = Array.from(document.querySelectorAll(selectors.sections));
+          const own = sections.indexOf(section);
+          return own < 0 ? null : sections.slice(own + 1).map((below) => (
+            document.getElementById(below.getAttribute('aria-labelledby') || '')?.textContent.trim() || ''));
+        })(),
       };
     }, { heading: selectors.heading, section: selectors.section, description: selectors.description, radios: selectors.radios, sections: selectors.sections });
   }

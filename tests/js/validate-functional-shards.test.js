@@ -36,10 +36,10 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 166],
+  ['gallery-search-visual', 168],
   ['cover-providers', 74],
-  ['metadata-mutations', 64],
-  ['playback-utilities', 122],
+  ['metadata-mutations', 78],
+  ['playback-utilities', 127],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -64,12 +64,12 @@ function writesReport(writes = []) {
   return { status: 0, signal: null, stdout: `${JSON.stringify({ golden_image: 'writes', writes, catalog_problems: [] })}\n` };
 }
 
-// What functional-golden-image.py backfills reports: both one-time backfills complete, the seeded tracks
+// What functional-golden-image.py backfills reports: every one-time backfill complete, the seeded tracks
 // without a file as the fixture marks them.
 function backfillsReport(state = {}) {
   const report = {
     golden_image: 'backfills', complete: true, file_identity: 'completed', folder_file_counts: true,
-    missing_track_files: 0, ...state,
+    empty_album_retirement: true, missing_track_files: 0, ...state,
   };
   return { status: 0, signal: null, stdout: `${JSON.stringify(report)}\n` };
 }
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 426 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 447 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 426 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 426);
+  assert.equal(cases.length, 447);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 62;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 64);
+  const invocationCount = 76;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 78);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 64);
+  assert.equal(waveByCase.size, 78);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1011,7 +1011,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 81);
+  assert.equal(sharedReaderNames.length, 82);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1524,6 +1524,7 @@ validatorTest('a settled start that leaves a backfill unfinished or marks a trac
     { complete: false, file_identity: 'running' },
     { complete: false, file_identity: null },
     { complete: false, folder_file_counts: false },
+    { complete: false, empty_album_retirement: false },
     { missing_track_files: 6083 },
   ]) {
     const { result, calls, output } = runImageVariantShard(validator, {

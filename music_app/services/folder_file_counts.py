@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import threading
 
+from music_app.services.library_trash import is_trash_folder
 from music_app.services.postgres_connections import pooled_connection
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,7 +77,8 @@ def read_folder(folder: Path, audio_extensions: Iterable[str]) -> tuple[int, int
         with os.scandir(folder) as entries:
             for entry in entries:
                 if entry.is_dir(follow_symlinks=False):
-                    subfolders.append(Path(entry.path))
+                    if not is_trash_folder(entry.name):
+                        subfolders.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False):
                     if os.path.splitext(entry.name)[1].casefold() in audio_extensions:
                         audio += 1

@@ -89,6 +89,21 @@ def _disable_preview_storage_database_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def correction_refreshes(monkeypatch):
+    """The databases whose stored corrections an app start refreshed; none is really refreshed, nor stays
+    enabled for a later test."""
+    from music_app.services import musicbrainz_corrections_postgres as corrections
+
+    refreshed = []
+    monkeypatch.setattr(corrections, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
+    monkeypatch.setattr(corrections, "_ON_CHANGE", {})
+    monkeypatch.setattr(corrections.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: refreshed.append(self._database_url) or 0)
+    return refreshed
+
+
+@pytest.fixture(autouse=True)
 def _preserve_process_global_executors(monkeypatch):
     from music_app.services import runtime_shutdown
 
@@ -1091,6 +1106,49 @@ def test_create_asgi_app_lifespan_starts_when_background_relation_projection_fai
         {"type": "lifespan.shutdown.complete"},
     ]
     assert retry_calls == ["started"]
+
+
+@pytest.mark.usefixtures("migrated_empty_library")
+@pytest.mark.parametrize("enrichment", [False, True])
+def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
+        monkeypatch, correction_refreshes, enrichment):
+    from config import Config
+    from music_app import create_asgi_app
+    from music_app.services import (
+        cover_preview_backfill,
+        lastfm_retry,
+        musicbrainz_corrections_postgres as corrections,
+        musicbrainz_enrichment_triggers,
+        postgres_connections,
+        state,
+    )
+
+    database_url = "postgresql://album_haven_app@127.0.0.1:1/app"
+    monkeypatch.setattr(Config, "ALBUM_HAVEN_APP_DATABASE_URL", database_url)
+    monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_ENABLED", enrichment)
+    monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED", False, raising=False)
+    monkeypatch.setattr(musicbrainz_enrichment_triggers, "schedule_startup_backfill", lambda _scheduler: None)
+    monkeypatch.setattr(state, "hydrate_runtime_scan_metadata_on_startup", lambda _runtime: None)
+    monkeypatch.setattr(state, "hydrate_runtime_library_state_on_startup", lambda _runtime: True)
+    monkeypatch.setattr(state, "ensure_runtime_relation_projection_ready", lambda _runtime, **_kwargs: None)
+    monkeypatch.setattr(postgres_connections, "prewarm_connection_pool", lambda _database_url, **_kwargs: None)
+    monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "start", lambda _self: None)
+    monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "stop", lambda _self: None)
+    monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
+
+    assert _run_asgi_lifespan(create_asgi_app()) == [
+        {"type": "lifespan.startup.complete"},
+        {"type": "lifespan.shutdown.complete"},
+    ]
+
+    for _ in range(100):
+        if not corrections._REFRESH_RUNNING:
+            break
+        threading.Event().wait(0.05)
+    assert correction_refreshes == [database_url]
+    # A later tag change is followed too, and the changed albums' caches are dropped.
+    assert corrections._REFRESH_ENABLED == {database_url}
+    assert set(corrections._ON_CHANGE) == {database_url}
 
 
 @pytest.mark.usefixtures("migrated_empty_library")

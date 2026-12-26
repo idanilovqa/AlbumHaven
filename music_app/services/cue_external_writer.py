@@ -9,6 +9,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
 from music_app.services.cue_program import parse_cue_program
 
@@ -225,6 +226,19 @@ def _temporary_file(path: Path, payload: bytes, mode: int) -> Path:
         raise
 
 
+def _clearing_read_only(path: Path, action):
+    """Run ``action`` on the sheet at ``path``; when Windows refuses it for the sheet's read-only flag, clear the flag
+    and run it once more. A sheet copied from a disc keeps the flag; it is never a reason not to write."""
+    from music_app.services.file_write_access import clear_read_only_flag
+
+    try:
+        return action()
+    except PermissionError:
+        if not clear_read_only_flag(path):
+            raise
+        return action()
+
+
 def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replacement: bytes) -> Path:
     source = Path(path)
     try:
@@ -241,7 +255,8 @@ def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replaceme
         raise CueExternalWriteConflict("The external CUE source changed. Reload before applying.")
     if current == replacement:
         return Path(f"{source}.albumhaven-backup")
-    mode = stat.S_IMODE(source_stat.st_mode)
+    # Its copies stay writable: a sheet's read-only flag (as copied from a disc) is cleared once the app writes it.
+    mode = stat.S_IMODE(source_stat.st_mode) | stat.S_IWRITE
     backup = Path(f"{source}.albumhaven-backup")
     backup_temp = _temporary_file(source, current, mode)
     try:
@@ -268,9 +283,9 @@ def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replaceme
             raise
     preserve_prior_backup = False
     try:
-        os.replace(backup_temp, backup)
+        _clearing_read_only(backup, lambda: os.replace(backup_temp, backup))
         try:
-            os.replace(replacement_temp, source)
+            _clearing_read_only(source, lambda: os.replace(replacement_temp, source))
         except BaseException:
             try:
                 if prior_backup_temp is None:
@@ -287,6 +302,130 @@ def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replaceme
         if prior_backup_temp is not None and not preserve_prior_backup:
             prior_backup_temp.unlink(missing_ok=True)
     return backup
+
+
+def inactive_copy(cue_path: str) -> str:
+    """Where a replaced CUE sheet is kept: beside it, under the first free name no scanner or player reads as a sheet
+    (theirs end in ".cue"): "<name>.cue.inactive", then "<name>.cue.2.inactive" and on. A copy already there stays."""
+    candidate, number = f"{cue_path}.inactive", 1
+    while os.path.lexists(candidate):
+        number += 1
+        candidate = f"{cue_path}.{number}.inactive"
+    return candidate
+
+
+def create_external_cue(path: Path, payload: bytes) -> None:
+    """Write a new CUE sheet at ``path``, complete or not at all; never over an existing file (a sheet already there
+    raises CueExternalWriteConflict)."""
+    target = Path(path)
+    from music_app.services.musicbrainz_one_file import CUE_EXISTS
+
+    if os.path.lexists(target):
+        raise CueExternalWriteConflict(CUE_EXISTS)
+    temporary = _temporary_file(target, payload, 0o644)
+    try:
+        os.link(temporary, target)  # Fails when a file took the name meanwhile: nothing is replaced.
+    except FileExistsError as error:
+        raise CueExternalWriteConflict(CUE_EXISTS) from error
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def remove_external_cue(path: Path, *, expected_source: bytes) -> bool:
+    """Remove the CUE sheet at ``path`` only while it holds ``expected_source``; False when it is already gone. A sheet
+    edited since raises CueExternalWriteConflict and stays."""
+    source = Path(path)
+    try:
+        current = source.read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise CueExternalWriteConflict("The CUE sheet could not be read.") from error
+    if current != expected_source:
+        raise CueExternalWriteConflict("The CUE sheet was changed since it was written, so it was kept.")
+    _clearing_read_only(source, source.unlink)
+    return True
+
+
+def read_external_cue(path: Path) -> bytes | None:
+    """The CUE sheet's bytes as they are now, or None when there is none; OSError when it cannot be read."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def replace_external_cue(path: Path, *, expected_source: bytes, replacement: bytes) -> None:
+    """Write ``replacement`` over the CUE sheet at ``path`` only while it holds ``expected_source``, complete or not at
+    all, whatever its read-only flag. A sheet changed or gone since raises CueExternalWriteConflict and stays."""
+    target = Path(path)
+    try:
+        current = target.read_bytes()
+    except OSError as error:
+        raise CueExternalWriteConflict("The CUE sheet could not be read.") from error
+    if current != expected_source:
+        raise CueExternalWriteConflict("The CUE sheet was changed since it was written, so it was kept.")
+    temporary = _temporary_file(target, replacement, 0o644)
+    try:
+        _clearing_read_only(target, lambda: os.replace(temporary, target))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def reconcile_external_cue(config: Mapping[str, object], *, root_path: Path, root_id: str, source_path: Path,
+                           media_durations: Mapping[str, float], checked: bool = True) -> tuple[object, ...]:
+    """Index the one CUE sheet at ``source_path`` again, as a scan would: its program (and tracks) when it is there,
+    or its program marked gone. Its candidates are returned. A ``checked`` sheet (one the app just wrote) must be one
+    valid program, else it is refused; an unchecked one (removed, or another sheet put back) is indexed as found."""
+    from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+
+    found = discover_external_cue(config, root_path=root_path, root_id=root_id, source_path=source_path,
+                                  media_durations=media_durations, checked=checked)
+    select_scan_cache_adapter(config).reconcile_cue_sources(
+        root_id=root_id, candidates=found.candidates, changed_paths=(str(source_path),))
+    return found.candidates
+
+
+@dataclass(frozen=True)
+class ExternalCueFound:
+    """One CUE sheet as it was read from disk (``discover_external_cue``), ready to be indexed in a transaction that
+    reads no file: its candidates, or with none and ``missing`` the sheet's resolved path, gone from disk."""
+
+    root_id: str
+    candidates: tuple[object, ...]
+    missing: tuple[str, ...] = ()
+
+
+def discover_external_cue(config: Mapping[str, object], *, root_path: Path, root_id: str, source_path: Path,
+                          media_durations: Mapping[str, float], checked: bool = True) -> ExternalCueFound:
+    """The one CUE sheet at ``source_path`` read as a scan would (``reconcile_external_cue``'s reading half): a
+    ``checked`` sheet must be one valid program, else CueExternalWriteConflict. Indexed by ``index_external_cue_in``."""
+    from music_app.services.library_indexing import discover_cue_sources
+
+    candidates = discover_cue_sources(
+        root_path,
+        [source_path],
+        metadata_by_path={path: {"duration_seconds": duration} for path, duration in media_durations.items()},
+        supported_extensions={str(extension).casefold() for extension in config.get("SUPPORTED_EXTENSIONS", ())},
+        max_bytes=int(config.get("CUE_MAX_BYTES", 1024 * 1024)),
+        root_id=root_id,
+    )
+    if checked and (len(candidates) != 1 or candidates[0].program.problems):
+        raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
+    # A sheet found has its program; with none, the sheet may be gone (an Undo): one probe says so.
+    missing = () if candidates or Path(source_path).exists() else (str(Path(source_path).resolve(strict=False)),)
+    return ExternalCueFound(str(root_id), tuple(candidates), missing)
+
+
+def index_external_cue_in(config: Mapping[str, object], connection: Any, found: ExternalCueFound) -> bool:
+    """Index a sheet ``discover_external_cue`` read, in the caller's transaction (which holds the inventory
+    publication lock and commits); reads no file. Whether it changed a library row: a sheet written, or a stored
+    one marked unavailable. A sheet gone from disk that the library never held changes none."""
+    from music_app.services.scan_cache_persistence import select_scan_cache_adapter
+
+    written, marked = select_scan_cache_adapter(dict(config)).write_cue_sources_in(
+        connection, root_id=found.root_id, candidates=found.candidates, missing_paths=found.missing)
+    return bool(written) or marked > 0
 
 
 class CueExternalWriteService:
@@ -378,30 +517,8 @@ class CueExternalWriteService:
         )
 
     def _reconcile_program(self, plan: CueExternalWritePlan) -> int:
-        from music_app.services.library_indexing import discover_cue_sources
-        from music_app.services.scan_cache_persistence import select_scan_cache_adapter
-
-        candidates = discover_cue_sources(
-            plan.root_path,
-            [plan.source_path],
-            metadata_by_path={
-                path: {"duration_seconds": duration}
-                for path, duration in plan.media_durations.items()
-            },
-            supported_extensions={
-                str(extension).casefold()
-                for extension in self._config.get("SUPPORTED_EXTENSIONS", ())
-            },
-            max_bytes=int(self._config.get("CUE_MAX_BYTES", 1024 * 1024)),
-            root_id=plan.root_id,
-        )
-        if len(candidates) != 1 or candidates[0].program.problems:
-            raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.")
-        select_scan_cache_adapter(self._config).reconcile_cue_sources(
-            root_id=plan.root_id,
-            candidates=candidates,
-            changed_paths=(str(plan.source_path),),
-        )
+        reconcile_external_cue(self._config, root_path=plan.root_path, root_id=plan.root_id,
+                               source_path=plan.source_path, media_durations=plan.media_durations)
         with self._connect(self._database_url) as connection:
             row = connection.execute(
                 """/* cue_external_write_active_program */
@@ -500,19 +617,39 @@ class CueExternalWriteService:
                     (conflict, new_program_id),
                 )
 
-    def write_program(self, *, library_id: int, program_id: int) -> dict[str, object]:
+    def write_program(self, *, library_id: int, program_id: int, backup: bool = True,
+                      written_by_app: Callable[[str, bytes], bool] | None = None) -> dict[str, object]:
+        """Write the program's corrections into its sheet and index it again. Without ``backup`` (the Edits Queue,
+        which keeps the old bytes in Postgres) the sheet as it was is kept beside it as its inactive copy
+        (``inactive_copy``), once: a sheet the app wrote and nobody changed since (``written_by_app`` of its path and
+        bytes) gets no further copy, its Undo going back through the old bytes alone. The result holds the sheet's
+        path with its old and new bytes and the copy's path (None without a copy)."""
         plan = self._load(library_id, program_id)
         if plan.source_kind != "external":
             return {"written_to_tags": False, "write_reason": "embedded"}
         rendered = render_external_cue(plan.source_bytes, plan.corrections)
         if not rendered.persisted_fields:
             return {"written_to_tags": False, "write_reason": "no_supported_changes"}
+        inactive: str | None = None
         try:
-            atomic_replace_external_cue(
-                plan.source_path,
-                expected_source=plan.source_bytes,
-                replacement=rendered.source_bytes,
-            )
+            if backup:
+                atomic_replace_external_cue(
+                    plan.source_path,
+                    expected_source=plan.source_bytes,
+                    replacement=rendered.source_bytes,
+                )
+            elif written_by_app is not None and written_by_app(str(plan.source_path), plan.source_bytes):
+                replace_external_cue(plan.source_path, expected_source=plan.source_bytes,
+                                     replacement=rendered.source_bytes)
+            else:
+                inactive = inactive_copy(str(plan.source_path))
+                create_external_cue(Path(inactive), plan.source_bytes)
+                try:
+                    replace_external_cue(plan.source_path, expected_source=plan.source_bytes,
+                                         replacement=rendered.source_bytes)
+                except BaseException:
+                    Path(inactive).unlink(missing_ok=True)  # The sheet stays as it was: no copy of it is needed.
+                    raise
         except CueExternalWriteConflict:
             raise
         except OSError as error:
@@ -530,14 +667,17 @@ class CueExternalWriteService:
                 os.replace(temporary, plan.source_path)
             finally:
                 temporary.unlink(missing_ok=True)
+            if inactive is not None:
+                Path(inactive).unlink(missing_ok=True)  # Only once the sheet holds its old bytes again.
             if isinstance(error, CueExternalWriteConflict):
                 raise
             raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.") from error
         self._finalize(plan.program_id, new_program_id, rendered.persisted_fields)
-        return {
-            "written_to_tags": True,
-            "program_id": new_program_id,
-        }
+        written = {"written_to_tags": True, "program_id": new_program_id}
+        if not backup:
+            written.update(path=str(plan.source_path), previous=plan.source_bytes, content=rendered.source_bytes,
+                           inactive=inactive)
+        return written
 
     def has_retained_revision(self, *, library_id: int, program_id: int) -> bool:
         plan = self._load(library_id, program_id)

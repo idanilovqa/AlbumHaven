@@ -8,13 +8,35 @@
 }
 .album-details-header__identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .album-details-header__primary { margin: 0; min-width: 0; font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-details-header__aka { color: var(--muted); font-weight: 400; }
+.album-details-header__edition { color: var(--muted); }
 .album-details-header__secondary,
 .album-details-header__tags { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.74rem; }
 .album-details-header__release-type,
 .album-details-header__tag { --album-details-tag-accent: var(--appearance-player-accent, #55c7ff); display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--album-details-tag-accent) 42%, transparent); border-radius: 999px; color: var(--album-details-tag-accent); font-weight: 750; }
+/* A line too long for its layout: the genres give way first (to one shortened pill), then the edition ends in "…". */
+.album-details-header__tags,
+.album-details-header__secondary { min-width: 0; }
+.album-details-header__release-type { flex: none; }
+.album-details-header__tag { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-details-header .album-details-header__genres { flex-shrink: 1000; min-width: 6rem; }
+/* The artist's romanized name: desktop shows only its hover text; phones show this line (J3). */
+.album-details-header .album-details-header__romanized { display: none; color: var(--muted); }
 .album-details-header__tag--missing { --album-details-tag-accent: var(--appearance-error, #ef5350); }
 .album-details-source-markers { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .album-details-cover-source-markers { justify-content: flex-start; min-height: 24px; margin: 0; }
+/* MusicBrainz series (layouts 1B and 4A): the label on its own line, then each series under it,
+   indented, one per line, across the panel's full width; Series and Featured In alike, on web and phone. A name
+   longer than the line wraps one indent deeper (by margin: the shared text link owns its padding), so it is never
+   read as the next series. Each name is the shared text link: plain text, underlined only on hover. */
+.album-details-series { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin-top: 14px; }
+.album-details-series--inline + .album-details-series--inline { margin-top: 6px; }
+.album-details-series > .section-split-label { margin: 0; padding: 0; }
+.album-details-series__label { color: var(--muted); white-space: nowrap; }
+.album-details-series__names { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+.album-details-series__link { display: block; width: auto; margin-left: 2.25em; text-indent: -1.25em; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+/* Phone: the album's genres under the cover (the page header carries none). */
+.album-details-genres { margin-top: 10px; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
 .album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }
@@ -49,17 +71,18 @@
   -webkit-mask-image: url('/static/images/icons/tabler-x.svg');
   mask-image: url('/static/images/icons/tabler-x.svg');
 }
-.album-details-header[data-album-details-layout="stacked_bar"] { align-items: flex-start; }
-.album-details-header[data-album-details-layout="stacked_bar"] .album-details-header__identity { display: grid; gap: 5px; }
-.album-details-header[data-album-details-layout="stacked_bar"] .album-details-header__actions { align-self: flex-start; }
+/* Large cover and Compact: the names on the first line, every label on the second. */
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) { align-items: flex-start; }
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) .album-details-header__identity { display: grid; gap: 5px; }
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) .album-details-header__actions { align-self: flex-start; }
 .album-details-header[data-album-details-layout="editorial_canvas"] { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 /* The album info starts on the header line, beside the actions: no empty band right of the art's top. */
 .album-details-header[data-album-details-layout="editorial_canvas"] .album-details-header__identity { display: grid; grid-column: 1; grid-row: 1; gap: 7px; padding-top: 0; align-self: start; }
 /* INT-040 (owner): the actions keep the other layouts' top-of-header position instead of centering beside the tall title. */
 .album-details-header[data-album-details-layout="editorial_canvas"] .album-details-header__actions { grid-column: 2; grid-row: 1; align-self: start; }
 .album-details-header[data-album-details-layout="editorial_canvas"] .album-details-header__primary {
-  font-size: clamp(1.35rem, 2.5vw, 2rem);
-  line-height: 1.15;
+  font-size: 1.25rem; /* the phone's Centered cover title */
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -68,7 +91,6 @@
 }
 
 @media (max-width: 720px) {
-  .album-details-header[data-album-details-layout="classic_bar"] .album-details-header__identity { flex-direction: column; align-items: flex-start; }
   .album-details-header__tags { flex-wrap: wrap; }
   .album-details-header__primary { font-size: 0.95rem; }
 }

@@ -1,0 +1,69 @@
+// The album label row of a Problematic Files detail starts at the left edge of the header's info block (the
+// column holding Year and Tracks), never under the cover, in every header variant.
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+
+const root = path.join(__dirname, '..', '..');
+const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
+const indexTemplate = read('music_app/templates/index.html');
+// The page's own stylesheets, after the shared ones its partials link first.
+const stylesheets = [...['css/appearance-backgrounds.css', 'css/button-component.css', 'css/navigation-tree.css'].map((file) => [, file]),
+  ...indexTemplate.matchAll(/filename='(css\/[^']+)'|href="\/static\/(css\/[^"?]+)/g)]
+  .map((match) => path.join(root, 'music_app', 'static', match[1] || match[2]))
+  .filter((file) => fs.existsSync(file));
+
+async function mountDetail(page, { width, modalAttributes }) {
+  await page.setViewportSize({ width, height: 900 });
+  await page.setContent(`<!doctype html><html><body class="has-dark-theme">
+    <script id="navigation-tree-item-template" type="text/plain">${read('music_app/templates/components/navigation-tree-item.html')}</script>
+    <div id="utility-modal" ${modalAttributes}><div id="utility-problematic-detail" style="padding: 16px;"></div></div>
+    </body></html>`);
+  for (const file of stylesheets) await page.addStyleTag({ path: file });
+  await page.addScriptTag({ content: `
+    window.state = { status: { allowed_actions: {} }, coverLookup: { optimisticAlbumCovers: {} }, utility: {} };
+    window.showToast = () => {};
+    window.buildAlbumDisplayCoverUrl = () => '';
+    window.buildAlbumLightboxCoverUrl = () => '';
+  ` });
+  for (const file of [
+    'music_app/static/js/button-component.js',
+    'music_app/static/js/navigation-tree.js',
+    'music_app/static/js/runtime/markup-format-helpers.js',
+    'music_app/static/js/runtime/alert-components.js',
+    'music_app/static/js/runtime/album-artbox.js',
+    'music_app/static/js/runtime/compact-data-table.js',
+    'music_app/static/js/runtime/utility-list-builders.js',
+  ]) {
+    await page.addScriptTag({ path: path.join(root, file) });
+  }
+  await page.evaluate(() => {
+    document.getElementById('utility-problematic-detail').innerHTML = buildMusicBrainzAlbumProblemDetail({
+      key: 'musicbrainz-album:lanterns', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lanterns',
+      name: 'The Lanterns Followed Us', album_artist: 'Larkspur Profundo', year: 1995,
+      problem_reasons: ['MusicBrainz has no info'], detail_loaded: false,
+    });
+  });
+}
+
+for (const variant of [
+  { name: 'the desktop Settings dialog', width: 1440, modalAttributes: 'data-active-tab="problematic-files"' },
+  { name: 'a narrow Settings dialog', width: 700, modalAttributes: 'data-active-tab="problematic-files"' },
+  { name: 'the mobile Settings page', width: 420, modalAttributes: 'class="is-mobile-page" data-active-tab="problematic-files"' },
+]) {
+  test(`album labels start at the info block's left edge in ${variant.name}`, async ({ page }) => {
+    await mountDetail(page, variant);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
+    const edges = await page.evaluate(() => {
+      const left = (selector) => document.querySelector(selector).getBoundingClientRect().left;
+      return {
+        label: left('#utility-problematic-detail .utility-album-problem-labels > *'),
+        info: left('#utility-problematic-detail .utility-detail-summary'),
+        coverRight: document.querySelector('#utility-problematic-detail .utility-detail-cover').getBoundingClientRect().right,
+      };
+    });
+    expect(Math.abs(edges.label - edges.info)).toBeLessThanOrEqual(0.5);
+    expect(edges.label).toBeGreaterThan(edges.coverRight);
+  });
+}

@@ -37,7 +37,7 @@ const PERFORMANCE_PROFILES = Object.freeze({
     libraryImage: true,
     targets: [
       'selected-artist', 'edit-tags-post-edit', 'cover-lookup', 'search-browse',
-      'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history',
+      'search-all-artists', 'artist-family', 'artist-tree-scroll-navigation', 'notification-history', 'series-tree-navigation',
       'edit-tags-split-merge', 'edit-tags-api-consecutive', 'cold-start', 'loose-tracks-open', 'search-during-scan',
       'presses-during-scan-worker',
     ],

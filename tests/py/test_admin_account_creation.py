@@ -131,3 +131,38 @@ def test_account_creation_requires_bootstrap_owner_current_library_and_allowlist
     with pytest.raises(ValueError, match="invitation choice"):
         service.create_account(actor=_owner(), **{**base, "send_invitation": "false"})
     assert repository.calls == []
+
+
+class _ReachedTheDatabase(Exception):
+    pass
+
+
+def _create_through_the_store(role_keys, capability_keys=()):
+    """The route's whole path offline: the service, then the store up to its first statement."""
+    from music_app.services.admin_account_creation import AdminAccountCreationService
+    from music_app.services.admin_account_creation_postgres import PostgresAdminAccountRepository
+
+    def connect(_url):
+        raise _ReachedTheDatabase
+
+    service = AdminAccountCreationService(
+        repository=PostgresAdminAccountRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"},
+                                                  connect=connect),
+        invitation_token_seconds=259_200, token_issuer=lambda: None,
+        clock=lambda: datetime(2026, 9, 1, 12, 30, tzinfo=timezone.utc))
+    return service.create_account(
+        actor=_owner(), username="second.owner", contact_email="second.owner@example.test",
+        capability_keys=capability_keys, send_invitation=False, request_ref="b" * 32, role_keys=role_keys)
+
+
+@pytest.mark.parametrize("role_keys", [["owner"], ["owner", "admin"]])
+def test_an_account_with_the_owner_role_is_created_with_everything_the_role_holds(role_keys):
+    # Move music comes with the Owner role: the role's own capability is no grant of its own to refuse.
+    with pytest.raises(_ReachedTheDatabase):
+        _create_through_the_store(role_keys)
+
+
+@pytest.mark.parametrize("role_keys", [["viewer"], ["musician", "admin"]])
+def test_an_account_without_the_owner_role_is_refused_move_music_before_anything_is_stored(role_keys):
+    with pytest.raises(ValueError, match="Owner role"):
+        _create_through_the_store(role_keys, capability_keys=("capability.move",))

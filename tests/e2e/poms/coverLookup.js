@@ -87,10 +87,6 @@ export class CoverLookup extends BasePage {
     this.drawerCloseButton = page.locator(this.drawerCloseButtonSelector);
     this.drawerClearCompletedButton = page.locator(this.drawerClearCompletedButtonSelector);
     this.drawerEmptyState = page.locator(this.drawerEmptyStateSelector);
-    this.coverLookupStartedToast = page
-      .locator(this.toastSelector)
-      .filter({ hasText: 'Cover search started.' })
-      .last();
     this.notificationClearedToast = page
       .locator(this.toastSelector)
       .filter({ hasText: 'Notification cleared.' });
@@ -98,7 +94,6 @@ export class CoverLookup extends BasePage {
       .locator(this.toastSelector)
       .filter({ hasText: 'This search had already finished.' });
     this.toolbarRight = page.locator(this.toolbarRightSelector);
-    this.coverLookupStartedToastMessage = this.coverLookupStartedToast.locator('.on-page-alert__message');
   }
 
   /** Frame-recorder probes for the phone Cover Look Up bottom sheet: the sliding dialog and its backdrop overlay. */
@@ -219,11 +214,11 @@ export class CoverLookup extends BasePage {
     return '.toolbar-right';
   }
 
-  toastOcclusionTargets() {
+  get toastOcclusionTargetSelectors() {
     return {
-      modalDialog: this.modalDialog,
-      modalActions: this.modalActions,
-      toolbarRight: this.toolbarRight,
+      modalDialog: this.modalDialogSelector,
+      modalActions: this.modalActionsSelector,
+      toolbarRight: this.toolbarRightSelector,
     };
   }
 
@@ -241,6 +236,11 @@ export class CoverLookup extends BasePage {
 
   get taskTitleWithinCardSelector() {
     return '.cover-lookup-task-title';
+  }
+
+  // Every cover card is titled "Cover lookups"; its second line names the album first.
+  get taskBylineWithinCardSelector() {
+    return '.cover-lookup-task-byline';
   }
 
   get taskStatusWithinCardSelector() {
@@ -272,12 +272,18 @@ export class CoverLookup extends BasePage {
     ));
   }
 
+  /**
+   * Reads every frame from before the search until the started toast leaves: its entrance, then one reading for
+   * each frame it is shown settled, so the dialog's redraw after the search answered is read under it too. The
+   * toast lives for a couple of seconds, so nothing may look for it again later.
+   */
   async observeStartedToastEntrance(options = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- observe running-layout geometry through native toast entrance; no application state or DOM mutations
     return this.page.evaluateHandle(({
       findBetterButtonSelector,
       modalSelector,
       modalStatusSelector,
+      occlusionTargetSelectors,
       toastSelector,
       timeout,
     }) => {
@@ -287,14 +293,75 @@ export class CoverLookup extends BasePage {
       let baseline;
       let busyButtonSeen = false;
       let startedStatusSeen = false;
+      let startedToast;
       let toastSeen = false;
-      let settledFrames = 0;
+      let searchEnded = false;
       let sampledFrames = 0;
+      const readings = [];
       const delta = { height: 0, width: 0, x: 0, y: 0 };
       const findStartedToast = () => Array.from(document.querySelectorAll(toastSelector)).findLast(
         (candidate) => candidate.querySelector('.on-page-alert__message')
           ?.textContent?.trim() === 'Cover search started.',
       );
+      const readBox = (element) => {
+        if (!element?.getClientRects().length) return null;
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const isShown = (element) => {
+        const box = readBox(element);
+        return Boolean(box) && box.width > 0 && box.height > 0 && getComputedStyle(element).visibility === 'visible';
+      };
+      const readVisualState = (toast) => {
+        const style = getComputedStyle(toast);
+        return {
+          activeAnimationCount: toast.getAnimations().filter((animation) => animation.playState === 'running').length,
+          isVisibleClass: toast.classList.contains('is-visible'),
+          opacity: style.opacity,
+          rectangle: readBox(toast),
+          transform: style.transform,
+        };
+      };
+      const readHighestStackingZIndex = (element) => {
+        let highestZIndex = 0;
+        for (let current = element; current instanceof HTMLElement; current = current.parentElement) {
+          const zIndex = Number.parseInt(getComputedStyle(current).zIndex, 10);
+          if (Number.isFinite(zIndex)) highestZIndex = Math.max(highestZIndex, zIndex);
+        }
+        return highestZIndex;
+      };
+      const readStacking = (toast) => {
+        const toastLayer = toast.closest('.toast-layer');
+        if (!(toastLayer instanceof HTMLElement)) {
+          return { error: 'Expected the cover lookup toast inside the global toast layer.' };
+        }
+        const toastLayerStyle = getComputedStyle(toastLayer);
+        if (toastLayerStyle.position !== 'fixed') {
+          return { error: 'Expected the toast layer out of document flow with fixed positioning.' };
+        }
+        const box = toast.getBoundingClientRect();
+        const underlying = document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2));
+        const toastLayerZIndex = Number.parseInt(toastLayerStyle.zIndex, 10) || 0;
+        const underlyingStackingZIndex = readHighestStackingZIndex(underlying);
+        return {
+          pointerEvents: toastLayerStyle.pointerEvents,
+          toastLayerZIndex,
+          underlyingCenterElement: underlying?.tagName || '',
+          underlyingOverlayId: underlying?.closest('#cover-lookup-modal')?.id || '',
+          underlyingStackingZIndex,
+          topmostAtCenter: toastLayerZIndex > underlyingStackingZIndex,
+        };
+      };
+      const readFrame = (toast, visualState, progress, searchRunning) => ({
+        message: String(toast.querySelector('.on-page-alert__message')?.textContent || '').trim(),
+        toastShown: isShown(toast),
+        searchRunning,
+        progressShown: isShown(progress),
+        visualState,
+        targetBoxes: Object.fromEntries(Object.entries(occlusionTargetSelectors)
+          .map(([name, selector]) => [name, readBox(document.querySelector(selector))])),
+        stacking: readStacking(toast),
+      });
       const initialModal = document.querySelector(modalSelector);
       const startedToastAlreadyPresent = Boolean(findStartedToast());
       if (initialModal && !startedToastAlreadyPresent) baseline = initialModal.getBoundingClientRect();
@@ -319,15 +386,30 @@ export class CoverLookup extends BasePage {
           );
           startedStatusSeen = startedStatusSeen
             || String(modalStatus?.textContent || '').includes('Cover search started.');
-          const toast = findStartedToast();
-          const runningLayoutVisible = modal && progress?.getBoundingClientRect().height > 0;
-          if (runningLayoutVisible && !toast && !baseline) baseline = modal.getBoundingClientRect();
-          if (runningLayoutVisible && toast) {
-            toastSeen = true;
-            const style = getComputedStyle(toast);
-            const settled = toast.classList.contains('is-visible')
-              && style.opacity === '1'
-              && !toast.getAnimations().some((animation) => animation.playState === 'running');
+          startedToast ||= findStartedToast();
+          const searchRunning = Boolean(modal) && progress?.getBoundingClientRect().height > 0;
+          if (searchRunning && !startedToast && !baseline) baseline = modal.getBoundingClientRect();
+          const visualState = startedToast && readVisualState(startedToast);
+          if (startedToast) {
+            const leaving = !startedToast.isConnected || (readings.length > 0 && !visualState.isVisibleClass);
+            // Three settled frames, two paints apart, prove a settled transform and rectangle.
+            if (leaving && readings.length >= 3) {
+              finish({
+                busyButtonSeen, delta, sampledFrames, startedStatusSeen, baselineUnsettled: true, readings,
+              });
+              return;
+            }
+            // The search may end while the settled toast is still shown, but not come back.
+            if (leaving || (toastSeen && !searchRunning && readings.length < 3) || (searchRunning && searchEnded)) {
+              finish({ error: 'Running progress or toast disappeared during the toast measurement.' });
+              return;
+            }
+            toastSeen ||= searchRunning;
+            searchEnded = toastSeen && !searchRunning;
+          }
+          if (startedToast && toastSeen) {
+            const settled = visualState.isVisibleClass && visualState.opacity === '1'
+              && visualState.activeAnimationCount === 0;
             if (!baseline) {
               if (settled) {
                 finish({ error: 'Toast already settled before running-layout baseline was observed.' });
@@ -335,25 +417,17 @@ export class CoverLookup extends BasePage {
               }
               baseline = modal.getBoundingClientRect();
             }
-            const rectangle = modal.getBoundingClientRect();
-            for (const key of Object.keys(delta)) {
-              delta[key] = Math.max(delta[key], Math.abs(rectangle[key] - baseline[key]));
+            // The running layout's geometry; a finished search lays its results out anew.
+            if (searchRunning) {
+              const rectangle = modal.getBoundingClientRect();
+              for (const key of Object.keys(delta)) {
+                delta[key] = Math.max(delta[key], Math.abs(rectangle[key] - baseline[key]));
+              }
             }
             sampledFrames += 1;
-            settledFrames = settled ? settledFrames + 1 : 0;
-            if (settledFrames >= 2 && sampledFrames >= 3) {
-              finish({
-                busyButtonSeen,
-                delta,
-                sampledFrames,
-                startedStatusSeen,
-                baselineUnsettled: true,
-              });
-              return;
+            if (settled || readings.length > 0) {
+              readings.push(readFrame(startedToast, visualState, progress, searchRunning));
             }
-          } else if (baseline && toastSeen) {
-            finish({ error: 'Running progress or toast disappeared during entrance measurement.' });
-            return;
           }
           frame = requestAnimationFrame(sample);
         };
@@ -365,6 +439,7 @@ export class CoverLookup extends BasePage {
       modalSelector: this.modalDialogSelector,
       modalStatusSelector: this.modalStatusSelector,
       findBetterButtonSelector: this.findBetterButtonSelector,
+      occlusionTargetSelectors: this.toastOcclusionTargetSelectors,
       toastSelector: this.toastSelector,
       timeout: options.timeout || 30000,
     });
@@ -452,60 +527,6 @@ export class CoverLookup extends BasePage {
     }, {
       bodySelector: this.drawerBodySelector,
       timeout: options.timeout || 30000,
-    });
-  }
-
-  async waitForCoverLookupStartedToastFinalState(options = {}) {
-    const timeout = options.timeout || 30000;
-    await this.waitForPageCondition((selectors) => {
-      const toast = Array.from(document.querySelectorAll(selectors.toastSelector))
-        .filter((candidate) => (
-          candidate.querySelector('.on-page-alert__message')?.textContent?.trim()
-            === selectors.toastText
-        ))
-        .at(-1);
-      if (!(toast instanceof HTMLElement)) return false;
-      const style = getComputedStyle(toast);
-      return toast.classList.contains('is-visible')
-        && style.opacity === '1'
-        && !toast.getAnimations().some((animation) => animation.playState === 'running');
-    }, { timeout }, {
-      toastSelector: this.toastSelector,
-      toastText: 'Cover search started.',
-    });
-
-    // parity-check: allow-read-only-measurement-evaluate -- two paints prove settled toast transform and rectangle
-    return this.coverLookupStartedToast.evaluate(async (toast) => {
-      const readVisualState = () => {
-        const style = getComputedStyle(toast);
-        const rectangle = toast.getBoundingClientRect();
-        return {
-          activeAnimationCount: toast.getAnimations()
-            .filter((animation) => animation.playState === 'running')
-            .length,
-          isVisibleClass: toast.classList.contains('is-visible'),
-          opacity: style.opacity,
-          rectangle: {
-            x: rectangle.x,
-            y: rectangle.y,
-            width: rectangle.width,
-            height: rectangle.height,
-          },
-          transform: style.transform,
-        };
-      };
-      const firstState = readVisualState();
-      await new Promise((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(resolve));
-      });
-      const finalState = readVisualState();
-      const rectangleStable = Object.keys(finalState.rectangle).every(
-        (key) => Math.abs(finalState.rectangle[key] - firstState.rectangle[key]) <= 0.1,
-      );
-      return {
-        ...finalState,
-        transformStable: firstState.transform === finalState.transform && rectangleStable,
-      };
     });
   }
 
@@ -939,7 +960,8 @@ export class CoverLookup extends BasePage {
     }, { modal: this.modalSelector, body: this.modalBodySelector });
   }
 
-  // NEW-LOOKUP-CARD: the notification titles in drawer order, in every painted frame.
+  // NEW-LOOKUP-CARD: what each notification is about (its second line's first part: the album of a cover card)
+  // in drawer order, in every painted frame.
   async startDrawerOrderObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
     return this.page.evaluateHandle((selectors) => {
@@ -954,13 +976,13 @@ export class CoverLookup extends BasePage {
         if (!running) return;
         const titles = Array.from(document.querySelectorAll(selectors.card))
           .filter(card => card.getClientRects().length)
-          .map(card => String(card.querySelector(selectors.title)?.textContent || '').trim());
+          .map(card => String(card.querySelector(selectors.byline)?.textContent || '').split(' · ')[0].trim());
         if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(titles)) observation.samples.push(titles);
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
       return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector });
+    }, { card: this.taskCardSelector, byline: this.taskBylineWithinCardSelector });
   }
 
   async finishFrameObservation(handle) {
@@ -998,7 +1020,7 @@ export class CoverLookup extends BasePage {
       const frame = () => {
         if (!running) return;
         const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
-          String(item.querySelector(selectors.title)?.textContent || '').includes(selectors.taskTitle)
+          String(item.querySelector(selectors.byline)?.textContent || '').includes(selectors.taskTitle)
         ));
         const status = String(card?.textContent || '').replace(/\s+/g, ' ').trim();
         if (observation.samples.at(-1) !== status) observation.samples.push(status);
@@ -1006,7 +1028,7 @@ export class CoverLookup extends BasePage {
       };
       requestAnimationFrame(frame);
       return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector, taskTitle });
+    }, { card: this.taskCardSelector, byline: this.taskBylineWithinCardSelector, taskTitle });
   }
 
   readOtherArtLocalPaths() {
@@ -1089,9 +1111,10 @@ export class CoverLookup extends BasePage {
     }
   }
 
-  taskCardByTitle(taskTitle) {
+  // A cover card by its album, which its second line names first.
+  taskCardByTitle(albumTitle) {
     return this.page.locator(this.taskCardSelector).filter({
-      has: this.page.locator(this.taskTitleWithinCardSelector).filter({ hasText: taskTitle }),
+      has: this.page.locator(this.taskBylineWithinCardSelector).filter({ hasText: albumTitle }),
     }).first();
   }
 
@@ -1186,7 +1209,8 @@ export class CoverLookup extends BasePage {
   readTaskCardArtSlots() {
     // parity-check: allow-read-only-measurement-evaluate -- every rendered notification card's art slot as painted
     return this.page.locator(this.taskCardSelector).evaluateAll((cards, selectors) => cards.map((card) => {
-      const title = String(card.querySelector(selectors.title)?.textContent || '').trim();
+      // The album a cover card is about: its second line's first part.
+      const title = String(card.querySelector(selectors.byline)?.textContent || '').split(' · ')[0].trim();
       const slots = Array.from(card.querySelectorAll(selectors.slot));
       if (slots.length !== 1) return { title, kind: 'blank', slots: slots.length };
       const [slot] = slots;
@@ -1205,7 +1229,7 @@ export class CoverLookup extends BasePage {
         && mask !== 'none' && parseFloat(disc.width) > 0 && parseFloat(disc.height) > 0;
       return { title, kind: drawn && shown ? 'missing-disc' : 'blank', className: String(slot.className || ''), shown };
     }), {
-      title: this.taskTitleWithinCardSelector,
+      byline: this.taskBylineWithinCardSelector,
       slot: this.taskArtSlotWithinCardSelector,
       discClass: this.taskMissingArtDiscClass,
     });
@@ -1249,7 +1273,7 @@ export class CoverLookup extends BasePage {
   }
 
   taskBylineByTitle(taskTitle) {
-    return this.taskCardByTitle(taskTitle).locator('.cover-lookup-task-byline');
+    return this.taskCardByTitle(taskTitle).locator(this.taskBylineWithinCardSelector);
   }
 
   taskTitleByTitle(taskTitle) {

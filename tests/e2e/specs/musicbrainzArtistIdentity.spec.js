@@ -16,11 +16,16 @@ const PERSON_BAND = 'Control Signal Lead';
 const NATIVE_ARTISTS = ['ДДТ', 'Ария'];
 const HYDRATING = 'Compilation Signal Guest';
 const ZERO_VOTE = 'Zero Vote Artist';
-const SHAMAANI = 'Shamaani Duo';
+const CREDITED_DUO = 'Quillmere Duo';
 const OUTAGE = 'Provider Outage Artist';
 const CONFLICT_ASSIGN = 'Control Signal Partner';
 // Its own artist, so the Problematic Files case never shares rows with the Gallery cases.
 const UNCONFIRMED = 'Album Rating Contract';
+// Every album the seed gives it, in name order.
+const UNCONFIRMED_ALBUMS = [
+  'Rating Absent', 'Rating Cleared Authority', 'Rating Import Candidate', 'Rating Malformed',
+  'Rating Numeric Authority', 'Rating Out Of Range', 'Rating Zero',
+];
 const MBID = {
   leadUk: '0e2e0001-0000-4000-8000-000000000003',
   leadSweden: '0e2e0001-0000-4000-8000-000000000004',
@@ -35,8 +40,13 @@ const MBID = {
   hydrating: '0e2e0001-0000-4000-8000-000000000013',
   zeroVote: '0e2e0001-0000-4000-8000-000000000016',
   conflictAssign: '0e2e0001-0000-4000-8000-000000000018',
-  korpiklaani: 'd6b3e0a2-7c1d-4f7c-90bc-73c8bd2ac431',
+  renamedMain: 'd6b3e0a2-7c1d-4f7c-90bc-73c8bd2ac431',
+  undecidedUk: '0e2e0001-0000-4000-8000-000000000019',
+  undecidedThird: '0e2e0001-0000-4000-8000-000000000021',
 };
+// Its own renamed artist and album (FTC-MBID-004), seeded as a split name's undecided album.
+const UNDECIDED = 'Harbourline';
+const UNDECIDED_ALBUM = 'Harbourline Tides';
 
 async function openArtist({ galleryActions, searchToolbarActions }, artist, expectedTitle = artist) {
   await galleryActions.goto('/?surface=albums');
@@ -96,7 +106,7 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
         await expect.poll(() => galleryActions.readArtistInfoSnapshot(), { timeout: 60000 }).toEqual(
           expect.objectContaining({
             heading: nativeCase.name,
-            credit: [],
+            taggedAsLines: [],
             identityRows: [],
           }),
         );
@@ -129,7 +139,7 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       }
     });
 
-    await stepLogger.step('MBD1-06: the sticky header keeps the artist, country and top genres together', async () => {
+    await stepLogger.step('MBD1-06: the sticky header keeps the artist, country and highest-ranked genre together', async () => {
       await openArtist({ galleryActions, searchToolbarActions }, LEAD);
       await galleryActions.scrollGalleryToMiddle();
       await expect.poll(async () => (
@@ -138,7 +148,8 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       await galleryActions.waitForContextName(LEAD);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: ['progressive rock', 'art rock', 'doom metal'],
+        // The header names the highest-ranked genre alone; the artist panel above lists them all.
+        genres: ['progressive rock'],
       });
       await expect.poll(() => galleryActions.readArtistContextLayout(), { timeout: 60000 }).toEqual({
         name: LEAD,
@@ -153,9 +164,10 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
 
     await stepLogger.step('MBD1-06: zero-vote MusicBrainz genres remain visible', async () => {
       await openArtist({ galleryActions, searchToolbarActions }, ZERO_VOTE);
+      // The header shows the first of them; the artist panel in the next step lists both.
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: ['ambient', 'dark wave'],
+        genres: ['ambient'],
       });
     });
 
@@ -164,7 +176,7 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       await galleryActions.openArtistInfoPanel();
       await expect.poll(() => galleryActions.readArtistInfoSnapshot(), { timeout: 60000 }).toEqual(
         expect.objectContaining({
-          credit: [],
+          taggedAsLines: [],
           countries: ['Finland'],
           genres: ['ambient', 'dark wave'],
           links: expect.arrayContaining([
@@ -175,36 +187,38 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       );
     });
 
-    await stepLogger.step('MBD1-38: an artist matched under another name shows that name and how it is tagged', async () => {
+    await stepLogger.step('MBD1-38: an artist matched under another name shows that name', async () => {
       await openArtist({ galleryActions, searchToolbarActions }, CREDITED, 'Signal Guest Collective');
       await galleryActions.openArtistInfoPanel();
       await expect.poll(() => galleryActions.readArtistInfoSnapshot(), { timeout: 60000 }).toEqual(
         expect.objectContaining({
           heading: 'Signal Guest Collective',
-          credit: [`Tagged as ${CREDITED} in your files.`],
+          taggedAsLines: [],
         }),
       );
     });
 
-    await stepLogger.step('MBD1-40: Shamaani Duo resolves through Hunka lunka to Korpiklaani', async () => {
-      await openArtist({ galleryActions, searchToolbarActions }, SHAMAANI, 'Korpiklaani');
+    await stepLogger.step('MBD1-40: Quillmere Duo resolves through First Embers to Brackenfold Choir', async () => {
+      await openArtist({ galleryActions, searchToolbarActions }, CREDITED_DUO, 'Brackenfold Choir');
       await galleryActions.openArtistInfoPanel();
       await expect.poll(() => galleryActions.readArtistInfoSnapshot(), { timeout: 60000 }).toEqual(
         expect.objectContaining({
-          heading: 'Korpiklaani',
-          credit: [`Tagged as ${SHAMAANI} in your files.`],
-          links: expect.arrayContaining([`https://musicbrainz.org/artist/${MBID.korpiklaani}`]),
+          heading: 'Brackenfold Choir',
+          taggedAsLines: [],
+          links: expect.arrayContaining([`https://musicbrainz.org/artist/${MBID.renamedMain}`]),
         }),
       );
       await galleryActions.closeArtistInfoPanel();
-      expect(await albumDetailsTags({ galleryActions, trackModalActions }, 'Korpiklaani', 'Hunka lunka'))
-        .toContain('Tagged as Shamaani Duo');
+      // No artist notes in the Album Details header.
+      const tags = await albumDetailsTags({ galleryActions, trackModalActions }, 'Brackenfold Choir', 'First Embers');
+      expect(tags.filter((tag) => tag.startsWith('Tagged as'))).toEqual([]);
       await trackModalActions.closeIfOpen();
     });
 });
 
 test('FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists', { tag: '@area:album-details' }, async ({
   galleryActions,
+  navigationPanelActions,
   searchToolbarActions,
   stepLogger,
   trackModalActions,
@@ -228,9 +242,22 @@ test('FTC-MBID-002 a split name lists each MusicBrainz artist; a person and thei
       await galleryActions.closeArtistInfoPanel();
     });
 
-    await stepLogger.step('MBD1-37: Album Details names which band an album belongs to', async () => {
+    await stepLogger.step('Album Details of a split name\'s album shows that band, with no MusicBrainz: label', async () => {
+      // The search lands on the plain name (its undecided albums); the
+      // Swedish band's albums are under its own tree row, so the step switches to it.
+      const band = `${LEAD} (Swedish band)`;
+      await openArtist({ galleryActions, searchToolbarActions }, LEAD);
+      await navigationPanelActions.waitForSidebarSelection(LEAD);
+      expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(LEAD);
+      await navigationPanelActions.selectSidebarArtistByName(band);
+      await navigationPanelActions.waitForSidebarSelection(band);
+      expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(band);
+      // The band's own gallery names it "Compilation Signal Lead", its qualifier dimmed beside.
       const tags = await albumDetailsTags({ galleryActions, trackModalActions }, LEAD, 'Functional Fixture Album 250');
-      expect(tags).toContain('MusicBrainz: Compilation Signal Lead (Swedish band)');
+      const { title } = await trackModalActions.readSummary();
+      expect(title).toContain(band);
+      expect(title).toContain('Functional Fixture Album 250');
+      expect(tags.filter((tag) => tag.startsWith('MusicBrainz:'))).toEqual([]);
       await trackModalActions.closeIfOpen();
     });
 
@@ -308,7 +335,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, UNCONFIRMED);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: ['Genre unavailable'],
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -330,7 +357,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, CREDITED);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['United States'],
-        genres: ['Genre unavailable'],
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -401,7 +428,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await openArtist({ galleryActions, searchToolbarActions }, LEAD);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['United Kingdom'],
-        genres: ['Genre unavailable'],
+        genres: [], // No genre shows no pill or text.
       });
     });
 
@@ -420,7 +447,7 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
         expect.objectContaining({
           heading: CONFLICT_ASSIGN,
           countries: ['Finland'],
-          genres: ['Genre unavailable'],
+          genres: [], // No genre shows no pill or text.
           links: expect.arrayContaining([
             `https://musicbrainz.org/artist/${MBID.conflictAssign}`,
           ]),
@@ -443,7 +470,18 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await utilityProblematicFilesActions.retryMusicBrainzIdentity(OUTAGE);
       await utilityProblematicFilesActions.clearProblemFilter('MusicBrainz: Provider unavailable');
       await utilityProblematicFilesActions.search(OUTAGE);
-      await utilityProblematicFilesActions.waitForNoSearchResults(OUTAGE);
+      // The artist's row is gone. Once its identity resolves, Delivery 2 compares its albums with
+      // MusicBrainz, so albums it has no release for stay listed under the artist with their own
+      // album label ("MusicBrainz has no info", C2).
+      await utilityProblematicFilesActions.waitForSearchResults(OUTAGE);
+      const remaining = await utilityProblematicFilesActions.readVisibleListItems();
+      expect(remaining.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
+      // List rows carry no issue line, so each remaining album's label is read from its detail.
+      expect(remaining.length).toBeGreaterThan(0);
+      for (const item of remaining) {
+        expect(item.meta.startsWith(OUTAGE)).toBe(true);
+        await utilityProblematicFilesActions.expectMusicBrainzHasNoInfo(item);
+      }
       await settingsModalAppBarActions.closeSettings();
       await openArtist({ galleryActions, searchToolbarActions }, OUTAGE);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
@@ -452,60 +490,102 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       });
     });
 
-    await stepLogger.step('MBD1-39: a manually resolved Unconfirmed row stays absent after the re-check projection reloads', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.search(UNCONFIRMED);
-      await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED);
-      expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({
-          title: UNCONFIRMED,
-          issues: 'Artist · MBID: Unconfirmed match',
-        })]),
-      );
+    await stepLogger.step('MBD1-39: a resolved Unconfirmed artist stays gone and its albums are listed as unknown to MusicBrainz', async () => {
+      // The assignment has its albums compared in the background. MusicBrainz has no release for any of them, so
+      // each is listed under its own label (C2). An open list keeps its answer: it is opened again until the
+      // comparison shows.
+      await expect(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('problematic-files');
+        await utilityProblematicFilesActions.waitForReady();
+        await utilityProblematicFilesActions.search(UNCONFIRMED);
+        await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED, { timeout: 5000 });
+        const titles = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.title);
+        expect(titles.sort()).toEqual(UNCONFIRMED_ALBUMS);
+      }).toPass({ timeout: 60000 });
+      const listed = await utilityProblematicFilesActions.readVisibleListItems();
+      expect(listed.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
+      for (const item of listed) {
+        expect(item.meta.startsWith(UNCONFIRMED)).toBe(true);
+        await utilityProblematicFilesActions.expectMusicBrainzHasNoInfo(item);
+      }
       await settingsModalAppBarActions.closeSettings();
     });
 
-    await stepLogger.step('MBD1-43: File rating mismatch filters exact rows without changing app ratings', async () => {
+    await stepLogger.step('MBD1-43: the app rating wins over a differing file rating tag, which is no problem', async () => {
       const ratingCases = [
         { artist: 'Arcade Fire', album: 'Reflektor', rating: 6 },
         { artist: 'Orphaned Land', album: 'Mabool: the Story of the Three Sons of Seven', rating: 10 },
       ];
-      const before = [];
       for (const ratingCase of ratingCases) {
         await openArtist({ galleryActions, searchToolbarActions }, ratingCase.artist);
-        let rating;
         await expect.poll(async () => {
-          rating = await galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album);
+          const rating = await galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album);
           return {
             filledStarCount: rating.filledStarCount,
             colorsReady: Boolean(rating.filledColor && (rating.emptyStarCount === 0 || rating.emptyColor)),
           };
         }, { timeout: 60000 }).toEqual({ filledStarCount: ratingCase.rating, colorsReady: true });
-        before.push(rating);
       }
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.applySingleProblemFilter('File rating mismatch');
-      for (const ratingCase of ratingCases) {
-        const detail = await utilityProblematicFilesActions.selectAlbumByTitle(ratingCase.album);
-        expect(detail.artist).toBe(ratingCase.artist);
-        expect(detail.problemReasons).toContain('File rating mismatch');
-      }
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.openProblemFilterMenu();
+      const filterValues = await utilityProblematicFilesActions.readProblemFilterValues();
+      await utilityProblematicFilesActions.closeProblemFilterMenu();
+      expect(filterValues.length).toBeGreaterThan(0);
+      expect(filterValues).not.toContain('File rating mismatch');
       await settingsModalAppBarActions.closeSettings();
-      for (let index = 0; index < ratingCases.length; index += 1) {
-        const ratingCase = ratingCases[index];
-        await openArtist({ galleryActions, searchToolbarActions }, ratingCase.artist);
-        await expect.poll(
-          () => galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album),
-          { timeout: 60000 },
-        ).toEqual(before[index]);
-      }
+    });
+});
+
+test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it', { tag: '@area:problematic-files' }, async ({
+  galleryActions,
+  navigationPanelActions,
+  searchToolbarActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  trackModalActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+    await stepLogger.step('U8: the third band is Suggested, with its disambiguation, and pre-selected', async () => {
+      const detail = await openMusicBrainzProblem({
+        galleryActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions,
+      }, 'MusicBrainz: artist undecided', UNDECIDED_ALBUM);
+      expect(detail.title).toBe(UNDECIDED_ALBUM);
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityTable()).toEqual({
+        frame: 'outline',
+        headers: ['Candidate artist / MBID', 'Local evidence', 'Actions'],
+        rows: [
+          expect.stringMatching(new RegExp(`^Suggested: ${UNDECIDED}.*Swedish trio.*${MBID.undecidedThird}.*2 of 3 sampled recordings`, 's')),
+          expect.stringMatching(new RegExp(`^${UNDECIDED}.*UK band.*${MBID.undecidedUk}.*No sampled recordings`, 's')),
+        ],
+      });
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityChoiceChecked(`Select Suggested: ${UNDECIDED}`)).toBe(true);
+      expect(await utilityProblematicFilesActions.readMusicBrainzIdentityChoiceChecked(`Select ${UNDECIDED}`)).toBe(false);
+    });
+
+    await stepLogger.step('U8: Assign artist removes the entry, and Album Details names the third band', async () => {
+      await utilityProblematicFilesActions.assignMusicBrainzAlbumArtist(UNDECIDED_ALBUM);
+      // A fresh page: nothing here depends on the gallery's own refresh after the assignment.
+      await openArtist({ galleryActions, searchToolbarActions }, UNDECIDED);
+      await navigationPanelActions.waitForSidebarSelection(UNDECIDED);
+      // The search lands on the plain name (its undecided albums). The album is now the third band's, under its
+      // own tree row, named by the band's country: the first qualifier that tells same-named bands apart.
+      const band = `${UNDECIDED} (Sweden)`;
+      await navigationPanelActions.selectSidebarArtistByName(band);
+      await navigationPanelActions.waitForSidebarSelection(band);
+      // Found by its title: the plain name's gallery no longer holds it.
+      await galleryActions.clickAlbumDetailsByAlbumName(UNDECIDED_ALBUM);
+      await trackModalActions.waitForInteractiveSummary();
+      const { title } = await trackModalActions.readSummary();
+      expect(title).toContain(band);
+      expect(title).toContain(UNDECIDED_ALBUM);
+      await trackModalActions.closeIfOpen();
     });
 });

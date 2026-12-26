@@ -132,6 +132,7 @@ _DECISION_SQL = """
           where album_id = any(array(select id from scoped_albums))
         ), active_tracks as materialized (
           select id, album_id, library.duplicate_identity_text(title) as title_identity, duration_seconds,
+            track_number, coalesce(nullif(disc_number, 0), 1) as disc,
             row_number() over (
               partition by album_id
               order by coalesce(disc_number, 1), coalesce(track_number, 2147483647), id
@@ -266,12 +267,50 @@ def decide_stray_folds(
     """Every album the save can fold or unfold, with the album it would fold into."""
     # Read first: a save committing while this decides makes the answer read as stale.
     revision = int(saves._load_inventory_mutation_revision(connection) or 0)
+    planned = _planned_albums(connection, previous_entries, updated_entries, changed_fields)
+    if planned is None:
+        return {"inventory_mutation_revision": revision, "albums": []}
+    edited, updated, library_id, album_of_path, albums = planned
+    paths = sorted(edited)
+    scope = {row["album_id"] for row in edited.values()} | {album for album in album_of_path.values() if album > 0}
+    rows = connection.execute(_DECISION_SQL, {
+        "library_id": library_id,
+        "album_ids": sorted(scope),
+        "album_id_texts": [str(album) for album in sorted(scope)],
+        "albums": Jsonb(list(albums.values())),
+        "proposed_album_ids": sorted(albums),
+        "tracks": Jsonb(_proposed_tracks(edited, updated, album_of_path)),
+        "edited_paths": paths,
+    }).fetchall()
+    # The albums edited tracks leave. One that still has tracks keeps its card.
+    left = {row["album_id"] for path, row in edited.items() if album_of_path[path] != row["album_id"]}
+    return {"inventory_mutation_revision": revision, "albums": [_album_answer(row, left) for row in rows]}
+
+
+def _album_answer(row: Mapping[str, object], left: set[int]) -> dict[str, object]:
+    return {
+        "album_key": row["album_key"],
+        "track_paths": row["track_paths"],
+        "folds_into": row["folds_into"],
+        "folds_into_key": row["folds_into_key"],
+        "was_folded_into_key": row["was_folded_into_key"],
+        "was_folded_into": row["was_folded_into"],
+        # The page may hold no card for a folded copy, or for the album a move leaves behind (its
+        # card listed one copy of each track), so both bring their own.
+        "card": _card(row) if not row["folds_into"] and (row["was_folded"] or row["id"] in left) else None,
+    }
+
+
+def _planned_albums(connection, previous_entries, updated_entries, changed_fields):
+    """The album each edited track is in after the save, by the save's own rule: (edited rows by path, updated
+    entries, library id, album id by path, proposed new or re-keyed albums by id). None when no edited file is
+    stored. Bounded by the edited albums."""
     previous, updated = dict(previous_entries), dict(updated_entries)
     edited = {row["private_path"]: row for row in connection.execute(
         _EDITED_SQL, {"paths": sorted(previous)},
     ).fetchall()}
     if not edited:
-        return {"inventory_mutation_revision": revision, "albums": []}
+        return None
     library_id = next(iter(edited.values()))["library_id"]
     paths = sorted(edited)
     moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
@@ -308,34 +347,56 @@ def decide_stray_folds(
         if "album_key" in album:
             albums[album["id"]] = album
             new_album_of_key[str(album["album_key"])] = album["id"]
-
-    scope = {row["album_id"] for row in edited.values()} | {album for album in album_of_path.values() if album > 0}
-    rows = connection.execute(_DECISION_SQL, {
-        "library_id": library_id,
-        "album_ids": sorted(scope),
-        "album_id_texts": [str(album) for album in sorted(scope)],
-        "albums": Jsonb(list(albums.values())),
-        "proposed_album_ids": sorted(albums),
-        "tracks": Jsonb(_proposed_tracks(edited, updated, album_of_path)),
-        "edited_paths": paths,
-    }).fetchall()
-    # The albums edited tracks leave. One that still has tracks keeps its card.
-    left = {row["album_id"] for path, row in edited.items() if album_of_path[path] != row["album_id"]}
-    return {"inventory_mutation_revision": revision, "albums": [_album_answer(row, left) for row in rows]}
+    return edited, updated, library_id, album_of_path, albums
 
 
-def _album_answer(row: Mapping[str, object], left: set[int]) -> dict[str, object]:
-    return {
-        "album_key": row["album_key"],
-        "track_paths": row["track_paths"],
-        "folds_into": row["folds_into"],
-        "folds_into_key": row["folds_into_key"],
-        "was_folded_into_key": row["was_folded_into_key"],
-        "was_folded_into": row["was_folded_into"],
-        # The page may hold no card for a folded copy, or for the album a move leaves behind (its
-        # card listed one copy of each track), so both bring their own.
-        "card": _card(row) if not row["folds_into"] and (row["was_folded"] or row["id"] in left) else None,
-    }
+def joined_albums(
+    connection: Any,
+    *,
+    previous_entries: Mapping[str, dict[str, object]],
+    updated_entries: Mapping[str, dict[str, object]],
+    changed_fields: set[str],
+) -> list[dict[str, object]]:
+    """The albums this save makes one: each album it leaves with no tracks, all of them going to one album, joins
+    that album (one that exists, or a new one). A join lists the stored album keys it makes one, the destination
+    first when it is stored, and needs two. Tracks that split off, or leave part of an album behind, join
+    nothing. Read-only; one count per edited album."""
+    planned = _planned_albums(connection, previous_entries, updated_entries, changed_fields)
+    if planned is None:
+        return []
+    edited, _updated, library_id, album_of_path, albums = planned
+    by_source: dict[int, list[str]] = defaultdict(list)
+    for path, row in edited.items():
+        by_source[int(row["album_id"])].append(path)
+    key_of = {int(row["album_id"]): row["album_key"] for row in edited.values()}
+    emptied: dict[int, list[int]] = defaultdict(list)
+    for album_id, paths in by_source.items():
+        destinations = {album_of_path[path] for path in paths}
+        if len(destinations) != 1 or album_id in destinations:
+            continue
+        if len(paths) < connection.execute(
+                _SOURCE_FILES_SQL, {"library_id": library_id, "album_id": album_id}).fetchone()["files"]:
+            continue
+        emptied[next(iter(destinations))].append(album_id)
+    stored = {destination for destination in emptied if destination < _NEW_ALBUM_IDS and destination not in key_of}
+    if stored:
+        key_of.update({row["id"]: row["album_key"] for row in connection.execute(
+            "select id, album_key from library.local_albums where library_id = %s and id = any(%s::bigint[])",
+            (library_id, sorted(stored)))})
+    joins = []
+    for destination, sources in sorted(emptied.items()):
+        members = ([destination] if destination < _NEW_ALBUM_IDS else []) + sorted(sources)
+        if len(members) < 2:
+            continue
+        joins.append({
+            "album_keys": [key_of[album_id] for album_id in members],
+            "library_id": library_id,
+            # The joined album's title when the save names it anew; otherwise the stored album's own.
+            "title": str((albums.get(destination) or {}).get("title") or ""),
+            "emptied_keys": [key_of[album_id] for album_id in sorted(sources)],
+            "moved_paths": sorted(path for album_id in sources for path in by_source[album_id]),
+        })
+    return joins
 
 
 def decide_stray_folds_for_save(
@@ -361,20 +422,10 @@ def _decide_for_save(
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
         connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
         made_from = saves._load_inventory_mutation_revision(connection)
-        previous = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(set(updates))
-        if set(updates) - set(previous):
+        entries = save_entries(config, updates)
+        if entries is None:
             return {"ok": False, "code": "outdated"}
-        updated, changed_fields = {}, set()
-        for path, values in updates.items():
-            entry = dict(previous[path])
-            for field in _DECIDING_FIELDS & set(values):
-                value, was = _tag_value(field, values[field]), _tag_value(field, entry.get(field))
-                if value != was:
-                    entry[field] = value
-                    changed_fields.add(field)
-            if "exception_type" in values:
-                entry["exception_type"] = normalize_exception_value(values["exception_type"])
-            updated[path] = entry
+        previous, updated, changed_fields = entries
         if not changed_fields:
             return {"ok": True, "inventory_mutation_revision": made_from, "albums": []}
         try:
@@ -391,6 +442,26 @@ def _decide_for_save(
         if saves._load_inventory_mutation_revision(connection) != made_from:
             return {"ok": False, "code": "outdated", "revision_moved": True}
     return {"ok": True, **decision}
+
+
+def save_entries(config: Mapping[str, object], updates: Mapping[str, Mapping[str, object]]):
+    """(stored entries, entries as this save leaves them, the deciding fields it changes) for ``updates``, read
+    by their paths; None when one of them is no longer stored."""
+    previous = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(set(updates))
+    if set(updates) - set(previous):
+        return None
+    updated, changed_fields = {}, set()
+    for path, values in updates.items():
+        entry = dict(previous[path])
+        for field in _DECIDING_FIELDS & set(values):
+            value, was = _tag_value(field, values[field]), _tag_value(field, entry.get(field))
+            if value != was:
+                entry[field] = value
+                changed_fields.add(field)
+        if "exception_type" in values:
+            entry["exception_type"] = normalize_exception_value(values["exception_type"])
+        updated[path] = entry
+    return previous, updated, changed_fields
 
 
 def _tag_value(field: str, value: object) -> object:

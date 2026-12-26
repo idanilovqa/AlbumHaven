@@ -1,0 +1,23 @@
+"""The relation pass's copy-link step adds no statement of its own (the root-change worker's budget)."""
+from __future__ import annotations
+
+import inspect
+import re
+
+
+def test_the_copy_link_step_rides_in_the_relation_pass_facts_read():
+    from music_app.services import copy_folder_links, scoped_relation_projection
+
+    source = inspect.getsource(scoped_relation_projection.publish_affected_relation_projection)
+    assert "COPY_LINK_CTES" in source and not hasattr(copy_folder_links, "refresh_copy_folders_and_links")
+    # It reads only its own keys, so the facts read's other parameters never reach it.
+    assert set(re.findall(r"%\((\w+)\)s", copy_folder_links.COPY_LINK_CTES)) == {"library_id", "copy_album_ids"}
+
+
+def test_the_relink_reads_the_classes_counted_in_the_same_statement():
+    from music_app.services import copy_folder_links
+
+    relink = copy_folder_links.COPY_LINK_CTES.split("artist_linkable as materialized", 1)[1]
+    # The statement's own class write is not visible to it: a counted class wins over the stored one.
+    assert "coalesce(counted.is_copy_container, classes.is_copy_container, false)" in relink
+    assert "copy_linked as (" in copy_folder_links.COPY_LINK_CTES

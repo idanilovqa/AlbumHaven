@@ -1603,7 +1603,10 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
         isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
 
 
-def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
+@pytest.mark.parametrize("canonical_holds_track", [True, False], ids=["with-track", "empty"])
+def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner(canonical_holds_track):
+    """The save names the album its merge kept, with that album's cover: the older album of the same identity when
+    it holds a track, else the album the save wrote (an album with no track holds no identity)."""
     database_url = _isolated_runtime_database_url_or_skip()
     if not _ISOLATED_SETUP_DATABASE_URL:
         pytest.skip("Isolated setup required for cover reconciliation contract.")
@@ -1805,6 +1808,32 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
                 (track_id, library_root_id, path, json.dumps(entry)),
             )
 
+        if canonical_holds_track:
+            canonical_path = f"C:/__cover_reconciliation__/{token}/03 Canonical.flac"
+            canonical_track_id = connection.execute(
+                """insert into library.local_tracks
+                           (library_id, album_id, artist_id, track_key, title, track_number, metadata)
+                    values (%s, %s, %s, %s, 'Track 3', 3, %s::jsonb)
+                    returning id""",
+                (library_id, canonical_album_id, artist_id, f"cover-reconciliation-{token}-3",
+                 json.dumps({"album": destination_title, "artist": artist})),
+            ).fetchone()[0]
+            connection.execute(
+                """insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+                    values (%s, %s, %s, jsonb_build_object('scan_cache', jsonb_build_object(
+                        'source', 'scan_cache', 'stale', false, 'file_entry', %s::jsonb)))""",
+                (canonical_track_id, library_root_id, canonical_path, json.dumps({
+                    **previous[selected_path], "path": canonical_path, "album": destination_title,
+                    "title": "Track 3", "track_number": "3", "cover_path": canonical_cover_path,
+                    "cover_revision": "canonical-revision", "cover_selection_origin": "user",
+                    "cover_selection_provenance": "explicit",
+                })),
+            )
+        kept_album_id, *kept_cover = (
+            (canonical_album_id, canonical_cover_path, "canonical-revision", "user", "explicit")
+            if canonical_holds_track
+            else (edited_destination_id, source_cover_path, "source-revision", "automatic", "provider")
+        )
         result = adapter.persist_structural_tag_edit(
             changed_paths={selected_path},
             previous_file_entries=previous,
@@ -1812,10 +1841,9 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
             changed_field_names={"album"},
         )
 
-        # The save wrote the edited destination; the merge keeps the older album holding the saved identity
-        # and the save names it as its destination (owner, 2026-12-05; 698804c6c).
+        # The save wrote the edited destination; the merge then keeps one album of that identity.
         assert edited_destination_id != canonical_album_id
-        assert result["destination_album_id"] == canonical_album_id
+        assert result["destination_album_id"] == kept_album_id
         owner_id, owner_cover_path, owner_origin, owner_provenance, file_entry = (
             connection.execute(
                 """select tracks.album_id,
@@ -1830,14 +1858,11 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
                 (selected_path,),
             ).fetchone()
         )
-        assert owner_id == canonical_album_id
-        assert owner_cover_path == canonical_cover_path
-        assert owner_origin == "user"
-        assert owner_provenance == "explicit"
-        assert file_entry["cover_path"] == canonical_cover_path
-        assert file_entry["cover_revision"] == "canonical-revision"
-        assert file_entry["cover_selection_origin"] == "user"
-        assert file_entry["cover_selection_provenance"] == "explicit"
+        assert owner_id == kept_album_id
+        assert [owner_cover_path, owner_origin, owner_provenance] == [kept_cover[0], *kept_cover[2:]]
+        assert [file_entry[field] for field in (
+            "cover_path", "cover_revision", "cover_selection_origin", "cover_selection_provenance",
+        )] == kept_cover
     finally:
         connection.rollback()
         connection.close()
@@ -2851,7 +2876,7 @@ def test_postgres_targeted_structural_edit_accepts_edition_and_combined_year(
 
 
 @pytest.mark.parametrize("fields", [
-    {"edition"}, {"album_type"}, {"album_rating"}, {"album", "year"},
+    {"edition"}, {"album_type"}, {"album", "year"},
     {"album", "title", "disc_number"}, {"artist", "edition", "album_rating"},
 ])
 def test_supported_media_field_combinations_select_targeted_finalizer(monkeypatch, fields):
@@ -2860,6 +2885,16 @@ def test_supported_media_field_combinations_select_targeted_finalizer(monkeypatc
     assert routes._is_selected_postgres_targeted_structural_edit_request(object(), {
         "updates": {"selected.flac": {field: "new value" for field in fields}},
     })
+
+
+def test_an_album_rating_alone_is_no_media_write(monkeypatch):
+    """Ratings live in the app: a save of the rating alone writes no file, so it takes no media-write path."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    monkeypatch.setattr(routes, "_is_selected_postgres_library_browse_request", lambda _: True)
+    payload = {"updates": {"selected.flac": {"album_rating": "8"}}}
+
+    assert not routes._is_selected_postgres_targeted_structural_edit_request(object(), payload)
+    assert not routes._has_edit_tags_media_write_fields(payload)
 
 
 def test_tag_edit_prevalidation_never_waits_for_publishes_or_prepares_an_unready_baseline(monkeypatch):
@@ -3704,6 +3739,27 @@ def test_structural_album_tag_save_runs_reconciliation_before_transaction_exit(m
     assert reconciliation_indexes[-1] < connection.exit_executed_count
 
 
+@pytest.mark.parametrize("emptied", [False, True])
+def test_a_save_runs_the_retirement_only_for_an_album_it_emptied(monkeypatch, emptied):
+    # A move that leaves songs behind pays no statement for retiring the album they stay on; the read that names the
+    # emptied albums for open pages decides it, so an emptied album still goes in the same save.
+    _paths, previous, updated = _entries()
+
+    class Connection(StructuralTagEditConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            return FakeCursor([{"album_id": 40}]) if emptied and "candidate(album_id)" in sql else cursor
+
+    connection = Connection({**_successful_result(), "source_album_id": 40, "source_album_key": "artist::old album",
+                             "source_album_track_file_count": 2 if emptied else 9})
+    result = _persist_album_rename(_adapter(monkeypatch, connection), previous, updated)
+
+    statements = [_normalized_sql(sql) for sql, _params in connection.executed]
+    assert any("as move(album_id" in sql for sql in statements) is emptied
+    assert sum("candidate(album_id)" in sql for sql in statements) == 1
+    assert result.get("retired_album_keys") == (["artist::old album"] if emptied else None)
+
+
 def test_postgres_album_rename_prevalidation_allows_existing_destination(monkeypatch):
     _paths, previous, updated = _entries()
     connection = StructuralTagEditConnection(_successful_result())
@@ -4283,6 +4339,86 @@ def test_full_snapshot_prepared_before_targeted_rename_is_rejected_by_inventory_
     )
 
 
+def test_live_postgres_tag_save_skips_a_file_that_moved_to_another_album():
+    """Details loaded before a move still list the moved file; a save from them skips that
+    file (real inventory, grouped as the gallery groups it), and it saves from the album
+    that now holds it."""
+    database_url = _isolated_runtime_database_url_or_skip()
+    if not _ISOLATED_SETUP_DATABASE_URL:
+        pytest.skip("Isolated setup is required for the tag-save membership contract.")
+    isolatedPostgres.prepare_isolated_database(_ISOLATED_SETUP_DATABASE_URL, database_url)
+    from music_app.routes.api_wave_a_asgi_routes import _edit_tags_files_outside_album
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    token = uuid4().hex
+    artist = f"Membership Artist {token}"
+    root = f"C:/__tag_save_membership__/{token}"
+    layout = {"Source": [f"{root}/Source/01 - Stays.mp3", f"{root}/Source/02 - Moved.mp3"],
+              "Source 2": []}
+    moved_path = layout["Source"][1]
+    with psycopg.connect(database_url) as connection:
+        library_id = connection.execute(
+            """select libraries.id from app.bootstrap_owners owners
+               join library.libraries libraries on libraries.owner_account_id=owners.account_id
+               where owners.owner_key='local-bootstrap-owner'
+                 and libraries.name='Local Library' and libraries.library_kind='local'"""
+        ).fetchone()[0]
+        artist_id = connection.execute(
+            """insert into library.local_artists(library_id,artist_key,name,metadata)
+               values(%s,%s,%s,'{}'::jsonb) returning id""",
+            (library_id, artist.casefold(), artist),
+        ).fetchone()[0]
+        album_ids = {}
+        for title in layout:
+            album_ids[title] = connection.execute(
+                """insert into library.local_albums
+                   (library_id,artist_id,album_key,title,release_year,metadata)
+                   values(%s,%s,%s,%s,2026,%s::jsonb) returning id""",
+                (library_id, artist_id, f"{artist.casefold()}::{title.casefold()}", title,
+                 json.dumps({"album_artist": artist})),
+            ).fetchone()[0]
+        for index, path in enumerate(layout["Source"], start=1):
+            # The second file has moved: its track now belongs to "Source 2".
+            title = "Source 2" if path == moved_path else "Source"
+            entry = {"path": path, "album": title, "album_artist": artist, "artist": artist,
+                     "title": f"Track {index}", "track_number": str(index), "disc_number": "1",
+                     "year": 2026}
+            track_id = connection.execute(
+                """insert into library.local_tracks
+                   (library_id,album_id,artist_id,track_key,title,track_number,metadata)
+                   values(%s,%s,%s,%s,%s,%s,%s::jsonb) returning id""",
+                (library_id, album_ids[title], artist_id, f"membership-{token}-{index}",
+                 entry["title"], index, json.dumps({"album": title})),
+            ).fetchone()[0]
+            connection.execute(
+                """insert into library.local_track_files(track_id,private_path,metadata)
+                   values(%s,%s,jsonb_build_object('scan_cache',jsonb_build_object(
+                     'source','scan_cache','stale',false,'file_entry',%s::jsonb)))""",
+                (track_id, path, json.dumps(entry)),
+            )
+        connection.commit()
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
+    current = PostgresLibraryBrowseRepository(config).build_album_payloads_by_track_paths(
+        set(layout["Source"]))
+    source = next(album for album in current if album.get("album_id") == album_ids["Source"])
+    destination = next(album for album in current if album.get("album_id") == album_ids["Source 2"])
+    assert {track["path"] for track in source["tracks"]} == {layout["Source"][0]}
+
+    repository = PostgresLibraryBrowseRepository(config)
+
+    def outside(album, edited):
+        current = repository.build_album_payloads_by_track_paths(
+            set(edited) | {track["path"] for track in album["tracks"]})
+        return _edit_tags_files_outside_album(album, set(edited), current)
+
+    # The stale album still lists the moved file: that file is skipped, the other is not.
+    stale = {**source, "tracks": [{"path": path} for path in layout["Source"]]}
+    assert outside(stale, layout["Source"]) == [moved_path]
+    assert outside(stale, [moved_path]) == [moved_path]
+    assert outside(stale, [layout["Source"][0]]) == []
+    # From the album that holds it now, the moved file saves.
+    assert outside(destination, [moved_path]) == []
 
 
 

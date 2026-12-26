@@ -1,0 +1,126 @@
+// "Same as the card": the surfaces that name an album's artist follow display_artist (an applied
+// MusicBrainz correction, else the name the album's release credits), and never change the tag.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const runtime = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
+
+function load(file, names, context = {}) {
+  const source = fs.readFileSync(path.join(runtime, file), 'utf8').replaceAll('\r\n', '\n');
+  vm.createContext(context);
+  for (const name of names) {
+    const start = source.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, name);
+    vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 3), context);
+  }
+  return context;
+}
+
+const credited = () => ({
+  key: 'first', name: 'First Embers', year: '1999', album_artist: 'Brackenfold Choir', display_artist: 'Quillmere Duo',
+});
+const plain = () => ({ key: 'winter', name: 'Winter Embers', year: '2012', album_artist: 'Brackenfold Choir' });
+const escapeHtml = (value) => String(value ?? '');
+
+test('the phone page subtitle names the artist as the card does', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} },
+  });
+  for (const kind of ['album', 'cover-lookup']) {
+    assert.match(context.mobilePageDescriptor(kind, credited()).subtitle, /Quillmere Duo · 1999/);
+    assert.doesNotMatch(context.mobilePageDescriptor(kind, credited()).subtitle, /Brackenfold Choir/);
+    assert.match(context.mobilePageDescriptor(kind, plain()).subtitle, /Brackenfold Choir · 2012/);
+  }
+});
+
+test('the phone album page header carries no genre: the genres sit under the cover', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} },
+  });
+  assert.equal('genre' in context.mobilePageDescriptor('album', { ...plain(), musicbrainz_genres: ['choral'] }), false);
+  const source = fs.readFileSync(path.join(runtime, 'mobile-navigation.js'), 'utf8');
+  assert.doesNotMatch(source, /mobile-page-genre|musicbrainz_genre/);
+});
+
+// The split and version choosers render shared navigation-tree items: the artist is the item's subtitle.
+const navigationTreeItems = () => {
+  const items = [];
+  return { items, window: { NavigationTree: { renderItem: (item) => { items.push(item); return ''; } } } };
+};
+
+test('the Cover Look Up subtitle and split chooser name the artist as the card does; the search keeps the tag', () => {
+  const tree = navigationTreeItems();
+  const context = load('cover-lookup-modal-and-drawer.js', [
+    'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupSplitReleaseItemsHtml', 'buildCoverLookupSearchQuery',
+  ], { escapeHtml, window: tree.window, buildUtilityAlbumArtbox: () => '' });
+  assert.match(context.buildCoverLookupAlbumSubtitleHtml(credited()), />Quillmere Duo</);
+  assert.match(context.buildCoverLookupAlbumSubtitleHtml(plain()), />Brackenfold Choir</);
+  context.buildCoverLookupSplitReleaseItemsHtml([credited(), { ...plain(), edition: 'Deluxe' }]);
+  assert.deepEqual(tree.items.map((item) => [item.label, item.subtitle, item.year]),
+    [['First Embers', 'Quillmere Duo', '1999'], ['Winter Embers', 'Brackenfold Choir · Deluxe', '2012']]);
+  assert.match(context.buildCoverLookupSearchQuery(credited()), /^Brackenfold Choir /);
+});
+
+test('the Album Details loading title names the artist as the card does', () => {
+  for (const [album, title] of [[credited(), 'Quillmere Duo - First Embers - 1999'], [plain(), 'Brackenfold Choir - Winter Embers - 2012']]) {
+    const els = { overlay: {}, title: {}, subtitle: {} };
+    const context = load('track-modal-lightbox-helpers.js', ['renderTrackModalLoadingState'], {
+      getTrackModalElements: () => els,
+      buildAlbumArtboxHtml: () => { throw new Error('past the title'); },
+    });
+    try { context.renderTrackModalLoadingState(album); } catch { /* only the title matters here */ }
+    assert.equal(els.title.textContent, title);
+  }
+});
+
+test('the version chooser names each album\'s artist as the card does', () => {
+  const tree = navigationTreeItems();
+  const context = load('modal-and-overlay-helpers.js', ['buildVersionPickerListHtml'], {
+    window: tree.window, buildUtilityAlbumArtbox: () => '',
+  });
+  context.buildVersionPickerListHtml([credited(), plain()]);
+  assert.deepEqual(tree.items.map((item) => [item.label, item.subtitle]),
+    [['First Embers', 'Quillmere Duo'], ['Winter Embers', 'Brackenfold Choir']]);
+});
+
+function playerText({ mobile, album, track }) {
+  const els = { artist: { hidden: false }, title: {} };
+  const context = load('player-loop-playback.js', ['albumTrackShownArtist', 'playerShownArtist', 'renderGlobalPlayerMetadata'], {
+    state: { player: { playbackQueue: album ? { albumSnapshot: album } : null } },
+    usesMobilePageLayout: () => mobile,
+    syncGlobalPlayerMetadataMotion: () => {},
+  });
+  context.renderGlobalPlayerMetadata(els, track);
+  return mobile ? els.artist.textContent : els.title.textContent;
+}
+
+test('the player names the artist as the card does on phone and desktop, and keeps guests and the tag', () => {
+  const album = { ...credited(), tracks: [
+    { path: 'one', artist: 'Brackenfold Choir' }, { path: 'guest', artist: 'A Guest' },
+    { path: 'corrected', artist: 'brackenfld', display_artist: 'Corrected Artist' },
+  ] };
+  const track = { path: 'one', title: 'First Embers', artist: 'Brackenfold Choir' };
+  assert.equal(playerText({ mobile: true, album, track }), 'Quillmere Duo');
+  assert.equal(playerText({ mobile: false, album, track }), 'Quillmere Duo - First Embers');
+  assert.equal(track.artist, 'Brackenfold Choir', 'scrobbles and identities keep the tag');
+
+  assert.equal(playerText({ mobile: true, album, track: { path: 'guest', artist: 'A Guest' } }), 'A Guest');
+  assert.equal(playerText({ mobile: true, album, track: { path: 'corrected', artist: 'brackenfld' } }), 'Corrected Artist');
+  // Another album's track, or no album known: the track's own artist.
+  assert.equal(playerText({ mobile: true, album, track: { path: 'elsewhere', artist: 'Brackenfold Choir' } }), 'Brackenfold Choir');
+  assert.equal(playerText({ mobile: true, album: null, track }), 'Brackenfold Choir');
+});
+
+test('the phone page header shows the corrected title with its edition beside it', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} }, albumTitleEdition: (album) => album.display_edition || '',
+  });
+  const album = { ...plain(), name: 'Winter Embers (Deluxe Edition)', display_title: 'Winter Embers', display_edition: 'Deluxe Edition' };
+  const { title, titleEdition } = context.mobilePageDescriptor('album', album);
+  assert.deepEqual([title, titleEdition], ['Winter Embers', 'Deluxe Edition']);
+  assert.equal(context.mobilePageDescriptor('album', plain()).titleEdition, '');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', album).titleEdition, '');
+});

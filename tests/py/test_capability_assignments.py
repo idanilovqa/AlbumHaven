@@ -61,7 +61,8 @@ def test_choices_round_trip_and_expand_only_on_server(roles):
     assert set(assignment.effective_keys) <= ASSIGNABLE_CAPABILITY_KEYS
 
 
-@pytest.mark.parametrize("key", sorted(CAPABILITY_KEYS))
+# Move music is no choice of its own: it comes with the Owner role (see the tests below).
+@pytest.mark.parametrize("key", sorted(CAPABILITY_KEYS - {"capability.move"}))
 def test_direct_choices_persist_separately_from_inferred_prerequisites(key):
     assignment = build_assignment([], [key])
     expected = {key}
@@ -134,6 +135,28 @@ def test_legacy_assignment_choices_do_not_acquire_coarse_prerequisites(key):
 def test_invalid_role_or_capability_inputs_fail_closed(roles, keys):
     with pytest.raises(ValueError):
         build_assignment(roles, keys)
+
+
+@pytest.mark.parametrize("roles", [[], ["viewer"], ["listener"], ["musician"], ["admin"], ["musician", "admin"]])
+def test_move_is_refused_as_a_grant_of_its_own_outside_the_owner_role(roles):
+    with pytest.raises(ValueError, match="^Move music comes with the Owner role only.$"):
+        build_assignment(roles, ["capability.view", "capability.move"])
+    assert "capability.move" not in build_assignment(roles or ["viewer"], []).effective_keys
+
+
+def test_move_comes_with_the_owner_role_also_when_sent_beside_it():
+    for keys in ([], ["capability.move"]):
+        assert "capability.move" in build_assignment(["owner"], keys).effective_keys
+
+
+def test_a_save_without_roles_cannot_grant_move():
+    # The older form of both saves sends capabilities alone: no role, so no Owner role.
+    from music_app.services import admin_account_creation, admin_member_mutation_postgres
+
+    for check in (admin_account_creation._capabilities, admin_member_mutation_postgres._capabilities):
+        with pytest.raises(ValueError, match="^Move music comes with the Owner role only.$"):
+            check(["capability.view", "capability.move"])
+        assert check(["capability.view"]) == ("capability.view",)
 
 
 def test_removing_a_role_keeps_only_the_explicit_additions():

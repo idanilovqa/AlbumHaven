@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-IAR-W31"
   },
   "units": {
     "performance:album-title-search": [
@@ -832,9 +832,6 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumSourceOwnership.spec.js|FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequate artwork on automatic search": [
       122.5
-    ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed\u2014choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser": [
-      35.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-TAGS-008 completes an album rename before reporting the save task complete": [
       22.2
@@ -1760,9 +1757,6 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed": [
       17.1
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating": [
-      19.5
-    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks": [
       17.8
     ],
@@ -2023,6 +2017,75 @@
     ],
     "functional:playwright.non-album-rescan.config.js|non-album-rescan|tests/e2e/specs/nonAlbumRarity.spec.js|FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and Album Details": [
       28.9
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-ALBUM-DETAILS-029 an open Album Details whose album is regrouped into several albums elsewhere asks which one to open and opens it; one merged back follows its album; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the chooser": [
+      33.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumTagRename.spec.js|FTC-TAGS-071 Edit Tags writes only the files still in the album": [
+      21.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumTrackCredits.spec.js|FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title": [
+      3.5
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzArtistIdentity.spec.js|FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it": [
+      12
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/editsQueueUnsavedEditTags.spec.js|FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it": [
+      30
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryHeaderLayout.functional.spec.js|FTC-GALLERY-HDR-001 on a desktop artist and series headers keep one name line, the count under it and no Family button on a series": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryHeaderLayout.functional.spec.js|FTC-GALLERY-HDR-002 on a phone artist and series headers keep one name line, move the actions beside the count when long and show no Family button on a series": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"\u2026\" opening the rest over the page": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/genrePills.functional.spec.js|FTC-GENRE-PILLS-002 on a phone cards keep their height with genres on the bottom line, and Album Details shows genres only under the cover": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzAlbumInfo.spec.js|FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band": [
+      30
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js|FTC-MBID-005 Album Details links the Discogs release an album lookup found": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js|FTC-MBID-006 Album Details shows a Discogs-only album's release type and genres": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js|FTC-MBID-007 the Gallery header shows a Discogs-only artist's country, top genre and Discogs page": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js|FTC-MBID-008 a Discogs release's changes apply or wait in the Edits Queue exactly as MusicBrainz ones": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/selectableText.functional.spec.js|FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work": [
+      25
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match": [
+      16.6
     ]
   },
   "setups": {

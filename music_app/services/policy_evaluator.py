@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from music_app.services.capabilities import client_allows_action, grant_keys_for_action
+from music_app.services.capabilities import (
+    client_allows_action, grant_keys_for_action, role_grants_required_for_action,
+)
 from music_app.services.allowed_actions import PolicyDecision
 from music_app.services.current_actor import ActorState, CapabilityGrant
 from music_app.services.policy import PolicyContext
@@ -15,6 +17,7 @@ _PRIMARY_OWNER_ACTIONS = frozenset({
     "catalogue.enrichment.request",
     "library.metadata_matches.review",
 })
+_LIBRARY_OWNER_OR_ADMINISTRATOR_ACTIONS = frozenset({"library.album_identity.edit"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +124,12 @@ class PolicyEvaluator:
             for relationship in actor.library_relationships
         ):
             return False, "library_owner_required"
+        if context.action in _LIBRARY_OWNER_OR_ADMINISTRATOR_ACTIONS and not any(
+            relationship.library_id == context.library_id
+            and (relationship.is_primary_owner or administrator)
+            for relationship in actor.library_relationships
+        ):
+            return False, "library_owner_or_administrator_required"
         if actor.is_bootstrap_owner:
             return True, "bootstrap_owner"
         if context.action == "auth.session.logout" and actor.session_id is not None:
@@ -133,6 +142,12 @@ class PolicyEvaluator:
             return True, "account_self_service"
         if context.action == "system.admin":
             return False, "bootstrap_only"
+        role_grants = role_grants_required_for_action(context.action)
+        if role_grants and role_grants - {
+            grant.capability_key for grant in actor.capability_grants
+            if isinstance(grant, CapabilityGrant) and _scope_matches(grant, context)
+        }:
+            return False, "role_required"
         if any(
             _grant_matches(grant, context)
             for grant in actor.capability_grants

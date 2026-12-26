@@ -26,7 +26,7 @@ function local(args) {
 test('a local run plans its selection from the fallback: every case, a suite, an area or exact titles', () => {
   const all = local([]);
   assert.deepEqual(new Set(unitsOf(lanesOf(all.plan))), new Set(registry.cases.map(functionalUnit)));
-  assert.equal(all.result.cases, 426);
+  assert.equal(all.result.cases, 447);
   assert.equal(all.result.partial, false);
   assert.deepEqual(all.result.lanes, lanesOf(all.plan).map((lane) => lane.name));
   assert.equal(all.result.sha256, crypto.createHash('sha256').update(fs.readFileSync(all.out)).digest('hex'));

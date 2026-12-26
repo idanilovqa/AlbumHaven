@@ -437,6 +437,62 @@ test('optimistic problematic detail shell defers the ordinary loader to its targ
   assert.match(elements.detail.innerHTML, /Loading selected problematic album/);
 });
 
+for (const [name, entityKind, builder] of [
+  ['artist', 'artist', 'buildMusicBrainzArtistProblemDetail'],
+  ['MusicBrainz album', 'musicbrainz_album', 'buildMusicBrainzAlbumProblemDetail'],
+  ['data correction', 'musicbrainz_correction', 'buildMusicBrainzCorrectionProblemDetail'],
+  ['CUE sheet', 'cue_sheet', 'buildCueSheetProblemDetail'],
+]) {
+  test(`a later page of the list leaves an open ${name} detail in place until it reads differently`, () => {
+    const entry = (key) => ({
+      key, entity_kind: entityKind, musicbrainz_detail: {}, musicbrainz_correction: { corrections: [] },
+    });
+    const entries = [entry('one')];
+    let selected = entries[0];
+    let shows = '<table>One identity</table>';
+    const nodes = [];
+    const detail = {
+      get innerHTML() { return nodes.at(-1)?.html || ''; },
+      set innerHTML(html) { nodes.push({ html }); },
+      get firstElementChild() { return nodes.at(-1) || null; },
+    };
+    const elements = {
+      overlay: {}, list: { innerHTML: '' }, detail, count: { textContent: '' }, tabs: [],
+      search: { disabled: false, placeholder: '', value: '' }, problemFilterButton: { disabled: false, hidden: false },
+    };
+    const context = vm.createContext({
+      state: { utility: { activeTab: 'problematic-files', loading: false, problematicFiles: entries, searchQuery: '',
+        selectedProblematicKey: 'one', selectedProblemFilters: [] } },
+      getUtilityModalElements: () => elements,
+      getFilteredProblematicAlbums: () => [...entries],
+      renderProblemFilterControls() {},
+      getSelectedProblematicAlbumFrom: () => selected,
+      buildProblematicAlbumListItem: (item) => `<button>${item.key}</button>`,
+      isMusicBrainzAlbumProblem: (item) => item.entity_kind === 'musicbrainz_album',
+      isMusicBrainzCorrectionProblem: (item) => item.entity_kind === 'musicbrainz_correction',
+      [builder]: () => shows,
+    });
+    runProblematicRenderer(context);
+    context.renderProblematicFiles();
+    const opened = detail.firstElementChild;
+    assert.match(opened.html, /One identity/);
+
+    entries.push(entry('two'));
+    context.renderProblematicFiles();
+    assert.match(elements.list.innerHTML, /two/, 'the list shows the page that arrived');
+    assert.equal(detail.firstElementChild, opened, 'the table in use is not replaced');
+
+    shows = '<table>Another identity</table>';
+    context.renderProblematicFiles();
+    assert.match(detail.innerHTML, /Another identity/);
+
+    const changed = detail.firstElementChild;
+    selected = entries[1];
+    context.renderProblematicFiles();
+    assert.notEqual(detail.firstElementChild, changed, 'another entry is always shown anew');
+  });
+}
+
 test('pending tag mutation preserves list and scroll while scrimming only the affected detail', () => {
   const selectedAlbum = {
     key: 'album-alpha',

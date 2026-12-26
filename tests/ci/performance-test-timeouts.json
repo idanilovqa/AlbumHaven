@@ -4,6 +4,7 @@
     "purpose": "Per-target Playwright test timeouts for the performance shard runner. A timeout only stops a hung test; it is not a performance budget (budgets live in tests/ci/performance-times.json).",
     "basis": "observedMaxMs: the longest passing or failing (non-skipped) test duration the list reporter printed for the target in the evidence runs. With about 28 samples per case this is at least each case's p99.",
     "headroom": "timeoutMs = min(previousTimeoutMs, ceil(max(2 * observedMaxMs, observedMaxMs + 60000) / 30000) * 30000)",
+    "unmeasured": "A new target without 28 samples: it keeps the runner's default 240000 ms and the shard names it in its job summary. Only this hang limit is unmeasured; its budgets and hard ceilings in performance-times.json apply from its first run. From 28 samples the next refresh gives it the formula.",
     "appliesTo": "scripts/ci/run-performance-shard.ps1 on GitHub-hosted runners (--measured-test-timeouts), where these durations were measured. Local shard runs, direct npm runs and the owner's real-library runs keep the spec or 240 s default.",
     "refresh": "Re-derive from the E2E Performance job logs of recent pr-gates runs when a target's duration changes; never lower a timeout below the formula."
   },
@@ -33,6 +34,7 @@
     "idle-memory": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 8000, "samples": 56 },
     "loose-tracks-open": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 13200, "samples": 28 },
     "notification-history": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 27600, "samples": 28 },
+    "series-tree-navigation": { "unmeasured": true, "timeoutMs": 240000, "samples": 0 },
     "paired-search-calibration": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 6700, "samples": 56 },
     "playback-start": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 34600, "samples": 28 },
     "presses-during-scan-worker": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 30000, "samples": 28 },

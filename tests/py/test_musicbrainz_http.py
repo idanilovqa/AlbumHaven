@@ -435,3 +435,41 @@ def test_a_local_mirror_request_that_runs_out_of_time_keeps_the_mirror_in_use(mo
     assert not musicbrainz_http.mirror_unavailable(mirror)
     assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test")[0] == {"releases": []}
     assert calls == [mirror, mirror]
+
+
+def test_a_skipped_mirror_is_an_outage_to_retry_not_an_invalid_answer():
+    from music_app.services.musicbrainz_client import _transport_classification
+
+    assert _transport_classification({"status": "mirror_unavailable", "cache_hit": False, "attempt": 0}) == (
+        "provider_unavailable")
+    assert _transport_classification({"status": "mirror_unavailable"}, discovered_by_search=True) == (
+        "provider_unavailable")
+
+
+
+def test_the_answers_kept_are_bounded_by_their_size_the_latest_used_ones(monkeypatch):
+    """A run over a whole library asks tens of thousands of addresses once each, some megabytes long."""
+    clock = [1000.0]
+    monkeypatch.setattr(musicbrainz_http.time, "time", lambda: clock[0])
+    monkeypatch.setattr(musicbrainz_http, "_URL_CACHE", {})
+    monkeypatch.setattr(musicbrainz_http, "_MAX_CACHED_BYTES", 100)
+
+    def store(number, size):
+        musicbrainz_http._set_cached_value(f"http://127.0.0.1/{number}", "json", {"number": number}, size=size)
+
+    def read(number):
+        return musicbrainz_http._get_cached_value(f"http://127.0.0.1/{number}", "json")
+
+    for number in range(3):
+        store(number, 30)
+    assert read(0) == {"number": 0}  # used again: the latest now
+    store(3, 30)
+    assert len(musicbrainz_http._URL_CACHE) == 3 and read(1) is None and read(0) and read(2) and read(3)
+    store(4, 90)
+    assert len(musicbrainz_http._URL_CACHE) == 1 and read(4) == {"number": 4}
+    store(5, 500)
+    assert read(5) is None and read(4) == {"number": 4}, "an answer larger than the limit is not kept"
+    # An expired answer leaves when the next one comes, asked for again or not.
+    clock[0] += musicbrainz_http._SUCCESS_CACHE_TTL_SECONDS + 1
+    store(6, 1)
+    assert len(musicbrainz_http._URL_CACHE) == 1

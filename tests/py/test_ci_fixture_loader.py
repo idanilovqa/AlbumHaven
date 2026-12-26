@@ -41,6 +41,7 @@ def test_prepare_relation_projection_uses_product_readiness_and_requires_success
     monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: (
         calls.append(("deploy step", repository._config))
     ))
+    _stub_one_time_passes(monkeypatch)
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}
     if ready:
         loader.prepare_relation_projection(database_url)
@@ -92,6 +93,7 @@ def test_prepare_relation_projection_propagates_product_failure(monkeypatch, fai
                         fail if failing == "loose" else after_failure("loose"))
     monkeypatch.setattr(problematic_index, "prepare_for_serving",
                         fail if failing == "deploy step" else after_failure("deploy step"))
+    _stub_one_time_passes(monkeypatch)
     with pytest.raises(RuntimeError, match="publication failed"):
         _load_fixture_loader_module().prepare_relation_projection(
             "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
@@ -1912,6 +1914,8 @@ def test_loader_reset_targets_only_application_tables_and_preserves_migration_au
             return [
                 ("app", "accounts"),
                 ("app", "client_surface_classes"),
+                ("integration", "musicbrainz_tag_classes"),
+                ("library", "change_event_watermark"),
                 ("library", "local_tracks"),
                 ("ops", "schema_migrations"),
             ]
@@ -1934,6 +1938,18 @@ def test_loader_reset_targets_only_application_tables_and_preserves_migration_au
     assert "client_surface_classes" not in reset_statement
     assert "generated_preview_storage" not in reset_statement
     assert "schema_migrations" not in reset_statement
+    # Migration-seeded rows the isolated baseline keeps (0412's reviewed tag classes, 0189's watermark) survive
+    # a fixture load too: both read the one list.
+    assert "musicbrainz_tag_classes" not in reset_statement
+    assert "change_event_watermark" not in reset_statement
+
+
+def test_loader_and_isolated_baseline_keep_the_same_migration_owned_tables() -> None:
+    from tests.e2e.support import isolatedPostgres
+    from tests.e2e.support.migrationOwnedTables import MIGRATION_OWNED_TABLES
+
+    assert _load_fixture_loader_module().MIGRATION_OWNED_TABLES is MIGRATION_OWNED_TABLES
+    assert isolatedPostgres.MIGRATION_OWNED_TABLES is MIGRATION_OWNED_TABLES
 
 
 def test_loader_cli_exposes_explicit_replace_existing_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2590,3 +2606,105 @@ def test_loader_directory_cache_binds_the_same_paths_and_still_rejects_link_esca
         loader.bind_fixture_record_to_extracted_root(
             "local_track_files", {"privatePath": "media/Artist/Album/escape.mp3"}, root, None, cache,
         )
+
+
+def _stub_one_time_passes(monkeypatch, calls=None, *, retirement=True, grouping=True):
+    """Stands in for the app's one-time passes; records their calls and reports each grouping pass as the app does."""
+    from music_app.services import empty_album_retirement_backfill, one_time_grouping_passes
+
+    def retire(backfill):
+        if calls is not None:
+            calls.append(("empty album retirement", backfill._config))
+        return retirement
+
+    def group(runner, *, finished=None, **_kwargs):
+        if calls is not None:
+            calls.append(("grouping passes", runner._config))
+        if grouping and finished is not None:
+            for name, seconds, changed in (("regroup", 4.25, 3), ("carry", 0.5, 0)):
+                finished(name, seconds, {"ready": True, "done": 10000, "total": 10000, "changed": changed})
+            # The copy label pass reports the albums it read as a set, not a count.
+            finished("copy_labels", 0.125, {"ready": True, "done": 40, "total": 40, "cleared": 2,
+                                            "read_albums": {"album-a", "album-b", "album-c"}})
+        return grouping
+
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)  # a test never writes into a real job summary
+    monkeypatch.setattr(empty_album_retirement_backfill.EmptyAlbumRetirementBackfill, "run", retire)
+    monkeypatch.setattr(one_time_grouping_passes.GroupingPasses, "run", group)
+
+
+def _stub_ready_publications(monkeypatch, calls):
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import loose_track_store
+    from music_app.services import problematic_index
+    from music_app.services import relation_projection_postgres as projection
+
+    monkeypatch.setattr(projection, "ensure_relation_projection_ready",
+                        lambda config: calls.append("relations") or {"ready": True, "duration_ms": 12})
+    monkeypatch.setattr(gallery, "initialize_gallery_membership", lambda config: calls.append("gallery"))
+    monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "prepare_now", lambda owner: calls.append("loose"))
+    monkeypatch.setattr(problematic_index, "prepare_for_serving", lambda repository: calls.append("deploy step"))
+
+
+_FIXTURE_URL = "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
+
+
+def test_the_ready_preparation_runs_the_one_time_passes_and_records_what_each_cost(monkeypatch, capsys, tmp_path):
+    """A speed run starts as a settled server does: the one-time passes have run, by the app's own code, after the
+    relationships they publish through and before the gallery, Loose Tracks and Problematic Files states built
+    from their result. The build log keeps each pass's duration and what it changed."""
+    calls = []
+    _stub_ready_publications(monkeypatch, calls)
+    _stub_one_time_passes(monkeypatch, calls)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    _load_fixture_loader_module().prepare_relation_projection(_FIXTURE_URL)
+
+    rows = summary.read_text(encoding="utf-8").splitlines()
+    assert rows[0] == "### One-time passes in the ready image"
+    assert "| regroup | 4.25 | done 10000, total 10000, changed 3 |" in rows
+    assert any(row.startswith("| empty_album_retirement | ") and row.endswith(" | - |") for row in rows)
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": _FIXTURE_URL}
+    assert calls == ["relations", ("empty album retirement", config), ("grouping passes", config),
+                     "gallery", "loose", "deploy step"]
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["fixture_one_time_passes"] == "ready"
+    passes = printed["one_time_passes"]
+    assert list(passes) == ["empty_album_retirement", "regroup", "carry", "copy_labels"]
+    assert passes["regroup"] == {"seconds": 4.25, "done": 10000, "total": 10000, "changed": 3}
+    assert passes["copy_labels"] == {"seconds": 0.125, "done": 40, "total": 40, "cleared": 2, "read_albums": 3}
+    assert "| copy_labels | 0.125 | done 40, total 40, cleared 2, read_albums 3 |" in rows
+    assert passes["empty_album_retirement"]["seconds"] >= 0
+
+
+@pytest.mark.parametrize("failing", ["retirement", "grouping"])
+def test_the_ready_preparation_fails_when_a_one_time_pass_does_not_finish(monkeypatch, failing):
+    calls = []
+    _stub_ready_publications(monkeypatch, calls)
+    _stub_one_time_passes(monkeypatch, **{failing: False})
+
+    with pytest.raises(RuntimeError, match="did not finish"):
+        _load_fixture_loader_module().prepare_relation_projection(_FIXTURE_URL)
+    assert calls == ["relations"], "nothing is published from a library whose passes have not finished"
+
+
+def test_the_deploy_preparation_leaves_the_one_time_passes_to_the_first_start(monkeypatch):
+    """A production deploy runs only its deploy step; the passes start with the app, once, at the first start."""
+    from music_app.services import empty_album_retirement_backfill, one_time_grouping_passes
+
+    loader = _load_fixture_loader_module()
+    monkeypatch.setattr(empty_album_retirement_backfill.EmptyAlbumRetirementBackfill, "run",
+                        lambda backfill: pytest.fail("the retirement ran in the deploy preparation"))
+    monkeypatch.setattr(one_time_grouping_passes.GroupingPasses, "run",
+                        lambda runner, **_kwargs: pytest.fail("the grouping passes ran in the deploy preparation"))
+    steps = []
+    monkeypatch.setattr(loader.importlib.util, "spec_from_file_location", lambda name, path: type(
+        "Spec", (), {"loader": type("Loader", (), {"exec_module": staticmethod(lambda module: None)})()})())
+    monkeypatch.setattr(loader.importlib.util, "module_from_spec", lambda spec: type(
+        "Step", (), {"main": staticmethod(lambda argv, repository_factory: steps.append("deploy step") or 0)})())
+
+    loader.prepare_deploy_state(_FIXTURE_URL)
+
+    assert steps == ["deploy step"]

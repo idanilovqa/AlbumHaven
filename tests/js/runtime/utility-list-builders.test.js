@@ -4389,6 +4389,88 @@ test('watchSaveTask rejects a stale partial-year split projection before applyin
   );
 });
 
+// A split of three tracks' album where one of the two chosen files stayed unsaved; `answers` are the gallery
+// answers in order (the last repeats). Returns the watch's context and how often it asked.
+async function watchSplitWithAnUnsavedFile(answersFor) {
+  const context = loadHelpers();
+  const folder = 'D:\\Synthetic Music\\Harbor Artist\\Split Fixture\\';
+  const [savedPath, missingPath, keptPath] = ['01 Saved.flac', '02 Missing.flac', '03 Kept.flac'].map((name) => folder + name);
+  const album = (name, paths) => ({
+    key: `harbor-artist::${name}`, request_key: `harbor-artist::${name}`, identity_key: `harbor-artist::${name}`,
+    name, album_artist: 'Harbor Artist', year: 2001,
+    tracks: paths.map((path) => ({ path, title: path.slice(folder.length) })),
+  });
+  const originalAlbum = album('Split Fixture', [savedPath, missingPath, keptPath]);
+  // The save wrote one of the two chosen files; the other left the disk and keeps its old album.
+  const savedSource = album('Split Fixture', [keptPath]);
+  const savedSplit = album('Split Fixture Two', [savedPath]);
+  const shown = [{ artist: 'Harbor Artist', albums: [savedSource, savedSplit] }];
+  context.state.view.selected_artist = 'Harbor Artist';
+  context.state.view.primary_artist_groups = shown;
+  context.state.view.family_artist_groups = [];
+  context.state.view.artist_groups = shown;
+  context.state.ui = {};
+  context.buildApiUrl = () => '/view-data?surface=albums&artist=Harbor%20Artist';
+  // The save's revision is committed and nothing is marked stale, but the gallery has not listed the new album
+  // yet: the first answer shows only the album the tracks left.
+  const answers = answersFor(savedSource, savedSplit).map((albums) => ({
+    inventory_mutation_revision: 3,
+    gallery_page: { projection_stale: false },
+    primary_artist_groups: [{ artist: 'Harbor Artist', albums }],
+    artist_groups: [{ artist: 'Harbor Artist', albums }],
+  }));
+  let fetched = 0;
+  context.fetchAndRender = async (_url, _push, options) => {
+    const answer = answers[Math.min(fetched, answers.length - 1)];
+    fetched += 1;
+    if (!options.shouldApplyResponse(answer)) return false;
+    context.state.ui.appliedViewInventoryMutationRevision = answer.inventory_mutation_revision;
+    context.state.view.primary_artist_groups = answer.primary_artist_groups;
+    context.state.view.artist_groups = answer.artist_groups;
+    return true;
+  };
+  const terminalPayload = {
+    ok: true, status: 'completed', requires_view_refresh: true, inventory_mutation_revision: 3,
+    updated_albums: [savedSource, savedSplit],
+  };
+  context.fetch = async () => ({ ok: true, async json() { return terminalPayload; } });
+  context.waitForBrowserTimeout = async () => {};
+  context.getAlbumRequestKey = (entry) => String(entry?.request_key || entry?.key || '');
+  context.getAlbumIdentity = (entry) => String(entry?.identity_key || entry?.key || '');
+  context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: true } : null);
+  context.renderView = () => {};
+  context.showRepairAlert = () => {};
+
+  await context.watchSaveTask('split-with-a-missing-file', {
+    originalAlbum,
+    // What the page drew at once: both chosen files in the new album.
+    optimisticAlbums: [savedSource, album('Split Fixture Two', [savedPath, missingPath])],
+    tagEdits: { [savedPath]: { album: 'Split Fixture Two' } },
+    terminalPayload,
+  });
+
+  return { context, fetched };
+}
+
+test('FTC-TAGS-065 watchSaveTask waits for a gallery answer that lists the split album when a chosen file stayed unsaved', async () => {
+  const { context, fetched } = await watchSplitWithAnUnsavedFile((source, split) => [[source], [source, split]]);
+  assert.equal(fetched, 2, 'the answer without the split album is not drawn; the page asks again');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups[0].albums, (entry) => entry.name),
+    ['Split Fixture', 'Split Fixture Two'],
+  );
+});
+
+test('FTC-TAGS-065 watchSaveTask keeps its drawing and stops asking when the split album never reaches the answer', async () => {
+  const { context, fetched } = await watchSplitWithAnUnsavedFile((source) => [[source]]);
+  assert.equal(fetched, 120, 'one ask per attempt of the watch, then no more');
+  assert.deepEqual(
+    Array.from(context.state.view.artist_groups[0].albums, (entry) => entry.name),
+    ['Split Fixture', 'Split Fixture Two'],
+    'the answer without the split album is never drawn',
+  );
+});
+
 test('watchSaveTask locally reconciles a nonempty requires_view_refresh payload without fetching', async () => {
   const context = loadHelpers();
   const trackPath = 'D:\\Synthetic Music\\Local Reconcile\\Album\\01 Track.flac';
@@ -9253,6 +9335,26 @@ test('Problematic Files keeps complete filter types while a bounded refresh is p
   context.renderProblemFilterControls(elements);
   assert.match(elements.problemFilterMenu.innerHTML, /Poor art quality/);
   assert.doesNotMatch(elements.problemFilterMenu.innerHTML, /Loading more problem types/);
+});
+
+test('Problematic Files keeps a picked filter in its menu after the last row of its type leaves', () => {
+  // A Retry that resolves the last "Provider unavailable" row leaves the type picked with nothing
+  // listing it: the menu still offers it, marked, so the user can clear the filter hiding every row.
+  const { context } = loadProblematicTrackNavigationHelpers();
+  context.state.utility.problematicFilesComplete = false;
+  context.state.utility.completeProblemReasonTypes = ['Missing year'];
+  context.state.utility.problematicFiles = [{ key: 'missing-year', problem_reasons: ['Missing year'] }];
+  context.state.utility.selectedProblemFilters = ['MusicBrainz: Provider unavailable'];
+  const elements = {
+    problemFilterButton: { disabled: true, classList: { toggle() {} }, setAttribute() {} },
+    problemFilterMenu: { hidden: true, innerHTML: '' },
+  };
+
+  context.renderProblemFilterControls(elements);
+
+  assert.equal(elements.problemFilterButton.disabled, false);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="MusicBrainz: Provider unavailable"/);
+  assert.match(elements.problemFilterMenu.innerHTML, /data-problem-filter-value="Missing year"/);
 });
 
 test('Problematic Files keeps a cold incomplete problem filter disabled and closed', () => {

@@ -303,6 +303,9 @@ class _EmptyMissingAlbumConnection:
             "requested_identities as materialized",
             "candidate_containers as materialized",
             "library.local_album_artist_identities",
+            "library.local_album_musicbrainz_releases",
+            "library.local_album_musicbrainz_series",
+            "library.local_album_musicbrainz_correction_rows",
         )):
             return _InventoryCursor()
         from music_app.services.library_browse_postgres import _OUTSIDE_COPIES_SQL
@@ -5813,6 +5816,7 @@ def test_postgres_library_browse_builds_direct_album_search_payload(monkeypatch,
     )
     assert executed[search_sql_index + 1] == {
         "query_like": "%tender%",
+        "query_latin_like": "%tender%",
         "query_utf8_prefilter": "tender",
         "include_missing": True,
         "search_artist_keys": [],
@@ -8831,6 +8835,7 @@ def test_postgres_search_rows_query_authoritative_database_on_every_request():
     assert [executed[0], executed[2]] == [
         {
             "query_like": "%Ария%",
+            "query_latin_like": None,
             "query_utf8_prefilter": "Ария",
             "include_missing": True,
             "search_artist_keys": [],
@@ -8839,6 +8844,7 @@ def test_postgres_search_rows_query_authoritative_database_on_every_request():
         },
         {
             "query_like": "%Ария%",
+            "query_latin_like": None,
             "query_utf8_prefilter": "Ария",
             "include_missing": True,
             "search_artist_keys": [],
@@ -9773,7 +9779,8 @@ def test_postgres_album_detail_payload_loads_tracks_for_album_key(monkeypatch):
             return False
 
         def execute(self, sql, params=None):
-            if _is_missing_album_query(sql):
+            if _is_missing_album_query(sql) or any(table in str(sql) for table in (
+                    "library.local_album_musicbrainz_series", "library.local_album_musicbrainz_correction_rows")):
                 return _InventoryCursor()
             executed.extend([sql, params])
             return FakeCursor()
@@ -10793,9 +10800,19 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
 
     sql = " ".join(_search_preview_sql().split())
 
-    # Album title, track title, file basename, file stem, disc subtitle.
-    assert sql.count("like lower(%(query_like)s)") == 5
+    # Album title, track title, file basename, file stem, disc subtitle; artist names fold accents.
+    # Delivery 2 adds, in the same indexed scans: applied MusicBrainz corrections (S4) of album
+    # title and album artist and of track title and track artist, the small MusicBrainz series
+    # table (S6), and one indexed scan of the few releases credited under another name than the
+    # artist's main one (0275), never of the albums.
+    assert sql.count("like lower(%(query_like)s)") == 11
     assert sql.count("like library.fold_search_accents(%(query_like)s)") == 4
+    assert sql.count("from library.local_albums where") == (
+        sql.count("from library.local_albums where lower(btrim(coalesce(")
+        + sql.count("from library.local_albums where library.fold_search_accents("))
+    assert sql.count("from integration.musicbrainz_releases releases") == 1
+    assert sql.count("from library.local_tracks where") == 1
+    assert "where lower(btrim(integration.musicbrainz_series.name)) like lower(%(query_like)s)" in sql
     assert "album_title_matches as materialized (" in sql
     assert "display_artist_matches as materialized (" in sql
     assert "credited_album_artist_matches as materialized (" in sql
@@ -11108,6 +11125,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
     assert "scan_cache,file_entry" in str(executed[0])
     assert payload == [
         {
+            "album_id": 501,
             "key": "split artist::split album::year::1999",
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
@@ -11288,6 +11306,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
 
     assert payload == [
         {
+            "album_id": 601,
             "key": "exception-artist-exception-album",
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
@@ -12296,11 +12315,13 @@ def test_problematic_summary_matches_detail_reason_order_and_exclusions(kind, ex
             assert "Missing track artist" not in reasons
             assert "Missing year" not in reasons
         else:
-            expected = ["Missing track artist", "Missing year", "Missing album artist", "Missing track title"]
+            # Its four tracks sit in four unrelated folders: one album in multiple folders.
+            expected = ["Album in multiple folders", "Missing track artist", "Missing year", "Missing album artist",
+                        "Missing track title"]
             if kind == "ordinary":
                 assert reasons == expected
             else:
-                assert reasons[0] == "Missing track title"
+                assert reasons[:2] == ["Album in multiple folders", "Missing track title"]
                 assert any(reason.startswith("Incomplete track order") for reason in reasons)
 
 
@@ -15943,13 +15964,15 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    # Eleven bounded sources, each with three sort keys: CUE problem albums are one of them, and a file found
-    # under another path is another (2026-12-08).
-    assert candidate_cte.count("limit %(limit)s::integer") == 11
-    assert candidate_cte.count("join library.local_albums candidate_album") == 11
+    # Twelve bounded sources, each with three sort keys: CUE problem albums are one of them, a file found
+    # under another path is another (2026-12-08), an album in two or more folders another, and the copies the
+    # stored duplicate results hold another.
+    assert candidate_cte.count("limit %(limit)s::integer") == 12
+    assert candidate_cte.count("join library.local_albums candidate_album") == 12
+    assert "from library.album_duplicate_results results" in candidate_cte
     assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 33
+    assert candidate_cte.count('collate "und-x-icu")') == 36
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte
@@ -19314,6 +19337,143 @@ def test_live_watcher_artist_change_patches_families_at_once_without_a_rebuild(
     assert 'Owner' not in sidebar
 
 
+def test_live_the_compatibility_upsert_returns_the_gallery_context_a_read_after_it_gives(watcher_repair_inventory):
+    """The relation publication takes its second gallery context from the compatibility state's upsert: the
+    same row gallery_projection_context reads after it, membership flag included."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_context
+    from music_app.services.scoped_relation_projection import _store_compatibility_state
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        library_id = gallery_projection_context(connection)['library_id']
+        returned = _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'},
+                                              1.0, gallery_context=True)
+        assert returned == dict(gallery_projection_context(connection))
+        assert returned['incremental_membership'] is True
+        assert _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'}, 1.0) is None
+        connection.rollback()
+
+
+_ARTIST_LISTINGS = ('library.local_artist_search_projection', 'library.local_artist_search_projection_current_entries',
+                    'library.gallery_membership_headers', 'library.gallery_artist_tree_blocks',
+                    'library.gallery_artist_tree_upper_blocks')
+
+
+def test_live_a_retired_artist_leaves_every_artist_listing_without_a_library_wide_mark(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection,
+):
+    """0483: the artist 0431 retires at commit journals nothing, and no artist search, tree or header row
+    still names it; the change's own album marks were published in its transaction."""
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    entry = fixture.entry('Owner/Album/01.flac')
+    fixture.seed(entry)
+    _run_queued_projection_refresh(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert sum(connection.execute(f"select count(*) as n from {table} listing"
+                                      f" where to_jsonb(listing)::text ~ '\\mOwner\\M'").fetchone()['n']
+                   for table in _ARTIST_LISTINGS), 'listed before the change'
+
+    _reconcile_watched_track(fixture, {**entry, 'artist': 'Guest', 'album_artist': 'Guest'})
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_artists where name = 'Owner'"
+                                  ).fetchone()['n'] == 0, 'retired at commit'
+        assert connection.execute('select album_id from library.local_relation_dirty_albums').fetchall() == []
+        for table in _ARTIST_LISTINGS:
+            assert connection.execute(f"select count(*) as n from {table} listing"
+                                      f" where to_jsonb(listing)::text ~ '\\mOwner\\M'").fetchone()['n'] == 0, table
+
+
+def test_live_an_artist_deleted_with_albums_journals_those_albums_and_a_new_artist_still_journals_the_library(
+    watcher_repair_inventory,
+):
+    """0483: an artist row deleted while it still has an album and a credit (artist_id set null, the credit
+    cascaded) journals that album through the album's own triggers; inserting or renaming an artist without
+    albums still journals album zero."""
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("select id, library_id, artist_id from library.local_albums").fetchone()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("delete from library.local_artists where id = %s", (album['artist_id'],))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums order by album_id")] == [album['id']]
+        connection.rollback()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'lone', 'Lone')"
+            " returning id", (album['library_id'],)).fetchone()['id']
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [0], 'insert'
+        connection.commit()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("update library.local_artists set name = 'Lone Again' where id = %s", (artist_id,))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [0], 'update'
+        connection.rollback()
+
+
+@pytest.mark.parametrize('reference', ['album', 'track', 'credit'])
+def test_live_an_artist_deleted_while_referenced_journals_the_album_by_id_and_leaves_its_listings(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, reference,
+):
+    """0483's counterpart: the artist's own delete journals nothing, so each foreign key to it must journal the
+    album itself. An album's artist and a track's artist are set null (the row's update marks the album), a credit
+    row is deleted with the artist (its delete marks the album); after the journal is drained no artist listing
+    names the deleted artist."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+    from tests.e2e.support import isolatedPostgres
+
+    def publish():
+        drain_journaled_relations(fixture.config)
+        _run_queued_projection_refresh(fixture)
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("select id, library_id from library.local_albums").fetchone()
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'guestline', 'Guestline')"
+            " returning id", (album['library_id'],)).fetchone()['id']
+        if reference == 'album':
+            connection.execute("update library.local_albums set artist_id = %s where id = %s", (artist_id, album['id']))
+        elif reference == 'track':
+            connection.execute("update library.local_tracks set artist_id = %s where album_id = %s",
+                               (artist_id, album['id']))
+        else:
+            connection.execute(
+                "insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)"
+                " values (%s, %s, %s, 'featured_track_artist')", (album['library_id'], album['id'], artist_id))
+        connection.commit()
+    publish()
+
+    def listings(connection):
+        return {table: connection.execute(f"select count(*) as n from {table} listing"
+                                          f" where to_jsonb(listing)::text ~ '\\mGuestline\\M'").fetchone()['n']
+                for table in _ARTIST_LISTINGS}
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # A track's own artist is listed nowhere by itself; an album's artist and a credit are.
+        assert reference == 'track' or sum(listings(connection).values()), 'listed while referenced'
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("delete from library.local_artists where id = %s", (artist_id,))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [album['id']], 'the album, by its id'
+        connection.commit()
+    publish()
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert listings(connection) == dict.fromkeys(_ARTIST_LISTINGS, 0)
+
+
 def test_live_targeted_publication_keeps_another_writers_album_change_queued(
     watcher_repair_inventory, monkeypatch,
 ):
@@ -19819,8 +19979,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    # The track's album, then that album's MusicBrainz artist (keyed by its id).
-    assert executed == [{"path": track_path}, {"album_id": 42}]
+    # The track's album, then that album's MusicBrainz blocks (keyed by its id; no track credits a name here).
+    assert executed == [{"path": track_path}, {"album_id": 42, "credit_keys": []}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 
@@ -20194,11 +20354,12 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
     # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
-    # their media source's root decides whether they are shown. root-gallery-v7 (12-11): membership rows carry each
-    # album's eligible track count and duration.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "1c9ce1ee662a"
+    # their media source's root decides whether they are shown. Both membership forms file a split name's
+    # proven albums under their labels (MusicBrainz D2 S2), and carry each album's eligible track count and duration.
+    # A split name's artist is read by its key.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "2ea25ebe9d87"
     # 12-09: the candidate albums' tracks are read by album alone, never beside a library_id predicate.
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "8d3b01f34b02"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "4415cf56dfa5"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -20543,9 +20704,9 @@ def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
 
         def execute(self, sql, params):
             self.sql = sql
-            return Rows([{"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
-                          "disambiguation": None, "discogs_artist_id": self.discogs_id,
-                          "tag_differs": False, "split": False}])
+            return Rows([{"artist": {"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
+                                     "disambiguation": None, "discogs_artist_id": self.discogs_id,
+                                     "tag_differs": False, "split": False}}])
 
     connection = Connection(12345)
     known = browse._album_musicbrainz_artist(connection, 7)

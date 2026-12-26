@@ -7,8 +7,13 @@ const PREVIEW_MOVE_POLL_MS = { idle: 60 * 1000, active: 15 * 1000 };
 const previewMoveAttention = { notice: null, lastProgress: null, alerted: new Set(), timer: 0, started: false };
 
 // Why a move needs the owner, or null. A move that runs without progress for five minutes has stalled.
+// While the server's relocation is switched off nothing can be retried, resumed or canceled, so nothing needs
+// the library owner; the recorded failure stays on Settings › Server.
 function getPreviewMoveAttention(storage, now = Date.now()) {
-  if (!storage || typeof storage !== 'object') return null;
+  if (!storage || typeof storage !== 'object' || storage.relocation_enabled === false) {
+    previewMoveAttention.lastProgress = null;
+    return null;
+  }
   const operationState = String(storage.operation_state || 'idle');
   const operationId = String(storage.operation_id || '');
   const failed = Number(storage.failed_count || 0);

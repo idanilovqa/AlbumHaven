@@ -1,0 +1,305 @@
+import { expect } from '@playwright/test';
+
+// Settings → Edits Queue (MusicBrainz Delivery 2): the Data Correction kinds and their tables.
+export class UtilityEditsQueueActions {
+  constructor(utilityEditsQueueTab) {
+    this.utilityEditsQueueTab = utilityEditsQueueTab;
+  }
+
+  async waitForKind(kind, options = {}) {
+    await this.utilityEditsQueueTab.kindGroup(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+  }
+
+  // After the page loads at the queue: its start cover is gone and the kind shows its first change, filled in.
+  async openKindFirstPage(kind, options = {}) {
+    await expect(this.utilityEditsQueueTab.startupCover).toBeHidden({ timeout: options.timeout || 60000 });
+    await this.waitForUsable(kind, options);
+  }
+
+  // The queue is usable: its kinds are listed and the given kind shows its first change, filled in.
+  async waitForUsable(kind, options = {}) {
+    await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText('→', { timeout: options.timeout || 60000 });
+  }
+
+  // Every open kind lists its rows filled in (artist, album, field and change), none still loading, and only the
+  // rows near the screen are mounted however many are listed.
+  async expectOpenKindsFilledIn({ maxMounted }) {
+    const { openKindGroups, selectors } = this.utilityEditsQueueTab;
+    // parity-check: allow-read-only-measurement-evaluate -- read each open kind's mounted rows and their cells
+    const kinds = await openKindGroups.evaluateAll((groups, { row, filledCells }) => groups.map((group) => {
+      const rows = [...group.querySelectorAll(row)];
+      return {
+        kind: group.getAttribute('data-edits-queue-kind-group'),
+        loading: /Loading…/.test(group.textContent),
+        mounted: rows.length,
+        empty: rows.filter((item) => !filledCells.every((cell) => item.querySelector(cell)?.textContent.trim())).length,
+      };
+    }), selectors);
+    expect(kinds.length, 'the open kinds').toBeGreaterThan(0);
+    for (const { kind, loading, mounted, empty } of kinds) {
+      expect({ kind, loading, empty }, `${kind} rows are filled in`).toEqual({ kind, loading: false, empty: 0 });
+      expect(mounted, `${kind} mounts its first rows`).toBeGreaterThan(0);
+    }
+    const total = kinds.reduce((sum, { mounted }) => sum + mounted, 0);
+    expect(total, 'only the rows near the screen are mounted').toBeLessThanOrEqual(maxMounted);
+    return { kinds: kinds.length, mounted: total };
+  }
+
+  // The text of each listed row of a kind, once its first row is filled in.
+  async readKindRows(kind, options = {}) {
+    await this.waitForUsable(kind, options);
+    // Each row's visible text, whitespace collapsed.
+    return (await this.utilityEditsQueueTab.kindRows(kind).allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
+  }
+
+  // The one row of `kind` naming `album` shows its own state: an applied change says Applied and offers only Undo;
+  // a change waiting for approval offers Approve, not yet pressed, beside Undo, and says nothing is applied.
+  async expectRowState(kind, album, state) {
+    const tab = this.utilityEditsQueueTab;
+    const row = tab.kindRows(kind).filter({ hasText: album });
+    await expect(row).toHaveCount(1);
+    if (state === 'applied') {
+      await expect(tab.rowStateBadge(row), 'applied automatically').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+      return;
+    }
+    await expect(tab.rowStateBadge(row), 'nothing applied yet').toHaveCount(0);
+    await expect(row.getByRole('button'), 'waits for approval').toHaveText(['Approve', 'Undo']);
+    await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
+  }
+
+  // An Edit Tags save the server never took: listed in its field's kind (`kind`) like any applied change, marked as
+  // a Manual edit, with Applied and Undo, and Write to files is usable and counts it. Returns its rows' text.
+  async expectUnsavedSaveListed({ kind, artist, album, field, to, timeout = 30000 }) {
+    const tab = this.utilityEditsQueueTab;
+    const rows = tab.manualEditRowsIn(kind);
+    await expect(rows.first()).toBeVisible({ timeout });
+    await expect(tab.body, 'no section or badge of its own').not.toContainText(/not saved yet/i);
+    const texts = await rows.allTextContents();
+    for (const text of texts) {
+      for (const part of [artist, album, field, '→', to]) expect(text, 'each row names its album, field and new value').toContain(part);
+    }
+    for (const row of await rows.all()) {
+      await expect(tab.rowStateBadge(row), 'applied, like any automatic change').toHaveText('Applied');
+      await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
+    }
+    await expect(tab.writeButton).toBeEnabled();
+    await expect(tab.writeButton).toHaveText(/^Write to files \(\d+\)$/);
+    return texts;
+  }
+
+  async writeToFiles() {
+    await this.utilityEditsQueueTab.writeButton.click();
+  }
+
+  async expectNoUnsavedSaves(options = {}) {
+    await expect(this.utilityEditsQueueTab.manualEditRows).toHaveCount(0, { timeout: options.timeout || 30000 });
+  }
+
+  // The page has loaded, with no "unavailable" alert.
+  async expectLoaded() {
+    const { body } = this.utilityEditsQueueTab;
+    await expect(body).not.toContainText('Loading the Edits Queue', { timeout: 60000 });
+    await expect(body.getByRole('alert')).toHaveCount(0);
+    await expect(body).not.toContainText('Edits Queue unavailable');
+  }
+
+  // With nothing queued the page has no look ups section, and no error in its place.
+  async expectNoLookUpsWaiting() {
+    await this.expectLoaded();
+    await expect(this.utilityEditsQueueTab.lookUpsSection).toHaveCount(0);
+  }
+
+  // The queued look up is listed in the page's last section.
+  async expectLookUpWaiting(albumTitle) {
+    await this.expectLoaded();
+    const { lookUpsSection, lookups, sections } = this.utilityEditsQueueTab;
+    await expect(lookUpsSection).toContainText('MusicBrainz look ups1 queued');
+    await expect(sections.last(), 'the look ups come last').toHaveAttribute('data-edits-queue-lookups', '1');
+    await expect(lookUpsSection).toContainText('Queued look ups start together an hour after the oldest was added.');
+    await expect(lookups).toHaveCount(1);
+    await expect(lookups.first()).toBeVisible();
+    await expect(lookups.first()).toContainText(albumTitle);
+    await expect(lookups.first()).toContainText(/Release .* — queued /);
+    await expect(this.utilityEditsQueueTab.removeLookUpButton(albumTitle)).toBeEnabled();
+  }
+
+  // parity-check: allow-read-only-measurement-evaluate -- the scroll area's position
+  async readScroll() {
+    return this.utilityEditsQueueTab.scrollArea.evaluate((node) => ({
+      top: node.scrollTop, max: node.scrollHeight - node.clientHeight }));
+  }
+
+  // Scrolls the queue with the mouse wheel, as the user does, until it rests at the top or the bottom.
+  async wheelToEnd(direction) {
+    const { scrollArea, page } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    for (let turn = 0; turn < 200; turn += 1) {
+      const { top, max } = await this.readScroll();
+      if (direction > 0 ? top >= max - 1 : top <= 0) return top;
+      await page.mouse.wheel(0, direction * Math.max(2000, Math.abs(direction > 0 ? max - top : top)));
+      await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    }
+    throw new Error('The Edits Queue did not finish scrolling.');
+  }
+
+  // Scrolls down with the mouse wheel, a screen or more per turn, for `turns` turns or until the list ends. A
+  // long queue reads each kind's next page as its end comes near, so its end moves away while it scrolls.
+  async wheelDown(turns) {
+    const { scrollArea, page } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    for (let turn = 0; turn < turns; turn += 1) {
+      const { top, max } = await this.readScroll();
+      if (top >= max - 1) break;
+      await page.mouse.wheel(0, 2000);
+      await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    }
+    return (await this.readScroll()).top;
+  }
+
+  // Scrolls with the mouse wheel until the target sits on screen between the controls and the player bar.
+  async wheelUntilOnScreen(target) {
+    const { controls, player, page, scrollArea } = this.utilityEditsQueueTab;
+    await scrollArea.hover();
+    for (let turn = 0; turn < 40; turn += 1) {
+      const [box, bar, playerBox] = await Promise.all([target.boundingBox(), controls.boundingBox(), player.boundingBox()]);
+      const floor = playerBox ? playerBox.y : page.viewportSize().height;
+      const low = bar.y + bar.height + 24;
+      if (box && box.y >= low && box.y + box.height <= floor - 24) return;
+      const { top } = await this.readScroll();
+      await page.mouse.wheel(0, box ? box.y - (low + floor) / 2 : 400);
+      await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+    }
+    throw new Error('The target did not come on screen.');
+  }
+
+  // The first row fully below the controls, and its top.
+  async readAnchor() {
+    const { controls, selectors } = this.utilityEditsQueueTab;
+    // parity-check: allow-read-only-measurement-evaluate -- the first row below the controls and its top
+    return controls.evaluate((bar, { row }) => {
+      const below = bar.getBoundingClientRect().bottom + 4;
+      const item = [...document.querySelectorAll(row)].find((candidate) => candidate.getBoundingClientRect().top >= below);
+      return { id: item.getAttribute('data-edits-queue-row'), top: item.getBoundingClientRect().top };
+    }, selectors);
+  }
+
+  // Every animation frame for `ms`, the given row's top (null while it is not mounted).
+  async sampleRowTops(id, ms) {
+    const selector = this.utilityEditsQueueTab.rowSelector(id);
+    // parity-check: allow-read-only-measurement-evaluate -- sample one row's top every frame
+    return this.utilityEditsQueueTab.page.evaluate(({ rowSelector, duration }) => new Promise((resolve) => {
+      const tops = [];
+      const startedAt = performance.now();
+      const sample = () => {
+        const row = document.querySelector(rowSelector);
+        tops.push(row ? row.getBoundingClientRect().top : null);
+        if (performance.now() - startedAt < duration) requestAnimationFrame(sample);
+        else resolve(tops);
+      };
+      requestAnimationFrame(sample);
+    }), { rowSelector: selector, duration: ms });
+  }
+
+  // The controls line (Grouped/Flat, selection, bulk actions, Write) stays at the top of the scroll area while a
+  // long list scrolls under it: flush with the area's top, usable, and no row hidden beneath it.
+  async expectControlsPinnedWhileScrolling() {
+    const { controls, scrollArea, player, selectors } = this.utilityEditsQueueTab;
+    const { max } = await this.readScroll();
+    expect(max, 'the Edits Queue list is long enough to scroll').toBeGreaterThan(0);
+    expect(await this.wheelDown(8), 'scrolled well into the list').toBeGreaterThan(4000);
+    const assertPinned = async () => {
+      const [bar, box] = await Promise.all([controls.boundingBox(), scrollArea.boundingBox()]);
+      expect(Math.abs(bar.y - box.y), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
+      // parity-check: allow-read-only-measurement-evaluate -- what is drawn at the first row below the controls
+      const covered = await controls.evaluate((node, { row }) => {
+        const bottom = node.getBoundingClientRect().bottom;
+        const item = [...document.querySelectorAll(row)].find((candidate) => candidate.getBoundingClientRect().bottom > bottom + 4);
+        const rect = item.getBoundingClientRect();
+        const probe = document.elementFromPoint(rect.left + 8, Math.max(rect.top, bottom) + 2);
+        return { underBar: Boolean(probe && node.contains(probe)), inRow: Boolean(probe && item.contains(probe)) };
+      }, selectors);
+      expect(covered, 'the first row below the controls is not under them').toEqual({ underBar: false, inRow: true });
+      // Nor do they sit on the player bar.
+      const playerBox = await player.boundingBox();
+      if (playerBox) expect(bar.y + bar.height, 'the controls end above the player bar').toBeLessThanOrEqual(playerBox.y);
+    };
+    await assertPinned();
+    // While pinned the controls still answer: Flat, then Grouped again.
+    for (const name of ['Flat', 'Grouped']) {
+      await this.utilityEditsQueueTab.viewButton(name).click();
+      await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
+      await expect(controls).toBeInViewport();
+    }
+    const before = (await this.readScroll()).top;
+    expect(await this.wheelDown(4), 'scrolled further down').toBeGreaterThan(before);
+    await assertPinned();
+  }
+
+  // The user's place holds: scrolled into the first kind, the row at the top of the list stays exactly where it
+  // is while that kind's next page arrives and mounts; and a kind further down, closed and opened again, moves
+  // neither its own heading nor the rows above it.
+  async expectPlaceKeptWhileLoadingAndExpanding(kind = 'case') {
+    const { page, kindGroups, scrollArea } = this.utilityEditsQueueTab;
+    await this.utilityEditsQueueTab.viewButton('Grouped').click();
+    await this.wheelToEnd(-1);
+    // A long kind reads its next page while its loaded end is still a few screens away, so that end is never
+    // reached by scrolling. Scroll into the kind until it asks for its next page; the network is slowed meanwhile,
+    // so the page is still on its way when the row at the top is read. Earlier scrolling may have read several of
+    // its pages already, so its loaded end can lie any distance down: scroll until it asks, or the list ends.
+    const session = await page.context().newCDPSession(page);
+    let anchor;
+    let loadingTops;
+    try {
+      await session.send('Network.enable');
+      await session.send('Network.emulateNetworkConditions', { offline: false, latency: 2000, downloadThroughput: -1, uploadThroughput: -1 });
+      let asked = null;
+      const nextPageAsked = page.waitForRequest((request) => new URL(request.url()).pathname
+        === `/api/musicbrainz/corrections/edits/${kind}` && new URL(request.url()).searchParams.has('after'), { timeout: 30000 })
+        .then((request) => { asked = request; return request; });
+      await scrollArea.hover();
+      while (!asked) {
+        const { top, max } = await this.readScroll();
+        if (top >= max - 1) break;
+        await page.mouse.wheel(0, 400);
+        await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+      }
+      const request = await nextPageAsked;
+      let answeredAt = 0;
+      const nextPage = request.response().then((response) => { answeredAt = Date.now(); return response; });
+      anchor = await this.readAnchor();
+      const anchoredAt = Date.now();
+      // Every frame until the page has arrived and settled, the anchor row's top is read.
+      const whileLoading = this.sampleRowTops(anchor.id, 4000);
+      await nextPage;
+      expect(answeredAt, 'the page arrives after the row at the top was read').toBeGreaterThan(anchoredAt);
+      loadingTops = await whileLoading;
+    } finally {
+      await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await session.detach();
+    }
+    expect(loadingTops.filter((top) => top === null), 'the row stays mounted while the page arrives').toEqual([]);
+    expect(Math.max(...loadingTops.map((top) => Math.abs(top - anchor.top))), 'loading a page never moves the row').toBeLessThanOrEqual(1);
+    // A kind lower in the list: its heading brought on screen, then closed and opened again by a click. Its heading
+    // must be reachable, so the kind just above it is not the long one, whose end keeps moving away as it reads on.
+    // parity-check: allow-read-only-measurement-evaluate -- the kinds in their order
+    const names = await kindGroups.evaluateAll((groups) => groups.map((group) => group.getAttribute('data-edits-queue-kind-group')));
+    const own = names.indexOf(kind);
+    expect(own, 'the long kind is listed').toBeGreaterThanOrEqual(0);
+    const below = names[own + 2];
+    expect(below, `a kind two places below the long one (listed: ${names.join(', ')})`).toBeTruthy();
+    const summary = this.utilityEditsQueueTab.kindSummary(below);
+    await this.wheelUntilOnScreen(summary);
+    const above = await this.readAnchor();
+    const headingTop = (await summary.boundingBox()).y;
+    for (const step of ['close', 'open']) {
+      const expanding = this.sampleRowTops(above.id, 1500);
+      await summary.click();
+      const tops = await expanding;
+      expect(Math.max(...tops.map((top) => Math.abs(top - above.top))), `${step} a kind below never moves the rows above it`).toBeLessThanOrEqual(1);
+      expect(Math.abs((await summary.boundingBox()).y - headingTop), `${step} keeps the kind's heading in place`).toBeLessThanOrEqual(1);
+    }
+    expect((await this.readAnchor()).id, 'the same row is still first on screen').toBe(above.id);
+    return { anchor: anchor.id, frames: loadingTops.length, kindBelow: below };
+  }
+}

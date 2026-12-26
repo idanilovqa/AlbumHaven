@@ -317,7 +317,7 @@ def test_removal_route_requires_both_delete_actions_and_exact_confirmation(monke
     monkeypatch.setattr(routes, "_json_payload", payload)
     monkeypatch.setattr(routes, "DuplicateCopyRemovalService", Removal)
     request = SimpleNamespace(
-        state=SimpleNamespace(current_actor=SimpleNamespace(current_library_id=5)),
+        state=SimpleNamespace(current_actor=SimpleNamespace(current_library_id=5, account_id=3)),
         app=SimpleNamespace(state=SimpleNamespace(
             config={},
             auth_policy_config={"hmac": {"secret": "s" * 32, "key_version": 7}},
@@ -332,6 +332,11 @@ def test_removal_route_requires_both_delete_actions_and_exact_confirmation(monke
         "album_key": "album:key",
         "copy_ref": "dcr1.7.copy",
         "confirmation_ref": "dcc1.7.confirmation",
+        # Extra files (artwork, booklets) move with the kept copy only when the request asks.
+        "copy_extra_files": False,
+        # The actor whose rating a choice keeps; no choice was sent.
+        "account_id": 3,
+        "rating_choice": None,
     }]
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"

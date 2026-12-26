@@ -7,6 +7,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from mutagen.id3 import ID3
 
 from music_app.services import metadata
 
@@ -332,10 +333,9 @@ class _FakeId3Frame:
         self.text = text
 
 
-class _FakeId3Tags:
-    __module__ = "mutagen.id3"
-
+class _FakeId3Tags(ID3):
     def __init__(self):
+        super().__init__()
         self._frames: dict[str, list[object]] = {}
 
     def getall(self, key: str):
@@ -622,7 +622,6 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
         "track_number": "7",
         "disc_number": "2",
         "edition": "Anniversary Edition",
-        "album_rating": "8",
     }
 
     changed, changed_fields = metadata.apply_text_repairs_to_file(track_path, repairs)
@@ -649,14 +648,13 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
         "track_number": str(parsed["track_number"]),
         "disc_number": str(parsed["disc_number"]),
         "edition": parsed["edition"],
-        "album_rating": str(parsed["album_rating"]),
     } == repairs
+    assert parsed["album_rating"] == 4, "a tag write changed the file's rating"
 
     blank_repairs = {
         "album": "",
         "genre": "",
         "edition": "",
-        "album_rating": "",
     }
     changed, changed_fields = metadata.apply_text_repairs_to_file(
         track_path,
@@ -669,7 +667,7 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
     assert parsed["album"] == ""
     assert parsed["genre"] is None
     assert parsed["edition"] is None
-    assert parsed["album_rating"] is None
+    assert parsed["album_rating"] == 4
 
 
 def test_apply_text_repairs_raises_when_reopened_value_does_not_match(monkeypatch):
@@ -1054,6 +1052,40 @@ def test_untagged_cue_image_takes_artist_album_date_and_genre_from_its_cue_sheet
     assert metadata["genre"] == "Rock"
 
 
+def test_a_wavpack_stream_wrapped_in_a_disc_image_has_its_duration(tmp_path):
+    # An ".iso.wv" rip: the WavPack stream starts at byte 51200 of a disc image, where mutagen finds no
+    # stream; without a duration its CUE sheet cannot end the last track.
+    from music_app.services.metadata import read_metadata_for_file
+    from tests.py.lossless_formats_testing import wrap_in_iso_image, write_tagged_track
+
+    stream = write_tagged_track(tmp_path / "stream.wv", seconds=3, tags={})
+    image = wrap_in_iso_image(stream, tmp_path / "Concert.iso.wv")
+
+    metadata = read_metadata_for_file(image)
+
+    assert metadata["duration_seconds"] == 3
+    assert metadata["codec"] == "WavPack"
+
+
+@pytest.mark.parametrize("sheet_name", ["album.cue", "image.wav.cue"])
+def test_an_image_renamed_after_its_sheet_still_takes_the_sheets_album(tmp_path, sheet_name):
+    # A CUE sheet always wins: its FILE line names the image's old name, and the folder holds only that image.
+    from music_app.services.metadata import cue_album_tags
+
+    image = tmp_path / "image.wav"
+    _silent_wav(image)
+    (tmp_path / sheet_name).write_text(
+        'PERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "image.by.uploader.wav" WAVE\n'
+        '  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n', encoding="utf-8")
+    (tmp_path / "rip.log").write_text("log", encoding="utf-8")
+
+    assert cue_album_tags(image) == {"album": ["Cue Album"], "albumartist": ["Cue Artist"], "artist": ["Cue Artist"]}
+
+    other = tmp_path / "other.wav"
+    _silent_wav(other)
+    assert cue_album_tags(image) == {}, "with two images the sheet's file is unknown"
+
+
 def test_cue_sheet_never_overrides_tags_written_in_the_audio_file_or_another_files_sheet(tmp_path, monkeypatch):
     from music_app.services import metadata as metadata_module
 
@@ -1112,3 +1144,57 @@ def test_file_free_repair_returns_only_entries_whose_tags_the_upgrade_changes():
     # An entry that needs a read, or is current, is never repaired without one.
     assert repair_stored_entry_without_read({**lost, "metadata_schema_version": 5}) is None
     assert repair_stored_entry_without_read({**repaired}) is None
+
+
+def test_no_media_write_ever_writes_a_rating_tag(tmp_path: Path):
+    """Ratings live only in the app: a write naming album_rating is refused before the file is opened."""
+    from music_app.services import metadata
+
+    path = tmp_path / "song.mp3"
+    path.write_bytes(b"not audio")
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError, match="rating"):
+        metadata.apply_text_repairs_to_file(path, {"album_rating": "8"})
+    with pytest.raises(ValueError, match="rating"):
+        metadata.apply_text_repairs_to_file(path, {"title": "New Song", "album_rating": ""})
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("extension, codec", [("m4a", "aac"), ("flac", "flac"), ("mp3", "libmp3lame")])
+def test_an_edition_is_written_read_back_and_cleared_in_every_format(tmp_path, extension, codec):
+    path = tmp_path / f"track.{extension}"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", "-c:a", codec, str(path)], check=True)
+
+    for edition in ("Deluxe Edition", ""):
+        metadata.apply_text_repairs_to_file(path, {"album": "Quiet Harbour", "edition": edition})
+        assert metadata.read_editable_tag_values(path, {"edition"}) == {"edition": edition}
+        assert (metadata.read_metadata_for_file(path)["edition"] or "") == edition
+
+
+@pytest.mark.parametrize("name", ["EDITION", "VERSION"])
+def test_the_edition_the_app_writes_is_read_before_another_programs(tmp_path, name):
+    from mutagen.flac import FLAC
+
+    path = tmp_path / "track.flac"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    audio = FLAC(path)
+    audio[name] = ["2011 Remaster"]
+    audio.save()
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster"
+
+    metadata.apply_text_repairs_to_file(path, {"edition": "2011 Remaster, Deluxe Edition"})
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster, Deluxe Edition"
+
+
+def test_an_mp3s_written_edition_is_read_before_another_programs(tmp_path):
+    from mutagen.id3 import ID3, TXXX
+
+    path = tmp_path / "track.mp3"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    tags = ID3(path)
+    tags.add(TXXX(encoding=3, desc="Edition", text=["2011 Remaster"]))
+    tags.save(path)
+
+    metadata.apply_text_repairs_to_file(path, {"edition": "2011 Remaster, Deluxe Edition"})
+    assert metadata.read_metadata_for_file(path)["edition"] == "2011 Remaster, Deluxe Edition"

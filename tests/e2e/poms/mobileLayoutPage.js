@@ -1,6 +1,7 @@
 import { expect } from '../helpers/clockExpect.js';
 import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
+import { readThemeColorChannels } from './settingsModalAppBar.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
 // The owner-approved indicator dot (2026-12-01): one solid 8 px fill, no ring.
@@ -18,10 +19,19 @@ export class MobileLayoutPage {
     this.password = page.getByLabel('Password', { exact: true });
     this.signInButton = page.getByRole('button', { name: 'Sign in', exact: true });
     this.appShell = page.locator('#app-shell');
+    this.documentRoot = page.locator('html');
     this.home = page.locator('#mobile-home');
     this.homeLink = page.locator('[data-library-home="1"]');
     this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
     this.galleryContextName = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
+    this.galleryBar = page.locator('[data-gallery-bar-instance="gallery"]');
+    // The library trees' entries: All artists, every entry drawn or announced as selected, the marked artist.
+    this.allArtistsTreeEntry = page.locator('#sidebar-list [data-sidebar-all-artists="1"]');
+    this.selectedTreeEntries = page.locator('#sidebar-list [data-navigation-tree-item]:is([aria-current], .is-selected, .active)');
+    this.markedArtistTreeEntry = page.locator('#sidebar-list [data-sidebar-artist][aria-current="true"]');
+    // The collapsed side bar's view buttons (Artists, Series, Custom Collections).
+    this.collapsedRailViewButtons = page.locator('#shell-navigation-compact [data-library-navigation-mode]');
+    this.looseTracksPage = page.locator('#non-album-modal');
     // Owner-approved 2026-11-29: on a phone the drawer's pressed Artists mode button carries the "Artists" label (146e0d988).
     this.artistHeading = page.locator('#shell-navigation-rail :is(h2, .mobile-artists-mode-button[aria-pressed="true"]):visible');
     this.homeCards = this.home.locator('.album-card');
@@ -46,6 +56,8 @@ export class MobileLayoutPage {
     this.galleryAlbums = this.galleryCards.locator('[data-open-tracklist]');
     this.galleryCardTitles = this.galleryCards.locator('.album-title-button');
     this.galleryGrid = this.galleryCards.first().locator('..');
+    this.albumContextMenu = page.locator('#album-card-context-menu');
+    this.albumContextMenuItems = this.albumContextMenu.locator('.album-card-context-menu-item');
     this.albumIdentity = page.locator('.mobile-album-identity');
     this.albumIdentityCopy = this.albumIdentity.locator('.album-details-header__copy');
     this.albumIdentityTitle = this.albumIdentity.locator('.album-details-header__primary');
@@ -371,6 +383,113 @@ export class MobileLayoutPage {
     await expect(this.galleryCards.first()).toBeVisible();
   }
 
+  // Settings > Album page > Transliteration (D2 row 21).
+  get albumPageSettings() {
+    return this.page.locator('.appearance-album-page');
+  }
+
+  get latinLanguagesSection() {
+    return this.albumPageSettings.locator('.appearance-transliteration-picker');
+  }
+
+  get latinLanguagesLabel() {
+    return this.latinLanguagesSection.locator('strong').first();
+  }
+
+  get latinLanguagePillArea() {
+    return this.albumPageSettings.locator('[data-latin-language-pills]');
+  }
+
+  get latinLanguagesSectionPills() {
+    return this.latinLanguagesSection.locator('[data-latin-language-pills] .ui-metadata-pill--removable');
+  }
+
+  // The preview's Latin form of one language's title.
+  latinPreview(language) {
+    return this.page.locator(`[data-latin-preview="${language}"]`);
+  }
+
+  get latinLanguagesButton() {
+    return this.page.locator('.appearance-album-page [data-account-menu-trigger]', { hasText: 'Choose languages' });
+  }
+
+  latinLanguageSwitch(label) {
+    return this.page.locator('.appearance-album-page [data-latin-language-switch]').filter({ hasText: label });
+  }
+
+  get latinLanguagePills() {
+    return this.page.locator('.appearance-album-page [data-latin-language-pills] .ui-metadata-pill--removable');
+  }
+
+  // A pill's painted fill, border and ink, beside the neutral control tokens an untoned pill takes them from.
+  async readPillColors(pill) {
+    // parity-check: allow-read-only-measurement-evaluate -- read one pill's computed colours and the page's tokens.
+    const { painted, tokens } = await pill.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        painted: [style.backgroundColor, style.borderTopColor, style.color],
+        tokens: ['control', 'line', 'ink'].map((token) => style.getPropertyValue(`--appearance-${token}`).trim()),
+      };
+    });
+    return { painted, neutral: tokens.map((token) => `rgb(${readThemeColorChannels(token).map(Math.round).join(', ')})`) };
+  }
+
+  // A phone tracklist's row by a text it shows, and the parts of its second line (D2 row 20).
+  trackRow(text) {
+    return this.trackTable.locator('[data-track-row-path]').filter({ hasText: text });
+  }
+
+  trackLatinForm(row) {
+    return row.locator('.album-track-table__transliteration');
+  }
+
+  trackLatinDot(row) {
+    return this.trackLatinForm(row).locator('[aria-hidden="true"]');
+  }
+
+  trackCredit(row) {
+    return row.locator('.album-track-table__secondary');
+  }
+
+  trackCreditGuest(row) {
+    return this.trackCredit(row).locator('.album-track-table__credit-guest');
+  }
+
+  trackCreditOutsideLibrary(row) {
+    return this.trackCredit(row).locator('[title="Not in your library"]');
+  }
+
+  // The boxes of a title's own text and of the first line its Latin form paints.
+  async readTitleAndLatinLines(row) {
+    const [title, latin] = await Promise.all([
+      // parity-check: allow-read-only-measurement-evaluate -- measure the title's rendered text.
+      row.locator('.album-track-table__title').evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node.firstChild);
+        return range.getBoundingClientRect().toJSON();
+      }),
+      // parity-check: allow-read-only-measurement-evaluate -- measure the Latin form's first rendered line.
+      this.trackLatinForm(row).evaluate((node) => node.getClientRects()[0].toJSON()),
+    ]);
+    return { title, latin };
+  }
+
+  cardArtwork(card) {
+    return card.locator('.album-card__artbox-trigger');
+  }
+
+  cardTextSourceMarks(card) {
+    return card.locator('.gallery-card-info .gallery-source-action');
+  }
+
+  async readSourceGlyphFrame(glyph) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the glyph's computed border, fill and shadow.
+    return glyph.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [style.borderTopWidth, style.backgroundColor, style.boxShadow];
+    });
+  }
+
   albumLayout(value) {
     if (!['classic_bar', 'stacked_bar', 'editorial_canvas'].includes(value)) throw new TypeError('Invalid album layout');
     return this.page.locator(`.appearance-album-layout-card[data-album-details-layout="${value}"]`);
@@ -538,8 +657,9 @@ export class MobileLayoutPage {
     await expect(this.viewCluster).not.toHaveClass(/is-open/);
   }
 
+  // The tree row of exactly this artist, not one whose longer name contains it.
   artist(name) {
-    return this.page.locator('#sidebar-list [data-sidebar-artist]').filter({ hasText: name }).first();
+    return this.page.locator(`#sidebar-list [data-sidebar-artist=${JSON.stringify(name)}]`).first();
   }
 
   treeArtistNames() {
@@ -755,8 +875,9 @@ export class MobileLayoutPage {
     } finally { await cdp.detach(); }
   }
 
-  async longPressAlbum() {
-    const box = await this.galleryCards.first().boundingBox();
+  async longPressAlbum(title = null) {
+    const card = title ? this.galleryCards.filter({ has: this.page.getByRole('button', { name: title, exact: true }) }) : this.galleryCards.first();
+    const box = await card.boundingBox();
     const cdp = await this.page.context().newCDPSession(this.page);
     try {
       await cdp.send('Input.synthesizeTapGesture', {
@@ -764,6 +885,33 @@ export class MobileLayoutPage {
         duration: 1000, gestureSourceType: 'touch',
       });
     } finally { await cdp.detach(); }
+  }
+
+  async dismissAlbumContextMenu() {
+    await this.page.keyboard.press('Escape');
+    await expect(this.albumContextMenu).toBeHidden();
+  }
+
+  // The rendered lines of a gallery card title, for the two-line clamp (D2 U2).
+  async cardTitleLines(title) {
+    const button = this.galleryCards.getByRole('button', { name: title, exact: true });
+    // parity-check: allow-read-only-measurement-evaluate -- reads the rendered line boxes of a real card title.
+    const { rects, bottom, width, clamped } = await button.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('[data-gallery-metadata-text]'));
+      return {
+        rects: Array.from(range.getClientRects(), ({ top, left, right }) => ({ top, left, right })),
+        bottom: node.getBoundingClientRect().bottom,
+        width: node.clientWidth,
+        clamped: node.classList.contains('gallery-card__title--clamped'),
+      };
+    });
+    const rows = [];
+    for (const rect of rects) {
+      const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+      if (row) row.right = Math.max(row.right, rect.right); else rows.push(rect);
+    }
+    return { width, visible: rows.filter((row) => row.top < bottom - 2).map((row) => row.right - row.left), clamped };
   }
 
   async nativePinch(scale) {
@@ -1005,4 +1153,42 @@ export class MobileLayoutPage {
     // parity-check: allow-read-only-measurement-evaluate -- measure rendered document width without changing application state.
     return this.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   }
+
+  // The Gallery header's name, sub-line and actions as drawn: their boxes, the name's line count and whether it is cut,
+  // and whether the Artist Family button is drawn at all.
+  async readGalleryHeaderLayout() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the Gallery header's drawn name, sub-line and actions
+    return this.page.locator('[data-gallery-bar-instance="gallery"]').evaluate((bar) => {
+      const shown = (element) => Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden');
+      const box = (element) => {
+        if (!shown(element)) return null;
+        const rect = element.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
+      };
+      const name = bar.querySelector('[data-gallery-context-name]');
+      const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight) || name.getBoundingClientRect().height;
+      const subLine = [...bar.querySelectorAll('[data-gallery-context-mobile-summary], [data-gallery-context-summary]')]
+        .find((element) => shown(element) && element.textContent.trim());
+      const family = bar.querySelector('[data-gallery-bar-action="artist-family"]');
+      return {
+        kind: bar.dataset.galleryContextKind,
+        controlsBelow: bar.classList.contains('is-controls-below'),
+        name: name.textContent,
+        nameBox: box(name),
+        nameLines: Math.round(name.getBoundingClientRect().height / lineHeight),
+        nameCut: name.scrollWidth > name.clientWidth + 1,
+        // Its parts as drawn, one after another: the dot between two parts is drawn by CSS, not text.
+        subLine: subLine ? [...subLine.childNodes].map((node) => node.textContent.replace(/\s+/gu, ' ').trim()).filter(Boolean).join(' ') : '',
+        subLineBox: box(subLine),
+        actionsBox: box(bar.querySelector('.gallery-bar__actions')),
+        familyDrawn: shown(family),
+      };
+    });
+  }
+
+
+  collapsedRailViewButton(mode) {
+    return this.page.locator(`#shell-navigation-compact [data-library-navigation-mode="${mode}"]`);
+  }
+
 }

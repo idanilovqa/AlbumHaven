@@ -151,6 +151,17 @@
   .album-card[data-gallery-display="cards"] .album-title { font-size: 12px; line-height: 1.3; margin: 0; }
   .album-card[data-gallery-display="cards"] .album-meta-row { font-size: 10px; gap: 3px; }
   .album-card[data-gallery-display="cards"] .album-subtitle { font-size: 10px; margin: 0; }
+  /* A phone card's title has no Latin form in it: list rows show it on its own line, cards none (U2). */
+  .album-card .gallery-card__title-latin-inline { display: none; }
+  /* The album title's Latin form, first in the meta row right under the title, small and dimmed;
+     the row's line gaps tighten so the row keeps its height (approved b3-1d3). */
+  .album-card[data-gallery-display="list"] .gallery-card__title-latin { display: block; grid-column: 1 / -1; font-size: 11px; line-height: 1.25; margin: 0 0 1px; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card__title-latin { display: none; }
+  .album-card[data-gallery-display="list"] .gallery-card-info.gallery-card-info--latin { row-gap: 2px; padding-block: 4px; }
+  .album-card[data-gallery-display="list"] .gallery-card-info.gallery-card-info--latin .album-title { margin: 0 0 1px; }
+  .album-card[data-gallery-display="list"] .gallery-card-info.gallery-card-info--latin .album-meta-row { row-gap: 0; line-height: 1.25; }
+  .album-card[data-gallery-display="list"] .gallery-card-info.gallery-card-info--latin .chip-row { margin-top: 2px; }
+  .album-details-header .album-details-header__romanized { display: block; }
   .album-card[data-gallery-display="cards"] :is(.album-subtitle, .album-title-button) { white-space: nowrap; overflow-wrap: normal; }
   .album-card[data-gallery-display="cards"] .chip-row { font-size: 10px; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
   .album-card .gallery-card__status-group {
@@ -162,17 +173,16 @@
     justify-self: start;
     min-width: 0;
   }
-  .album-card .gallery-card__source-actions {
-    position: static;
-    z-index: 6;
-    flex-direction: row;
-    gap: 2px;
-    pointer-events: none;
-  }
-  .album-card .gallery-card__source-actions--artwork { display: none; }
-  .album-card .gallery-card__source-actions--details { display: flex; }
+  /* D2 rows 38/39: the source glyphs sit in a row at the cover's top-left, the warning's triangle at its bottom-right.
+     A list row's cover is its first grid column, centred in the row: the markers take that grid area as their box. */
+  .album-card .gallery-card__source-actions { top: 0; left: 0; flex-direction: row; gap: 0; max-width: 100%; }
+  .album-card .gallery-source-action--duplicate { right: 0; bottom: 0; }
+  /* A missing album's triangle sits right above its "Album not found" alert (10px inset, 30px tall). */
+  .album-card:has(.album-artbox--missing) .gallery-source-action--duplicate { bottom: 40px; }
+  .album-card[data-gallery-display="list"] :is(.gallery-card__source-overlay, .gallery-card__source-actions) { grid-area: 1 / 1; inset: calc(50% - 36px) auto auto 8px; }
+  .album-card[data-gallery-display="list"] .gallery-card__source-overlay { width: 72px; height: 72px; aspect-ratio: auto; }
   .album-card[data-gallery-display="covers"] .gallery-card__source-actions { display: none; }
-  .album-card .gallery-card__source-actions { opacity: 1; }
+  .album-card :is(.gallery-card__source-overlay, .gallery-card__source-actions) { opacity: 1; }
   .album-card .gallery-source-action { pointer-events: auto; }
   .mobile-home-grid { grid-template-columns: repeat(var(--mobile-gallery-columns, 3), minmax(0, 1fr)); gap: 12px; }
   .mobile-home-grid[data-view="list"] { grid-template-columns: 1fr; }
@@ -347,13 +357,19 @@
   .mobile-album-identity [hidden] { display: none !important; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-overview { grid-template-columns: 32px clamp(96px, 28.7vw, 112px) minmax(0, 1fr); }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-identity { grid-column: 3; grid-row: 1; align-self: start; margin-bottom: 40px; }
-  #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-identity .album-details-header__primary { font-size: 16px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-identity .album-details-header__primary { font-size: 16px; line-height: 20px; overflow: visible; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-identity .album-details-header__eyebrow { margin: 0 0 4px; line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-identity .album-details-header__secondary { margin-top: 4px; font-size: 11px; line-height: 14px; white-space: nowrap; }
   #track-modal.is-mobile-page[data-mobile-album-layout="stacked_bar"] .mobile-album-actions { grid-column: 3; grid-row: 1; align-self: end; justify-self: end; flex-direction: row; }
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-overview { grid-template-columns: 32px minmax(0, 1fr) 32px; }
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-actions { grid-column: 3; grid-row: 1; align-self: start; justify-self: end; flex-direction: column; }
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity { grid-column: 1 / -1; grid-row: 2; text-align: center; }
+  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-overview > .album-details-genres { grid-column: 1 / -1; grid-row: 3; justify-self: center; margin-top: 0; }
+  /* The edition starts a line of its own under a one-line title. Under a wrapped title it follows on the last line
+     where all of it fits: it wraps as one box, and only a first line's space pushes it down. */
+  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary::first-line { word-spacing: 100vw; }
+  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary > .album-details-header__name { word-spacing: 0; }
+  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary > .album-details-header__edition { display: inline-block; max-width: 100%; word-spacing: 0; }
   /* The title row is a flex row for its quality alert; it centers under the cover with the line above it. */
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary-row { justify-content: center; }
   .is-mobile-page .appearance-album-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -450,6 +466,8 @@
 @media (max-width: 900px) {
   :is(button, a, [role="button"], .album-track-table__row) { -webkit-tap-highlight-color: transparent; }
   .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
+  /* A header action the view leaves out (Artist Family outside an artist gallery) is not drawn. */
+  .gallery-bar .gallery-action-button[hidden] { display: none; }
   .gallery-bar .gallery-info-button { width: 40px; height: 40px; }
   .gallery-bar { align-items: flex-start; }
   .gallery-bar__title { min-height: 40px; margin: 0; align-items: center; }
@@ -694,8 +712,12 @@
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres::before { margin-left: 0; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below > .gallery-bar__actions { grid-row: 2; block-size: auto; align-self: center; margin: 0; }
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"].is-controls-below .gallery-bar__artist-mobile-summary { align-self: center; margin-top: 0; margin-inline-end: 4px; }
+  /* An artist or series name too long for its line keeps one line: the controls move down beside the sub-line, which
+     stays right under the name; both are top-aligned, never centred on the buttons. */
+  [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"].is-controls-below > .gallery-bar__actions {
+    grid-column: actions; grid-row: 2; block-size: auto; align-self: start; margin: 0; }
+  [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"].is-controls-below :is(.gallery-bar__summary, .gallery-bar__artist-mobile-summary) {
+    grid-row: 2; align-self: start; margin-inline-end: 4px; }
   /* Every phone header hamburger is the Gallery hamburger: no border, fill or ring, hovered or not. */
   :root .gallery-bar :is(#mobile-library-button, #mobile-page-library-button, #mobile-settings-button, [data-settings-nav-toggle]) {
     border: 0 !important; background: transparent !important; box-shadow: none !important;
@@ -743,6 +765,10 @@
 #utility-modal.is-mobile-page .utility-modal-body { overflow: visible; }
 #utility-modal.is-mobile-page .utility-detail { overflow: visible; }
 .mobile-loop-count { display: block; }
+/* An album page's genre ends the header's second line; a long line clips the genre, never the artist or year. */
+.mobile-page-romanized { display: block; color: var(--muted); }
+/* Stacked and Editorial show it in the body identity instead; their pinned bar keeps its two lines. */
+.mobile-page-header[data-inline-album-layout="true"] .mobile-page-romanized { display: none; }
 #utility-modal[data-active-tab="integrations"] .confirm-modal-actions { gap: 10px; }
 [data-reload-library-settings] { margin-right: auto; }
 .library-settings-root-row { gap: 10px; }
@@ -758,8 +784,7 @@
   /* A mobile Settings page is the plain page background: its controls are separate elements. */
   #utility-modal.is-mobile-page .utility-modal-body { background: transparent; }
   #utility-modal.is-mobile-page[data-active-tab="rules"] .utility-detail { flex: none; }
-  #utility-modal.is-mobile-page .utility-detail-header { grid-template-columns: 84px minmax(0, 1fr) auto; }
-  #utility-modal.is-mobile-page .utility-detail-cover { width: 84px; height: 84px; flex-basis: 84px; }
+  #utility-modal.is-mobile-page { --utility-detail-cover-size: 84px; }
   #utility-modal.is-mobile-page .utility-detail-summary { grid-column: 2; grid-row: 1; }
   :root .is-mobile-page .utility-loop-entry .utility-loop-repeat.is-active:is(button, :hover, :active, :focus) { background: var(--appearance-primary-button) !important; color: var(--appearance-primary-button-ink) !important; border-color: var(--appearance-primary-button); }
 }
@@ -847,6 +872,11 @@
     display: block; min-height: 0; line-height: 22px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* One line for a title and its edition: the title shortens first. */
+  .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-title.has-edition,
+  .album-card[data-gallery-display="list"] .gallery-card-info--edition .album-title-button [data-gallery-metadata-text] { display: flex; gap: .25em; max-width: 100%; animation: none; }
+  :is(#mobile-page-title > .album-details-header__name, .album-card[data-gallery-display="list"] .gallery-card__title-name) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  :is(#mobile-page-title > .album-details-header__edition, .album-card[data-gallery-display="list"] .gallery-card__edition) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
   .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-summary {
     line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
@@ -859,10 +889,24 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
+  /* A card's genres sit on its bottom line, left of the length, so a card with genres keeps the height of one
+     without (U17); the list takes only the room left, never the track count's, the length's or the icon's. A phone
+     list row puts them at the right of its tracks line. */
+  .album-card .gallery-card-info > .chip-row > .gallery-card__genre { min-width: 0; }
+  .album-card[data-gallery-display="list"] .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 3; grid-row: 3; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres .album-length { grid-column: 4; }
+  /* Cards in a row keep their genres at the same level (row 32): the bottom line takes the card's spare height and
+     its items sit on its bottom edge. The genre box has no height of its own, its pills rising from that edge, so
+     a pill taller than the length never makes the line taller; nor does its width widen a column it spans. */
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-rows: auto 1fr auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres > .album-meta-row { align-self: start; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres :is(.track-count, .album-length, .gallery-card__status-group, .rating-row) { align-self: end; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { align-self: end; align-items: flex-end; height: 0; contain: inline-size; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
-  .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))):not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .track-count { grid-column: 1 / 3; }
-  :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / 3; }
+  .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / 3; }
   .album-card .rating-text { font-size: clamp(8px, 8cqi, 11px); line-height: 1.3; white-space: nowrap; padding: 2px 4px; }
   .album-card .gallery-card-info :is(.track-count, .album-length) { line-height: 1.3; }
   /* Keep rating + tracks together even in three-column phone grids. Duration
@@ -871,11 +915,11 @@
     .album-card .gallery-card-info .track-count { grid-column-end: -1; }
     .album-card .gallery-card-info > .gallery-card__status-group { display: contents; }
     .album-card .gallery-card__status-group > .rating-row { grid-column: 1; grid-row: 3; }
-    .album-card .gallery-card__status-group > .gallery-card__source-actions { grid-column: 1; grid-row: 4; justify-self: start; }
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))) .track-count { grid-column: 1 / -1; }
-    .album-card .gallery-card-info .album-length { grid-column: 2 / -1; grid-row: 4; }
-    .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .album-length,
-    :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info .album-length { grid-column: 1 / -1; }
+    .album-card .gallery-card-info .album-length { grid-column: 1 / -1; grid-row: 4; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto 1fr auto auto; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 1 / 3; grid-row: 4; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres .album-length { grid-column: 3; }
   }
 
   /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,

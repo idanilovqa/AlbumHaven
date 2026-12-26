@@ -1,0 +1,1211 @@
+"""Edits Queue "Write to files" and the hourly "Auto submit bulks": the MusicBrainz corrections writer.
+
+Nothing is written while ALBUM_HAVEN_MB_FILE_WRITES_ENABLED is off: the route refuses, the hourly run does nothing,
+and a run stops before its next album. With it on, each album is one Edit Tags save as the run's actor, and its
+written rows leave the queue once the save completes. Fixture files only.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
+from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
+from music_app.services import musicbrainz_corrections_write
+from music_app.services.musicbrainz_corrections_write import (
+    AlbumNotWritable, album_folder_moves, album_updates, broken_files, folder_moves)
+from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
+from tests.py.test_musicbrainz_enrichment_asgi import actor_with
+from tests.py.test_musicbrainz_lookup_asgi import request
+
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+
+
+def writer_owner():
+    # On the web, writing tags takes the administrator capability besides Edit (capability presets).
+    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                      "capability.admin")
+
+
+
+
+def _row(field, proposed, disc=0, track=0, current="old"):
+    return {"library_id": 1, "album_id": 5, "field": field, "disc_number": disc, "track_number": track,
+            "current_value": current, "proposed_value": proposed}
+
+
+def _track(path, disc, number):
+    return {"track_id": number, "path": path, "disc_number": disc, "track_number": number}
+
+
+ALBUM = {"library_id": 1, "album_id": 5,
+         "rows": [_row("album_artist", "Fixture Band"), _row("title", "Lantern Song", 1, 2, "Lantern Sng"),
+                  _row("disc_total", "1")],
+         "tracks": [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2)]}
+
+
+def test_an_albums_rows_become_one_edit_tags_update_per_file():
+    updates, count = album_updates(ALBUM)
+
+    assert count == 3
+    assert updates == {
+        "/fixture/a/01.flac": {"album_artist": "Fixture Band", "total_discs": "1"},
+        "/fixture/a/02.flac": {"album_artist": "Fixture Band", "total_discs": "1", "title": "Lantern Song"},
+    }
+
+
+def test_a_disc_of_a_split_album_writes_its_disc_number_to_each_track_it_names():
+    # MBID Info's disc_split rows name each track by its local place (disc 1) and propose the release's disc.
+    album = {**ALBUM, "rows": [_row("disc_number", "2", 1, 1, "1"), _row("disc_number", "2", 1, 2, "1")],
+             "tracks": [*ALBUM["tracks"], _track("/fixture/a/2-01.flac", 2, 1)]}
+
+    assert album_updates(album) == ({"/fixture/a/01.flac": {"disc_number": "2"},
+                                     "/fixture/a/02.flac": {"disc_number": "2"}}, 2)
+
+
+def test_picked_rows_alone_are_written():
+    updates, count = album_updates(ALBUM, [{**ALBUM["rows"][1], "album_key": "lumor"}])
+
+    assert (updates, count) == ({"/fixture/a/02.flac": {"title": "Lantern Song"}}, 1)
+
+
+@pytest.mark.parametrize("album,reason", [
+    ({**ALBUM, "rows": [_row("title", "X", 1, 9)]}, "no disc 1 track 9"),
+    ({**ALBUM, "tracks": [{**_track(None, 1, 1), "cue": True}, _track("/fixture/a/02.flac", 1, 2)]}, "CUE"),
+    ({**ALBUM, "rows": [_row("title", "X", 1, 2), _row("title", "Y", 1, 2, "other")]}, "different values"),
+    ({**ALBUM, "rows": [_row("genre", "Rock")]}, "cannot be written"),
+])
+def test_an_album_that_cannot_be_written_as_it_is_is_refused_whole(album, reason):
+    with pytest.raises(AlbumNotWritable, match=reason):
+        album_updates(album)
+
+
+CUE_ALBUM = {"library_id": 1, "album_id": 5,
+             "rows": [_row("album", "Harbor Lights"), _row("year", "1998"), _row("title", "Lantern Song", 1, 2),
+                      _row("artist", "Fixture Band", 1, 1)],
+             "tracks": [{**_track(None, 1, 1), "cue": True}, {**_track(None, 1, 2), "cue": True}]}
+
+
+def test_a_cue_albums_corrections_are_its_tracks_own_fields_kept_apart_for_its_sheet():
+    cue = {}
+    updates, count = album_updates(CUE_ALBUM, cue=cue)
+    assert (updates, count) == ({}, 4)
+    assert cue == {1: {"album": "Harbor Lights", "year": "1998", "artist": "Fixture Band"},
+                   2: {"album": "Harbor Lights", "year": "1998", "title": "Lantern Song"}}
+
+
+def test_a_track_with_no_file_that_is_not_a_cue_track_and_a_field_a_sheet_cannot_hold_are_refused():
+    with pytest.raises(AlbumNotWritable, match="no file"):
+        album_updates({**CUE_ALBUM, "tracks": [_track(None, 1, 1), {**_track(None, 1, 2), "cue": True}]}, cue={})
+    with pytest.raises(AlbumNotWritable, match="CUE sheet"):
+        album_updates({**CUE_ALBUM, "rows": [_row("disc_subtitle", "Live")]}, cue={})
+
+
+def test_a_cue_albums_corrections_are_written_into_its_sheet_by_the_runs_actor(monkeypatch, saves):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    written = []
+    monkeypatch.setattr(writer_module, "_write_cue_tracks",
+                        lambda config, **kwargs: written.append(kwargs) or None)
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=4)
+        await _finish(writer)
+
+    asyncio.run(scenario())
+    assert saves == []  # No Edit Tags save of files: the sheet holds the tracks.
+    expected = {}
+    album_updates(CUE_ALBUM, cue=expected)
+    assert written == [{"library_id": 1, "album_key": "lumor", "account_id": 7, "fields_by_track": expected,
+                        "recorded": []}]
+    assert repository.refreshed == [[5]]
+    assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 4, "failed": 0}
+
+
+def test_a_cue_sheet_that_could_not_be_written_fails_the_album(monkeypatch, saves):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer_module, "_write_cue_tracks", lambda config, **kwargs: "The CUE program changed.")
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=4)
+        await _finish(writer)
+
+    asyncio.run(scenario())
+    assert writer.progress()["failed"] == 1 and writer.progress()["written"] == 0
+
+
+@pytest.fixture()
+def logged(monkeypatch):
+    """Every Log History entry the writer records, as (type, album, its fields)."""
+    entries = []
+    monkeypatch.setattr(writer_module, "record", lambda _config, event, *, album, **entry: entries.append(
+        (event, album.get("album_title"), entry)))
+    return entries
+
+
+def test_written_tags_are_recorded_with_each_fields_old_and_new_value(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "album_title": "Harbor Lights"}})
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=3)
+
+    [(event, album, entry)] = logged
+    assert (event, album, entry["account_id"], entry["library_id"]) == ("musicbrainz_correction", "Harbor Lights", 7, 1)
+    assert "Disc 1 track 2 title: Lantern Sng → Lantern Song" in entry["message"]
+    assert "Album artist: old → Fixture Band" in entry["message"]
+    assert sorted(entry["files"]) == ["/fixture/a/01.flac", "/fixture/a/02.flac"]
+
+
+def test_a_cue_albums_corrections_and_a_failed_album_are_recorded(monkeypatch, saves, logged):
+    repository = Repository({"lumor": CUE_ALBUM})
+    writer = _writer(monkeypatch, repository)
+    outcomes = ["The CUE program changed.", None]
+    monkeypatch.setattr(writer_module, "_write_cue_tracks", lambda config, **kwargs: outcomes.pop(0))
+
+    _run(writer, actor_account_id=7, total_rows=4)
+    assert [(event, entry.get("reason")) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "The CUE program changed.")]
+    _run(writer, actor_account_id=7, total_rows=4)
+    assert [event for event, _album, _entry in logged][1:] == ["musicbrainz_correction"]
+    assert "Disc 1 track 2 title: old → Lantern Song" in logged[1][2]["message"]
+
+
+@pytest.mark.parametrize("kind,field,event", [("one_file_split", "split", "file_split"),
+                                              ("one_file_cue", "cue", "cue_sheet_write"),
+                                              ("one_file_cue", "cue_replace", "cue_sheet_replace")])
+def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves, logged, kind, field, event):
+    row = {**_row(field, "3", current="Harbor Lights.flac"), "kind": kind}
+    repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded: recorded.append(4))
+    monkeypatch.setattr(writer, "_sheet_before_split", lambda album, album_key, rows, recorded: (None, None))
+    _run(writer, actor_account_id=7, total_rows=1)
+    [(recorded, _album, entry)] = logged
+    assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)
+    # A split's original is gone, so it has no Undo; a written sheet names its record.
+    assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
+
+
+def test_a_tag_write_names_its_record_for_undo_each_field_read_before_and_after(monkeypatch, saves, logged):
+    reads = [{"/fixture/a/02.flac": {"title": "Lantern Sng", "album_artist": "old", "total_discs": ""}},
+             {"/fixture/a/02.flac": {"title": "Lantern Song", "album_artist": "Fixture Band", "total_discs": "1"}}]
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: reads.pop(0))
+    recorded = []
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **kwargs: recorded.append(kwargs) or "tags:5")
+    _run(_writer(monkeypatch, Repository({"lumor": ALBUM})), actor_account_id=7, total_rows=3)
+
+    [(event, _album, entry)] = logged
+    assert (event, entry["undo_ref"]) == ("musicbrainz_correction", "tags:5")
+    [kwargs] = recorded
+    assert (kwargs["library_id"], kwargs["album_key"]) == (1, "lumor")
+    assert {(field["track_id"], field["field"], field["old_value"], field["new_value"]) for field in kwargs["fields"]} \
+        == {(2, "title", "Lantern Sng", "Lantern Song"), (2, "album_artist", "old", "Fixture Band"),
+            (2, "total_discs", "", "1")}
+
+
+class Repository:
+    def __init__(self, albums=None, *, settings=None, total=4):
+        self.albums = albums if albums is not None else {"lumor": ALBUM}
+        self.settings = settings or {}
+        self.total = total
+        self.refreshed = []
+        self.picked = []  # Whether each album's read took every row the user may pick.
+
+    def write_albums(self, *, after, limit):
+        keys = sorted(self.albums)
+        start = 0 if after is None else keys.index(after[1]) + 1
+        return [{"album_key": key, "sort_title": key, "row_count": 3} for key in keys[start:start + limit]]
+
+    def album_write(self, *, album_key, picked=False):
+        self.picked.append(picked)
+        return self.albums[album_key]
+
+    def refresh(self, *, album_ids):
+        self.refreshed.append(list(album_ids))
+
+    def auto_submit(self):
+        return self.settings
+
+    def kinds(self, *, section):
+        return [], self.total
+
+    # The CUE sheets' catch-up (test_musicbrainz_one_file_sheets): none here.
+    def sheet_catch_up(self):
+        return None
+
+    def one_file_sheet_albums(self, *, after, limit):
+        return []
+
+    def save_sheet_catch_up(self, *, after, observed_at):
+        pass
+
+
+def _app(*, enabled, scanning=False):
+    return SimpleNamespace(state=SimpleNamespace(
+        config={"ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": enabled}, library_state={"scan_in_progress": scanning}))
+
+
+@pytest.fixture(autouse=True)
+def no_file_steps(monkeypatch):
+    """No test reaches a database for file steps unless it gives the writer its own."""
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: Steps())
+
+
+@pytest.fixture
+def saves(monkeypatch):
+    """Every Edit Tags save the writer asks for; it completes at once without touching a file."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    calls = []
+
+    async def run_edit_tags_payload(request, payload, *, history_scope, **_kwargs):
+        calls.append((payload, history_scope))
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", run_edit_tags_payload)
+    return calls
+
+
+def _writer(monkeypatch, repository, *, enabled=True, now=NOW):
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    return MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: now)
+
+
+async def _finish(writer):
+    await writer.write_requested()
+
+
+def _run(writer, **kwargs):
+    async def go():
+        writer.start_run(**kwargs)
+        await _finish(writer)
+
+    asyncio.run(go())
+
+
+def test_a_run_writes_each_album_as_one_save_by_its_actor_and_compares_it_again(monkeypatch, saves):
+    repository = Repository({"lumor": ALBUM, "nadir": {**ALBUM, "album_id": 6}})
+    writer = _writer(monkeypatch, repository)
+
+    async def scenario():
+        started = writer.start_run(actor_account_id=7, total_rows=6)
+        assert started["running"] is True and started["rows"] == 6
+        await _finish(writer)
+
+    asyncio.run(scenario())
+
+    assert [payload["updates"] for payload, _scope in saves] == [album_updates(ALBUM)[0]] * 2
+    assert {(scope.library_id, scope.account_id, scope.origin_kind) for _payload, scope in saves} == {
+        (1, 7, "background")}
+    assert repository.refreshed == [[5], [6]]
+    assert {key: writer.progress()[key] for key in ("written", "albums", "failed", "running")} == {
+        "written": 6, "albums": 2, "failed": 0, "running": False}
+
+
+def test_a_failed_album_keeps_its_rows_and_is_tried_again_once_at_the_next_write(monkeypatch, saves):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    attempts, outcomes = [], [({"ok": False, "error": "locked"}, 409)]
+    saved = api_wave_a_asgi_routes.run_edit_tags_payload
+
+    async def failing_once(request, payload, *, history_scope, **kwargs):
+        attempts.append(payload)
+        if outcomes:
+            return outcomes.pop()
+        return await saved(request, payload, history_scope=history_scope, **kwargs)
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing_once)
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    # Once per Write to files: its rows stay as they were (nothing decided, nothing compared again).
+    assert len(attempts) == 1 and writer.progress()["failed"] == 1 and repository.refreshed == []
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert len(attempts) == 2 and repository.refreshed == [[5]]
+    assert {key: writer.progress()[key] for key in ("written", "failed")} == {"written": 3, "failed": 0}
+
+
+def test_with_writing_off_the_route_refuses_and_nothing_starts(monkeypatch, saves):
+    corrections = Corrections()
+    corrections.write_count = lambda: 9
+    built = app(writer_owner(), corrections)
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = False
+    started = []
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(
+        start_run=lambda **kwargs: started.append(kwargs), progress=lambda: None)
+
+    status, payload = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": True})
+    _status, queue = request(built, "GET", "/api/musicbrainz/corrections/edits?section=review")
+
+    assert (status, payload["detail"]) == (409, WRITES_OFF)
+    assert started == [] and saves == []
+    assert queue["writes_enabled"] is False and queue["write_run"] is None
+
+
+def test_with_writing_on_the_route_starts_one_run_as_the_session_owner(monkeypatch):
+    corrections = Corrections()
+    corrections.write_count = lambda: 9
+    built = app(writer_owner(), corrections)
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = True
+    started = []
+
+    def start_run(**kwargs):
+        started.append(kwargs)
+        return {"id": "r1", "rows": kwargs["total_rows"], "running": True} if len(started) == 1 else None
+
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(start_run=start_run, progress=lambda: None)
+    picked = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "track_number": 0,
+              "current_value": "Fixture Singer", "proposed_value": "Fixture Band"}
+
+    first = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"rows": [picked]})
+    again = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": True})
+    bad = request(built, "POST", "/api/musicbrainz/corrections/write", json_body={"all": False})
+
+    assert first == (202, {"run": {"id": "r1", "rows": 1, "running": True}})
+    assert started[0]["actor_account_id"] == 7 and started[0]["rows"] == [picked]
+    assert again[0] == 409 and bad[0] == 400
+
+
+def test_with_writing_off_a_run_stops_before_any_album_and_opens_no_file(monkeypatch, saves, tmp_path):
+    fixture = tmp_path / "01.flac"
+    fixture.write_bytes(b"fLaC fixture")
+    before = (fixture.read_bytes(), fixture.stat().st_mtime_ns)
+    opened = []
+    real_open = open
+
+    def watching_open(file, mode="r", *args, **kwargs):
+        if any(flag in mode for flag in "wax+"):
+            opened.append(str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", watching_open)
+    album = {**ALBUM, "tracks": [_track(str(fixture), 1, 1), _track(str(fixture), 1, 2)]}
+    writer = _writer(monkeypatch, Repository({"lumor": album}), enabled=False)
+
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert saves == [] and opened == []
+    assert (fixture.read_bytes(), fixture.stat().st_mtime_ns) == before
+    assert writer.progress()["albums"] == 0
+
+
+def test_a_run_waits_while_a_scan_runs(monkeypatch, saves):
+    writer = _writer(monkeypatch, Repository())
+    writer._app.state.library_state["scan_in_progress"] = True
+    monkeypatch.setattr(writer_module, "_SCAN_WAIT_SECONDS", 0.01)
+
+    async def scenario():
+        writer.start_run(actor_account_id=7, total_rows=3)
+        writing = asyncio.create_task(_finish(writer))
+        await asyncio.sleep(0.05)
+        assert saves == []
+        writer._app.state.library_state["scan_in_progress"] = False
+        await writing
+
+    asyncio.run(scenario())
+    assert len(saves) == 1
+
+
+SWITCHED_ON = {"library_id": 1, "auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30),
+               "changed_by_account_id": 7, "changed_by_owner": True}
+
+
+def _hourly(monkeypatch, settings, *, enabled=True):
+    clock = {"now": NOW}
+    repository = Repository(settings=settings)
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    writer = MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: clock["now"])
+    return writer, clock
+
+
+def test_auto_submit_runs_every_hour_as_whoever_switched_it_on(monkeypatch, saves):
+    writer, clock = _hourly(monkeypatch, SWITCHED_ON)
+
+    async def scenario():
+        assert await writer.auto_submit_if_due() is None  # Learns the next hour.
+        clock["now"] = NOW + timedelta(minutes=29)
+        assert await writer.auto_submit_if_due() is None
+        clock["now"] = NOW + timedelta(minutes=31)
+        run = await writer.auto_submit_if_due()
+        await _finish(writer)
+        return run
+
+    run = asyncio.run(scenario())
+    assert run["origin"] == "auto_submit" and run["rows"] == 4
+    assert [scope.account_id for _payload, scope in saves] == [7]
+
+
+def test_picked_rows_are_written_whatever_the_setting_and_a_run_leaves_it_to_the_rows_read(monkeypatch, saves):
+    # Picking rows and pressing Write to files is the user's own choice, as Apply is; otherwise each album's read
+    # takes what the library's Data Corrections setting writes, read with its rows.
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, rows=[{**ALBUM["rows"][0], "album_key": "lumor"}], total_rows=1)
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert repository.picked == [True, False] and len(saves) == 2
+
+
+@pytest.mark.parametrize("settings,enabled,logged", [
+    ({**SWITCHED_ON, "changed_by_owner": False}, True, "no longer owns the library"),
+    (SWITCHED_ON, False, WRITES_OFF),
+])
+def test_auto_submit_does_nothing_and_says_why(monkeypatch, saves, caplog, settings, enabled, logged):
+    writer, clock = _hourly(monkeypatch, settings, enabled=enabled)
+
+    async def scenario():
+        await writer.auto_submit_if_due()
+        clock["now"] = NOW + timedelta(hours=2)
+        with caplog.at_level(logging.INFO, logger=writer_module.__name__):
+            return await writer.auto_submit_if_due()
+
+    assert asyncio.run(scenario()) is None
+    assert saves == [] and writer.progress() is None
+    assert logged in caplog.text
+
+
+def test_a_finished_run_is_dismissed_once_and_a_running_one_never(monkeypatch, saves):
+    writer = _writer(monkeypatch, Repository())
+
+    async def scenario():
+        run = writer.start_run(actor_account_id=7, total_rows=3)
+        assert writer.dismiss(run["id"]) is False
+        await _finish(writer)
+        return run
+
+    run = asyncio.run(scenario())
+    assert writer.dismiss(run["id"]) is True and writer.progress() is None
+    assert musicbrainz_corrections_write.TAG_FIELDS["disc_total"] == "total_discs"
+
+
+# A written track order renames each moved file: only its leading number changes, with the same padding.
+def _ordered(names, moves, kind="track_order"):
+    tracks = [{"path": f"/music/album/{name}", "disc_number": 1, "track_number": number}
+              for number, name in enumerate(names, start=1)]
+    rows = [{"field": "track_number", "disc_number": 1, "track_number": old, "current_value": str(old),
+             "proposed_value": str(new), "kind": kind} for old, new in moves]
+    return {"tracks": tracks, "rows": rows}
+
+
+def _renames(album, existing=()):
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    return file_renames(album, exists=lambda path: path in existing)
+
+
+@pytest.mark.parametrize("name,new,renamed", [
+    ("02 - Song.flac", 8, "08 - Song.flac"),
+    ("2 Song.mp3", 10, "10 Song.mp3"),
+    ("007-Song.ogg", 3, "003-Song.ogg"),
+    ("02.flac", 1, "01.flac"),
+    ("(02) - Song.mp3", 7, "(07) - Song.mp3"),  # a bracketed number keeps its brackets
+])
+def test_a_written_track_order_renames_only_the_leading_number_with_its_padding(name, new, renamed):
+    album = _ordered(["01 - First.flac", name], [(2, new)])
+    assert _renames(album) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+def test_a_file_name_without_a_leading_number_is_left_alone():
+    assert _renames(_ordered(["01 - First.flac", "Song.flac"], [(2, 3)])) == []
+
+
+def test_files_that_swap_names_are_both_renamed():
+    album = _ordered(["01.flac", "02.flac"], [(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01.flac", "/music/album/02.flac"),
+                                       ("/music/album/02.flac", "/music/album/01.flac")]
+
+
+def test_a_renumbered_extra_renames_its_file_from_the_number_it_leaves_but_a_disc_split_does_not():
+    # The album's own song after a gap (12, then 8) is renamed like a moved track: "12 - Extra" becomes "08 - Extra".
+    gap = {"tracks": [{"path": "/music/album/07 - Last.flac", "disc_number": 1, "track_number": 7},
+                      {"path": "/music/album/12 - Extra.flac", "disc_number": 1, "track_number": 12}],
+           "rows": [{"field": "track_number", "disc_number": 1, "track_number": 12, "current_value": "12",
+                     "proposed_value": "8", "kind": "disc_track_number"}]}
+    assert _renames(gap) == [("/music/album/12 - Extra.flac", "/music/album/08 - Extra.flac")]
+    # A file not named by the number it leaves keeps its name.
+    gap["tracks"][1]["path"] = "/music/album/Extra.flac"
+    assert _renames(gap) == []
+    # A track moving to another disc of the release ("14" is "1" of CD2) keeps its name: both discs share the folder.
+    split = {"tracks": [{"path": "/music/album/14 - Second.flac", "disc_number": 1, "track_number": 14}],
+             "rows": [{"field": "disc_number", "disc_number": 1, "track_number": 14, "current_value": "1",
+                       "proposed_value": "2", "kind": "disc_split"},
+                      {"field": "track_number", "disc_number": 1, "track_number": 14, "current_value": "14",
+                       "proposed_value": "1", "kind": "disc_track_number"}]}
+    assert _renames(split) == []
+
+
+@pytest.mark.parametrize("names,moves,existing", [
+    (["01.flac", "02.flac"], [(2, 3)], {"/music/album/03.flac"}),  # another file already has the name
+    (["01 - A.flac", "02 - A.flac"], [(1, 3), (2, 3)], set()),  # two files would take one name
+    (["01.flac", "02.flac"], [(1, 2)], set()),  # the file holding the name keeps it
+])
+def test_a_name_clash_stops_the_albums_write_with_a_readable_reason(names, moves, existing):
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_ordered(names, moves), existing)
+
+
+def test_a_broken_file_row_writes_no_tag_and_leaves_the_albums_other_rows_written():
+    # Its file is removed by the file step, not by a tag: the album's tag rows are written without it.
+    album = {**ALBUM, "rows": [*ALBUM["rows"], {**_row("file", "delete", 1, 2, "Lantern Sng"), "kind": "broken_file"}]}
+    assert album_updates(album) == album_updates(ALBUM)
+    assert album_updates(album, [{**album["rows"][-1], "album_key": "lumor"}]) == ({}, 0)
+
+
+class Steps:
+    """The file steps, with real renames in a throwaway folder and the record kept here."""
+
+    def __init__(self, *, reason=None):
+        self.events, self.reason = [], reason
+
+    def record(self, *, library_id, album_key, kind, moves, request_id):
+        self.events.append(("record", kind, request_id, [(move["source"], move["target"]) for move in moves]))
+        return 1
+
+    def finish(self, step_id, state, reason=None):
+        self.events.append(("finish", state))
+        return True
+
+    def rename(self, step_id, moves, files=None):
+        from music_app.services.musicbrainz_file_steps import execute_renames
+
+        if self.reason:
+            return self.reason
+        (files or execute_renames)(moves)
+        self.events.append(("renamed", step_id))
+        return None
+
+    def recover(self):
+        self.events.append(("recover",))
+        return []
+
+    def relocate(self, *, library_id, album_key, move, recorded=None):
+        self.events.append(("relocate", dict(move)))
+        return getattr(self, "refusals", {}).get(move["source"])
+
+    def remove_broken(self, *, library_id, album_key, track):
+        self.events.append(("remove", track["path"]))
+        return self.refusals.get(track["path"]) if hasattr(self, "refusals") else None
+
+
+def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12 - Extra.flac")):
+    for name in names:
+        (tmp_path / name).write_bytes(b"audio")
+    tracks = [_track(str(tmp_path / name), 1, number) for number, name in zip((1, 2, 12), names)]
+    rows = [{**_row("track_number", "8", 1, 12, "12"), "kind": "disc_track_number"},
+            {**_row("track_number", "3", 1, 2, "2"), "kind": "track_order"},
+            {**_row("track_number", "2", 1, 1, "1"), "kind": "track_order"}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def _with_steps(monkeypatch, steps):
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
+    return steps
+
+
+def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path, logged):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)})), actor_account_id=7, total_rows=3)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["02 - Opening.flac", "03 - Middle.flac",
+                                                                "08 - Extra.flac"]
+    [(payload, _scope)] = saves
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "rename" and payload["client_request_id"] == record[2], "the step waits on this save"
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"], \
+        "recorded before the tags are written, renamed after"
+    renamed = next(entry for event, _album, entry in logged if event == "file_rename")
+    assert renamed["count"] == 3 and all("/" not in part and "\\" not in part
+                                         for part in renamed["message"].split(" → "))
+
+
+def test_a_tag_save_that_fails_cancels_its_renames(monkeypatch, tmp_path):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def failing(request, payload, *, history_scope, **_kwargs):
+        return {"ok": False, "error": "refused"}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", failing)
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("finish", "cancelled") in steps.events and not any(event[0] == "renamed" for event in steps.events)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["01 - Opening.flac", "02 - Middle.flac",
+                                                                "12 - Extra.flac"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_a_name_clash_stops_the_album_before_any_tag_is_written(monkeypatch, saves, tmp_path):
+    steps = _with_steps(monkeypatch, Steps())
+    album = _ordered_album(tmp_path)
+    (tmp_path / "03 - Middle.flac").write_bytes(b"another song")
+    writer = _writer(monkeypatch, Repository({"lumor": album}))
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert writer.progress()["failed"] == 1
+
+
+def test_renames_that_fail_after_the_tags_are_saved_count_the_album_as_failed(monkeypatch, saves, tmp_path, caplog):
+    _with_steps(monkeypatch, Steps(reason="02 - Middle.flac could not be renamed: in use."))
+    writer = _writer(monkeypatch, Repository({"lumor": _ordered_album(tmp_path)}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert writer.progress()["failed"] == 1
+    assert "02 - Middle.flac could not be renamed: in use." in caplog.text
+
+
+def test_an_album_without_a_track_order_records_no_step(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    _run(_writer(monkeypatch, Repository()), actor_account_id=7, total_rows=3)
+    assert [event[0] for event in steps.events] == ["recover"] and "client_request_id" not in saves[0][0]
+
+
+def _broken_album(*, with_tag_change=True):
+    tracks = [_track("/fixture/a/01.flac", 1, 1), _track("/fixture/a/02.flac", 1, 2), _track("/fixture/a/03.flac", 1, 3)]
+    rows = [{**_row("file", "delete", 1, 2, "Silent"), "kind": "broken_file"},
+            {**_row("file", "delete", 1, 3, "Quiet"), "kind": "broken_file"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_the_broken_files_picked_are_their_tracks_with_files():
+    album = _broken_album()
+    assert [track["path"] for track in broken_files(album)] == ["/fixture/a/02.flac", "/fixture/a/03.flac"]
+    assert [track["path"] for track in broken_files(album, [album["rows"][1]])] == ["/fixture/a/03.flac"]
+    assert broken_files({**album, "tracks": [{**_track("", 1, 2)}]}) == []
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_approved_broken_files_are_removed_after_the_albums_tags_are_written(monkeypatch, saves, with_tag_change,
+                                                                           logged):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _broken_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event for event in steps.events if event[0] == "remove"] == [
+        ("remove", "/fixture/a/02.flac"), ("remove", "/fixture/a/03.flac")]
+    assert repository.refreshed == [[5]], "the removed tracks' rows leave the queue"
+    assert writer.progress()["failed"] == 0 and writer.progress()["written"] == (3 if with_tag_change else 2)
+    assert [entry["files"] for event, _album, entry in logged if event == "file_remove"] == [
+        ["/fixture/a/02.flac", "/fixture/a/03.flac"]]
+
+
+def test_a_broken_file_that_stays_leaves_its_row_waiting_and_the_album_failed(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/a/02.flac": "02.flac plays now, so it was not removed."}
+    repository = Repository({"lumor": _broken_album()})
+    writer = _writer(monkeypatch, repository)
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=3)
+
+    assert ("remove", "/fixture/a/03.flac") in steps.events, "one refusal does not stop the album's other removals"
+    assert "02.flac plays now, so it was not removed." in caplog.text
+    assert repository.refreshed == [[5]] and writer.progress()["failed"] == 1
+
+
+def _titled(names, titles, moves=()):
+    album = _ordered(names, moves)
+    album["rows"] += [{"field": "title", "disc_number": 1, "track_number": number, "current_value": "old",
+                       "proposed_value": title, "kind": "track_title"} for number, title in titles]
+    return album
+
+
+@pytest.mark.parametrize("name,title,renamed", [
+    ("09 -  .mp3", "Amoevha", "09 - Amoevha.mp3"),  # an empty title part takes the written title
+    ("01 - Lantern Sng.flac", "Lantern Song", "01 - Lantern Song.flac"),
+    ("001 - Old.flac", 'Why? / Because: "Yes"', "001 - Why Because Yes.flac"),  # made safe for the file system
+    ("01 - Old.flac", "Trailing dots...", "01 - Trailing dots.flac"),
+    ("(01) - Old.mp3", "Lantern Song", "(01) - Lantern Song.mp3"),
+])
+def test_a_written_title_renames_the_title_part_keeping_the_leading_number(name, title, renamed):
+    assert _renames(_titled([name], [(1, title)])) == [(f"/music/album/{name}", f"/music/album/{renamed}")]
+
+
+@pytest.mark.parametrize("name", ["Old Song.flac", "01 Old Song.flac", "01-Old.flac", "01 - .flac"])
+def test_a_name_without_the_number_dash_title_pattern_or_already_right_is_left_alone(name):
+    title = "" if name == "01 - .flac" else "New Song"
+    assert _renames(_titled([name], [(1, title)] if title else [])) == []
+
+
+def test_a_written_order_and_title_together_change_both_parts():
+    album = _titled(["01 - First.flac", "02 - Secnd.flac"], [(2, "Second")], moves=[(1, 2), (2, 1)])
+    assert sorted(_renames(album)) == [("/music/album/01 - First.flac", "/music/album/02 - First.flac"),
+                                       ("/music/album/02 - Secnd.flac", "/music/album/01 - Second.flac")]
+
+
+def test_a_title_that_would_take_another_files_name_stops_the_album():
+    from music_app.services.musicbrainz_corrections_write import AlbumNotWritable
+
+    with pytest.raises(AlbumNotWritable, match="would replace another file"):
+        _renames(_titled(["01 - Song.flac"], [(1, "Other")]), existing={"/music/album/01 - Other.flac"})
+
+
+def test_an_unpicked_title_renames_nothing():
+    from music_app.services.musicbrainz_corrections_write import file_renames
+
+    album = _titled(["01 - Old.flac"], [(1, "New")])
+    assert file_renames(album, [], exists=lambda _path: False) == []
+
+
+BONUS_ROW = {**_row("bonus_disc", "box:2", current="harbor"), "kind": "bonus_disc_of_album"}
+
+
+class BonusRepository(Repository):
+    """The album "lumor" with its approved bonus-disc item for "harbor", read again by key."""
+
+    def __init__(self, item):
+        super().__init__({"lumor": {"library_id": 1, "album_id": 5, "rows": [BONUS_ROW], "tracks": []}})
+        self.item, self.item_reads = item, []
+
+    def bonus_disc_item(self, *, album_key, bonus_key, value):
+        self.item_reads.append((album_key, bonus_key, value))
+        return self.item
+
+
+def _bonus_item(tmp_path):
+    main, bonus = tmp_path / "Ten Floors Below", tmp_path / "Nine Nights After"
+    for folder, names in ((main, ("01 - Glass Stairwell.flac",)), (bonus, ("01 - Night One.flac",))):
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_bytes(b"audio")
+    return {"library_id": 1, "main_album_id": 5, "bonus_album_id": 6, "disc_position": 2,
+            "media": [{"position": 1, "title": None}, {"position": 2, "title": None}],
+            "main": {"title": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": 2008, "genres": [],
+                     "folder": str(main), "tracks": [{"track_id": 1, "path": str(main / "01 - Glass Stairwell.flac")}]},
+            "bonus": {"title": "Nine Nights After", "folder": str(bonus),
+                      "tracks": [{"track_id": 10, "path": str(bonus / "01 - Night One.flac")}]}}
+
+
+def test_an_approved_bonus_disc_item_saves_both_albums_then_moves_their_files_into_disc_folders(
+        monkeypatch, saves, tmp_path, logged):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = BonusRepository(_bonus_item(tmp_path))
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    main = tmp_path / "Ten Floors Below"
+    assert repository.item_reads == [("lumor", "harbor", "box:2")]
+    # The main album's disc tags first, then the bonus album's: its save is the one the moves wait on.
+    assert [payload["album"]["key"] for payload, _scope in saves] == ["lumor", "harbor"]
+    assert saves[1][0]["updates"] == {str(tmp_path / "Nine Nights After" / "01 - Night One.flac"): {
+        "album": "Ten Floors Below", "album_artist": "Lanternfish Orchard", "year": "2008", "disc_number": "2",
+        "total_discs": "2", "disc_subtitle": "Nine Nights After"}}
+    record = next(event for event in steps.events if event[0] == "record")
+    assert record[1] == "move" and saves[1][0]["client_request_id"] == record[2]
+    assert [event[0] for event in steps.events] == ["recover", "record", "renamed"]
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.flac")) == [
+        str(main.relative_to(tmp_path) / "CD1 - Ten Floors Below" / "01 - Glass Stairwell.flac"),
+        str(main.relative_to(tmp_path) / "CD2 - Nine Nights After" / "01 - Night One.flac")]
+    assert not (tmp_path / "Nine Nights After").exists(), "the emptied bonus folder is removed"
+    assert repository.refreshed == [[6], [5]]
+    [(event, _album, entry)] = [item for item in logged if item[0] == "file_move"]
+    assert entry["message"] == ("01 - Glass Stairwell.flac → CD1 - Ten Floors Below; "
+                                "01 - Night One.flac → CD2 - Nine Nights After") and entry["count"] == 2
+
+
+def test_a_bonus_disc_item_that_cannot_move_cleanly_writes_nothing(monkeypatch, saves, tmp_path, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    item = _bonus_item(tmp_path)
+    (tmp_path / "Nine Nights After" / "album.cue").write_text("FILE")
+    _run(_writer(monkeypatch, BonusRepository(item)), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and [event[0] for event in steps.events] == ["recover"]
+    assert "CUE sheet" in caplog.text
+    assert (tmp_path / "Nine Nights After" / "01 - Night One.flac").exists()
+
+
+def test_a_bonus_disc_item_that_no_longer_holds_writes_nothing_and_is_compared_again(monkeypatch, saves):
+    repository = BonusRepository(None)
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=1)
+
+    assert saves == [] and repository.refreshed == [[5]]
+
+
+def test_a_bonus_disc_row_writes_no_tag_of_its_own():
+    album = {**ALBUM, "rows": [*ALBUM["rows"], BONUS_ROW]}
+    assert album_updates(album) == album_updates(ALBUM)
+
+
+def _shared_place(extra_file):
+    """Track 1 held twice on an untagged disc: the release song (id 1) and the album's own song (id 11)."""
+    tracks = [_track("/fixture/a/01 Opening.mp3", 1, 1), {**_track(f"/fixture/a/{extra_file}", 1, 1), "track_id": 11}]
+    rows = [{**_row("track_number", "11", 1, 1, "1"), "kind": "disc_track_number", "local_track_id": 11},
+            {**_row("title", "Opening", 1, 1, "opening"), "kind": "case", "local_track_id": 1}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_row_naming_its_track_writes_that_track_alone_where_two_share_a_place():
+    updates, count = album_updates(_shared_place("11 Night One.mp3"))
+    assert (updates, count) == ({"/fixture/a/01 Opening.mp3": {"title": "Opening"},
+                                 "/fixture/a/11 Night One.mp3": {"track_number": "11"}}, 2)
+
+
+@pytest.mark.parametrize("extra_file,renamed", [
+    ("11 Night One.mp3", None),  # the file already says its new number
+    ("01 Night One.mp3", "11 Night One.mp3"),  # the file says the number it leaves
+    ("Night One.mp3", None),
+])
+def test_a_renumbered_track_at_a_shared_place_renames_its_file_only_from_its_old_number(extra_file, renamed):
+    renames = _renames(_shared_place(extra_file))
+    assert renames == ([] if renamed is None else [(f"/fixture/a/{extra_file}", f"/fixture/a/{renamed}")])
+
+
+def _untagged_reordered():
+    """Three files with no disc or track tags, numbered by their names; the track order swaps the first two, each
+    row naming its file."""
+    tracks = [{"track_id": track_id, "path": f"/fixture/a/({number:02d}) - {title}.mp3", "disc_number": None,
+               "track_number": None} for track_id, number, title in ((21, 1, "Moon Road"), (22, 2, "Harbor Lights"),
+                                                                    (23, 3, "Low Tide"))]
+    rows = [{**_row("track_number", proposed, 1, place, ""), "kind": "track_order", "local_track_id": track_id}
+            for place, proposed, track_id in ((1, "2", 21), (2, "1", 22), (3, "3", 23))]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_untagged_files_track_order_tags_and_renames_the_file_its_row_names():
+    updates, count = album_updates(_untagged_reordered())
+    assert (updates, count) == ({"/fixture/a/(01) - Moon Road.mp3": {"track_number": "2"},
+                                 "/fixture/a/(02) - Harbor Lights.mp3": {"track_number": "1"},
+                                 "/fixture/a/(03) - Low Tide.mp3": {"track_number": "3"}}, 3)
+    assert sorted(_renames(_untagged_reordered())) == [
+        ("/fixture/a/(01) - Moon Road.mp3", "/fixture/a/(02) - Moon Road.mp3"),
+        ("/fixture/a/(02) - Harbor Lights.mp3", "/fixture/a/(01) - Harbor Lights.mp3")]
+
+
+def test_an_artist_rename_writes_the_album_artist_and_each_track_artist_under_the_old_name():
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "LMN"},
+              {**_track("/fixture/a/02 Duet.mp3", 1, 2), "artist": "Guest Singer"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert (updates, count) == ({"/fixture/a/01 Song.mp3": {"album_artist": "Lund Moor Nash", "artist": "Lund Moor Nash"},
+                                 "/fixture/a/02 Duet.mp3": {"album_artist": "Lund Moor Nash"}}, 1)
+
+
+def test_an_artist_rename_matches_the_old_name_in_any_case_as_the_shown_value_does():
+    # The store shows the rename on a track by SQL lower(); the writer matches the same tracks, so what the queue
+    # shows is what is written: a case-only difference matches, a spelling the lower case keeps apart ("ß", "ss")
+    # does not.
+    tracks = [{**_track("/fixture/a/01 Song.mp3", 1, 1), "artist": "lmn"},
+              {**_track("/fixture/a/02 Street.mp3", 1, 2), "artist": "Straße Band"}]
+    rows = [{**_row("album_artist", "Lund Moor Nash", current="LMN"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks})
+    assert updates["/fixture/a/01 Song.mp3"]["artist"] == "Lund Moor Nash"
+    renamed = [{**_row("album_artist", "Avenue Band", current="STRASSE BAND"), "kind": "artist_rename"}]
+    updates, _count = album_updates({"library_id": 1, "album_id": 5, "rows": renamed, "tracks": tracks})
+    assert "artist" not in updates["/fixture/a/02 Street.mp3"]
+
+
+def _found_album(*, parent="X:\\Library\\Scores", with_tag_change=False):
+    tracks = [{**_track("/fixture/shared/05 - Lantern.flac", 1, 1), "title": "Lantern Song"}]
+    rows = [{**_row("folder", "1:7", 1, 1, "shared"), "kind": "release_folder", "local_track_id": 1,
+             "move_parent": parent, "move_folder": "2019 - Various Artists - Northern Tales"}]
+    if with_tag_change:
+        rows.append({**_row("title", "Lantern Song", 1, 1, "Lantern"), "kind": "track_title"})
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_a_found_tracks_move_is_its_file_into_the_named_folder_as_the_releases_track():
+    album = _found_album()
+    assert folder_moves(album) == [{"track_id": 1, "source": "/fixture/shared/05 - Lantern.flac",
+                                    "parent_path": "X:\\Library\\Scores",
+                                    "folder_name": "2019 - Various Artists - Northern Tales",
+                                    "file_name": "07 - Lantern Song.flac"}]
+    assert folder_moves(_found_album(parent=None)) == [], "no folder named: nothing moves"
+    assert folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+@pytest.mark.parametrize("with_tag_change", [True, False])
+def test_an_approved_found_track_moves_after_its_albums_tags_are_written(monkeypatch, saves, with_tag_change, logged):
+    steps = _with_steps(monkeypatch, Steps())
+    repository = Repository({"lumor": _found_album(with_tag_change=with_tag_change)})
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=2 if with_tag_change else 1)
+
+    assert len(saves) == (1 if with_tag_change else 0)
+    assert [event[1]["file_name"] for event in steps.events if event[0] == "relocate"] == ["07 - Lantern Song.flac"]
+    assert repository.refreshed == [[5]], "its folder row leaves the queue once its folder is its own"
+    assert writer.progress()["failed"] == 0
+    [entry] = [entry for event, _album, entry in logged if event == "file_move"]
+    assert entry["files"][0].endswith("07 - Lantern Song.flac") and " → " in entry["message"]
+
+
+def test_a_found_track_that_stays_leaves_its_album_failed_with_why(monkeypatch, saves, caplog):
+    steps = _with_steps(monkeypatch, Steps())
+    steps.refusals = {"/fixture/shared/05 - Lantern.flac": "That folder doesn't exist"}
+    writer = _writer(monkeypatch, Repository({"lumor": _found_album()}))
+    with caplog.at_level(logging.WARNING):
+        _run(writer, actor_account_id=7, total_rows=1)
+
+    assert writer.progress()["failed"] == 1
+    assert "That folder doesn't exist" in caplog.text
+
+
+def _spread_album(*, parent=None):
+    def track(track_id, number, folder):
+        return {"track_id": track_id, "disc_number": 1, "track_number": number, "title": f"Song {number}",
+                "path": f"{folder}/0{number} - Song {number}.flac", "folder": folder, "root_kind": "main_library"}
+    tracks = [track(1, 1, "X:/Music/Ember"), track(2, 2, "X:/Music/Ember"), track(3, 3, "X:/Music/Ember"),
+              track(4, 4, "X:/Inbox/Ember extra"), track(5, 5, "X:/Inbox/Ember extra/CD2")]
+    rows = [{**_row("folder", "Ember", 0, 0, "Ember extra"), "kind": "album_folder", "local_track_id": 4,
+             "move_parent": parent, "move_folder": None}]
+    return {"library_id": 1, "album_id": 5, "rows": rows, "tracks": tracks}
+
+
+def test_an_outside_folders_files_move_into_the_album_folder_keeping_their_names_and_disc_folders():
+    assert album_folder_moves(_spread_album()) == [
+        {"track_id": 4, "source": "X:/Inbox/Ember extra/04 - Song 4.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "", "file_name": "04 - Song 4.flac"},
+        {"track_id": 5, "source": "X:/Inbox/Ember extra/CD2/05 - Song 5.flac", "parent_path": "X:/Music/Ember",
+         "folder_name": "CD2", "file_name": "05 - Song 5.flac"}]
+    named = album_folder_moves(_spread_album(parent="X:/Music/Ember (Deluxe)"))
+    assert {move["parent_path"] for move in named} == {"X:/Music/Ember (Deluxe)"}, "the folder the user named"
+    album = _spread_album()
+    assert album_folder_moves(album, [{**album["rows"][0], "proposed_value": "other"}]) == [], "not picked"
+
+
+def test_an_outside_folder_already_moved_or_renamed_moves_nothing():
+    album = _spread_album()
+    for track in album["tracks"]:
+        track.update(folder="X:/Music/Ember", path=track["path"].replace("X:/Inbox/Ember extra", "X:/Music/Ember"))
+    assert album_folder_moves(album) == []
+
+
+def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": _spread_album()}))
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert saves == []
+    assert [event[1]["source"] for event in steps.events if event[0] == "relocate"] == [
+        "X:/Inbox/Ember extra/04 - Song 4.flac", "X:/Inbox/Ember extra/CD2/05 - Song 5.flac"]
+    assert writer.progress()["failed"] == 0
+
+
+@pytest.mark.parametrize(("field", "kind", "step", "when"), [("split", "one_file_split", "split", "before"),
+                                                       ("cue", "one_file_cue", "cue", "before"),
+                                                       ("split", "one_file_split", "split", "during")])
+def test_an_approval_whose_file_changed_writes_nothing_and_its_row_waits_for_approval_again(monkeypatch, field, kind,
+                                                                                            step, when):
+    from music_app.services import musicbrainz_one_file_steps
+    from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
+
+    changed = ApprovalOutdated("Harbor Lights.iso.wv changed after it was approved, so nothing was written. "
+                               "Approve it again.")
+
+    class Repository:
+        decided = []
+
+        def one_file_plan(self, *, library_id, album_key, part=0):
+            return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
+
+        def decide(self, **kwargs):
+            self.decided.append(kwargs)
+            return 1
+
+    checked = []
+
+    class ChangedFileSteps:
+        def __init__(self, _config):
+            pass
+
+        def outdated(self, plan, kind):
+            checked.append(kind)
+            return changed if when == "before" else None
+
+        def split(self, plan):
+            # The file changed while it was being converted: the step wrote nothing and says so.
+            assert when == "during", "nothing is split"
+            return changed
+
+        def write_cue(self, plan, **_kwargs):
+            raise AssertionError("no CUE sheet is written")
+
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", ChangedFileSteps)
+    row = {"kind": kind, "field": field, "disc_number": 0, "track_number": 0, "current_value": "Harbor Lights.iso.wv",
+           "proposed_value": "3"}
+
+    reason = writer._write_one_file({"library_id": 7}, "harbor", [row])
+
+    assert reason.endswith("Approve it again.") and checked == [step]
+    [decided] = repository.decided
+    assert (decided["decision"], decided["from_states"]) == (None, ("approved",)), "its approval is cleared"
+    assert decided["rows"] == [{"album_key": "harbor", "field": field, "disc_number": 0, "track_number": 0,
+                                "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}]
+
+
+def test_a_split_that_fails_for_another_reason_keeps_its_approval(monkeypatch):
+    from music_app.services import musicbrainz_one_file_steps
+
+    class Repository:
+        decided = []
+
+        def one_file_plan(self, *, library_id, album_key, part=0):
+            return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
+
+        def decide(self, **kwargs):
+            self.decided.append(kwargs)
+            return 1
+
+    class FailingSteps:
+        def __init__(self, _config):
+            pass
+
+        def outdated(self, plan, kind):
+            return None
+
+        def split(self, plan):
+            return "There is not enough free disk space to convert this album."
+
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", FailingSteps)
+    row = {"kind": "one_file_split", "field": "split", "disc_number": 0, "track_number": 0,
+           "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}
+    assert writer._write_one_file({"library_id": 7}, "harbor", [row]).startswith("There is not enough")
+    assert repository.decided == [], "it stays approved and is tried again"
+
+
+class _SheetFirstSteps:
+    """OneFileSteps for an album in one file whose split needs its sheet's songs first: what each file lacks
+    (``needed``: None, "write" or "replace" by part) and the reasons its writes give, with every call in order."""
+
+    calls: list = []
+
+    def __init__(self, needed, write_reasons=None):
+        self.needed, self.write_reasons = needed, dict(write_reasons or {})
+
+    def __call__(self, _config):
+        return self
+
+    def outdated(self, plan, kind):
+        return None
+
+    def sheet_needed(self, plan):
+        return self.needed.get(int(plan["part"]))
+
+    def write_cue(self, plan, *, replace=False, recorded=None):
+        self.calls.append(("write_cue", int(plan["part"]), replace))
+        reason = self.write_reasons.get(int(plan["part"]))
+        if reason is None and recorded is not None:
+            recorded.append(40 + int(plan["part"]))
+        if reason is None:
+            self.needed[int(plan["part"])] = None  # Written, indexed and published.
+        return reason
+
+    def split(self, plan):
+        assert self.needed.get(int(plan["part"])) is None, "a file is cut only once its sheet's songs are published"
+        self.calls.append(("split", int(plan["part"])))
+        return None
+
+
+def _one_file_split(monkeypatch, steps, parts):
+    from music_app.services import musicbrainz_one_file_steps
+
+    rows = [{**_row("split", "3", track=part, current=f"Side {part}.mp3"), "kind": "one_file_split"} for part in parts]
+    repository = Repository({"lumor": {**ALBUM, "rows": rows}})
+    repository.one_file_plan = lambda *, library_id, album_key, part=0: {
+        "library_id": library_id, "album_key": album_key, "part": part, "path": f"X:/Album/Side {part}.mp3"}
+    steps.calls = []
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", steps)
+    return _writer(monkeypatch, repository)
+
+
+@pytest.mark.parametrize("needed", ["write", "replace"])
+def test_a_split_whose_file_lacks_its_sheets_songs_writes_the_sheet_as_its_own_step_first(monkeypatch, saves, logged,
+                                                                                          needed):
+    steps = _SheetFirstSteps({1: needed})
+    _run(_one_file_split(monkeypatch, steps, [1]), actor_account_id=7, total_rows=1)
+
+    # The sheet written (a broken sheet or another file's set aside as the replacement does), indexed and published,
+    # then the file split at its songs; both steps in Log History with their own texts, the sheet with its Undo.
+    assert steps.calls == [("write_cue", 1, needed == "replace"), ("split", 1)]
+    assert [(event, entry["undo_ref"], entry["message"]) for event, _album, entry in logged] == [
+        ("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", "cue_sheet:41", "Side 1.mp3 → 3 tracks"),
+        ("file_split", None, "Side 1.mp3 → 3 files")]
+
+
+def test_every_file_of_an_album_gets_its_sheets_songs_before_any_file_is_cut(monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write", 2: None, 3: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1, 2, 3]), actor_account_id=7, total_rows=3)
+
+    assert steps.calls == [("write_cue", 1, False), ("write_cue", 3, False), ("split", 1), ("split", 2), ("split", 3)]
+
+
+def test_a_file_whose_sheet_cannot_be_written_stops_every_cut_of_its_album_with_its_reason(monkeypatch, saves,
+                                                                                           logged):
+    reason = "Side 3.mp3 has not been measured yet, so its CUE sheet waits."
+    steps = _SheetFirstSteps({1: "write", 3: "write"}, write_reasons={3: reason})
+    _run(_one_file_split(monkeypatch, steps, [1, 2, 3]), actor_account_id=7, total_rows=3)
+
+    # The sheet written for file 1 stays, complete on its own; nothing is cut, and the album says why.
+    assert steps.calls == [("write_cue", 1, False), ("write_cue", 3, False)]
+    assert [event for event, _album, _entry in logged] == ["cue_sheet_write", "musicbrainz_write_failed"]
+    assert logged[-1][2]["reason"] == reason
+
+
+def _edition_album(*rows, **extra):
+    return {**ALBUM, "album_title": "Quiet Harbour (Deluxe Edition)", "edition": None, "year": 1994, "rows": list(rows), **extra}
+
+
+DROPPED = _row("album", "Quiet Harbour", current="Quiet Harbour (Deluxe Edition)")
+MOVED = _row("edition", "Deluxe Edition", current="")
+
+
+def test_a_title_and_its_edition_are_written_in_one_save_whichever_was_picked():
+    from music_app.services.musicbrainz_corrections_write import with_edition_rows
+
+    album = _edition_album(DROPPED, MOVED, _row("album_artist", "Fixture Band"))
+    for picked in ([DROPPED], [MOVED]):
+        updates, count = album_updates(album, with_edition_rows(album, picked))
+        assert count == 2
+        assert list(updates.values()) == [{"album": "Quiet Harbour", "edition": "Deluxe Edition"}] * 2
+    other = [_row("album_artist", "Fixture Band")]
+    assert with_edition_rows(album, other) == other and with_edition_rows(album, None) is None
+
+
+def test_a_title_never_loses_an_edition_its_tag_does_not_say():
+    from music_app.services.musicbrainz_corrections_write import written_identity
+
+    with pytest.raises(AlbumNotWritable, match="Deluxe Edition"):
+        written_identity(_edition_album(DROPPED))
+    with pytest.raises(AlbumNotWritable, match="Deluxe Edition"):
+        written_identity(_edition_album(DROPPED, edition="2011 Remaster"))
+    assert written_identity(_edition_album(DROPPED, edition="deluxe edition")) == {
+        "title": "Quiet Harbour", "edition": "deluxe edition", "year": 1994}
+    assert written_identity(_edition_album(DROPPED, MOVED, _row("year", "1987", current="1994"))) == {
+        "title": "Quiet Harbour", "edition": "Deluxe Edition", "year": 1987}
+    assert written_identity(_edition_album(_row("title", "Lantern Song", 1, 2))) is None, "no album field changes"
+    assert written_identity(_edition_album(_row("year", "1987"), album_title="Quiet Harbour")) is None, "no edition"
+
+
+def test_an_album_that_would_take_another_editions_place_is_not_written(monkeypatch, saves, logged):
+    asked = []
+
+    class Editions(Repository):
+        taken = True
+
+        def other_edition_holds(self, **identity):
+            asked.append(identity)
+            return self.taken
+
+    repository = Editions({"lumor": _edition_album(DROPPED, MOVED)})
+    writer = _writer(monkeypatch, repository)
+
+    _run(writer, actor_account_id=7, total_rows=2)
+    assert saves == [] and writer.progress()["failed"] == 1
+    assert asked == [{"album_key": "lumor", "title": "Quiet Harbour", "edition": "Deluxe Edition", "year": 1994}]
+    assert [event for event, _album, _entry in logged] == ["musicbrainz_write_failed"]
+
+    repository.taken = False
+    _run(writer, actor_account_id=7, total_rows=2)
+    assert [set(map(tuple, map(dict.items, payload["updates"].values()))) for payload, _scope in saves] == [
+        {(("album", "Quiet Harbour"), ("edition", "Deluxe Edition"))}]

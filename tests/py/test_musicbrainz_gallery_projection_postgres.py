@@ -54,6 +54,13 @@ def _stored_artist_row(*, root_id: int = 1, genres=None):
     }
 
 
+# The first name of the view musicbrainz_artist_display_genres, read for one artist.
+_ARTISTS_FIRST_GENRE = (
+    "select tags.tag_name from integration.musicbrainz_artist_tags tags"
+    " where tags.artist_mbid = genre_match.artist_mbid and tags.is_genre and tags.vote_count >= 0"
+    " order by tags.vote_count desc, tags.tag_normalized limit 1")
+
+
 def _normalized(sql: str) -> str:
     return " ".join(sql.lower().split())
 
@@ -90,7 +97,8 @@ def test_browse_queries_project_only_current_library_accepted_stored_artist_enri
     assert f"{match_alias}.library_id =" in sql
     assert f"{match_alias}.local_artist_id =" in sql
     assert "library.local_artist_musicbrainz_candidates" not in sql
-    assert "integration.musicbrainz_artist_tags" not in sql
+    # Raw artist tags never show: the one read of them is a card's own artist by key, its genres nobody voted down.
+    assert sql.count("integration.musicbrainz_artist_tags") == sql.count(_ARTISTS_FIRST_GENRE) == 1
     assert "library.metadata_enrichment_problems" not in sql
     assert "ops.metadata_enrichment_jobs" not in sql
     assert "provider_payload" not in sql
@@ -234,3 +242,69 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
 
     assert projection["artist_mbid"] == _stored_artist_row()["artist_mbid"]
     assert "associated" not in projection and "identities" not in projection
+
+
+@pytest.mark.parametrize("query_factory", [
+    "_selected_artist_sql", "_root_gallery_page_rows_sql",
+    "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql", "_album_detail_sql",
+])
+def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory):
+    """A2: the release group's genres, then its tags a stored class calls a genre, else the album artist's top
+    genre, by key lookups."""
+    import inspect
+
+    from music_app.services import library_browse_postgres as browse
+
+    factory = getattr(browse, query_factory)
+    required = [name for name, parameter in inspect.signature(factory).parameters.items()
+                if parameter.default is inspect.Parameter.empty and parameter.kind is not parameter.VAR_KEYWORD]
+    sql = _normalized(factory(*([10] * len(required))) if required else factory())
+
+    assert sql.count("as album_genres") == (2 if query_factory == "_search_preview_sql" else 1)
+    # The release group's stored genres (source 0), in their stored (most-voted first) order; a non-array is none.
+    assert ("jsonb_array_elements(case when jsonb_typeof(release_group.genres) = 'array' "
+            "then release_group.genres else '[]'::jsonb end) with ordinality as genre(value, position)") in sql
+    assert "select btrim(genre.value ->> 'name') as name, 0 as source, 0 as votes, genre.position" in sql
+    # Then (source 1) its tags whose stored class is 'genre', joined by the class's key, under the genre they name.
+    assert ("jsonb_array_elements(case when jsonb_typeof(release_group.tags) = 'array' "
+            "then release_group.tags else '[]'::jsonb end) with ordinality as tag(value, position)") in sql
+    assert ("join integration.musicbrainz_tag_classes classes on classes.tag_normalized = "
+            "lower(normalize(btrim(tag.value ->> 'name'), nfc)) where classes.tag_class = 'genre'") in sql
+    assert "select coalesce(classes.genre_name, btrim(tag.value ->> 'name')), 1," in sql
+    # Each name once (its first source wins), genres first, then tags by votes, at most 20.
+    assert "select distinct on (lower(candidate.name)) candidate.*" in sql
+    assert "order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position" in sql
+    assert "order by shown.source, shown.votes desc, shown.position limit 20" in sql
+    assert "genre_decision.album_key = genre_album.album_key" in sql
+    # Else the album artist's top genre, by the artist's key.
+    assert sql.count(_ARTISTS_FIRST_GENRE) == 1
+    assert "genre_match.local_artist_id = genre_album.artist_id" in sql
+
+
+def test_root_startup_preview_rows_carry_the_card_genre():
+    from music_app.services import library_browse_postgres as browse
+
+    assert _normalized(browse._selected_artist_preview_sql()).count("as album_genres") == 1
+
+
+def test_album_payloads_carry_the_card_genres_only_when_there_are_some():
+    from music_app.services import library_browse_postgres as browse
+
+    genre_row = {**_stored_artist_row(), "album_genres": ["heavy metal", " power metal ", ""]}
+    for build in (
+        lambda rows: browse._root_album_browse_album_payloads(rows, "Кипелов"),
+        lambda rows: browse._selected_artist_album_payloads(rows, "Кипелов"),
+    ):
+        assert build([genre_row])[0]["musicbrainz_genres"] == ["heavy metal", "power metal"]
+        assert "musicbrainz_genres" not in build([_stored_artist_row()])[0]
+        assert "musicbrainz_genres" not in build([{**genre_row, "album_genres": None}])[0]
+        assert "musicbrainz_genres" not in build([{**genre_row, "album_genres": []}])[0]
+        assert "musicbrainz_genre" not in build([genre_row])[0]
+
+
+def test_the_startup_album_preview_keeps_the_card_genres():
+    from music_app.services.startup_bootstrap import _build_initial_album_preview
+
+    preview = _build_initial_album_preview({"key": "a", "musicbrainz_genres": ["power metal", "heavy metal"]})
+    assert preview["musicbrainz_genres"] == ["power metal", "heavy metal"]
+    assert "musicbrainz_genres" not in _build_initial_album_preview({"key": "a"})

@@ -10,8 +10,9 @@ const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/gall
 const start = source.indexOf('function syncGalleryBarNameFit(');
 const fitSource = source.slice(start, source.indexOf('\n}', start) + 2);
 
-const genres = ['post-rock', 'math rock', 'instrumental']
-  .map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${genre}</span></span>`)
+// The header carries only the artist's highest-ranked genre.
+const genres = ['post-rock']
+  .map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${genre}</span></span>`)
   .join('');
 const country = '<span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">United Kingdom</span></span>';
 const header = (buttons) => `<main class="shell-main-surface" style="display:block">
@@ -74,6 +75,6 @@ test('a button that appears after the first measurement refits the labels', asyn
 
 test('every label still shows where there is room', async ({ page }) => {
   const seen = await labels(page, { width: 700, buttons: 2 });
-  expect(seen.shown).toEqual(['8 albums', 'United Kingdom', 'post-rock', 'math rock', 'instrumental']);
-  expect(seen.dots, 'no fat dot between genres').toEqual(['gallery-bar__artist-genres::before']);
+  expect(seen.shown).toEqual(['8 albums', 'United Kingdom', 'post-rock']);
+  expect(seen.dots, 'one fat dot, before the genre').toEqual(['gallery-bar__artist-genres::before']);
 });

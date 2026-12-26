@@ -512,6 +512,27 @@ test('touch long press opens the album card context menu and consumes the synthe
   assert.equal(clickStopped, true);
 });
 
+test('a second finger cancels a waiting album card long press: a held pinch opens no menu', () => {
+  const { context, calls } = createContext();
+  const album = { key: 'quiet-harbor::night-atlas' };
+  const opened = [];
+  const trigger = { getAttribute: name => (name === 'data-album-key' ? album.key : null) };
+  const card = { querySelector: () => trigger };
+  const target = { closest: selector => (selector === '.album-card' ? card : null) };
+  context.resolveGalleryCardAlbum = key => (key === album.key ? album : null);
+  context.showAlbumCardContextMenu = (...args) => opened.push(args);
+
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: true, pointerId: 8, clientX: 140, clientY: 280, target });
+  const longPressTimer = calls.scheduledSearchCommits.find(({ delay }) => delay === 500);
+  assert.ok(longPressTimer);
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: false, pointerId: 9, clientX: 250, clientY: 280, target });
+
+  assert.equal(longPressTimer.cleared, true);
+  longPressTimer.callback();
+  assert.deepEqual(opened, []);
+  assert.equal(calls.scheduledSearchCommits.filter(({ delay }) => delay === 500).length, 1);
+});
+
 test('scroll movement cancels an artist tree long press before the menu opens', () => {
   const { context, calls } = createContext();
   const opened = [];
@@ -1301,6 +1322,8 @@ test('handleGalleryBootstrapClick restores the cached root browse view before re
   assert.deepEqual(JSON.parse(JSON.stringify(calls.pushBrowserViewState)), [{
     query: '',
     selected_artist: '',
+    selected_series: '',
+    series: null,
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
@@ -1384,6 +1407,22 @@ test('handleGalleryBootstrapClick falls back to the server round-trip when no ca
     restoreFocus: false,
   }]);
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 1);
+});
+
+test('All artists from a series gallery leaves the series: it asks for the All artists gallery, not the series again', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  context.state.view.selected_series = 'series-mbid-1';
+  context.state.view.series = { mbid: 'series-mbid-1', name: 'Fixture Series' };
+  const { event, wasPrevented } = createAllArtistsEvent();
+
+  context.handleGalleryBootstrapClick(event);
+
+  assert.equal(wasPrevented(), true);
+  assert.equal(calls.fetchAndRender.length, 1);
+  const url = new URL(calls.fetchAndRender[0].url, 'http://local.test');
+  assert.equal(url.searchParams.has('series'), false, calls.fetchAndRender[0].url);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
 });
 
 test('handleGalleryBootstrapClick ignores the retired Home sidebar target', () => {
@@ -1789,6 +1828,64 @@ test('artist tree context action closes the menu before scrolling the root galle
   assert.equal(hidden, true);
   assert.equal(requestedArtist, 'A Forest Of Stars');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
+});
+
+// MusicBrainz Delivery 2: 4B collapsible group headings, 5B the series menu.
+function seriesTreeClick(context, matches) {
+  let prevented = false;
+  context.handleGalleryBootstrapClick({
+    target: { closest: (selector) => matches[selector] || null },
+    preventDefault() { prevented = true; },
+  });
+  return prevented;
+}
+
+test('4B: a Series tree heading toggles its group, re-renders the tree and keeps focus there', () => {
+  const { context, calls } = createContext();
+  const toggled = [];
+  const focused = [];
+  context.toggleSeriesTreeGroup = (kind) => { toggled.push(kind); return true; };
+  context.document.querySelector = (selector) => (
+    selector === '[data-series-tree-group="featured_in"]' ? { focus: () => focused.push(selector) } : null);
+  const heading = { getAttribute: (name) => (name === 'data-series-tree-group' ? 'featured_in' : null) };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-tree-group]': heading }), true);
+  assert.deepEqual(toggled, ['featured_in']);
+  assert.equal(calls.renderSidebar, 1);
+  assert.deepEqual(focused, ['[data-series-tree-group="featured_in"]']);
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+for (const [chosen, saved] of [['featured_in', 'featured_in'], ['series', 'series'], ['', null]]) {
+  test(`5B: the series menu saves "${chosen || 'Use MusicBrainz default'}" for its series and closes`, () => {
+    const { context } = createContext();
+    const saves = [];
+    let hidden = false;
+    context.hideArtistTreeContextMenu = () => { hidden = true; };
+    context.saveSeriesKind = (...args) => { saves.push(args); return Promise.resolve(true); };
+    const menu = { dataset: { series: 'pitchfork', artist: '' } };
+    const choice = {
+      getAttribute: (name) => (name === 'data-series-tree-kind' ? chosen : null),
+      closest: (selector) => (selector === '#artist-tree-context-menu' ? menu : null),
+    };
+
+    assert.equal(seriesTreeClick(context, { '#artist-tree-context-menu [data-series-tree-kind]': choice }), true);
+    assert.equal(hidden, true);
+    assert.deepEqual(saves, [['pitchfork', saved]]);
+  });
+}
+
+test('U3: the series header edit icon opens its series type menu under the icon', () => {
+  const { context } = createContext();
+  const opened = [];
+  context.showSeriesTreeContextMenu = (...args) => { opened.push(args); return true; };
+  const icon = {
+    getAttribute: (name) => (name === 'data-series-kind-edit' ? 'pitchfork' : null),
+    getBoundingClientRect: () => ({ left: 40, bottom: 72, top: 50, right: 60 }),
+  };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-kind-edit]': icon }), true);
+  assert.deepEqual(opened, [[40, 72, 'pitchfork']]);
 });
 
 test('switching primary artist preserves the active search and requested-artist provenance', () => {

@@ -7,6 +7,21 @@ const PROBLEMATIC_LOAD_FAILED_TEXT = 'Unable to load problematic albums.';
 
 let problematicFilesVirtualList = null;
 
+function isProblematicDetailShown(pane, key, html) {
+  const shown = renderedProblematicDetails.get(pane);
+  return Boolean(shown) && shown.key === key && shown.html === html && shown.node === pane.firstElementChild;
+}
+
+// Shows an entry's detail. A render that would rebuild the same detail (a later page or Artist page arriving)
+// leaves it in place: replacing it restarted its cover, looked like the entry loading a second time, and took the
+// table out from under a click. Another entry is always rebuilt, even when its detail reads the same, so no open
+// copy carries over to it.
+function showProblematicDetail(pane, key, html) {
+  if (isProblematicDetailShown(pane, key, html)) return;
+  pane.innerHTML = html;
+  renderedProblematicDetails.set(pane, { key, html, node: pane.firstElementChild });
+}
+
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;
@@ -42,6 +57,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     : globalThis.ProblematicFilesVirtualList;
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
+  if (typeof syncMusicBrainzCorrectionRows === 'function') syncMusicBrainzCorrectionRows();
   const albumsByKey = getProblematicItemsByKey();
   const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
@@ -64,6 +80,9 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
+        onRangeRendered: (end, count) => {
+          if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(end, count);
+        },
       });
     }
     if (problematicFilesVirtualList) {
@@ -73,6 +92,8 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
         + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
+      // Without virtualization every row is rendered: the next page follows.
+      if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(items.length, items.length);
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -250,17 +271,30 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  // An entry that is not an album shows its own detail (one read of its kind per render).
+  // An entry that is not an album shows its own detail. Its kind is read once: every read of the album counts
+  // against the list's render budget.
   const selectedEntityKind = selectedAlbum?.entity_kind;
+  const entryKind = { entity_kind: selectedEntityKind };
   if (selectedEntityKind === 'artist') {
-    els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzArtistProblemDetail(selectedAlbum));
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
     return;
   }
+  if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
+    return;
+  }
+  if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzCorrectionProblemDetail(selectedAlbum));
+    if (!selectedAlbum.musicbrainz_correction?.corrections && !selectedAlbum.musicbrainz_correction_failed) {
+      void loadMusicBrainzCorrectionDetail(selectedAlbum);
+    }
+    return;
+  }
   if (selectedEntityKind === 'cue_sheet') {
-    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
@@ -276,12 +310,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   initializeRepairSelections(selectedAlbum);
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
-  const shownDetail = renderedProblematicDetails.get(els.detail);
-  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time. Another album is
-  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
-  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
-      || shownDetail.node !== els.detail.firstElementChild) {
+  if (!isProblematicDetailShown(els.detail, selectedAlbum.key, detailHtml)) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
     const priorReviewForAlbum = priorReview
@@ -302,10 +331,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
-    els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, {
-      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
-    });
+    showProblematicDetail(els.detail, selectedAlbum.key, detailHtml);
     let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
     if (retainReview && reviewElement) {
       reviewElement.replaceWith(priorReview.element);
@@ -1151,6 +1177,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityAppearance();
   } else if (activeTab === 'android') {
     renderUtilityAndroid();
+  } else if (activeTab === 'edits-queue') {
+    renderUtilityEditsQueue();
   } else {
     renderProblematicFiles(options);
   }

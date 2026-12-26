@@ -25,6 +25,7 @@ async function mountPagedGallery(page) {
     window.getAlbumRequestKey = album => album.key;
     window.resolveGalleryRendererMode = () => state.gallery.mainState.view;
     window.buildFamilyArtistHeaderHtml = ({ artist }) => `<div class="artist-name" style="height:42px">${artist}</div>`;
+    window.galleryGroupCardArtistNames = () => '';
     window.getGalleryArtistMusicBrainzStatus = () => ({});
     window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
     window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);

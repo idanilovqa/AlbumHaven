@@ -826,6 +826,17 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await waitForState(this.utilityProblematicFilesTab.listItemByTitle(artistName), { state: 'detached', timeout: 60000 });
   }
 
+  async readMusicBrainzIdentityChoiceChecked(name) {
+    return this.utilityProblematicFilesTab.musicBrainzIdentityChoice(name).isChecked();
+  }
+
+  async assignMusicBrainzAlbumArtist(albumTitle) {
+    await expect(this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton).toBeEnabled();
+    await this.utilityProblematicFilesTab.musicBrainzAssignAlbumArtistButton.click();
+    await expect(this.utilityProblematicFilesTab.musicBrainzAlbumArtistAssignedToast).toBeVisible({ timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).waitFor({ state: 'detached', timeout: 60000 });
+  }
+
   async keepCurrentMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzKeepCurrentButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzKeptToast).toBeVisible({ timeout: 60000 });
@@ -858,8 +869,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
-      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
+      // An artist, a CUE sheet without album, or an album listed only for MusicBrainz labels is its own
+      // entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet', 'musicbrainz_album'].includes(selectedAlbum?.entity_kind)
+          && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {
@@ -1169,6 +1182,19 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async readExcludeProblemEnabled() {
     return this.utilityProblematicFilesTab.excludeProblemButton.isEnabled();
+  }
+
+  async waitForMusicBrainzCorrectionRows(options = {}) {
+    await this.utilityProblematicFilesTab.musicBrainzCorrectionListItems.first()
+      .waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+  }
+
+  async expectMusicBrainzHasNoInfo({ key, title }) {
+    // An album listed only for this has no detail to load (its detail is built from the row).
+    await this.utilityProblematicFilesTab.listItemByKey(key).click();
+    await expect(this.utilityProblematicFilesTab.listItemByKey(key)).toHaveClass(/is-active/, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailTitle).toHaveText(title, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailMusicBrainzHasNoInfoLabel).toBeVisible({ timeout: 60000 });
   }
 
   async readAlbumProblemReasons() {

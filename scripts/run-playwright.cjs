@@ -1544,11 +1544,15 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
       // The one-time file identity backfill (migration 0358) stats every file after start-up, and the folder
-      // file count backfill (migration 0362) walks every root; the started image keeps both completions, so
+      // file count backfill (migration 0362) walks every root, and the empty album retirement (migration 0431)
+      // walks every album and artist; the started image keeps their completions, so
       // no case pays for them. Absent on an app without them; the shard runner checks their persisted
       // completion (functional-golden-image.py backfills), so a backfill not yet started never reads as done.
       && lastStatus.file_identity_backfill_in_progress !== true
       && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
+      && (lastStatus.empty_album_retirement_backfill ?? null) === null
+      // The one-time grouping passes (migration 0464): regroup, carry and copy labels after start-up.
+      && (lastStatus.grouping_passes ?? null) === null
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;

@@ -553,6 +553,8 @@ def test_build_album_detail_payload_adds_shared_track_rows_for_non_album_groups(
             "disc_subtitle": None,
             "title": "Com(?)",
             "secondary_artist": "Guest Singer",
+            # The same credit as parts, so Album Details can link each credited name to its gallery.
+            "secondary_credit": [{"name": "Guest Singer", "join": ""}],
             "title_display": {
                 "active_mode": "local_tags",
                 "supported_modes": ["local_tags", "provider_title"],

@@ -432,6 +432,10 @@ _BACKFILLS_SQL = """
             join library on state.library_id = library.id) as file_identity,
            coalesce((select backfills.completed_at is not null from library.local_folder_file_count_backfills backfills
                      join library on backfills.library_id = library.id), false) as folder_file_counts,
+           coalesce((select retirement.completed_at is not null from library.empty_album_retirement_backfill retirement
+                     join library on retirement.library_id = library.id), false) as empty_album_retirement,
+           (select count(*) = 3 from library.one_time_grouping_passes passes
+            join library on passes.library_id = library.id where passes.status = 'ready') as grouping_passes,
            (select count(*) from library.local_track_files files
             join library.local_tracks tracks on tracks.id = files.track_id
             join library on tracks.library_id = library.id
@@ -440,16 +444,47 @@ _BACKFILLS_SQL = """
 
 
 def backfills(connection: Any) -> dict[str, Any]:
-    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row
-    and the folder file counts' completion row) and how many track files are marked missing. A backfill that
+    """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row,
+    the folder file counts' completion row, the empty album retirement's and the three grouping passes' ready rows) and how many track files are marked missing. A backfill that
     has not started yet has no completion, so it never reads as done."""
-    file_identity, folder_file_counts, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    file_identity, folder_file_counts, empty_album_retirement, grouping_passes, missing = connection.execute(
+        _BACKFILLS_SQL).fetchone()
     return {
         "golden_image": "backfills",
-        "complete": file_identity == "completed" and bool(folder_file_counts),
+        "complete": (file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement)
+                     and bool(grouping_passes)),
         "file_identity": file_identity,
         "folder_file_counts": bool(folder_file_counts),
+        "empty_album_retirement": bool(empty_album_retirement),
+        "grouping_passes": bool(grouping_passes),
         "missing_track_files": int(missing),
+    }
+
+
+# Backfills that read the machine's own files (each file's system identity, each folder's file count): a database
+# image cannot hold them done, so they are reported beside the passes it must hold, never required of it.
+MACHINE_BACKFILLS = ("file_identity", "folder_file_counts")
+
+
+def one_time_passes(connection: Any, rows: Any) -> dict[str, Any]:
+    """The one-time passes still pending in a database that should start settled, by name: the empty-album
+    retirement, and each grouping pass the app's own list holds that is not ready at its current version
+    (``rows`` answers rows by column name, as the app reads them). A pass the app gains later is pending here
+    until the ready preparation runs it."""
+    if str(REPOSITORY_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPOSITORY_ROOT))
+    from music_app.services import one_time_grouping_passes
+
+    report = backfills(connection)
+    done = {"file_identity": report["file_identity"] == "completed", "folder_file_counts": report["folder_file_counts"],
+            "empty_album_retirement": report["empty_album_retirement"]}
+    return {
+        "golden_image": "one-time-passes",
+        "pending_in_image": [
+            *(name for name, complete in done.items() if not complete and name not in MACHINE_BACKFILLS),
+            *(f"grouping:{name}" for name in one_time_grouping_passes.pending_passes(rows)),
+        ],
+        "machine_backfills_pending": [name for name in MACHINE_BACKFILLS if not done[name]],
     }
 
 
@@ -1191,7 +1226,8 @@ def touched(*, database_url: str, connect: Callable[..., Any] = psycopg.connect)
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", required=True, choices=("build", "freeze", "restore", "verify", "touched", "writes", "prepare",
-                                                             "playback-caches", "backfills", "dump-library-image",
+                                                             "playback-caches", "backfills", "one-time-passes",
+                                                             "dump-library-image",
                                                              "restore-library-image"))
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--cloner-url")
@@ -1268,6 +1304,16 @@ def main() -> int:
         with psycopg.connect(args.database_url, autocommit=True) as connection:
             loader.validate_connected_identity(connection, args.database_url)
             result = backfills(connection)
+    elif args.mode == "one-time-passes":
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(args.database_url, autocommit=True) as connection, psycopg.connect(
+                args.database_url, autocommit=True, row_factory=dict_row) as rows:
+            loader.validate_connected_identity(connection, args.database_url)
+            result = one_time_passes(connection, rows)
+        if result["pending_in_image"]:
+            print(json.dumps(result, sort_keys=True), flush=True)
+            raise SystemExit("one-time passes pending in the image: " + ", ".join(result["pending_in_image"]))
     elif args.mode == "touched":
         result = touched(database_url=args.database_url)
     elif args.mode == "writes":

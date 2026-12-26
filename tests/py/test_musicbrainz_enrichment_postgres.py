@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
 from music_app.services.musicbrainz_enrichment_postgres import (
     MATCHER_VERSION,
     MusicBrainzEnrichmentPostgresRepository,
+    _JOB_KIND,
     _artist_attention_sql,
 )
 
@@ -20,12 +22,13 @@ OTHER_MBID = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d"
 
 
 def test_artist_attention_keeps_matched_artists_visible_while_enrichment_job_is_active():
-    # Migration 0369 stores "pending" per artist; its keyed refresh owns the active job states.
+    # Migration 0369 stores "pending" per artist; its keyed refresh, last replaced by 0498, owns the active job states.
     sql = " ".join(_artist_attention_sql().lower().split())
     migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-                 / "0369_count_musicbrainz_artist_present_albums.sql").read_text(encoding="utf-8")
+                 / "0498_count_only_an_artists_own_lookup_as_pending.sql").read_text(encoding="utf-8")
 
     assert "jobs.state in ('queued', 'leased', 'retry_wait')" in " ".join(migration.lower().split())
+    assert f"jobs.job_kind = '{_JOB_KIND}'" in migration
     assert "attention.pending" in sql
     assert "matches.id is null" not in sql
 
@@ -218,9 +221,10 @@ def test_load_claimed_artist_context_is_safe_current_library_evidence_only():
     assert "library.local_artists" in sql
     assert "library.local_albums" in sql
     assert "lease_owner = %(worker_id)s" in sql
-    assert "private_path" not in sql
+    # Paths are read only to name each album's folders under its root: no path is a column of the answer.
+    assert "private_path as" not in sql and "root_path as" not in sql
     assert "source_payload" not in sql and "provider_payload" not in sql
-    assert params == {"job_id": 17, "worker_id": "worker-a"}
+    assert params == {"job_id": 17, "worker_id": "worker-a", "version": DUPLICATE_RESULTS_VERSION}
 
 
 def test_retry_wait_records_bounded_safe_failure_and_not_before_time():
@@ -435,8 +439,8 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
             FakeCursor(),
             FakeCursor(),
             FakeCursor(),
-            FakeCursor(),
             FakeCursor(row={"assigned": True}),
+            FakeCursor(),
         ]
     )
 
@@ -465,8 +469,21 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
     assert "update ops.metadata_enrichment_jobs" in combined_sql
     assert "decision_source" in combined_sql and "manual" in combined_sql
     assert "library.local_artist_mbid_assertions" in combined_sql
+    assert "update library.local_artist_musicbrainz_album_credit_matches" in combined_sql
     assert "app.security_audit_events" in combined_sql
     assert connection.calls[-1][1]["actor_account_id"] == 9
+    # Last, in the same transaction: the artist's albums are compared again under the assigned match.
+    assert "'musicbrainz_album_releases'" in connection.calls[-1][0] and "do update" in connection.calls[-1][0]
+
+
+def test_a_refused_manual_assignment_compares_no_album():
+    connection = FakeConnection([FakeCursor() for _ in range(6)] + [FakeCursor(row={"assigned": False})])
+
+    assert repository_for(connection).assign_manual_match(
+        local_artist_id=41, actor_account_id=9, artist={"mbid": ARTIST_MBID, "canonical_name": "Example Band"},
+        confidence=1, evidence_summary="Selected by hand.", observed_at=NOW, request_ref="request-88",
+    ) is False
+    assert not [sql for sql, _params in connection.calls if "insert into ops.metadata_enrichment_jobs" in sql]
 
 
 def test_projection_refresh_is_complete_guarded_atomic_and_preserves_match_ownership():

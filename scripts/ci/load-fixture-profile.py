@@ -20,6 +20,7 @@ import zstandard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.e2e.support import localPostgresGuard  # noqa: E402
+from tests.e2e.support.migrationOwnedTables import MIGRATION_OWNED_TABLES  # noqa: E402
 
 localPostgresGuard.install()
 
@@ -63,17 +64,6 @@ PRODUCT_PROJECTION_ORDER = (
 )
 
 _APPLICATION_SCHEMAS = ("app", "integration", "library", "ops")
-_MIGRATION_OWNED_TABLES = frozenset(
-    {
-        ("app", "client_surface_classes"),
-        ("app", "deployment_mode_rules"),
-        ("app", "e2e_problematic_file_fixture_seeds"),
-        ("app", "generated_preview_storage"),
-        ("ops", "schema_migration_attestation_retirements"),
-        ("ops", "schema_migration_attestations"),
-        ("ops", "schema_migrations"),
-    }
-)
 
 _SOURCE_COUNT_KEYS = {
     "albumRatings": "album_ratings",
@@ -495,7 +485,7 @@ def reset_application_tables(connection: Any) -> None:
     reset_tables = [
         (str(row[0]), str(row[1]))
         for row in rows
-        if (str(row[0]), str(row[1])) not in _MIGRATION_OWNED_TABLES
+        if (str(row[0]), str(row[1])) not in MIGRATION_OWNED_TABLES
     ]
     if not reset_tables:
         return
@@ -2229,9 +2219,42 @@ def validate_synthetic_scale(profile: str, definition: dict, preset: str | None)
         raise ValueError(f"production-calibration fixture counts must equal {expected}; got {actual}")
 
 
+def _run_one_time_passes(config: Mapping[str, object]) -> dict[str, dict[str, object]]:
+    """Runs the app's one-time passes to completion, by the app's own runners, in the order a start begins
+    them: the empty-album retirement, then the grouping passes (regroup, carry, copy labels). Returns what each
+    cost: its seconds and, for a grouping pass, its counts."""
+    from time import perf_counter
+
+    from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
+    from music_app.services.one_time_grouping_passes import GroupingPasses
+
+    cost: dict[str, dict[str, object]] = {}
+    started = perf_counter()
+    if not EmptyAlbumRetirementBackfill(config).run():
+        raise RuntimeError("Fixture empty album retirement did not finish")
+    cost["empty_album_retirement"] = {"seconds": round(perf_counter() - started, 3)}
+
+    def finished(name: str, seconds: float, result: Mapping[str, object]) -> None:
+        # A pass may report the albums it touched as a collection: its size is the count.
+        cost[name] = {"seconds": round(seconds, 3),
+                      **{key: len(value) if isinstance(value, (set, frozenset, list, tuple, dict)) else value
+                         for key, value in result.items() if key != "ready"}}
+
+    if not GroupingPasses(config).run(finished=finished):
+        raise RuntimeError("Fixture grouping passes did not finish")
+    summary = str(os.environ.get("GITHUB_STEP_SUMMARY") or "").strip()
+    if summary:  # the job summary keeps what each pass cost on this fixture
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("### One-time passes in the ready image\n\n| Pass | Seconds | Counts |\n|---|---|---|\n" + "".join(
+                f"| {name} | {entry['seconds']} | "
+                f"{', '.join(f'{key} {value}' for key, value in entry.items() if key != 'seconds') or '-'} |\n"
+                for name, entry in cost.items()) + "\n")
+    return cost
+
+
 def prepare_relation_projection(database_url: str) -> None:
-    """Publish what a production server starts with: relationships, the common gallery scopes, the
-    Loose Tracks store and the duplicate results deploy step.
+    """Publish what a settled production server starts with: relationships, the one-time passes done, the
+    common gallery scopes, the Loose Tracks store and the duplicate results deploy step.
 
     Without the gallery headers the app's first start builds root and New Arrivals after relation
     readiness, and a measured read answers gallery_projection_pending meanwhile (FTC-COVERS-019P).
@@ -2239,6 +2262,11 @@ def prepare_relation_projection(database_url: str) -> None:
     measured interactions run (FTC-GALLERY-STARTUP-005Q, FTC-COVERS-019P). Without the deploy step
     (scripts/prepare_duplicate_results.py) every app start evaluates the whole Problematic Files index
     before it may serve, past the managed start-up timeout on hosted runners.
+    Without the one-time passes every app start on a clone of this image runs them, on the whole library,
+    beside the first measured interactions. They publish through the relationships, so they follow them, and
+    the gallery scopes, the Loose Tracks store and the Problematic Files index are built from their result.
+    The cold-start image (prepare_deploy_state) stays without them: a deploy runs only its deploy step, and the
+    passes begin with the app's first start.
     """
     validate_database_url(database_url)
     repository_root = str(Path(__file__).resolve().parents[2])
@@ -2254,12 +2282,14 @@ def prepare_relation_projection(database_url: str) -> None:
     result = ensure_relation_projection_ready(config)
     if not result.get("ready"):
         raise RuntimeError("Fixture relation projection did not become ready")
+    one_time_passes = _run_one_time_passes(config)
     initialize_gallery_membership(config)
     if LooseTrackStoreOwner(config).prepare_now() is not None:
         raise RuntimeError("Fixture Loose Tracks store did not become ready")
     problematic_index.prepare_for_serving(PostgresLibraryBrowseRepository(config))
     print(json.dumps({"fixture_relation_projection": "ready", "fixture_gallery_scopes": "ready",
                       "fixture_loose_tracks": "ready", "fixture_duplicate_results": "ready",
+                      "fixture_one_time_passes": "ready", "one_time_passes": one_time_passes,
                       "preparation_ms": result.get("duration_ms")}))
 
 

@@ -1199,10 +1199,44 @@ export class GalleryRegressions {
   }
   title(row) { return row.locator('.album-track-table__title'); }
   number(row) { return row.locator('.album-track-table__number'); }
+  duration(row) { return row.locator('[data-cdt-column="duration"]'); }
   play(row) { return row.locator('.album-track-table__play'); }
   async selection() {
     // parity-check: allow-read-only-measurement-evaluate -- observe native user text selection
     return this.page.evaluate(()=>document.getSelection()?.toString() || '');
+  }
+  // Where the first and last characters of ``text`` are drawn inside ``scope``, on the text's middle line.
+  async textSpan(scope, text) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure drawn characters; the detached range selects nothing.
+    return scope.evaluate((element, wanted) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const start = node.data.indexOf(wanted);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, start); range.setEnd(node, start + 1);
+        const first = range.getBoundingClientRect();
+        range.setStart(node, start + wanted.length - 1); range.setEnd(node, start + wanted.length);
+        const last = range.getBoundingClientRect();
+        return { x0: first.left + 1, x1: last.right - 0.5, y: (first.top + first.bottom) / 2 };
+      }
+      return null;
+    }, text);
+  }
+  // Where the text of a row's title cell ends: its title or its credit line, whichever is drawn further right. The
+  // credit line is a block as wide as the cell, so only the text itself is measured.
+  async titleTextRight(row) {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the title's drawn text; the detached range selects nothing.
+    return this.title(row).evaluate((element) => {
+      const range = document.createRange();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let right = element.getBoundingClientRect().left;
+      while (walker.nextNode()) {
+        range.selectNodeContents(walker.currentNode);
+        right = Math.max(right, range.getBoundingClientRect().right);
+      }
+      return right;
+    });
   }
   async center(locator) { const box=await locator.boundingBox(); return box.x+box.width/2; }
 }

@@ -155,6 +155,22 @@ export class TrackModalActions {
     return this.trackModal.headerTags.allInnerTexts();
   }
 
+  // The release type and every genre of the header (its pill list keeps them all, shown or behind its "…").
+  async readReleaseTypeAndGenres() {
+    const { headerGenreList, headerReleaseType } = this.trackModal;
+    const genres = await headerGenreList.count() ? await headerGenreList.first().getAttribute('data-metadata-pill-values') : '[]';
+    return { releaseType: String(await headerReleaseType.first().textContent() || '').trim(), genres: JSON.parse(genres || '[]') };
+  }
+
+  // The release pages under the album art: each link's label and address.
+  async readReleasePages() {
+    const links = await this.trackModal.releasePageLinks.all();
+    return Promise.all(links.map(async (link) => ({
+      label: String(await link.textContent() || '').trim(),
+      href: await link.getAttribute('href'),
+    })));
+  }
+
   async waitForReady(options = {}) {
     await this.trackModal.waitForPageCondition((selectors) => {
       const modal = document.querySelector(selectors.dialogSelector);
@@ -174,22 +190,21 @@ export class TrackModalActions {
     await this.trackModal.waitForHidden(this.trackModal.dialog, { timeout: options.timeout || 60000 });
   }
 
-  // The notice is a short toast, so start watching before the change that triggers it.
-  watchForChangedAlbumNotice(options = {}) {
-    return waitForState(this.trackModal.changedAlbumNotice, {
-      state: 'visible',
-      timeout: options.timeout || 120000,
-    });
-  }
-
-  // A gallery-opened album that was split elsewhere sends the user back to the gallery's cards.
-  async waitForChangedAlbumNotice(noticeShown) {
-    await noticeShown;
-    await this.waitForClosed();
-    await expect(this.trackModal.splitChooser).toHaveCount(0);
-    await expect(this.trackModal.subtitle).not.toHaveText(
-      'This album was split—choose the current release',
+  // An open album regrouped into several albums: Album Details closes and the chooser lists them; the chosen
+  // one opens.
+  async chooseRegroupedAlbum({ count, album, timeout = 120000 }) {
+    const chooser = this.trackModal.splitChooser;
+    await chooser.waitFor({ state: 'visible', timeout });
+    await expect(this.trackModal.dialog).toBeHidden();
+    await expect(chooser).toContainText(
+      `This album was regrouped and is now split into ${count} albums. Choose the one you want to open.`,
     );
+    await expect(this.trackModal.splitChooserChoices).toHaveCount(count);
+    const openButton = chooser.getByRole('button', { name: 'Open album', exact: true });
+    await expect(openButton).toBeDisabled();
+    await this.trackModal.splitChooserChoices.filter({ hasText: album }).click();
+    await openButton.click();
+    await expect(chooser).toHaveCount(0);
   }
 
   // Before a timed Close of Album Details: brings the dialog to rest (no picture still downloading, by the caller's

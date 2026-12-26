@@ -254,11 +254,13 @@ body, .shell-layout { --compact-rail-width: inherit; }
 .shell-navigation-rail-toggle { flex: 0 0 auto; margin-left: 1px; }
 .shell-navigation-rail:not(.is-folded) .shell-navigation-rail-toggle { order: -1; }
 .shell-navigation-rail.is-folded { padding: 16px 10px; }
+/* The folded rail stacks its buttons: Artist Tree, Series, then Loose Tracks. */
 .shell-navigation-compact { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .shell-navigation-compact[hidden],
 #artist-tree-expanded[hidden] { display: none; }
 .shell-navigation-compact-action svg,
-.shell-navigation-rail-toggle svg {
+.shell-navigation-rail-toggle svg,
+.navigation-tree-group-heading__chevron svg {
   width: 18px;
   height: 18px;
   fill: none;

@@ -290,7 +290,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
   // The plan agrees with itself, so the exactly-once check alone stays green.
   assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
   assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
-    `functional reports ran 425 cases, but the tested commit's registry holds 426`,
+    `functional reports ran 446 cases, but the tested commit's registry holds 447`,
     `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
   ]);
   const full = planFor(all);

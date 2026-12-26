@@ -4648,7 +4648,7 @@ test('switching Cards to No info invalidates mounted card markup without replaci
   const cardsMarkup = containerEl.innerHTML;
   const cardsRenderKey = context.getAlbumCardRenderKey(album, { displayMode: 'cards' });
   assert.match(cardsMarkup, /data-gallery-display="cards"/);
-  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist"><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
+  assert.match(cardsMarkup, /class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist" data-hover-label><span data-gallery-metadata-text>Broadcast<\/span><\/span><span class="gallery-card__year">· 2005<\/span><\/div>/);
   assert.doesNotMatch(cardsMarkup, /class="album-year"/);
 
   context.state.gallery.mainState = context.reduceGalleryMainState(
@@ -5508,6 +5508,8 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
   const enqueueCountBeforeActivation = context.galleryCoverSchedulerEnqueues.length;
   const retainedRoot = {
     querySelectorAll(selector) {
+      // The rendered window also fits its new genre lists; this root has none.
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return inFlightImage.getAttribute('data-gallery-cover-src') ? [inFlightImage] : [];
     },
@@ -6723,6 +6725,7 @@ test('gallery cover activation schedules visible images before overscan images',
 
   virtualGrid.activateGalleryCoverImages({
     querySelectorAll(selector) {
+      if (selector === '[data-metadata-pill-list]:not([data-metadata-pill-shown])') return [];
       assert.equal(selector, 'img[data-gallery-cover-src]');
       return images;
     },
@@ -6759,7 +6762,7 @@ test('gallery cover activation shows a cover the startup preview decoded and sti
   const preview = image('preview');
   const other = image('other');
 
-  virtualGrid.activateGalleryCoverImages({ querySelectorAll: () => [preview, other] });
+  virtualGrid.activateGalleryCoverImages({ querySelectorAll: (selector) => (selector.startsWith('img') ? [preview, other] : []) });
 
   assert.equal(preview.getAttribute('src'), 'http://127.0.0.1/cover/preview');
   assert.equal(preview.getAttribute('data-gallery-cover-src') || null, null);
@@ -9204,4 +9207,29 @@ test('a resize at the top of the gallery renders its new layout once, and furthe
     'render',
     'stabilize:visible-release',
   ]);
+});
+
+test('gallery cards name an edition only beside another edition of the album, and two editions stay two cards', () => {
+  const { context } = createRuntimeContext();
+  const plain = { key: 'example band::quiet harbour::1994', name: 'Quiet Harbour', album_artist: 'Example Band', year: 1994 };
+  const tagged = { ...plain, key: 'example band::quiet harbour::1994::deluxe edition', edition: 'Deluxe Edition' };
+  const corrected = { ...plain, key: 'example band::quiet harbour (2011 remaster)::1994', name: 'Quiet Harbour (2011 Remaster)',
+    display_title: 'Quiet Harbour', display_edition: '2011 Remaster' };
+  const cards = [plain, tagged, corrected].map((album) => context.albumCardHtml(album));
+  const shown = (html) => html.replace(/<[^>]*>/g, ' ');
+  for (const card of cards) {
+    assert.match(shown(card), /Quiet Harbour/);
+    assert.doesNotMatch(shown(card), /Deluxe|Remaster/);
+  }
+  const identities = cards.map((card) => /data-gallery-card-key="([^"]+)"/.exec(card)[1]);
+  assert.equal(new Set(identities).size, 3, 'each edition keeps a card of its own');
+  // The library holds another edition: the card names its own, dimmed after the title, and its open control says it.
+  for (const displayMode of ['cards', 'list']) {
+    const beside = context.albumCardHtml({ ...corrected, card_edition: '2011 Remaster' }, { displayMode });
+    assert.match(beside, /<span class="gallery-card__title-name">Quiet Harbour<\/span> <span class="gallery-artist-romanized gallery-card__edition">\(2011 Remaster\)<\/span>/);
+    assert.match(beside, /aria-label="Quiet Harbour \(2011 Remaster\)"/);
+  }
+  const named = context.albumCardHtml({ ...corrected, display_title: '', card_edition: '2011 Remaster' });
+  assert.doesNotMatch(named, /gallery-card__edition/, 'a title that still names it says it once');
+  assert.notEqual(context.getAlbumCardRenderKey(corrected), context.getAlbumCardRenderKey({ ...corrected, card_edition: '2011 Remaster' }));
 });

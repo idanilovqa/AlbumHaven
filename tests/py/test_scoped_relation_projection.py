@@ -87,7 +87,7 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: publications.append(kwargs))
     # No membership baseline: the generation and its owner come from the state row read below.
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: True)
 
     class Cursor:
@@ -393,10 +393,12 @@ def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
                 return Cursor([{'legacy_semantics': scoped.LEGACY_ALIAS_POLICY,
                                 'current_semantics': scoped.CURRENT_ALIAS_POLICY,
                                 'source_fingerprint': 'source', 'publication_xid': '1'}])
+            if 'from library.local_relation_album_facts' in sql:
+                # The facts read (its copy-link steps read local_albums too) ends with the batch's row of copy
+                # links and separation tracks, its facts null.
+                return Cursor([{'copy_linked_ids': [], 'separation_tracks': []}])
             if 'from library.local_albums' in sql:
                 return Cursor([{'id': 1, 'album_key': 'one'}])
-            if 'from library.local_relation_album_facts' in sql:
-                return Cursor([])
             if 'select album_id,album_keys from library.local_relation_dirty_albums' in sql:
                 return Cursor([])
             if 'select 1 from library.local_relation_dirty_albums' in sql:
@@ -627,7 +629,7 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_catches_one_b
                         lambda _connection, library_id, generation, ids, keys: logged.append((generation, ids, keys)))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: False)
     monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args, **kwargs: True)
     monkeypatch.setattr(gallery, 'patch_membership_per_header_in_transaction',

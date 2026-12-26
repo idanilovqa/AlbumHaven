@@ -176,7 +176,8 @@ def _plans(seed, setup_url, *, seqscan):
     album_paths = [str(Path(music_dir) / f"Owner/Album One/{number:02d}.flac") for number in (1, 2, 3)]
     return {
         "copies": _plan(setup_url, browse._OUTSIDE_COPIES_SQL,
-                        {"paths": album_paths, "reason": "Duplicate track outside album folder"}, seqscan=seqscan),
+                        {"paths": album_paths, "reason": "Duplicate track outside album folder",
+                         "library_id": 1, "album_id": 1}, seqscan=seqscan),
     }
 
 

@@ -502,6 +502,19 @@ test('switching Settings tabs paints selected navigation before loading panel co
   assert.deepEqual(events, ['select:rules', 'shell', 'load', 'render']);
 });
 
+test('opening the Edits Queue lets one render show it, not the loader and the tab one after the other', async () => {
+  const events = [];
+  const { context } = createContext({ activeTab: 'problematic-files' });
+  context.scheduleBrowserAnimationFrame = callback => { callback(); return 1; };
+  context.setUtilityActiveTab = nextTab => { context.state.utility.activeTab = nextTab; return nextTab; };
+  context.renderUtilityModalContent = options => events.push(options?.shellOnly ? 'shell' : 'render');
+  context.loadUtilityEditsQueue = (force, options) => events.push(['load', force, options?.render]);
+  await context.handleUtilityBootstrapClick(createEvent({
+    '[data-utility-tab]': createElement({ 'data-utility-tab': 'edits-queue' }),
+  }).event);
+  assert.deepEqual(events, ['shell', ['load', true, false], 'render']);
+});
+
 test('switching from Rules clears its tree before Problematic Files data arrives', () => {
   const list = { dataset: { utilityNavigationOwner: 'rules' }, innerHTML: 'Rules tree', scrollTop: 120 };
   const detail = { innerHTML: 'Rule detail', classList: { remove() {} }, setAttribute() {} };
@@ -1257,6 +1270,32 @@ test('Album Details interactions do not close Notifications behind it', async ()
 
   assert.equal(context.state.coverLookup.drawerOpen, true);
   assert.equal(renders, 0);
+});
+
+test('the drawer asks for the MusicBrainz lookups once its first page is in, and not when it closed meanwhile', async () => {
+  for (const closedMeanwhile of [false, true]) {
+    const { context } = createContext();
+    const asked = [];
+    let showFirstPage;
+    context.state.coverLookup = { ...context.state.coverLookup, drawerOpen: false };
+    context.toggleCoverLookupDrawer = () => {
+      context.state.coverLookup.drawerOpen = !context.state.coverLookup.drawerOpen;
+      return context.state.coverLookup.drawerOpen ? new Promise((resolve) => { showFirstPage = resolve; }) : null;
+    };
+    context.refreshMusicBrainzLookupNotifications = (options) => { asked.push({ ...options }); };
+    const button = createElement();
+    const click = () => context.handleUtilityBootstrapClick(createEvent({
+      '#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal, #tag-editor-modal, #tag-edit-confirm-modal, #app-form-modal': button,
+      '[data-toggle-cover-lookup-drawer="1"]': button,
+    }, { detail: 1 }).event);
+
+    await click();
+    assert.deepEqual(asked, [], 'nothing is asked while the drawer opens');
+    if (closedMeanwhile) await click();
+    showFirstPage();
+    await new Promise(setImmediate);
+    assert.deepEqual(asked, closedMeanwhile ? [] : [{ drawerOpened: true }]);
+  }
 });
 
 test('keyboard activation opens a selectable cover lookup task trigger', () => {

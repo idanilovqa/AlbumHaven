@@ -53,6 +53,44 @@ const componentUrl = 'http://album-track-table-component.test/album-track-table'
 const detailsComponentUrl = 'http://album-track-table-component.test/album-details';
 
 for (const width of [390, 960]) {
+  test(`a covered track names the original band after its title, dimmed, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<style>:root { --muted: rgb(120, 130, 140); color: rgb(240, 240, 240); }</style><div id="table"></div>');
+    await page.addStyleTag({ path: compactDataTableCssPath });
+    await page.addStyleTag({ path: albumTrackTableCssPath });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+      window.ButtonComponent = { renderIconSvg: () => '' };
+    });
+    for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { title: 'Steel Gate', coverOfArtist: 'Ironvale', duration: '3:42' },
+        { title: 'Own Song', duration: '2:10' },
+      ] }] });
+    });
+    const [covered, own] = [0, 1].map((index) => page.locator('.album-track-table__row').nth(index));
+    const credit = covered.locator('.album-track-table__cover-of');
+    await expect(credit).toBeVisible();
+    await expect(credit).toHaveText('(Ironvale cover)');
+    await expect(credit).toHaveCSS('color', 'rgb(120, 130, 140)');
+    await expect(covered.locator('.album-track-table__title')).not.toHaveCSS('color', 'rgb(120, 130, 140)');
+    const boxes = await covered.locator('.album-track-table__title').evaluate((title) => {
+      const range = document.createRange();
+      range.selectNodeContents(title.firstChild);
+      return { text: range.getBoundingClientRect().toJSON(), credit: title.querySelector('.album-track-table__cover-of').getBoundingClientRect().toJSON() };
+    });
+    expect(boxes.credit.left, 'right after the title').toBeGreaterThan(boxes.text.right);
+    expect(boxes.credit.left - boxes.text.right).toBeLessThan(16);
+    expect(Math.abs(boxes.credit.bottom - boxes.text.bottom), 'on the title\'s line').toBeLessThanOrEqual(2);
+    await expect(own.locator('.album-track-table__cover-of')).toHaveCount(0);
+    expect((await covered.boundingBox()).height).toBe((await own.boundingBox()).height);
+  });
+}
+
+for (const width of [390, 960]) {
   test(`long track artist credits pan without moving the row at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     await page.setContent('<div id="table"></div>');
@@ -409,6 +447,86 @@ test('long album track titles preserve all four usable columns with combined num
   expect(await title.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
 });
 
+test('a non-Latin title shows its Latin form after a dot on the same line, dimmed; Latin and Cyrillic titles show none', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.locator('#table-host').evaluate((host) => {
+    host.innerHTML = buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [
+        { path: 'one.flac', title: '夜明け', titleTransliteration: 'Ouka shou', trackNumber: 1, duration: '3:20' },
+        { path: 'two.flac', title: 'Kiss', trackNumber: 2, duration: '2:11' },
+        { path: 'three.flac', title: 'Кино', trackNumber: 3, duration: '4:02' },
+      ] }],
+      totalLength: '9m 33s',
+    });
+  });
+  const title = page.locator('[data-track-row-path="one.flac"] .album-track-table__title');
+  const latin = title.locator('.album-track-table__transliteration');
+  await expect(title).toHaveText('夜明け•Ouka shou');
+  await expect(latin).toBeVisible();
+  await expect(latin.locator('[aria-hidden="true"]')).toHaveText('•');
+  await expect(latin).toHaveCSS('color', 'rgb(154, 169, 188)');
+  const [titleBox, latinBox] = await Promise.all([title.boundingBox(), latin.boundingBox()]);
+  expect(Math.abs((latinBox.y + latinBox.height / 2) - (titleBox.y + titleBox.height / 2))).toBeLessThanOrEqual(2);
+  expect(latinBox.x + latinBox.width).toBeLessThanOrEqual(titleBox.x + titleBox.width + 1);
+  for (const path of ['two.flac', 'three.flac']) {
+    await expect(page.locator(`[data-track-row-path="${path}"] .album-track-table__transliteration`)).toHaveCount(0);
+  }
+});
+
+test('on a phone a Latin form stays on the title\'s line after its dot and the credit takes the next line, dimmed', async ({ page }) => {
+  await mountAlbumDetailsComponents(page);
+  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#table-host').evaluate((host) => {
+    host.innerHTML = buildAlbumTrackTableHtml({
+      groups: [{ discNumber: 1, tracks: [
+        { path: 'one.flac', title: '夜明けの歌', titleTransliteration: 'Yoake no uta', secondaryArtist: 'Aster Lane, feat. Mira Vale', trackNumber: 1, duration: '3:20' },
+        { path: 'two.flac', title: 'Kiss', secondaryArtist: 'feat. Kim', trackNumber: 2, duration: '2:11' },
+        { path: 'three.flac', title: '雲の上', titleTransliteration: 'Kumo no ue', trackNumber: 3, duration: '4:02' },
+        // The server's own joins: " / feat." after the other credits, and a MusicBrainz "A feat. B".
+        { path: 'four.flac', title: 'Glow', secondaryArtist: 'Aster Lane / feat. Juniper Coast', trackNumber: 4, duration: '3:00' },
+        { path: 'five.flac', title: 'Ember', secondaryArtist: 'Orion Field feat. Kim', trackNumber: 5, duration: '3:00' },
+        { path: 'six.flac', title: 'Defeat. Again', secondaryArtist: 'Defeat. Kim', trackNumber: 6, duration: '3:00' },
+      ] }],
+      totalLength: '9m 33s',
+    });
+  });
+  const row = page.locator('[data-track-row-path="one.flac"]');
+  const title = row.locator('.album-track-table__title');
+  const latin = title.locator('.album-track-table__transliteration');
+  const credit = title.locator('.album-track-table__secondary');
+  await expect(latin).toBeVisible();
+  await expect(latin.locator('[aria-hidden="true"]')).toBeVisible();
+  // No parentheses.
+  expect(await latin.evaluate((node) => [getComputedStyle(node, '::before').content, getComputedStyle(node, '::after').content]))
+    .toEqual(['none', 'none']);
+  await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
+  await expect(credit).toHaveCSS('color', 'rgb(154, 169, 188)');
+  await expect(credit).toHaveCSS('font-weight', '400');
+  // The featured artist: dimmed like the line, at its weight, told apart by an underline alone.
+  const guest = credit.locator('.album-track-table__credit-guest');
+  await expect(guest).toHaveText('Mira Vale');
+  await expect(guest).toHaveCSS('color', 'rgb(154, 169, 188)');
+  await expect(guest).toHaveCSS('font-weight', '400');
+  await expect(guest).toHaveCSS('text-decoration-line', 'underline');
+  // The Latin form starts on the title's own line (it may wrap on, never start a line of its own); the credit
+  // follows below it, all inside the row.
+  const titleLine = await title.evaluate((node) => { const range = document.createRange(); range.setStart(node.firstChild, 0); range.setEnd(node.firstChild, node.firstChild.length); return range.getBoundingClientRect(); });
+  const latinFirstLine = await latin.evaluate((node) => node.getClientRects()[0].toJSON());
+  expect(latinFirstLine.top).toBeLessThan(titleLine.bottom);
+  expect(latinFirstLine.left).toBeGreaterThanOrEqual(titleLine.right - 1);
+  const [latinBox, creditBox, rowBox] = await Promise.all([latin.boundingBox(), credit.boundingBox(), row.boundingBox()]);
+  expect(creditBox.y).toBeGreaterThanOrEqual(latinBox.y + latinBox.height - 1);
+  expect(creditBox.y + creditBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+  const shortLatin = await page.locator('[data-track-row-path="three.flac"] .album-track-table__transliteration')
+    .evaluate((node) => node.getClientRects().length);
+  expect(shortLatin).toBe(1);
+  for (const [name, guests] of [['two.flac', 'Kim'], ['four.flac', 'Juniper Coast'], ['five.flac', 'Kim']]) {
+    await expect(page.locator(`[data-track-row-path="${name}"] .album-track-table__credit-guest`)).toHaveText(guests);
+  }
+  await expect(page.locator('[data-track-row-path="six.flac"] .album-track-table__credit-guest')).toHaveCount(0);
+});
+
 test('search-match hover retains its accent treatment through the table cascade', async ({ page }) => {
   await mountAlbumDetailsComponents(page);
   const row = page.locator('[data-track-row-path="two.flac"]');
@@ -522,6 +640,9 @@ test('Editorial table aligns left while its final 1px outline fades into the ori
   });
   expect(edge.width).toBe('1px');
   expect(edge.right).toBe('-1px');
+  // The edge sits on the table's border: the album's own table never scrolls on its own, so nothing clips it.
+  await expect(table).toHaveAttribute('data-cdt-overflow', 'none');
+  await expect(table).toHaveCSS('overflow-x', 'visible');
   expect(edge.backgroundImage).toContain('linear-gradient');
   expect(edge.backgroundImage).toContain('/ 0.75)');
   await expect(total).toHaveCSS('border-right-width', '1px');
@@ -739,3 +860,113 @@ test('a phone pinch size grows the whole track table at the page width, ellipsiz
   expect(large.titleEllipsized).toBe(true);
   await page.setContent('<div id="table"></div>');
 });
+
+// Album Details: the "Local only" badge is centred on its title's text line, and another edition's icon on its section
+// heading, on a phone and on a desktop, with or without a translation and a credit below the title.
+for (const width of [390, 960]) {
+  test(`a "Local only" badge and an edition heading's icon sit centred on their line at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<div id="table"></div>');
+    for (const css of [baseLayoutCssPath, compactDataTableCssPath, albumTrackTableCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'), buttonComponentCssPath]) await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
+    for (const file of ['markup-format-helpers.js', 'alert-components.js', 'running-line.js', 'compact-data-table.js',
+      'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { path: 'a', title: 'Prologue', duration: '1:04', localOnly: true },
+        { path: 'b', title: 'Harbour Lights', duration: '3:10', localOnly: true, titleTranslation: 'Lights of the Harbour',
+          secondaryArtist: 'feat. Guest Singer' },
+        // A long title ellipsizes before its badge, which stays in view.
+        { path: 'd', title: 'A very long local title that cannot fit beside its badge '.repeat(4), duration: '9:59', localOnly: true },
+        { path: 'c', title: 'Night Ferry', duration: '3:18', section: 'BONUS FROM ANOTHER EDITION',
+          editionReleaseMbid: '00000000-0000-4000-8000-0000000000c4' },
+      ] }] });
+    });
+    const offsets = await page.evaluate(() => [...document.querySelectorAll('.album-track-table__title-line')].map((line) => {
+      const range = document.createRange();
+      const ownText = line.querySelector('.album-track-table__title-text');
+      range.selectNodeContents(ownText.firstChild);
+      const text = range.getBoundingClientRect();
+      const badge = line.lastElementChild.getBoundingClientRect();
+      return { centre: (badge.top + badge.bottom) / 2 - (text.top + text.bottom) / 2, after: badge.left - ownText.getBoundingClientRect().right,
+        inside: badge.right <= line.closest('[data-cdt-column="title"]').getBoundingClientRect().right + 0.5,
+        clipped: ownText.scrollWidth > ownText.clientWidth };
+    }));
+    expect(offsets).toHaveLength(3);
+    expect(offsets.map((offset) => offset.clipped)).toEqual([false, false, true]);
+    // The edition's icon sits on its heading, after the heading's text and centred on it; the song has none.
+    const heading = await page.evaluate(() => {
+      const line = document.querySelector('.album-track-table__section-heading');
+      const title = line.querySelector('.album-track-table__section-title').getBoundingClientRect();
+      const icon = line.querySelector('.ui-external-link').getBoundingClientRect();
+      return { centre: (icon.top + icon.bottom) / 2 - (title.top + title.bottom) / 2, after: icon.left - title.right,
+        songIcons: document.querySelectorAll('[data-track-row-path="c"] .ui-external-link').length };
+    });
+    expect(Math.abs(heading.centre)).toBeLessThanOrEqual(0.5);
+    expect(heading.after).toBeGreaterThan(0);
+    expect(heading.songIcons).toBe(0);
+    for (const offset of offsets) {
+      expect(Math.abs(offset.centre)).toBeLessThanOrEqual(0.5);
+      expect(offset.after).toBeGreaterThan(0);
+      expect(offset.inside).toBe(true);
+    }
+  });
+}
+
+// Album Details: a set on the album's Discogs release is headed "EXTRA - [Discogs badge] (<edition>)": the badge the
+// album art shows stands for the word Discogs, centred on the heading's text and opening that release in a new tab.
+for (const width of [390, 960]) {
+  test(`an EXTRA - Discogs heading carries the cover's Discogs badge for its release at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<div id="table"></div>');
+    for (const css of [baseLayoutCssPath, compactDataTableCssPath, albumTrackTableCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'), buttonComponentCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/runtime/album-details-components.css')]) await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    });
+    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
+    for (const file of ['markup-format-helpers.js', 'alert-components.js', 'running-line.js', 'compact-data-table.js',
+      'player-track-source.js', 'album-details-components.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { path: 'a', title: 'Harbour Lights', duration: '3:10' },
+        { path: 'b', title: 'Night Ferry', duration: '3:18', section: 'EXTRA - Discogs (Live at Lantern Hall)',
+          editionDiscogsReleaseId: '900006' },
+      ] }] });
+    });
+    const heading = page.locator('.album-track-table__section-heading');
+    await expect(heading).toHaveText('EXTRA -Discogs(Live at Lantern Hall)');
+    await expect(heading.locator('.album-track-table__section-title')).toHaveText(['EXTRA -', '(Live at Lantern Hall)']);
+    const link = heading.locator('a.album-details-service-link');
+    await expect(link).toHaveCount(1);
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText('Discogs');
+    await expect(link).toHaveAttribute('href', 'https://www.discogs.com/release/900006');
+    await expect(link).toHaveAttribute('target', '_blank');
+    const placed = await page.evaluate(() => {
+      const line = document.querySelector('.album-track-table__section-heading');
+      const [title, edition] = [...line.querySelectorAll('.album-track-table__section-title')].map((part) => part.getBoundingClientRect());
+      const badge = line.querySelector('.album-details-service-link').getBoundingClientRect();
+      const icon = line.querySelector('.album-details-service-link__icon').getBoundingClientRect();
+      return { centre: (badge.top + badge.bottom) / 2 - (title.top + title.bottom) / 2, after: badge.left - title.right,
+        before: edition.left - badge.right, oneLine: Math.abs(edition.top - title.top) <= 0.5,
+        icon: icon.width > 0 && icon.height > 0,
+        songLinks: document.querySelectorAll('[data-track-row-path="b"] .album-details-service-link').length };
+    });
+    expect(Math.abs(placed.centre)).toBeLessThanOrEqual(0.5);
+    expect(placed.after).toBeGreaterThan(0);
+    expect(placed.before).toBeGreaterThan(0);
+    expect(placed.oneLine).toBe(true);
+    expect(placed.icon).toBe(true);
+    expect(placed.songLinks).toBe(0);
+  });
+}

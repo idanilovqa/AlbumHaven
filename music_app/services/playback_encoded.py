@@ -18,7 +18,7 @@ from music_app.services.mp3_stream_map import Mp3ByteWindow, mp3_stream_start
 from music_app.services.playback_io import run_playback_io, run_playback_media_read
 from music_app.services import playback_timing
 from music_app.services.playback_own_audio import OwnAudio, read_own_audio
-from music_app.services.playback_own_lossless import OWN_LOSSLESS_CODECS, read_own_lossless
+from music_app.services.playback_own_lossless import OWN_LOSSLESS_CODECS, ffmpeg_input_arguments, read_own_lossless
 from music_app.services.playback_pcm_files import (
     PCM_FILE_SUFFIXES,
     WarmEncoders,
@@ -90,7 +90,7 @@ def measure_decoded_frames(path: Path, *, ffmpeg_executable: str) -> tuple[int, 
     _codec, native_rate, _seconds = read_native_audio(path, ffmpeg_executable=ffmpeg_executable)
     process = subprocess.Popen(
         (
-            ffmpeg_executable, "-hide_banner", "-loglevel", "error", "-i", str(path),
+            ffmpeg_executable, "-hide_banner", "-loglevel", "error", *ffmpeg_input_arguments(path),
             "-map", "0:a:0", "-vn", "-ac", "1", "-c:a", "pcm_u8", "-f", "u8", "pipe:1",
         ),
         stdin=subprocess.DEVNULL,
@@ -461,7 +461,7 @@ async def _open_transcoded(
     process = await _start_process(
         executable,
         *input_seek,
-        "-i", str(command.path),
+        *ffmpeg_input_arguments(command.path),
         *output_seek,
         "-af", ",".join(filter(None, filters)),
         "-vn", "-ac", "2",

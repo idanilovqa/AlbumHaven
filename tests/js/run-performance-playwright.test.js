@@ -529,6 +529,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
     'paired-search-calibration',
     'scan-error',
       'notification-history',
+      'series-tree-navigation',
       'edit-tags-split-merge',
       'edit-tags-api-consecutive',
       'cold-start',
@@ -538,7 +539,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'presses-during-scan-worker',
     ]
   );
-  assert.equal(targets.length, 35);
+  assert.equal(targets.length, 36);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -695,6 +696,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['utility-rules'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['selected-artist'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['notification-history'], 'real-app-library-browse-load');
+  assert.equal(classesByTarget['series-tree-navigation'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['edit-tags-post-edit'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['cover-lookup'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['album-title-search'], 'real-app-library-browse-load');
@@ -709,7 +711,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 24);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 25);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -2955,7 +2957,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 36);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2967,7 +2969,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(35).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(36).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -3225,7 +3227,7 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 35);
+  assert.equal(calls.length, 36);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }
@@ -3602,4 +3604,59 @@ test('a hard ceiling in a serial block keeps its name when the cases after it ha
   assert.deepEqual(_private.classifyPerformanceAttempt({ ...complete, unattributedTests: [{ file: 'x.spec.js', title: 'x', status: 'passed' }] }, 'ci'), {
     outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['unattributed-test'],
   });
+});
+
+const settledEnv = {
+  PLAYWRIGHT_PYTHON: 'python',
+  DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+};
+
+test('a measured attempt on the ready state asks whether any one-time pass is pending, before it starts', () => {
+  const calls = [];
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+  );
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0][0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py')));
+  assert.ok(calls[0].includes('--mode=one-time-passes'));
+  assert.ok(calls[0].includes(`--database-url=${settledEnv.DATABASE_MIGRATOR_URL}`));
+  assert.ok(!calls[0].some((arg) => arg.startsWith('--cloner-url')), 'the check never receives the cloner login');
+});
+
+test('a pending one-time pass fails the attempt before any measure and names the pass', () => {
+  const report = { golden_image: 'one-time-passes', pending_in_image: ['empty_album_retirement', 'grouping:carry'] };
+  const spawnSync = () => ({ status: 1, stdout: `noise\n${JSON.stringify(report)}\n`, stderr: '' });
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+    ),
+    /notification-history would run beside one-time passes still pending in its ready state: empty_album_retirement, grouping:carry/,
+  );
+});
+
+test('the pending-pass check needs its interpreter and database, and never passes without them', () => {
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['search-browse'] }, {}, () => assert.fail('no check without them'),
+    ),
+    /search-browse cannot check its one-time passes: PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required/,
+  );
+});
+
+test('the cold start and targets with a fixture of their own are not asked: their first start runs the passes', () => {
+  const spawnSync = () => assert.fail('no check');
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] }, settledEnv, spawnSync,
+  );
+  _private.assertOneTimePassesSettled({ aliasNames: ['own-fixture'] }, settledEnv, spawnSync);
+});
+
+test('every performance attempt checks its one-time passes after its state is restored and before it runs', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-performance-playwright.cjs'), 'utf8');
+  const attempt = source.slice(source.indexOf('function runPerformanceAttempt('));
+  const restored = attempt.indexOf('reloadPreloadedFixtureForAttempt(target, attemptEnv)');
+  const checked = attempt.indexOf('assertOneTimePassesSettled(target, attemptEnv)');
+  const started = attempt.indexOf('resolvePlaywrightLastRunPath(attemptRunnerArgs)');
+  assert.ok(restored > 0 && checked > restored && started > checked);
 });

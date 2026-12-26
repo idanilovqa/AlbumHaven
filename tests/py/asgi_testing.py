@@ -409,6 +409,7 @@ class InMemoryTrackReferences:
 
     def __init__(self, *, names_every_track: bool = True):
         self.files: set[tuple[int, str]] = set()
+        self.moved: dict[tuple[int, str], str] = {}  # A moved file's old path: the file its track has now.
         self.names_every_track = names_every_track
 
     def add(self, library_id: int, *paths) -> None:
@@ -430,6 +431,9 @@ class InMemoryTrackReferences:
 
     def is_track_file(self, library_id, path):
         return (library_id, str(path)) in self.files
+
+    def moved_path(self, library_id, path):
+        return self.moved.get((library_id, str(path)))
 
 
 def name_track_file(asgi_app, path, library_id: int = 1) -> str:

@@ -48,11 +48,19 @@ CAPABILITY_ACTIONS = MappingProxyType({
         "library.rules.read", "library.rules.manage", "library.versions.manage",
         "library.logs.read", "library.logs.export",
     }),
-    "move": frozenset({"library.files.move"}),
+    "move": frozenset({"library.files.move", "library.albums.move"}),
 })
 CAPABILITY_KEYS = frozenset(f"capability.{key}" for key in CAPABILITY_ACTIONS)
-UNAVAILABLE_CAPABILITIES = MappingProxyType({
-    "capability.move": "Not implemented. Moving music is unavailable.",
+UNAVAILABLE_CAPABILITIES = MappingProxyType({})
+# Actions refused to everyone, owners included, though their capability is available: the older album move tool
+# (Move to Library or Hoard) is not complete.
+UNAVAILABLE_ACTIONS = MappingProxyType({
+    "library.albums.move": "Not implemented. Moving music is unavailable.",
+})
+# Capabilities that come only with a role preset, each with what its switch says: no member is given one by a
+# grant of its own, so a save that sets one outside its role is refused (capability_assignments).
+PRESET_ONLY_CAPABILITIES = MappingProxyType({
+    "capability.move": ("owner", "Move music comes with the Owner role only.", "Comes with the Owner role only."),
 })
 # Stored pre-merge Rules grants still work; new assignments use one canonical key.
 CAPABILITY_ALIASES = MappingProxyType({"capability.rules": "capability.repair"})
@@ -109,7 +117,10 @@ ROLE_PRESETS = MappingProxyType({
 
 # Compatibility for fine-grained grants assigned before the artwork/custom-cover
 # split. These aliases never expand audio authority from a browse-only grant.
+# Album identity is no key of its own: the match-review grant carries it, and its
+# policy also admits administrators, unlike that key's routes.
 ACTION_GRANT_ALIASES = MappingProxyType({
+    "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),
@@ -149,6 +160,16 @@ def grant_keys_for_action(action: str) -> frozenset[str]:
     return frozenset(keys)
 
 
+def role_grants_required_for_action(action: str) -> frozenset[str]:
+    """Every grant of the role an action comes with alone, or none: a grant of the action's own, stored for a
+    member without that role, authorizes nothing."""
+    names = action_capabilities(action)
+    return frozenset().union(*(
+        effective_capability_keys(ROLE_PRESETS[role])
+        for key, (role, _refusal, _reason) in PRESET_ONLY_CAPABILITIES.items()
+        if key.removeprefix("capability.") in names))
+
+
 def action_capabilities(action: str) -> frozenset[str]:
     """Classify actions for client ceilings, including direct coarse-key queries."""
     action = CAPABILITY_ALIASES.get(action, action)
@@ -175,15 +196,18 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
     if action.startswith(("system.preview_storage.", "system.library_watch_recovery.")):
         return administrator and surface in {"private_web", "desktop"}
     capabilities = action_capabilities(action)
-    if any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):
+    if action in UNAVAILABLE_ACTIONS or any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):
         return False
-    if surface in {"mobile", "tv"} and capabilities & {"edit", "delete", "create_loop"}:
+    if surface in {"mobile", "tv"} and capabilities & {"edit", "delete", "create_loop", "move"}:
         return False
     if surface == "tv" and capabilities & {"practice", "admin"}:
         return False
     # Owner 2026-11-17: covers are never edited on TV. Looking them up stays available.
     if surface == "tv" and action in TV_DENIED_COVER_ACTIONS:
         return False
+    if surface == "tv" and action == "library.album_identity.edit":
+        return False
+    # Moving files is the owner preset's alone, on the web and the desktop alike; editing on the web needs administrator.
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:
         return False
     return True

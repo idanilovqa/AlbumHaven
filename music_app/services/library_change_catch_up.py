@@ -24,6 +24,7 @@ from time import monotonic
 from music_app.services.app_logging import log_app_message
 from music_app.services.catch_up_progress import CatchUpProgress
 from music_app.services.foreground_requests import counting_steps_aside
+from music_app.services.library_trash import in_trash
 from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
 from music_app.services.ntfs_change_journal import (
     ChangeJournalUnavailable,
@@ -251,7 +252,7 @@ def _as_configured(folder: Path, roots: list[tuple[str, Path, Path]]) -> Path:
 def _folders_by_root(
     folders: Iterable[Path], roots: list[tuple[str, Path]],
 ) -> dict[str, set[Path]]:
-    """Each changed folder under its innermost configured root; others are dropped."""
+    """Each changed folder under its innermost configured root; others, and the trash's, are dropped."""
     keyed_roots = sorted(
         ((root_id, os.path.normcase(str(path)).rstrip("\\/")) for root_id, path in roots),
         key=lambda item: len(item[1]),
@@ -259,6 +260,8 @@ def _folders_by_root(
     )
     matched: dict[str, set[Path]] = {}
     for folder in folders:
+        if in_trash(folder):
+            continue
         key = os.path.normcase(str(folder)).rstrip("\\/")
         for root_id, root_key in keyed_roots:
             if key == root_key or key.startswith(root_key + "\\") or key.startswith(root_key + "/"):

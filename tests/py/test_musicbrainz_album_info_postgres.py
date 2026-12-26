@@ -1,0 +1,332 @@
+"""MusicBrainz Info on real isolated PostgreSQL: read, save, repeat, stale and clear for one album."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from music_app.services.musicbrainz_album_info import verify_reference
+from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_album_info import BAND, GROUP, GUEST, LOCAL, PREVIOUS, RELEASE, TITLES, Client, _group, _release
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
+from tests.py.test_musicbrainz_problem_lifecycle_postgres import NOW, _seed_present_artist
+
+ARTIST = {"mbid": BAND, "canonical_name": "Harbourline", "artist_type": "Group", "disambiguation": "Swedish trio"}
+
+
+@pytest.fixture
+def album(monkeypatch):
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    library_id, artist_id = _seed_present_artist(setup_url, runtime_url, "info")
+    with isolatedPostgres._connect(setup_url) as connection:
+        album_id = connection.execute(
+            "select id from library.local_albums where album_key = 'info-album'").fetchone()["id"]
+        connection.execute("update library.local_albums set title = 'Harbour Lights' where id = %s", (album_id,))
+        connection.execute("delete from library.local_tracks where album_id = %s", (album_id,))
+        for track in LOCAL:
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, duration_seconds, metadata) values (%s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb)",
+                (library_id, album_id, artist_id, f"info-{track['track_number']}", track["title"],
+                 track["disc_number"], track["track_number"], track["duration_seconds"]))
+        account = connection.execute(
+            "select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]
+    repository = MusicBrainzAlbumInfoPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=lambda _url: isolatedPostgres._connect(runtime_url))
+
+    def rows(sql):
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(sql).fetchall()
+
+    def save(verified, *, revision=None, at=NOW, actor=None):
+        info = repository.read(album_key="info-album", actor_account_id=account)
+        return repository.save(album_key="info-album", actor_account_id=actor or account,
+                               revision=revision or info["revision"], verified=verified, artist=ARTIST,
+                               observed_at=at, request_ref="test")
+
+    return {"repository": repository, "account": account, "rows": rows, "save": save, "library_id": library_id,
+            "artist_id": artist_id, "album_id": album_id, "setup_url": setup_url}
+
+
+def _verified(client=None, reference=RELEASE):
+    context = {"title": "Harbour Lights", "year": None, "tracks": LOCAL}
+    return verify_reference(reference, client=client or Client(groups={GROUP: _group()}, releases={RELEASE: _release()}),
+                            album=context)
+
+
+def test_opening_reads_the_album_and_writes_nothing(album):
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+
+    assert info["album"]["title"] == "Harbour Lights"
+    assert (info["identity"], info["release"], info["suggestions"]) == (None, None, [])
+    assert album["repository"].read(album_key="info-album", actor_account_id=987654) is None
+    assert album["rows"]("select 1 from app.security_audit_events where reason_code like 'musicbrainz_album_info%'") == []
+
+
+def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fallbacks_comes_first(album):
+    read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+    before = read()
+    assert before["discogs_release"] is None
+
+    album["rows"]("insert into integration.discogs_releases (id, title, release_year, refreshed_at)"
+                  " values (7301, 'Harbour Lights', '2004', now()), (7302, 'Harbour Lights (Reissue)', '2011', now())"
+                  " returning id")
+    album["rows"]("insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+                  " searched_signature, observed_at) select library_id, album_key, 'found', 7301, 'signature', now()"
+                  " from library.local_albums where album_key = 'info-album' returning album_key")
+    looked_up = read()
+    assert looked_up["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004"}
+    assert looked_up["revision"] != before["revision"]
+
+    album["rows"]("insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id,"
+                  " observed_at) select library_id, album_key, 7302, now() from library.local_albums"
+                  " where album_key = 'info-album' returning album_key")
+    assert read()["discogs_release"]["id"] == 7302
+
+
+def test_saving_a_release_decides_that_album_manually_with_who_and_when(album):
+    assert album["save"](_verified()) == "saved"
+
+    (release,) = album["rows"](
+        "select state, release_group_mbid::text, release_mbid::text, decision_source, decided_by_account_id,"
+        " match_quality from library.local_album_musicbrainz_releases")
+    assert (release["state"], release["release_group_mbid"], release["release_mbid"]) == ("release", GROUP, RELEASE)
+    assert (release["decision_source"], release["decided_by_account_id"]) == ("manual", album["account"])
+    assert release["match_quality"] == "order_exact"
+    (identity,) = album["rows"]("select artist_mbid::text, decision_source, decided_at"
+                                " from library.local_album_artist_identities")
+    assert (identity["artist_mbid"], identity["decision_source"], identity["decided_at"]) == (BAND, "manual", NOW)
+    (credit,) = album["rows"]("select artist_credit from integration.musicbrainz_release_groups")
+    assert credit["artist_credit"][0]["artist_mbid"] == BAND
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+    assert info["identity"]["name"] == "Harbourline" and info["release"]["decision_source"] == "manual"
+
+
+def test_a_repeat_writes_nothing_and_a_stale_revision_is_refused(album):
+    stale = album["repository"].read(album_key="info-album", actor_account_id=album["account"])["revision"]
+    assert album["save"](_verified()) == "saved"
+    assert album["save"](_verified(), revision=stale, at=NOW + timedelta(hours=1)) == "unchanged"
+    assert len(album["rows"]("select 1 from app.security_audit_events"
+                             " where reason_code = 'musicbrainz_album_info_saved'")) == 1
+
+    group_only = Client(groups={GROUP: _group()}, editions={GROUP: []})
+    assert album["save"](_verified(group_only, GROUP), revision=stale) == "changed"
+    (release,) = album["rows"]("select state from library.local_album_musicbrainz_releases")
+    assert release["state"] == "release", "nothing written on a stale revision"
+
+
+def test_a_different_tracklist_saves_as_a_pairing_nobody_trusts(album):
+    client = Client(groups={GROUP: _group()}, releases={RELEASE: _release(titles=["Elsewhere", "Nowhere"])})
+    assert album["save"](_verified(client)) == "saved"
+    (release,) = album["rows"]("select match_quality, track_order_differs from library.local_album_musicbrainz_releases")
+    assert (release["match_quality"], release["track_order_differs"]) == ("ambiguous", True)
+
+
+def test_clear_unlinks_the_album_and_a_second_clear_changes_nothing(album):
+    assert album["save"](_verified()) == "saved"
+    assert album["save"](None, at=NOW + timedelta(hours=1)) == "saved"
+
+    assert album["rows"]("select 1 from library.local_album_musicbrainz_releases") == []
+    assert album["rows"]("select 1 from library.local_album_artist_identities") == []
+    assert len(album["rows"]("select 1 from library.local_album_release_unlinks")) == 1
+    assert album["save"](None, at=NOW + timedelta(hours=2)) == "unchanged"
+
+    assert album["save"](_verified(), at=NOW + timedelta(hours=3)) == "saved"
+    assert album["rows"]("select 1 from library.local_album_release_unlinks") == [], "a later save ends unlinked"
+
+
+def _credit(album, name, kind="owner", album_key="info-album"):
+    """The album credits ``name``, whom the library then lists."""
+    album["rows"](f"""
+        with artist as (
+          insert into library.local_artists (library_id, artist_key, name, metadata)
+          values ({album["library_id"]}, lower('{name}'), '{name}', '{{}}') on conflict (library_id, artist_key)
+          do update set last_seen_at = now() returning id)
+        insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
+        select {album["library_id"]}, albums.id, artist.id, '{kind}', '{{"source": "runtime_scan_cache"}}'
+        from artist join library.local_albums albums on albums.album_key = '{album_key}' returning id""")
+
+
+def _filed_under(album, album_key="info-album"):
+    return [row["name"] for row in album["rows"](
+        "select artists.name from library.local_album_featured_artists credits"
+        " join library.local_artists artists on artists.id = credits.artist_id"
+        " join library.local_albums albums on albums.id = credits.album_id"
+        f" where credits.featured_kind = 'owner' and albums.album_key = '{album_key}' order by artists.name")]
+
+
+@pytest.fixture
+def owned(album):
+    """The album and a sibling, both under the band their tags name."""
+    album["rows"]("update library.local_artists set artist_key = 'rowan vale', name = 'Rowan Vale',"
+                  f" sort_name = 'rowan vale' where id = {album['artist_id']} returning id")
+    album["rows"]("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                  f" values ({album['library_id']}, {album['artist_id']}, 'info-sibling', 'Sibling', '{{}}') returning id")
+    for album_key in ("info-album", "info-sibling"):
+        _credit(album, "Rowan Vale", album_key=album_key)
+    return album
+
+
+def test_a_saved_release_of_another_band_files_that_album_under_it_and_unlinking_returns_it(owned):
+    assert owned["save"](_verified()) == "saved"
+    assert _filed_under(owned) == ["Harbourline"]
+    assert _filed_under(owned, "info-sibling") == ["Rowan Vale"], "no other album moves"
+    (stored,) = owned["rows"]("select artist_id, album_key from library.local_albums where album_key = 'info-album'")
+    assert stored["artist_id"] == owned["artist_id"], "the tags' artist stays the album's own"
+
+    assert owned["save"](None, at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Rowan Vale"]
+    assert owned["rows"]("select 1 from library.local_artists where name = 'Harbourline'") == [], \
+        "a band left without albums is retired"
+
+
+def test_a_later_choice_moves_the_album_once_and_its_own_band_takes_it_back(owned):
+    def credited(name, mbid):
+        credit = [{"name": name, "artist_mbid": mbid, "artist_name": name, "join_phrase": ""}]
+        return _verified(Client(groups={GROUP: _group(credit=credit)}, releases={RELEASE: _release(credit=credit)}))
+
+    owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values"
+                  f" ('{PREVIOUS}', 'Rowan Vale', now()), ('{GUEST}', 'Guest Swell', now()) returning mbid")
+    assert owned["save"](credited("Harbourline", BAND)) == "saved"
+    assert owned["save"](credited("Guest Swell", GUEST), at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Guest Swell"]
+    assert owned["save"](credited("Rowan Vale", PREVIOUS), at=NOW + timedelta(hours=2)) == "saved"
+    assert _filed_under(owned) == ["Rowan Vale"]
+
+
+@pytest.mark.parametrize("matched", [False, True], ids=["by its name", "by its MusicBrainz artist"])
+def test_the_album_joins_the_band_the_library_already_has(owned, matched):
+    assert owned["repository"].known_artist(BAND) is False
+    _credit(owned, "The Harbourline" if matched else "harbourline", album_key="info-sibling")
+    if matched:
+        owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                      f" values ('{BAND}', 'Harbourline', now()) returning mbid")
+        owned["rows"]("insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state,"
+                      f" artist_mbid, decision_source, confidence, evidence_summary, matcher_version, first_observed_at,"
+                      " last_observed_at, created_at, updated_at, selected_at, last_verified_at)"
+                      f" select library_id, id, 'matched', '{BAND}', 'automatic', 1, 'ok', 5, now(), now(), now(), now(),"
+                      " now(), now()"
+                      " from library.local_artists where name = 'The Harbourline' returning id")
+    assert owned["save"](_verified()) == "saved"
+    assert _filed_under(owned) == ["The Harbourline" if matched else "harbourline"]
+
+
+def test_an_album_shared_by_several_bands_returns_to_all_and_stays_where_the_band_is_one_of_them(owned):
+    _credit(owned, "Guest Swell")
+    _credit(owned, "Third Tide", kind="featured_track_artist")
+    assert owned["save"](_verified()) == "saved"
+    assert _filed_under(owned) == ["Harbourline"]
+    assert owned["save"](None, at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Guest Swell", "Rowan Vale"], "the band only this album named is back too"
+
+    _credit(owned, "Harbourline")
+    assert owned["save"](_verified(), at=NOW + timedelta(hours=2)) == "saved"
+    assert _filed_under(owned) == ["Guest Swell", "Harbourline", "Rowan Vale"]
+    assert len(owned["rows"]("select 1 from library.local_album_featured_artists"
+                             " where featured_kind = 'featured_track_artist'")) == 1
+
+
+def test_a_release_that_differs_from_the_album_is_stored_and_moves_nothing(owned):
+    def longer():
+        return _verified(Client(groups={GROUP: _group()}, releases={
+            RELEASE: _release(titles=[*TITLES, "Bonus Swell", "Second Swell"])}))
+
+    assert longer()["check"]["outcome"] == "differs"
+    assert owned["save"](longer()) == "saved"
+    assert len(owned["rows"]("select 1 from library.local_album_musicbrainz_releases where album_key = 'info-album'")) == 1
+    assert _filed_under(owned) == ["Rowan Vale"]
+
+
+def test_a_release_that_differs_takes_back_an_earlier_move(owned):
+    assert owned["save"](_verified()) == "saved"
+    assert _filed_under(owned) == ["Harbourline"]
+    credit = [{"name": "Guest Swell", "artist_mbid": GUEST, "artist_name": "Guest Swell", "join_phrase": ""}]
+    owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                  f" values ('{GUEST}', 'Guest Swell', now()) returning mbid")
+    other = _verified(Client(groups={GROUP: _group(credit=credit)}, releases={
+        RELEASE: _release(credit=credit, titles=[*TITLES, "Bonus Swell", "Second Swell"])}))
+    assert owned["save"](other, at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Rowan Vale"]
+
+
+def _corrections(album):
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    return MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": album["setup_url"]},
+        connect=lambda _url: isolatedPostgres._connect(album["setup_url"]))
+
+
+def _doubt(album):
+    """The stored release becomes the matcher's own, which it is unsure of."""
+    album["rows"]("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious', uncertain_evidence ="
+                  " array['bonus_extras'], decision_source = 'automatic', decided_by_account_id = null, decided_at = null"
+                  " where album_key = 'info-album' returning album_key")
+
+
+def _tier(album):
+    (stored,) = album["rows"]("select certainty_tier, uncertain_evidence from library.local_album_musicbrainz_releases"
+                              " where album_key = 'info-album'")
+    return stored["certainty_tier"], stored["uncertain_evidence"]
+
+
+def test_a_move_made_by_hand_never_waits_in_the_edits_queue(owned):
+    corrections = _corrections(owned)
+
+    def artist_rows():
+        corrections.refresh(observed_at=NOW)
+        return [(row["proposed_value"], row["state"]) for row in corrections.album_rows(album_key="info-album")
+                if row["field"] == "album_artist"]
+
+    assert owned["save"](_verified()) == "saved"
+    # The matcher itself was unsure of this very release before: its correction waits.
+    owned["rows"]("delete from library.local_album_featured_artists where metadata ? 'filed_by_choice' returning id")
+    _doubt(owned)
+    owned["rows"]("delete from library.local_album_artist_identities where album_key = 'info-album' returning album_key")
+    _credit(owned, "Rowan Vale")
+    assert artist_rows() == [("Harbourline", "pending")]
+
+    assert owned["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Harbourline"]
+    assert artist_rows() == [("Harbourline", "applied")], "nothing about the band waits"
+    assert _tier(owned) == (None, None)
+
+
+def test_a_release_that_differs_keeps_the_matchers_doubt_and_applies_no_album_field(owned):
+    longer = _verified(Client(groups={GROUP: _group()}, releases={
+        RELEASE: _release(titles=[*TITLES, "Bonus Swell", "Second Swell"])}))
+    assert longer["check"]["outcome"] == "differs"
+    assert owned["save"](_verified()) == "saved"
+    _doubt(owned)
+    assert owned["save"](longer, at=NOW + timedelta(hours=1)) == "saved"
+    assert _tier(owned) == ("cautious", ["bonus_extras"])
+    corrections = _corrections(owned)
+    corrections.refresh(observed_at=NOW)
+    own = {row["field"]: row["state"] for row in corrections.album_rows(album_key="info-album")
+           if row["field"] in ("album", "year", "album_artist")}
+    assert "album_artist" in own and set(own.values()) == {"pending"}
+
+
+@pytest.mark.parametrize("origin", [None, "removed_correction", "confirmed_edit"],
+                         ids=["neither", "refused", "set by the user"])
+def test_a_title_the_user_set_or_refused_stays_after_a_matching_save(owned, origin):
+    owned["rows"]("update library.local_albums set title = 'Harbor Nights' where album_key = 'info-album' returning id")
+    assert owned["save"](_verified()) == "saved"
+    if origin:
+        owned["rows"](f"""insert into library.local_album_tag_exceptions (library_id, album_key, field, user_value,
+            musicbrainz_value, release_mbid, origin, created_at) values ({owned["library_id"]}, 'info-album', 'album',
+            'Harbor Nights', 'Harbour Lights', '{RELEASE}', '{origin}', now()) returning id""")
+    _doubt(owned)
+    assert owned["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+    corrections = _corrections(owned)
+    corrections.refresh(observed_at=NOW)
+    rows = {row["field"]: row["state"] for row in corrections.album_rows(album_key="info-album")}
+    (album,) = owned["rows"]("select title, corrected_title from library.local_albums where album_key = 'info-album'")
+    assert rows["album_artist"] == "applied", "the band still applies"
+    assert (album["title"], album["corrected_title"]) == ("Harbor Nights", None if origin else "Harbour Lights")
+
+
+def test_an_unknown_actor_writes_nothing(album):
+    assert album["save"](_verified(), actor=987654, revision="x") == "not_found"
+    assert album["rows"]("select 1 from library.local_album_musicbrainz_releases") == []

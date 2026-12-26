@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
@@ -115,6 +116,32 @@ def volume_supports_file_ids(path: Path | str, device: int) -> bool:
             known = False
         _PERSISTENT_FILE_ID_VOLUMES[device] = known
     return known
+
+
+def ignores_case(path: str) -> bool:
+    """Whether the folder holding ``path`` takes names that differ only in case for one file (Windows does, unless
+    the folder is set otherwise; a Linux drive does not): its name in the other case finds the same file."""
+    folder, name = os.path.split(path)
+    try:
+        return os.path.samefile(path, os.path.join(folder, "".join(
+            letter.swapcase() if letter.isascii() else letter for letter in name)))
+    except OSError:
+        return False
+
+
+def same_file_name(one: str, other: str) -> bool:
+    """Whether two paths name one file and differ at most in case: a file found at its own new name."""
+    if one == other:
+        return True
+    try:
+        return one.casefold() == other.casefold() and ignores_case(one) and os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def own_new_name(target: str, renamed: Iterable[str]) -> bool:
+    """Whether the file found at ``target`` is one of the files being ``renamed``, there under its old spelling."""
+    return any(same_file_name(source, target) for source in renamed)
 
 
 def file_identity(path: Path | str, stat_result: os.stat_result) -> tuple[int, int] | None:

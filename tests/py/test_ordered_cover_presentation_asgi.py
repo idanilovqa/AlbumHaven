@@ -62,6 +62,9 @@ def api(monkeypatch, tmp_path):
     # Downloaded-cover providers come from Postgres (test_local_cover_provenance covers them); unit tests here
     # forbid database access.
     monkeypatch.setattr(read_routes, "_attach_local_cover_sources_for_request", lambda request, payload: payload)
+    # Applied MusicBrainz corrections are their own keyed Postgres read (test_musicbrainz_corrections* cover them);
+    # these albums have none.
+    monkeypatch.setattr(read_routes, "project_correction_display", lambda config, payload, **kwargs: payload)
     # Main's extra artboxes are their own Postgres read; this album has none.
     from music_app.services.album_additional_artworks_postgres import AlbumAdditionalArtworkRepository
     monkeypatch.setattr(AlbumAdditionalArtworkRepository, "list_for_album", lambda self, **kwargs: [])

@@ -1,0 +1,445 @@
+"""Whether the library holds another edition of an album (0766), on real isolated PostgreSQL: after each event that can
+change it, the refresh leaves every album's flag as a fresh count says; a write that changes none of it marks nothing."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from music_app.services.musicbrainz_correction_display import project_correction_display
+from music_app.services.musicbrainz_corrections_postgres import (
+    _OTHER_EDITIONS_SQL, MusicBrainzCorrectionsPostgresRepository)
+from music_app.services.musicbrainz_enrichment_postgres import _transaction
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_empty_local_album_retirement_live import _two_track_album
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
+from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
+
+HARBOR = "00000000-0000-4000-8000-0000000000b7"
+CEDAR = "00000000-0000-4000-8000-0000000000b8"
+FIRST, DELUXE, OTHER = (f"00000000-0000-4000-8000-0000000000c{n}" for n in (6, 7, 8))
+MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag_albums_with_another_local_edition.sql"
+BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
+DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
+PER_ALBUM = MIGRATION.with_name("0779_look_for_other_editions_once_per_album_of_new_files.sql")
+
+# The rule again, over the whole library and without the functions that keep the flag.
+FRESH = """
+    with albums as (
+      select albums.id, albums.album_key, albums.artist_id, lower(btrim(albums.title)) as title,
+             lower(btrim(coalesce(albums.metadata ->> 'edition', ''))) as edition,
+             decision.release_group_mbid as release_group, decision.release_mbid as release,
+             discogs.id as discogs_release, discogs.master_id as discogs_master
+      from library.local_albums albums
+      left join library.local_album_musicbrainz_releases decision
+        on decision.album_key = albums.album_key and decision.state = 'release'
+       and (decision.certainty_tier is null or decision.decision_source = 'manual')
+      left join library.local_album_discogs_releases kept on kept.album_key = albums.album_key
+      left join library.local_album_discogs_lookups lookups
+        on lookups.album_key = albums.album_key and lookups.state = 'found'
+      left join integration.discogs_releases discogs
+        on discogs.id = coalesce(kept.discogs_release_id, lookups.discogs_release_id)
+       and albums.album_key not in (select album_key from library.local_album_musicbrainz_releases where state = 'release')
+      where albums.id in (select tracks.album_id from library.local_tracks tracks
+                          join library.local_track_files files on files.track_id = tracks.id
+                          where not files.scan_cache_stale)
+    )
+    select one.album_key from albums one join albums other on other.id <> one.id and (
+      one.release_group = other.release_group and one.release <> other.release
+      or (one.release is null or other.release is null) and case
+           when one.discogs_release = other.discogs_release then false
+           when one.discogs_master is not null and other.discogs_master is not null
+           then one.discogs_master = other.discogs_master
+           else one.artist_id = other.artist_id and one.title = other.title and one.edition <> other.edition end)
+    group by one.album_key order by one.album_key
+"""
+
+
+@pytest.fixture
+def library(monkeypatch):
+    """rel-cedar and rel-harbor of one artist, rel-else and rel-none of others, each with files; nothing marked."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    _setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+
+    def run(sql, *parameters):
+        with isolatedPostgres._connect(setup_url) as connection:
+            cursor = connection.execute(sql, parameters)
+            return cursor.fetchall() if cursor.description else []
+
+    run("insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+        " select library_id, 'fixture-root', 'main_library', true from library.local_albums limit 1")
+    run("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select tracks.id, (select max(id) from library.library_roots), 'fixture-root/' || tracks.track_key,"
+        " '{}'::jsonb from library.local_tracks tracks")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect, on_change=lambda *_args: None)
+    run("truncate library.musicbrainz_correction_refresh_marks")
+
+    class Library:  # What a test does with it.
+        pass
+
+    library = Library()
+    library.run, library.repository, library.url = run, repository, setup_url
+    library.marks = lambda: run("select count(*) as n from library.musicbrainz_correction_refresh_marks")[0]["n"]
+
+    def flagged():
+        """The flagged albums, after the refresh of what is marked; always those of a fresh count."""
+        repository.refresh(observed_at=NOW)
+        stored = [row["album_key"] for row in run(
+            "select album_key from library.local_albums where other_local_edition order by album_key")]
+        assert stored == [row["album_key"] for row in run(FRESH)]
+        return stored
+
+    library.flagged = flagged
+    return library
+
+
+def _match(library, album_key, group, release, *, tier=None, source="automatic"):
+    library.run("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                " values (%s, 'Harbor Field', %s) on conflict do nothing", group, NOW)
+    library.run("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+                " refreshed_at) values (%s, %s, 'Harbor Field', '[]'::jsonb, '[]'::jsonb, %s) on conflict do nothing",
+                release, group, NOW)
+    library.run(
+        "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+        " release_mbid, decision_source, matcher_version, observed_at, certainty_tier, uncertain_evidence)"
+        " select library_id, album_key, 'release', %s, %s, %s, 14, %s, %s, %s::text[] from library.local_albums"
+        " where album_key = %s on conflict (library_id, album_key) do update set state = 'release',"
+        " release_group_mbid = excluded.release_group_mbid, release_mbid = excluded.release_mbid,"
+        " decision_source = excluded.decision_source, certainty_tier = excluded.certainty_tier,"
+        " uncertain_evidence = excluded.uncertain_evidence, diagnostic = null",
+        group, release, source, NOW, tier, ["title"] if tier else None, album_key)
+
+
+def _pair(library):
+    _match(library, "rel-harbor", HARBOR, FIRST)
+    _match(library, "rel-else", HARBOR, DELUXE)
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+
+
+def _tag(library, album_key, *, title=None, edition=None):
+    library.run("update library.local_albums set title = coalesce(%s, title),"
+                " metadata = metadata || %s::jsonb where album_key = %s",
+                title, json.dumps({} if edition is None else {"edition": edition}), album_key)
+
+
+def _set_stale(library, album_key, stale):
+    # The scan marks a file in its metadata; the column is generated from it.
+    library.run("update library.local_track_files set metadata = jsonb_build_object('scan_cache',"
+                " jsonb_build_object('stale', %s::boolean)) where track_id in (select tracks.id from"
+                " library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+                " where albums.album_key = %s)", stale, album_key)
+
+
+def test_a_card_gets_its_edition_only_while_the_library_holds_another(library):
+    def cards():
+        payload = {"albums": [{"key": key, "name": "Quiet Harbour", "album_artist": "Example Band"}
+                              for key in ("rel-else", "rel-harbor")]}
+        project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": library.url}, payload, connect=isolatedPostgres._connect)
+        return [card.get("card_edition") for card in payload["albums"]]
+
+    _tag(library, "rel-else", edition="Deluxe Edition")
+    library.flagged()
+    assert cards() == [None, None]
+    _pair(library)
+    assert cards() == ["Deluxe Edition", None]
+    library.run("update library.local_albums set corrected_edition = '2011 Remaster' where album_key = 'rel-harbor'")
+    assert cards() == ["Deluxe Edition", "2011 Remaster"]
+
+
+def test_two_releases_of_one_group_are_editions_and_two_copies_of_one_are_not(library):
+    _match(library, "rel-harbor", HARBOR, FIRST)
+    assert library.flagged() == []
+    _match(library, "rel-else", HARBOR, FIRST)
+    assert library.flagged() == []
+    _match(library, "rel-else", HARBOR, DELUXE)
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+    _match(library, "rel-none", HARBOR, DELUXE)
+    assert library.flagged() == ["rel-else", "rel-harbor", "rel-none"]
+
+
+@pytest.mark.parametrize("leave", [
+    lambda library: _match(library, "rel-else", HARBOR, FIRST),
+    lambda library: _match(library, "rel-else", CEDAR, OTHER),
+    lambda library: _match(library, "rel-else", HARBOR, DELUXE, tier="cautious"),
+    lambda library: library.run("update library.local_album_musicbrainz_releases set state = 'release_group',"
+                                " release_mbid = null where album_key = 'rel-else'"),
+    lambda library: library.run("delete from library.local_album_musicbrainz_releases where album_key = 'rel-else'"),
+    lambda library: library.run("delete from library.local_albums where album_key = 'rel-else'"),
+    lambda library: _set_stale(library, "rel-else", True),
+    lambda library: library.run("delete from library.local_track_files where track_id in (select tracks.id from"
+                                " library.local_tracks tracks join library.local_albums albums on"
+                                " albums.id = tracks.album_id where albums.album_key = 'rel-else')"),
+    # Its songs join another album.
+    lambda library: library.run("update library.local_tracks set album_id = (select id from library.local_albums"
+                                " where album_key = 'rel-none') where album_id = (select id from"
+                                " library.local_albums where album_key = 'rel-else')"),
+], ids=["same release", "another group", "uncertain", "group only", "unlinked", "removed", "missing", "files gone",
+        "merged"])
+def test_an_album_that_stops_being_an_edition_leaves_the_other_unflagged(library, leave):
+    _pair(library)
+    leave(library)
+    assert library.flagged() == []
+
+
+def test_a_missing_album_that_comes_back_is_an_edition_again(library):
+    _pair(library)
+    _set_stale(library, "rel-else", True)
+    assert library.flagged() == []
+    _set_stale(library, "rel-else", False)
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+
+
+def test_a_release_chosen_by_hand_counts_whatever_the_matcher_thought(library):
+    _match(library, "rel-harbor", HARBOR, FIRST)
+    _match(library, "rel-else", HARBOR, DELUXE, tier="cautious")
+    assert library.flagged() == []
+    _match(library, "rel-else", HARBOR, DELUXE, tier="cautious", source="manual")
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+
+
+def test_unmatched_albums_are_editions_by_their_own_edition_tags(library):
+    _tag(library, "rel-harbor", title="AMBER cedar ", edition="Deluxe Edition")
+    assert library.flagged() == ["rel-cedar", "rel-harbor"]
+    # One matched, the other not: the tags still say it.
+    _match(library, "rel-cedar", CEDAR, OTHER)
+    assert library.flagged() == ["rel-cedar", "rel-harbor"]
+    # Both matched for certain: only the releases count.
+    _match(library, "rel-harbor", HARBOR, DELUXE)
+    assert library.flagged() == []
+    library.run("delete from library.local_album_musicbrainz_releases")
+    assert library.flagged() == ["rel-cedar", "rel-harbor"]
+    _tag(library, "rel-harbor", title="Harbor Field")
+    assert library.flagged() == []
+
+
+def test_a_title_alone_joins_no_albums(library):
+    # Another artist's album of the same title, and an edition named only in the title.
+    _tag(library, "rel-else", title="Amber Cedar", edition="Deluxe Edition")
+    _tag(library, "rel-harbor", title="Amber Cedar (Deluxe Edition)")
+    assert library.flagged() == []
+
+
+def test_a_new_album_is_an_edition_once_it_has_files(library):
+    library.run(
+        "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+        " select library_id, artist_id, 'rel-new', title, 2004, '{\"edition\": \"Remastered\"}'::jsonb"
+        " from library.local_albums where album_key = 'rel-cedar' returning id, library_id, artist_id)"
+        " insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number,"
+        " duration_seconds, metadata) select library_id, id, artist_id, 'rel-new-1', 'Song 1', 1, 1, 200, '{}'::jsonb"
+        " from album")
+    assert library.flagged() == []
+    library.run("insert into library.local_track_files (track_id, library_root_id, private_path,"
+                " metadata) select id, (select max(id) from library.library_roots), 'fixture-root/rel-new-1',"
+                " '{}'::jsonb from library.local_tracks where track_key = 'rel-new-1'")
+    assert library.flagged() == ["rel-cedar", "rel-new"]
+
+
+def _add_files(connection, songs):
+    connection.execute(
+        "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+        f" from library.local_tracks where track_key like 'scan-%%' and track_number {songs}")
+
+
+def _scan(library, albums):
+    """Albums of ten songs without files, each an edition of rel-cedar by its tag."""
+    library.run("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " select library_id, artist_id, 'scan-' || number, title, jsonb_build_object('edition', 'Edition ' || number)"
+                " from library.local_albums, generate_series(1, %s) number where album_key = 'rel-cedar'", albums)
+    library.run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+                " '{}'::jsonb from library.local_albums, generate_series(1, 10) place where album_key like 'scan-%%'")
+    library.run("truncate library.musicbrainz_correction_refresh_marks")
+
+
+def test_the_files_a_scan_adds_are_looked_at_once_per_album_and_statement(library):
+    _scan(library, 100)
+    with isolatedPostgres._connect(library.url) as connection:
+        with connection.transaction(force_rollback=True):
+            _add_files(connection, "<= 10")
+            marked = connection.execute(
+                "select count(*) as n from library.musicbrainz_correction_refresh_marks").fetchone()["n"]
+        with connection.transaction(force_rollback=True):
+            connection.execute("create temporary table looked_at (album_id bigint) on commit drop")
+            connection.execute(
+                "create or replace function library.mark_local_album_editions(p_album_id bigint) returns void"
+                " language sql security definer set search_path = pg_catalog"
+                " as $$ insert into pg_temp.looked_at values (p_album_id) $$")
+            looked = []
+            for songs in ("<= 5", "> 5"):  # Two statements share every album.
+                _add_files(connection, songs)
+                looked.append(connection.execute(
+                    "select count(*) as calls, count(distinct album_id) as albums from pg_temp.looked_at").fetchone())
+                connection.execute("truncate pg_temp.looked_at")
+    assert marked == 100
+    assert [tuple(row.values()) for row in looked] == [(100, 100), (100, 100)]
+
+
+def test_albums_whose_files_come_in_two_statements_are_flagged(library):
+    _scan(library, 2)
+    assert library.flagged() == []
+    for songs in ("<= 5", "> 5"):
+        with isolatedPostgres._connect(library.url) as connection:
+            _add_files(connection, songs)
+        assert library.flagged() == ["rel-cedar", "scan-1", "scan-2"]
+
+
+@pytest.mark.parametrize("write", [
+    "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
+    "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
+    "update library.local_track_files set last_seen_at = now(), metadata = metadata",
+    "update library.local_album_musicbrainz_releases set observed_at = now(), signals = signals, state = state",
+])
+def test_a_write_that_changes_no_edition_and_no_presence_marks_nothing(library, write):
+    _pair(library)
+    library.run(write)
+    assert library.marks() == 0
+
+
+def test_an_album_with_no_partner_is_never_marked(library):
+    _set_stale(library, "rel-none", True)
+    _tag(library, "rel-none", title="Nothing Else", edition="Deluxe Edition")
+    assert library.marks() == 0
+
+
+def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(library):
+    _pair(library)
+    _tag(library, "rel-none", title="Lone")
+    library.run("update library.local_albums set other_local_edition = false")
+    library.run("truncate library.musicbrainz_correction_refresh_marks")
+    library.run("delete from library.musicbrainz_correction_refresh_runs")
+    with isolatedPostgres._connect(library.url) as connection:
+        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM):  # The first brings its own functions and triggers back.
+            connection.execute(migration.read_text(encoding="utf-8"))
+    run = "select total_albums, checked_albums, completed_at is not null as done" \
+          " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \
+          " and total_albums > 0"  # 0777 looks for its own albums and finds none.
+    assert [tuple(row.values()) for row in library.run(run)] == [(1, 0, False)]
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+    assert [tuple(row.values()) for row in library.run(run)] == [(1, 1, True)]
+
+
+@pytest.mark.parametrize("sql", [
+    _OTHER_EDITIONS_SQL,
+    "select albums.id from library.local_albums albums where albums.artist_id = 1 and lower(btrim(albums.title)) = 'x'"
+    " and %(album_ids)s::bigint[] is not null",
+    "select 1 from library.local_album_musicbrainz_releases decision where decision.release_group_mbid ="
+    f" '{HARBOR}'::uuid and decision.library_id = 1 and decision.state = 'release' and %(album_ids)s::bigint[] is not null",
+], ids=["refresh", "by title", "by group"])
+def test_the_flag_is_read_by_key(library, sql):
+    with isolatedPostgres._connect(library.url) as connection, _transaction(connection):
+        connection.execute("set local enable_seqscan = off")  # Shows a missing index whatever the table's size.
+        plan = connection.execute("explain (format json) " + sql, {"album_ids": [1]}).fetchone()["QUERY PLAN"]
+    assert "Seq Scan" not in json.dumps(plan)
+
+
+READ_TABLES = ("local_albums", "local_tracks", "local_track_files", "cue_track_segments", "local_album_musicbrainz_releases")
+
+
+def _grow(library, albums):
+    """The library with `albums` more albums of ten songs, each matched to a release of a group of its own."""
+    first = library.run("select count(*) as n from library.local_albums")[0]["n"]
+    [last] = library.run("select (select max(id) from library.local_albums) as album,"
+                         " (select max(id) from library.local_tracks) as track")
+    with isolatedPostgres._connect(library.url) as connection:
+        run = connection.execute
+        for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
+            run(f"alter table library.{table} disable trigger user")
+        numbers = f"generate_series({first + 1}, {first + albums}) number"
+        run("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+            " select library_id, artist_id, 'grown-' || number, 'Grown ' || number, '{}'::jsonb"
+            f" from library.local_albums, {numbers} where album_key = 'rel-none'")
+        run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+            " '{}'::jsonb from library.local_albums, generate_series(1, 10) place where id > %s", (last["album"],))
+        run("insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+            " from library.local_tracks where id > %s", (last["track"],))
+        run("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+            f" select md5('group' || number)::uuid, 'Grown', now() from {numbers}")
+        run("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+            " refreshed_at) select md5('release' || number)::uuid, md5('group' || number)::uuid, 'Grown', '[]'::jsonb,"
+            f" '[]'::jsonb, now() from {numbers}")
+        run("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, decision_source, matcher_version, observed_at) select library_id, 'grown-' || number,"
+            " 'release', md5('group' || number)::uuid, md5('release' || number)::uuid, 'automatic', 14, now()"
+            f" from library.local_albums, {numbers} where album_key = 'rel-none'")
+        for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
+            run(f"alter table library.{table} enable trigger user")
+    with isolatedPostgres._connect(library.url) as connection:
+        for table in READ_TABLES:
+            connection.execute(f"analyze library.{table}")
+
+
+def _rows_read(library, work):
+    """The table rows `work(connection)` reads, inside its functions too."""
+    count = ("select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n"
+             " from pg_stat_xact_user_tables where relname = any(%s)")
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        # A row the index alone answers is not counted, and vacuum decides when that is: here every row counts.
+        connection.execute("set local enable_indexonlyscan = off")
+        work(connection)
+        return connection.execute(count, (list(READ_TABLES),)).fetchone()["n"]
+
+
+def test_the_editions_of_ten_albums_are_counted_by_key_at_any_library_size(library):
+    """Joined to all albums, one album's answer took two seconds in a library of 15,000 and a refresh a minute."""
+    _pair(library)
+    ids = {row["album_key"]: row["id"] for row in library.run("select id, album_key from library.local_albums")}
+    read = {}
+    for grown in (3_000, 9_000):  # 3,000, then 12,000 albums.
+        _grow(library, grown)
+        ten = [ids["rel-harbor"], ids["rel-else"], *(row["id"] for row in library.run(
+            "select id from library.local_albums where album_key like 'grown-%%' order by id limit 8"))]
+        read[grown] = {
+            "one album": _rows_read(library, lambda connection: connection.execute(
+                "select library.local_album_has_other_edition(%s)", (ids["rel-harbor"],)).fetchone()),
+            "ten albums": _rows_read(library, lambda connection: connection.execute(
+                _OTHER_EDITIONS_SQL, {"album_ids": ten}).fetchall()),
+            "a title that joins no album": _rows_read(library, lambda connection: connection.execute(
+                "update library.local_albums set title = title || ' (new)' where id = %s", (ten[-1],))),
+        }
+    print("ROWS", read)
+    assert read[9_000]["one album"] <= 30 and read[9_000]["ten albums"] <= 200, read
+    assert all(read[9_000][work] <= rows + 5 for work, rows in read[3_000].items()), read
+    assert library.flagged() == ["rel-else", "rel-harbor"]
+
+
+def _save(fixture, entries, **changed):
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths={entry["path"] for entry in entries},
+        previous_file_entries={entry["path"]: dict(entry) for entry in entries},
+        updated_file_entries={entry["path"]: {**entry, **changed} for entry in entries},
+        changed_field_names=set(changed), rebuild_relation_projection=True)
+
+
+@pytest.mark.parametrize(("changed", "called"), [
+    ({"title": "New Song"}, False), ({"genre": "Folk"}, False), ({"title": "New Song", "genre": "Folk"}, False),
+    ({"edition": "Deluxe Edition"}, True),
+], ids=["title", "genre", "title and genre", "edition"])
+def test_a_tag_save_calls_the_flags_triggers_only_where_it_changes_an_edition(
+        watcher_repair_inventory, changed, called):  # noqa: F811
+    fixture = watcher_repair_inventory
+    entries = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*entries)
+
+    def run(sql):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return connection.execute(sql)
+
+    name = "library.capture_local_edition_changes()"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        kept = connection.execute(f"select pg_get_functiondef('{name}'::regprocedure) as body").fetchone()["body"]
+    run(f"create or replace function {name} returns trigger language plpgsql as"
+        " $$ begin raise exception 'the flag was looked at'; end $$")
+    try:
+        if called:
+            with pytest.raises(Exception, match="the flag was looked at"):
+                _save(fixture, entries[:1], **changed)
+        else:
+            _save(fixture, entries[:1], **changed)
+    finally:
+        run(kept)

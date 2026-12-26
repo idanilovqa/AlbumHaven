@@ -256,7 +256,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 35) errors.push('default performance group must expose all 35 targets');
+  if (defaults.length !== 36) errors.push('default performance group must expose all 36 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -356,7 +356,7 @@ test('problematic-files cases exclusively use the dedicated fixture surface whil
   const problematicCases = matrix.filter((entry) =>
     /FTC-UTIL-PROBLEMS-(009|010)/.test(entry.case));
 
-  assert.equal(problematicCases.length, 4);
+  assert.equal(problematicCases.length, 5);
   assert.deepEqual(
     new Set(problematicCases.map((entry) => entry.case.match(/FTC-UTIL-PROBLEMS-(?:009|010)/)[0])),
     new Set(['FTC-UTIL-PROBLEMS-009', 'FTC-UTIL-PROBLEMS-010']),
@@ -396,10 +396,13 @@ test('problematic-files performance targets use only the dedicated profile and s
     assert.ok(target, name);
     assert.equal(target.fixtureProfile, 'utility-problematic-files', name);
     assert.equal(target.workers, 1, name);
-    assert.equal(target.cases.length, name === 'problematic-files-focused' ? 3 : 1, name);
-    assert.equal(target.cases[0].config, 'playwright.utility-problematic-files.config.cjs', name);
-    assert.equal(target.cases[0].project, 'utility-problematic-files', name);
-    assert.match(target.cases[0].test, /^tests\/e2e\/utilityProblematicFiles\//, name);
+    // problematic-files-focused also measures stored MusicBrainz data corrections (S4).
+    assert.equal(target.cases.length, name === 'problematic-files-focused' ? 4 : 1, name);
+    for (const testCase of target.cases) {
+      assert.equal(testCase.config, 'playwright.utility-problematic-files.config.cjs', name);
+      assert.equal(testCase.project, 'utility-problematic-files', name);
+      assert.match(testCase.test, /^tests\/e2e\/utilityProblematicFiles\//, name);
+    }
   }
 });
 
@@ -527,6 +530,7 @@ test('performance target contract owns every performance case across the approve
     'utility-rules',
     'selected-artist',
     'notification-history',
+    'series-tree-navigation',
     'edit-tags-post-edit',
     'cover-lookup',
     'album-title-search',

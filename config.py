@@ -264,6 +264,11 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
+    # Write to files and the hourly Auto submit in the Edits Queue write MusicBrainz corrections into music
+    # files. Off unless the operator turns it on.
+    ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
     # Artists resolved at once by the enrichment worker (1-8). Each lane claims
     # its own jobs; claims skip locked rows and writes lock per artist.
     MUSICBRAINZ_ENRICHMENT_CONCURRENCY = max(1, min(8, int(

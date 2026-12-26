@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping, Iterable
 
@@ -40,14 +40,17 @@ def physical_album_folder(path: object) -> str:
 
 
 def rejected_local_album_paths(
-    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False, own_folder_copies: bool = True,
 ) -> dict[str, str]:
-    """Exclude redundant subset copies while preserving distinct tagged releases."""
+    """Exclude redundant subset copies while preserving distinct tagged releases. ``own_folder_copies=False`` is
+    the rule before a folder of one album's songs counted as its copy, for the one-time copy label pass."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
 
     physical_sources: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
     physical_roots_by_folder: dict[tuple[str, str, str], str] = {}
+    # Each tagged file with its folder: the literal parent memo above, else its path (derived only if needed).
+    placed: list[tuple[Mapping[str, object], object]] = []
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
@@ -90,15 +93,19 @@ def rejected_local_album_paths(
                 if folder_identity is not None:
                     physical_roots_by_folder[folder_identity] = physical_root
             physical_sources[(str(entry.get("library_root_id") or ""), physical_root)].append(entry)
+            placed.append((entry, folder_identity or ("", "path", path)))
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
+    # The physical folder of each group, and whether it also holds files of another album.
+    placement: dict[int, tuple[tuple[str, str], bool]] = {}
 
-    for files in physical_sources.values():
+    for physical_key, files in physical_sources.items():
         groups: dict[tuple[str, str, str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
-            groups[(_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")), _text(entry.get("edition")), _text(entry.get("year")))].append(entry)
+            groups[_identity(entry)].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)
+            placement[id(group)] = (physical_key, len(groups) > 1)
     for source_groups in sources.values():
         # Strict subsets require competing physical sources. Ordinary albums do
         # not need per-track signatures during a browse projection.
@@ -115,10 +122,65 @@ def rejected_local_album_paths(
         # A proven copy stays a duplicate wherever it sits: a folder of copied songs holds several
         # album names, and that never turns a copy into a mixed-folder problem (owner, 2026-11-24).
         for files, signatures in copies:
-            if signatures and any(signatures < other for _files, other in copies):
+            fuller = [other_files for other_files, other in copies if signatures and signatures < other]
+            if fuller and (not own_folder_copies or _outside_its_album(files, fuller, placement)):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
+    rejected.update(_lone_tracks_in_mixed_folders(
+        [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],
+        {identity: sum(len(group) for group in groups) for identity, groups in sources.items()}))
     rejected.update(untagged)
     return rejected
+
+
+def _outside_its_album(files: list[Mapping[str, object]], fuller: list[list[Mapping[str, object]]],
+                       placement: Mapping[int, tuple[tuple[str, str], bool]]) -> bool:
+    """A part of an album's songs is a duplicate track outside its album folder when it is one file, when its
+    folder holds other albums' files, or when its folder holds a fuller copy's folder (loose in the artist
+    folder). A folder of that album's songs alone is the album's copy, complete or not, like a whole copy."""
+    (root, folder), mixed = placement[id(files)]
+    if len(files) == 1 or mixed:
+        return True
+    prefix = folder.replace("\\", "/").rstrip("/") + "/"
+    return any(other_root == root and other_folder.replace("\\", "/").startswith(prefix)
+               for other_files in fuller for (other_root, other_folder), _mixed in [placement[id(other_files)]])
+
+
+LONE_TRACK_LABEL = "Single track in a folder of unrelated tracks"
+# The album titles a folder holds before its lone files are loose tracks rather than albums (two is an album plus
+# one stray, which stays an album).
+_MIXED_FOLDER_TITLES = 3
+
+
+def _identity(entry: Mapping[str, object]) -> tuple[str, str, str, str]:
+    return (_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")),
+            _text(entry.get("edition")), _text(entry.get("year")))
+
+
+def _lone_tracks_in_mixed_folders(
+    placed: list[tuple[Mapping[str, object], object]], files_by_identity: Mapping[tuple[str, str, str, str], int],
+) -> dict[str, str]:
+    """The files that are their album's only file and sit in a physical folder of at least three album titles
+    (album and edition, whatever the album artist) where no other file has their title, outside a strict
+    multi-album folder. ``placed`` pairs each file with its folder key. The walk above already stepped aside for
+    requests once per file; this pass only sorts them by folder, so it adds no steps of its own."""
+    from music_app.services.multi_album_folders import strict_multi_album_folders
+
+    by_folder: dict[object, list[Mapping[str, object]]] = defaultdict(list)
+    for entry, folder in placed:
+        by_folder[folder].append(entry)
+    titles = {folder: Counter((_text(entry.get("album")), _text(entry.get("edition"))) for entry in files)
+              for folder, files in by_folder.items()}
+    mixed = [folder for folder, counted in titles.items() if len(counted) >= _MIXED_FOLDER_TITLES]
+    if not mixed:
+        return {}
+    strict = strict_multi_album_folders(
+        {**entry, "_album_files_elsewhere": files_by_identity[_identity(entry)] > 1}
+        for folder in mixed for entry in by_folder[folder])
+    return {str(entry["path"]): LONE_TRACK_LABEL
+            for folder in mixed if physical_album_folder(by_folder[folder][0]["path"]) not in strict
+            for entry in by_folder[folder]
+            if files_by_identity[_identity(entry)] == 1
+            and titles[folder][(_text(entry.get("album")), _text(entry.get("edition")))] == 1}
 
 
 _PLACEHOLDER_ARTISTS = frozenset({"", "unknown artist"})
@@ -160,6 +222,13 @@ def physical_album_folder_sql(path_expression: str) -> str:
       then replace(library.local_path_key({path_expression}), chr(92), '/')
       else library.local_path_key({path_expression}) end"""
     return f"regexp_replace({path}, '/[^/]*$', '')"
+
+
+def album_tracks_sql(album: str) -> str:
+    """The from item `tracks`: every column of the tracks of the album row `album`, found by album_id alone. Check
+    their library on the row, outside it: with library_id in the lookup, a plan without statistics also reads the
+    library_id index, one entry for every track of the library."""
+    return f"(select tracks.* from library.local_tracks tracks where tracks.album_id = {album}.id offset 0) tracks"
 
 
 def physical_album_folder_display_sql(path_expression: str) -> str:
@@ -308,7 +377,8 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
         local_membership_sources as materialized (
           select files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year,
-            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures
+            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures,
+            count(*) as file_count
           from local_membership_files files
           group by files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year
@@ -323,6 +393,17 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
            and cardinality(source.signatures) < cardinality(other.signatures)
            and cardinality(source.signatures) > 0
            and source.signatures <@ other.signatures
+          -- As _outside_its_album: one file, a folder holding other albums' files, or a folder holding the fuller
+          -- copy's folder. A folder of that album's songs alone is its copy, complete or not.
+          where source.file_count = 1
+            or starts_with(replace(other.physical_root, chr(92), '/'), replace(source.physical_root, chr(92), '/') || '/')
+              and other.library_root_id = source.library_root_id
+            or exists (
+              select 1 from local_membership_sources neighbour
+              where neighbour.library_id = source.library_id and neighbour.library_root_id = source.library_root_id
+                and neighbour.physical_root = source.physical_root
+                and (neighbour.album_name, neighbour.album_artist, neighbour.edition, neighbour.release_year)
+                  is distinct from (source.album_name, source.album_artist, source.edition, source.release_year))
         ),
         local_album_membership as materialized (
           select files.file_id, files.track_id, files.private_path,

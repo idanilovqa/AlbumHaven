@@ -8,6 +8,7 @@ or browser coverage. Dependency provisioning belongs to the test environment.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from copy import deepcopy
 import json
 import os
@@ -131,7 +132,8 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 # Share source objects deliberately, exposing request leakage.
                 return {"key": "artist::release", "album_artist": "Artist", "album_id": 42,
                         "name": "Release", "suggested_edits": [], "duplicate_sources": owner.sources,
-                        "tracks": [{"title": "Ordinary", "track_ref": "ordinary-semantic-ref"}]}
+                        "tracks": [{"title": "Ordinary", "track_ref": "ordinary-semantic-ref"}],
+                        **getattr(owner, "extra_album", {})}
 
             def build_album_detail_payload(self, album_key, *, client_surface_class):
                 owner.assertEqual(album_key, "artist::release")
@@ -141,12 +143,12 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 owner.after_repository_read()
                 return payload
 
-            def build_problematic_file_detail_payload(self, album_key):
+            def build_problematic_file_detail_payload(self, album_key, *, answer=None):
                 owner.assertEqual(album_key, "artist::release")
                 owner.repository_calls.append("problem-detail")
                 return self.album()
 
-            def build_problematic_files_page(self, *, limit, cursor, reasons):
+            def build_problematic_files_page(self, *, limit, cursor, reasons, musicbrainz_owner=False):
                 # The summary answers one page at a time, never the whole list.
                 owner.repository_calls.append("problem-summary")
                 return {"ok": True, "items": [self.album()], "complete": True, "has_more": False, "next_cursor": ""}
@@ -212,6 +214,54 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                         self.assertNotIn("PRIVATE_CANARY", json.dumps(album["duplicate_copy_review"]))
                         self.assertNotIn("semantic-ref", json.dumps(album["duplicate_copy_review"]))
                     self.assertEqual(self.sources, self.before)
+
+    def test_an_album_in_several_folders_lists_each_folder_signed_like_a_copy_and_never_its_raw_folders(self):
+        # Combine's folders come as folder_review, projected like the copies.
+        self.extra_album = {"folder_sources": deepcopy(self.sources)}
+        for actor_name in ("redacted", "visible"):
+            with self.subTest(actor=actor_name):
+                status, body = self.request("/utilities/problematic-files/artist::release", actor_name)
+                self.assertEqual(status, 200)
+                self.assertNotIn("folder_sources", body)
+                self.assertEqual([folder["folder_name"] for folder in body["folder_review"]], ["first", "second"])
+                if actor_name == "visible":
+                    self.assertEqual(body["folder_review"][0]["tracks"][0]["path"], self.before[0]["tracks"][0]["path"])
+                else:
+                    self.assertNotIn("PRIVATE_CANARY", json.dumps(body["folder_review"]))
+
+    def test_an_editions_albums_list_their_folders_signed_each_under_its_own_album(self):
+        # Two albums holding the discs of one edition: Combine lists every folder, each signed under the album it
+        # belongs to (the one Combine's confirm checks), and the raw rows never leave.
+        edition = [{**deepcopy(source), "album_key": key, "disc_number": disc}
+                   for source, key, disc in zip(self.sources, ("artist::release", "artist::release disc 2"), (1, 2))]
+        self.extra_album = {"edition_folder_sources": edition, "folder_sources": deepcopy(self.sources)}
+        combiner = dataclasses.replace(self.actor(path_library=23), capability_grants=self.actor(
+            path_library=23).capability_grants + tuple(self.actors.CapabilityGrant(action, "library", 23) for action in (
+                "library.inventory.manage", "library.covers.delete", "library.files.edit_tags")))
+        self.resolver.actors["c" * 43] = combiner
+        from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
+        references = DuplicateCopyReferenceService({**self.app.state.config, **self.app.state.auth_policy_config})
+        for actor_name in ("redacted", "c" * 43):
+            with self.subTest(actor=actor_name[:8]):
+                status, body = self.request("/utilities/problematic-files/artist::release", actor_name)
+                self.assertEqual(status, 200)
+                self.assertNotIn("edition_folder_sources", body)
+                self.assertNotIn("folder_sources", body)
+                self.assertIs(body["folder_review_edition"], True)
+                self.assertEqual([folder["folder_name"] for folder in body["folder_review"]], ["first", "second"])
+                # Each folder names its disc in the edition; the album keys stay on the server.
+                self.assertEqual([folder["disc_number"] for folder in body["folder_review"]], [1, 2])
+                self.assertNotIn("album_key", json.dumps(body["folder_review"]))
+                if actor_name == "redacted":
+                    self.assertNotIn("PRIVATE_CANARY", json.dumps(body))
+                    continue
+                for folder, row in zip(body["folder_review"], edition):
+                    paths = [track["path"] for track in row["tracks"]]
+                    self.assertTrue(references.matches(folder["copy_ref"], library_id=23, album_key=row["album_key"],
+                                                       paths=paths), row["album_key"])
+                    self.assertFalse(references.matches(folder["copy_ref"], library_id=23, album_key="other::album",
+                                                        paths=paths))
+        self.assertEqual(self.sources, self.before)
 
     def test_wrong_library_path_grant_does_not_authorize_path_disclosure(self):
         for url in DETAIL_URLS:

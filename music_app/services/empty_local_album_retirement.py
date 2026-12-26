@@ -6,28 +6,26 @@ leaves stays behind with zero tracks: it is in no gallery or Problematic Files
 projection, but it still counts as an album. Retiring that row belongs to the
 same transaction as the move.
 
-A row is retired only when nothing on it records a user decision. Rows that
-carry one are kept, so no manual choice is lost or reassigned by inference.
-Ratings (album and disc) and the album's MusicBrainz artist identity are never
-dropped: when every moved track went to one successor row, each is carried
-there unless the successor already holds its own, and the row is retired only
-when the successor holds an equal one for every one. Otherwise the row is kept.
-Additional artwork keeps its album row and is never reassigned by inference.
+A row with no track of any state is retired whatever it holds: the rows that hang on it go with it, by foreign key
+or, for rows keyed by its album key, by library.delete_retired_album_key_rows
+(migration 0431). Before that, a move carries the album's ratings (album and
+disc) and its MusicBrainz artist identity to the one successor row every moved
+track went to, unless the successor already holds its own. A row that still
+holds a track, such as an album whose files are all missing ("Album not
+found"), is never touched here.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
-# Tables whose foreign key to library.local_albums holds rows that live and
-# die with the album row: scan-derived rows, and Cover Look Up's pasted images
-# (owner, 2026-11-29: an empty album's retirement deletes them, as 0309's
-# cascade does), and the order of the album's cover saves (0322): it only ranks
-# saves of this row's cover, and the choice itself is the cover_selection guard
-# below, so a row that holds a user's cover is never retired. Deleting the album
-# cascades them.
-ALBUM_OWNED_CHILD_TABLES = frozenset(
+from music_app.services.edit_tag_timings import persistence_stage
+
+# Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
+# them all, the owner's choices on it included; a move carries ratings and the artist
+# identity to the successor first (below). The live contract test checks that no foreign key is missing here.
+ALBUM_CHILD_TABLES = frozenset(
     {
         "library.local_tracks",
         "library.local_album_featured_artists",
@@ -36,114 +34,152 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.album_cover_save_orders",
         # Derived from the album's own saved cover selection (0381); it goes with the album.
         "library.ordered_cover_sources",
-    }
-)
-# Tables whose foreign key to library.local_albums may hold a user decision;
-# a named guard below checks each one.
-GUARDED_ALBUM_CHILD_TABLES = frozenset(
-    {
+        # Discogs fallback releases (Delivery 2).
+        "library.local_album_discogs_releases",
+        # Data correction summaries (S4), recomputed from tags and the release decision.
+        "library.local_album_musicbrainz_corrections",
+        "library.local_album_musicbrainz_correction_rows",
+        # Album Latin titles (S7, 0256), remade from the title by the background refresh.
+        "library.local_album_latin_titles",
+        # What Problematic Files proposes for an undecided album (0259), remade by a re-check.
+        "library.local_album_artist_suggestions",
+        # The matcher's proposals for Edits Queue (0281), remade by the next match.
+        "library.local_album_musicbrainz_proposals",
+        # Release groups MusicBrainz Info proposes for an undecided album (0427), remade by a re-check.
+        "library.local_album_musicbrainz_release_suggestions",
+        # Derived display rows, remade by their refreshes: disc-split sets (0279), separation parts (0422),
+        # MusicBrainz leftovers (0288), file-name evidence (0285) and the Series tree (0398).
+        "library.album_disc_split_displays",
+        "library.album_separation_parts",
+        "library.local_album_musicbrainz_leftovers",
+        "library.local_album_filename_evidence",
+        "library.series_tree_albums",
+        # Discogs's answer for the album (0272) and the automatic artist lookup it queued (0403).
+        "library.local_album_discogs_lookups",
+        "ops.metadata_enrichment_jobs",
+        # The owner's choices on the album and the matcher's MusicBrainz release decisions.
         "app.album_ratings",
         "library.local_album_additional_artworks",
         "app.album_disc_ratings",
         "library.local_album_artist_identities",
         "library.local_mbid_assertions",
+        "library.local_album_musicbrainz_releases",
+        "library.musicbrainz_contribution_flags",
+        # The library owner's MusicBrainz lookups (S5) and approved data corrections (S4).
+        "ops.musicbrainz_lookup_requests",
+        "ops.musicbrainz_correction_queue",
+        # The library owner's undo, skip and approval of data corrections (S4).
+        "library.local_album_musicbrainz_correction_decisions",
+        # A difference from the matched release, or an unlink, the user confirmed (0271).
+        "library.local_album_tag_exceptions",
+        "library.local_album_release_unlinks",
+        # The user's choice to keep an Edit Tags merge as one album (0429).
+        "library.album_keep_together",
+        # The join album separation remembers for the family (0464), remade by the pass.
+        "library.album_separation_joins",
     }
 )
 
-# Each guard is true when the album row (alias `album`) lacks that kind of
-# state. A row is retirable only when every guard holds.
-RETIREMENT_GUARDS: tuple[tuple[str, str], ...] = (
-    # Any track row, active or stale: a missing album keeps its history.
-    ("has_tracks", """not exists (
+# True when the row (alias `album`) has no track of any state.
+RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = """not exists (
       select 1 from library.local_tracks as track
-      where track.album_id = album.id)"""),
-    # Ambiguous legacy `user` origins count as a cover choice too.
-    ("cover_selection", """coalesce(album.metadata ->> 'cover_selection_origin', '') <> 'user'
-      and coalesce(album.metadata ->> 'cover_selection_provenance', '') <> 'explicit'"""),
-    ("additional_artwork", """not exists (
-      select 1 from library.local_album_additional_artworks as artwork
-      where artwork.album_id = album.id)"""),
-    # `missing` is the automatic no-evidence classification.
-    ("mbid_decision", """album.mbid is null
-      and album.evidence_source is null
-      and album.mbid_assertion_state in ('unreviewed', 'missing')
-      and not exists (
-        select 1 from library.local_mbid_assertions as assertion
-        where assertion.album_id = album.id)"""),
-    # Any rating, whatever its provenance; a move carries it first (below).
-    ("rating", """not exists (
-      select 1 from app.album_ratings as rating
-      where rating.library_id = album.library_id
-        and rating.album_key = album.album_key)"""),
-    ("disc_rating", """not exists (
-      select 1 from app.album_disc_ratings as rating
-      where rating.library_id = album.library_id
-        and rating.album_key = album.album_key)"""),
-    ("artist_identity", """not exists (
-      select 1 from library.local_album_artist_identities as identity
-      where identity.library_id = album.library_id
-        and identity.album_key = album.album_key)"""),
-    ("version_decision", """not exists (
-      select 1 from library.manual_versions as version
-      where version.library_id = album.library_id
-        and album.album_key in (version.child_key, version.parent_key))
-      and not exists (
-        select 1 from library.ignored_versions as ignored
-        where ignored.library_id = album.library_id
-          and ignored.version_key = album.album_key)"""),
-    ("separate_release", """not exists (
-      select 1 from library.separate_releases as separate_release
-      where separate_release.library_id = album.library_id
-        and separate_release.release_key = album.album_key)"""),
-    ("cover_lookup_task", """not exists (
-      select 1 from ops.cover_lookup_tasks as cover_task
-      where cover_task.library_id = album.library_id
-        and cover_task.album_key = album.album_key)"""),
-)
-
-RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = "\n      and ".join(
-    f"({clause})" for _name, clause in RETIREMENT_GUARDS
-)
-# True when the row (alias `album`) holds tracks or a user decision. A row kept only because its key names a
-# separate release or a cover task holds neither: no album keeps its identity in it.
-HOLDS_ALBUM_IDENTITY_SQL = "not (" + "\n      and ".join(
-    f"({clause})" for name, clause in RETIREMENT_GUARDS
-    if name not in {"separate_release", "cover_lookup_task"}
-) + ")"
+      where track.album_id = album.id)"""
+# True when the row (alias `album`) holds a track: only such a row keeps an album's identity.
+HOLDS_ALBUM_IDENTITY_SQL = f"not ({RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL})"
 
 
-# State a move carries to the successor row, by guard: its table, the columns that
-# identify one row beside the album, the value that must match, and the columns copied.
+# State a move carries to the successor row: its table, the name that says an album holds some, the columns that
+# identify one row beside the album, the value, and the columns copied.
 _RATING_COPY = ("provenance", "created_at", "updated_at", "metadata")
-_CARRIED_TABLES = {
-    "rating": ("app.album_ratings", ("account_id",), "rating", _RATING_COPY),
-    "disc_rating": ("app.album_disc_ratings", ("account_id", "disc_key"), "rating", _RATING_COPY),
-    "artist_identity": ("library.local_album_artist_identities", (), "artist_mbid",
-                        ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
-}
-_UNRATED_GUARDS_SQL = "\n      and ".join(
-    f"({clause})" for name, clause in RETIREMENT_GUARDS if name not in _CARRIED_TABLES
+_CARRIED_TABLES = (
+    ("app.album_ratings", "holds_album_rating", ("account_id",), "rating", _RATING_COPY),
+    ("app.album_disc_ratings", "holds_disc_rating", ("account_id", "disc_key"), "rating", _RATING_COPY),
+    ("library.local_album_artist_identities", "holds_artist_identity", (), "artist_mbid",
+     ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
 )
-# Vacated rows (alias `album`) that pass every guard but the carried ones,
-# with their single successor row (alias `successor`), when there is one.
+# Vacated rows (alias `album`) with no track left, with their single successor row (alias `successor`),
+# when there is one.
 _VACATED_ALBUMS_SQL = f"""
     from unnest(%(album_ids)s::bigint[], %(successor_ids)s::bigint[])
       as move(album_id, successor_id)
     join library.local_albums as album on album.id = move.album_id
     left join library.local_albums as successor on successor.id = move.successor_id
-    where {_UNRATED_GUARDS_SQL}
+    where {RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL}
 """
 
 
+# The albums a move emptied, and which state each holds: one read, all that a move which left tracks behind costs.
+_EMPTIED_ALBUMS_SQL = "select " + ", ".join(
+    f"exists (select 1 from {table} as state where state.library_id = album.library_id"
+    f" and state.album_key = album.album_key) as {holds}"
+    for table, holds, *_carried in _CARRIED_TABLES
+) + _VACATED_ALBUMS_SQL
+
+
+# The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to several albums
+# (no successor is guessed), and those the successor holds differently for the same account (and disc): another
+# rating, or a row left with none (not rated, by hand), which the carry keeps.
+_DROPPED_RATINGS_SQL = f"""
+    select vacated.library_id, vacated.title, artists.name as artist, dropped.disc_key, dropped.rating,
+           kept.rating as kept_rating, kept.held is not null as kept_held, vacated.successor_key is null as several
+    from (select album.library_id, album.album_key, album.title, album.artist_id,
+                 successor.album_key as successor_key
+          {_VACATED_ALBUMS_SQL}) as vacated
+    left join library.local_artists artists on artists.id = vacated.artist_id
+    cross join lateral (
+      select account_id, null::text as disc_key, rating from app.album_ratings
+      where library_id = vacated.library_id and album_key = vacated.album_key and rating is not null
+      union all
+      select account_id, disc_key, rating from app.album_disc_ratings
+      where library_id = vacated.library_id and album_key = vacated.album_key and rating is not null
+    ) as dropped
+    left join lateral (
+      select rating, true as held from app.album_ratings
+      where dropped.disc_key is null and library_id = vacated.library_id and album_key = vacated.successor_key
+        and account_id = dropped.account_id
+      union all
+      select rating, true from app.album_disc_ratings
+      where dropped.disc_key is not null and library_id = vacated.library_id and album_key = vacated.successor_key
+        and account_id = dropped.account_id and disc_key = dropped.disc_key
+    ) as kept on true
+    where vacated.successor_key is null or kept.held and kept.rating is distinct from dropped.rating
+    order by vacated.library_id, vacated.title, dropped.disc_key nulls first
+"""
+
+
+def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> None:
+    """One Log History entry for each rating the retirement drops: the album, the rating dropped and the one
+    that stayed. Written in the retirement's transaction."""
+    from music_app.services.log_history_postgres import append_many
+
+    entries: dict[int, list[dict[str, object]]] = {}
+    for row in connection.execute(_DROPPED_RATINGS_SQL, parameters).fetchall():
+        subject = f"Disc {row['disc_key']} rating" if row["disc_key"] else "Rating"
+        stayed = ("no single album took its files" if row["several"]
+                  else f"{row['kept_rating']} stayed on the album its files joined" if row["kept_rating"] is not None
+                  else "the album its files joined is marked not rated")
+        entries.setdefault(int(row["library_id"]), []).append({
+            "action": "Rating dropped", "event_type": "album_rating_dropped", "source": "library",
+            "album": str(row["title"] or ""), "artist": str(row["artist"] or ""), "level": "info",
+            "message": f"{subject} {row['rating']} dropped: {stayed}."})
+    for library_id, logged in entries.items():
+        append_many(connection, library_id, logged)
+
+
+@persistence_stage("vacated_albums")
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
 ) -> None:
-    """Retire album rows that tracks moved out of, keeping user state.
+    """Retire album rows that tracks moved out of and left empty, after carrying their ratings and artist
+    identity to a single successor.
 
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
+
+    One statement when no album was emptied; for an emptied one two, and one more for each kind of state it holds,
+    with one for its ratings to be logged: six at most (an album rating, a disc rating and an artist identity).
     """
     successors: dict[int, set[int | None]] = {}
     for album_id, successor_id in moves:
@@ -158,12 +194,17 @@ def retire_vacated_local_albums(
             for targets in (successors[album_id] for album_id in album_ids)
         ],
     }
-    uncarried = []
-    for table, keys, value, copied in _CARRIED_TABLES.values():
+    emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
+    if not emptied:
+        return
+    if any(row["holds_album_rating"] or row["holds_disc_rating"] for row in emptied):
+        _log_dropped_ratings(connection, parameters)
+    for table, holds, keys, value, copied in _CARRIED_TABLES:
+        if not any(row[holds] for row in emptied):
+            continue
         columns = ", ".join((*keys, value, *copied))
         source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))
         conflict_columns = "".join(f", {key}" for key in keys)
-        same_keys = "".join(f"and carried.{key} = state.{key} " for key in keys)
         connection.execute(
             f"""
             insert into {table} (library_id, album_key, {columns})
@@ -179,23 +220,11 @@ def retire_vacated_local_albums(
             """,
             parameters,
         )
-        # Retired only when the successor holds an equal value for every one.
-        uncarried.append(f"""not exists (
-            select 1 from {table} as state
-            where state.library_id = retired.library_id
-              and state.album_key = retired.album_key
-              and not exists (
-                select 1 from {table} as carried
-                where carried.library_id = state.library_id
-                  and carried.album_key = vacated.successor_key
-                  {same_keys}and carried.{value} is not distinct from state.{value}))""")
     connection.execute(
         f"""
         delete from library.local_albums as retired
-        using (select album.id, successor.album_key as successor_key
-               {_VACATED_ALBUMS_SQL}) as vacated
+        using (select album.id {_VACATED_ALBUMS_SQL}) as vacated
         where retired.id = vacated.id
-          and {' and '.join(uncarried)}
         """,
         parameters,
     )

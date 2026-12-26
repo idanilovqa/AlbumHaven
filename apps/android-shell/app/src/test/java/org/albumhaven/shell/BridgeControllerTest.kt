@@ -359,9 +359,11 @@ class BridgeControllerTest {
         assertTrue(ok(send(sandbox, command("playback.stop"))))
         assertTrue(ok(send(sandbox, load(revision = 4))))
         assertTrue(ok(send(sandbox, load(revision = 5, items = """[{"playbackRef":"opaque-ref","title":"T","artist":"A","album":"B","artworkUrl":null,"durationMs":1000,"trackNumber":"1","listenKey":"lk1-0123abcd","queueGroup":0,"year":"1999"}]"""))))
+        // The card's artist name rides beside the tag (playback.display_artist.v1).
+        assertTrue(ok(send(sandbox, load(revision = 6, items = """[{"playbackRef":"opaque-ref","title":"T","artist":"A","album":"B","artworkUrl":null,"durationMs":1000,"trackNumber":"1","listenKey":"lk1-0123abcd","queueGroup":0,"displayArtist":"Shown A"}]"""))))
         assertEquals("stale_revision", errorCode(send(sandbox, command("playback.play", """{"queueRevision":2}"""))))
         // Play while another device plays (playback.claim.takeover).
-        assertTrue(ok(send(sandbox, load(revision = 6, takeover = "true", keepCurrent = "false"))))
+        assertTrue(ok(send(sandbox, load(revision = 7, takeover = "true", keepCurrent = "false"))))
     }
 
     @Test
@@ -403,6 +405,8 @@ class BridgeControllerTest {
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"resumeToken\":null") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"resumeToken\":\"\"") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"year\":1999") + "]"),
+            load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"displayArtist\":5") + "]"),
+            load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"displayArtist\":null") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"rating\":5") + "]"),
             load(keepCurrent = "1"),
             load(takeover = "\"yes\""),

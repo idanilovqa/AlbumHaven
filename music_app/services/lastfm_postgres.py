@@ -2,8 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import logging
 from typing import Any
 
+from music_app.services.credential_encryption import (
+    CredentialEncryptionError,
+    decrypt_credential,
+    encrypt_credential,
+)
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -14,6 +20,7 @@ except ImportError:  # pragma: no cover - allows import-time diagnostics without
     Jsonb = None
 
 
+_LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SETTINGS_SOURCE = "runtime_lastfm_settings_adapter"
 _SYNC_SOURCE = "runtime_lastfm_sync_state_adapter"
@@ -55,6 +62,7 @@ class LastfmPostgresAdapter:
         normalized = dict(settings)
         username = _text(normalized.get("username")) or None
         session_key = _text(normalized.get("session_key")) or None
+        stored_session_key = encrypt_credential(session_key) if username and session_key else None
         connected_at = _text(normalized.get("connected_at"))
         timezone_name = _text(normalized.get("user_timezone")) or None
         public_settings = {key: value for key, value in normalized.items() if key != "session_key"}
@@ -74,12 +82,12 @@ class LastfmPostgresAdapter:
                         ),
                     ),
                 )
-                if username and session_key:
+                if stored_session_key:
                     connection.execute(
                         _upsert_lastfm_session_sql(),
                         (
                             username,
-                            session_key,
+                            stored_session_key,
                             _jsonb(
                                 {
                                     "source": _SETTINGS_SOURCE,
@@ -307,7 +315,7 @@ def _settings_from_row(row: object) -> dict[str, object]:
     else:
         settings = {}
     username = _text(payload.get("provider_username"))
-    session_key = _text(payload.get("session_key_encrypted"))
+    session_key = _readable_session_key(_text(payload.get("session_key_encrypted")))
     connected_at = _text(payload.get("connected_at"))
     timezone_name = _text(payload.get("timezone_name"))
     if username:
@@ -319,6 +327,15 @@ def _settings_from_row(row: object) -> dict[str, object]:
     if timezone_name:
         settings["user_timezone"] = timezone_name
     return settings
+
+
+def _readable_session_key(stored: str) -> str:
+    """The session key, or nothing when it cannot be decrypted: the account then reads as not connected."""
+    try:
+        return decrypt_credential(stored)
+    except CredentialEncryptionError as exc:
+        _LOGGER.warning("A Last.fm session cannot be read; its account has to reconnect. %s", exc)
+        return ""
 
 
 def _ensure_bootstrap_account_context(connection: Any) -> None:

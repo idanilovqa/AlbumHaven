@@ -32,6 +32,8 @@ if not localPostgresGuard.is_github_actions():
 
 
 _SAFE_PYTEST_ENV = {
+    # Saved provider credentials are encrypted; an empty value would need the sign-in secret instead.
+    "ALBUM_HAVEN_CREDENTIAL_KEYS": "pytest-credential-key-0123456789abcdef",
     "LASTFM_API_ENABLED": "false",
     "LASTFM_API_KEY": "",
     "LASTFM_API_SECRET": "",

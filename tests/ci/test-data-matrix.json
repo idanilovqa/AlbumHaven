@@ -133,7 +133,7 @@
       "writes": {
         "database": [
           "integration.lastfm_settings (account_id = shared worker account) timezone_name/settings_payload upsert via POST /utilities/integrations/lastfm {save_timezone_only} (music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174-180 -> music_app/services/lastfm_account_settings.py:33-44), sent by loadUtilityIntegrations -> reconcileLastfmTimeZoneDraft only when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500); functional-core is preloaded so the startup seed_fixture_lastfm_timezone is skipped (tests/e2e/support/isolatedLibraryApp.py:182-184,5789-5797,5987-5993) (first Integrations open)",
-          "integration.lastfm_settings upsert (username, session payload) and integration.lastfm_sessions deactivate-update + upsert of the active session via POST /utilities/integrations/lastfm {username,password} -> authenticate_lastfm (music_app/routes/api_wave_b_asgi_routes.py:660-668 -> music_app/services/lastfm.py:336-375 -> music_app/services/lastfm_account_settings.py:33-49), sent by ensureLastfmConnected only when not already connected (tests/e2e/actions/utilityIntegrationsActions.js:84-110); never disconnected by the case",
+          "integration.lastfm_settings upsert (username, session payload) and integration.lastfm_sessions deactivate-update + upsert of the active session via POST /utilities/integrations/lastfm {username,password} -> authenticate_lastfm (music_app/routes/api_wave_b_asgi_routes.py:660-668 -> music_app/services/lastfm.py:336-375 -> music_app/services/lastfm_account_settings.py:45-63), sent by ensureLastfmConnected only when not already connected (tests/e2e/actions/utilityIntegrationsActions.js:84-110); never disconnected by the case",
           "app.playback_claims (account_id+library_id of the shared worker account) upsert/renew via PUT /playback/state and delete via DELETE /playback/state music_app/routes/playback_control_asgi.py:182-221,445-452 -> music_app/services/playback_claims_postgres.py:273-339,519-533; held by browser 1, refused for browser 2, taken over by browser 2, then by browser 1 on resume",
           "app.playback_last_played (account_id+library_id) deleted on every start (playback_claims_postgres.py:111-114,337-339), upserted when a gone claim is read (playback_claims_postgres.py:193-232)",
           "integration.listen_history: browser 1 session row inserted on Pause and updated (same id) when it finishes fully and finalizes; browser 2 session row inserted on Pause; each with scrobble attempt updates (attempting -> accepted) via POST /playback/session/complete -> record_playback_session_complete (music_app/services/lastfm_sync_bridge.py:148-243)",
@@ -188,7 +188,7 @@
         "tests/e2e/actions/utilityIntegrationsActions.js:84-110",
         "music_app/routes/api_wave_b_asgi_routes.py:626-721",
         "music_app/services/lastfm.py:336-375",
-        "music_app/services/lastfm_account_settings.py:33-49",
+        "music_app/services/lastfm_account_settings.py:45-63",
         "music_app/services/lastfm_sync_bridge.py:148-243",
         "music_app/routes/api_wave_b_asgi_routes.py:219-244",
         "music_app/services/log_history_postgres.py:25-42",
@@ -31152,7 +31152,7 @@
         "database": [
           "integration.lastfm_settings (worker account) upsert of user_timezone via POST /utilities/integrations/lastfm {save_timezone_only} sent by the page on the first Integrations load when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500 -> music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174 -> music_app/services/lastfm_account_settings.py:40-44); the functional-core baseline has none for the worker (FTC-PLAYBACK-LASTFM-015 asserts exactly one such POST on the same checkpoint baseline)",
           "ops.log_history_heads (insert on conflict do nothing, revision update) + ops.log_history_events insert for 'Last.fm connection failed' (warning) after the rejected credentials music_app/routes/api_wave_b_asgi_routes.py:678-694 via log_app_event(history=True) music_app/services/app_logging.py:155 -> music_app/services/log_history_postgres.py:29,41,42",
-          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:33-49; never disconnected by the case",
+          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:45-63; never disconnected by the case",
           "integration.listen_history measured listen insert (music_app/services/measured_listen_history.py:193-197) via POST /playback/session/scrobble and /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:757,817, scrobbled inline then finalized",
           "ops.log_history_heads (insert on conflict do nothing, revision update) + ops.log_history_events insert for any 'Last.fm scrobble ...' event from /playback/session/complete log_lastfm_scrobble_event music_app/routes/api_wave_b_asgi_routes.py:846-852 via log_app_event(history=True) music_app/services/app_logging.py:155 -> music_app/services/log_history_postgres.py:29,41,42",
           "app.playback_claims (worker account+library) upsert/renew/delete via PUT/DELETE /playback/state music_app/routes/playback_control_asgi.py:182,445 -> music_app/services/playback_claims_postgres.py:298,519",
@@ -31205,7 +31205,7 @@
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1445-1500",
         "music_app/routes/api_wave_b_asgi_routes.py:626-721",
         "music_app/services/lastfm.py:336-377",
-        "music_app/services/lastfm_account_settings.py:33-49",
+        "music_app/services/lastfm_account_settings.py:45-63",
         "music_app/services/log_history_postgres.py:29-42",
         "music_app/services/measured_listen_history.py:193-197",
         "music_app/routes/api_wave_b_asgi_routes.py:757-859",
@@ -31713,7 +31713,7 @@
       "writes": {
         "database": [
           "integration.lastfm_settings (worker account) upsert of user_timezone via POST /utilities/integrations/lastfm {save_timezone_only} sent by the page on the first Integrations load when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500 -> music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174 -> music_app/services/lastfm_account_settings.py:40-44); the functional-core baseline has none for the worker (FTC-PLAYBACK-LASTFM-015 asserts exactly one such POST on the same checkpoint baseline)",
-          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect (ensureLastfmConnected connects: the baseline worker is not connected) music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:33-49; never disconnected by the case",
+          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect (ensureLastfmConnected connects: the baseline worker is not connected) music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:45-63; never disconnected by the case",
           "integration.listen_history measured listen insert for Track 2 left pending/retryable under the retryable-error provider via POST /playback/session/scrobble and /complete (music_app/services/measured_listen_history.py:193-197), then scrobble_status/metadata updated by retry passes (music_app/services/listen_history_postgres.py:289) until accepted",
           "ops.log_history_heads (insert on conflict do nothing, revision update) + ops.log_history_events insert for 'Last.fm pending scrobble submission failed' (error) from the failed requested pass music_app/services/lastfm_retry.py:575-588 and 'Last.fm scrobble retry pass completed' per touched scope music_app/services/lastfm_retry.py:525-538 via log_app_event(history=True) music_app/services/app_logging.py:155 -> music_app/services/log_history_postgres.py:29,41,42",
           "ops.log_history_heads (insert on conflict do nothing, revision update) + ops.log_history_events insert for any 'Last.fm scrobble ...' event from /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:846-852 via log_app_event(history=True) music_app/services/app_logging.py:155 -> music_app/services/log_history_postgres.py:29,41,42",
@@ -31767,7 +31767,7 @@
         "music_app/services/lastfm_retry.py:159-196",
         "music_app/services/lastfm_retry.py:525-590",
         "music_app/services/listen_history_postgres.py:284-300",
-        "music_app/services/lastfm_account_settings.py:33-49",
+        "music_app/services/lastfm_account_settings.py:45-63",
         "music_app/services/log_history_postgres.py:29-42",
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1445-1500",
         "tests/e2e/support/isolatedLibraryApp.py:4545-4557",
@@ -43175,7 +43175,7 @@
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1445-1500",
         "music_app/routes/api_wave_b_asgi_routes.py:646-651",
         "music_app/services/lastfm.py:174-180",
-        "music_app/services/lastfm_account_settings.py:33-49",
+        "music_app/services/lastfm_account_settings.py:45-63",
         "playwright.lastfm-auto-timezone.config.js:1-13",
         "scripts/ci/validate-functional-shards.cjs:540-542",
         "tests/e2e/support/isolatedLibraryApp.py:5790-5800",
@@ -116496,7 +116496,7 @@
       "writes": {
         "database": [
           "integration.lastfm_settings (worker account) upsert of user_timezone via POST /utilities/integrations/lastfm {save_timezone_only} sent by the page on the first Integrations load when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500 -> music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174 -> music_app/services/lastfm_account_settings.py:40-44); the functional-core baseline has none for the worker (FTC-PLAYBACK-LASTFM-015 asserts exactly one such POST on the same checkpoint baseline)",
-          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect (ensureLastfmConnected) music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:33-49; never disconnected by the case",
+          "integration.lastfm_settings upsert + integration.lastfm_sessions deactivate/upsert (worker account, provider_username fixture_listener) via POST /utilities/integrations/lastfm connect (ensureLastfmConnected) music_app/routes/api_wave_b_asgi_routes.py:668 -> music_app/services/lastfm.py:336-377 -> music_app/services/lastfm_account_settings.py:45-63; never disconnected by the case",
           "integration.listen_history measured listen insert + inline scrobble for Track 2 when the page replays the offline-kept listen after the network returns, via POST /playback/session/complete (replay) music_app/routes/api_wave_b_asgi_routes.py:817-859 -> music_app/services/measured_listen_history.py:193-197",
           "ops.log_history_heads (insert on conflict do nothing, revision update) + ops.log_history_events insert for any 'Last.fm scrobble ...' event from /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:846-852 via log_app_event(history=True) music_app/services/app_logging.py:155 -> music_app/services/log_history_postgres.py:29,41,42",
           "app.playback_claims (worker account+library) upsert/renew/delete via PUT/DELETE /playback/state music_app/routes/playback_control_asgi.py:182,445 -> music_app/services/playback_claims_postgres.py:298,519",
@@ -116547,7 +116547,7 @@
         "music_app/routes/api_wave_b_asgi_routes.py:626-721",
         "music_app/routes/api_wave_b_asgi_routes.py:817-859",
         "music_app/services/measured_listen_history.py:193-197",
-        "music_app/services/lastfm_account_settings.py:33-49",
+        "music_app/services/lastfm_account_settings.py:45-63",
         "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1445-1500",
         "tests/e2e/support/isolatedLibraryApp.py:5000-5108",
         "tests/e2e/support/baseFixtures.js:550",

@@ -577,6 +577,8 @@ def create_asgi_app():
             await run_in_threadpool(refuse_to_serve_until_ready, runtime.config)
         except NotReadyToServeError as refusal:
             _exit_refusing(runtime.logger, refusal)
+        from music_app.services.lastfm_account_settings import encrypt_stored_sessions_on_startup
+        await run_in_threadpool(encrypt_stored_sessions_on_startup, runtime.config, runtime.logger)
         for template_name in _app.state.templates.env.list_templates():
             _app.state.templates.env.get_template(template_name)
         _startup_timing(runtime.logger, "templates")

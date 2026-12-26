@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from http.client import HTTPException
 from typing import Any
@@ -62,7 +62,7 @@ class LastfmError(RuntimeError):
 @dataclass(frozen=True)
 class LastfmSession:
     username: str
-    session_key: str
+    session_key: str = field(repr=False)
     connected_at: str
 
 

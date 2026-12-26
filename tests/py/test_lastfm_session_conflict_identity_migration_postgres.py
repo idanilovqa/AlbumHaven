@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from music_app.services.credential_encryption import decrypt_credential
 from music_app.services.lastfm_postgres import LastfmPostgresAdapter
 from tests.e2e.support import isolatedPostgres
 
@@ -116,9 +117,11 @@ def test_live_lastfm_session_conflict_identity_repair_upgrades_partial_only_inde
         assert "(account_id, provider_username)" in index_row["indexdef"]
         assert " WHERE " not in index_row["indexdef"]
         assert len(session_rows) == 1
+        stored_key = session_rows[0].pop("session_key_encrypted")
+        assert "fixture-session" not in stored_key
+        assert decrypt_credential(stored_key) == "fixture-session-two"
         assert session_rows[0] == {
             "provider_username": "fixture_listener",
-            "session_key_encrypted": "fixture-session-two",
             "is_active": True,
             "connected_at": "2026-07-22T12:01:00+00:00",
         }

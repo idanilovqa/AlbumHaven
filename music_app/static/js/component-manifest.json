@@ -28,6 +28,7 @@
       "js/runtime/album-additional-artbox.js",
       "js/runtime/gallery-main-components.js",
       "js/runtime/gallery-main-state.js",
+      "js/runtime/physical-collection-marks.js",
       "js/runtime/gallery-card-component.js",
       "js/runtime/album-details-components.js",
       "js/runtime/core-state-and-helpers.js",
@@ -99,6 +100,8 @@
       "js/runtime/gallery-return-place.js",
       "js/runtime/in-page-tabs.js",
       "js/runtime/mobile-home.js",
+      "js/runtime/floating-window.js",
+      "js/runtime/physical-collection.js",
       "js/runtime/bootstrap-event-handlers.js",
       "js/runtime/bootstrap-init.js"
     ]
@@ -825,12 +828,20 @@
       ],
       "hostReads": []
     },
+    "js/runtime/physical-collection-marks.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/session-csrf-fetch.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/gallery-card-component.js": {
       "requires": [
         "js/runtime/alert-components.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/physical-collection-marks.js",
         "js/runtime/running-line.js"
       ],
       "hostReads": []
@@ -844,6 +855,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/physical-collection-marks.js",
         "js/runtime/virtual-artist-grid.js"
       ],
       "hostReads": []
@@ -1573,6 +1585,7 @@
         "js/runtime/optimistic-artist-tree.js",
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/pending-tag-edits.js",
+        "js/runtime/physical-collection-marks.js",
         "js/runtime/playback-ownership-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",
@@ -1861,6 +1874,30 @@
       ],
       "hostReads": []
     },
+    "js/runtime/floating-window.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/physical-collection.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/floating-window.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/physical-collection-marks.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/bootstrap-event-handlers.js": {
       "requires": [
         "js/runtime/bootstrap-gallery-event-handlers.js",
@@ -1869,6 +1906,7 @@
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/gallery-return-place.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/physical-collection.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/track-modal-lightbox-helpers.js"
       ],

@@ -62,7 +62,7 @@ function buildGalleryCardHtml(config = {}) {
   return `
     <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
-        ${String(config.artboxHtml || '')}
+        ${String(config.artboxHtml || '')}${typeof physicalCollectionBadgeHtml === 'function' ? physicalCollectionBadgeHtml(config) : ''}
       </button>
       ${duplicateAction ? `<div class="gallery-card__source-overlay" data-badges-fixed>${duplicateAction}</div>` : ''}
       ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}

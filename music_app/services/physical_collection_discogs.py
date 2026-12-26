@@ -102,8 +102,10 @@ class DiscogsEditions:
                 return rows
         return []
 
-    def album_editions(self, artist: str, title: str, *, format: str = "", country: str = "", year: str = "") -> list[dict[str, object]]:
-        """The editions of one album: its Discogs master's versions, or a plain search when it has no master."""
+    def album_editions(self, artist: str, title: str, *, format: str = "", country: str = "", year: str = "") -> dict[str, object]:
+        """The editions of one album: its Discogs master's versions, or a plain search when it has no master.
+
+        `choices` holds the formats, countries and years Discogs has for this album, for the three filters."""
         found = self._get("/database/search", {"type": "master", "artist": _text(artist, 200), "release_title": _text(title, 200), "per_page": 5}).get("results")
         master_id = next((_positive(item.get("id")) for item in found or [] if isinstance(item, dict)), None)
         if master_id is None:
@@ -111,12 +113,17 @@ class DiscogsEditions:
                 "type": "release", "artist": _text(artist, 200), "release_title": _text(title, 200), "per_page": _PAGE_SIZE,
                 "format": _text(format, 40), "country": _text(country, 60), "year": _text(year, 4),
             }).get("results")
-            return [row for row in (self._search_row(item) for item in results or []) if row]
-        versions = self._get(f"/masters/{master_id}/versions", {
+            return {"editions": [row for row in (self._search_row(item) for item in results or []) if row], "choices": {}}
+        payload = self._get(f"/masters/{master_id}/versions", {
             "per_page": 100, "sort": "released", "format": _text(format, 40), "country": _text(country, 60), "released": _text(year, 4),
-        }).get("versions")
+        })
+        choices = {}
+        for facet in payload.get("filter_facets") or []:
+            name = {"format": "format", "country": "country", "released": "year"}.get(facet.get("id")) if isinstance(facet, dict) else None
+            if name:
+                choices[name] = [_text(value.get("value"), 60) for value in facet.get("values") or [] if isinstance(value, dict) and _text(value.get("value"), 60)][:200]
         rows = []
-        for item in versions or []:
+        for item in payload.get("versions") or []:
             release_id = _positive(item.get("id")) if isinstance(item, dict) else None
             if release_id is None:
                 continue
@@ -126,7 +133,7 @@ class DiscogsEditions:
                 "format": _text(", ".join(part for part in (_first(item.get("major_formats")), _text(item.get("format"))) if part), 120),
                 "label": _text(item.get("label")), "catalog_number": _text(item.get("catno"), 120), "thumbnail_url": _thumbnail(item.get("thumb")),
             })
-        return rows
+        return {"editions": rows, "choices": choices}
 
     def release(self, release_id: int) -> dict[str, object]:
         """The stored facts of one edition, read when a user adds it."""
@@ -152,6 +159,7 @@ class DiscogsEditions:
             "format": _text(", ".join([part for part in [_text(first_format.get("name"))] if part] + descriptions), 120),
             "label": _text(first_label.get("name")), "catalog_number": _text(first_label.get("catno"), 120),
             "barcode": barcode[:40], "thumbnail_url": _thumbnail(payload.get("thumb")),
+            "cover_url": next((_thumbnail(image.get("uri")) for image in payload.get("images") or [] if isinstance(image, dict)), ""),
         }
 
     @staticmethod
@@ -170,8 +178,9 @@ class DiscogsEditions:
 
 
 def _thumbnail(value: object) -> str:
+    """A picture address safe to put in a page: https only."""
     url = str(value or "").strip()
-    return url if url.startswith("https://") and len(url) <= 600 else ""
+    return url if url.startswith("https://") and len(url) <= 600 and not any(char in url for char in "\"'<> ") else ""
 
 
 _shared: DiscogsEditions | None = None

@@ -85,6 +85,9 @@
         "non-album-modal-back",
         "page-gallery-bar__back",
         "page-gallery-bar__back--narrow-only",
+        "physical-album-action",
+        "physical-collection-back",
+        "physical-mark",
         "player-collapse-button",
         "player-transport-icon",
         "settings-button__icon",
@@ -337,6 +340,23 @@
       ],
       "classes": [
         "album-track-table"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "floating-window",
+      "name": "FloatingWindow",
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "css": [
+        "music_app/static/css/floating-window.css"
+      ],
+      "classes": [
+        "floating-window",
+        "floating-window-backdrop",
+        "choice-select"
       ],
       "hostClasses": [],
       "hostAttributes": []

@@ -4139,6 +4139,43 @@
       "alreadyShown": true
     },
     {
+      "id": "js:runtime/floating-window.js#bindFloatingWindowDrag",
+      "action": "pointercancel/pointerdown/pointermove/pointerup listeners installed by bindFloatingWindowDrag",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointercancel",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerdown",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointermove",
+        "js:music_app/static/js/runtime/floating-window.js#bindFloatingWindowDrag:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/floating-window.js#openFloatingWindow",
+      "action": "click/keydown/resize listeners installed by openFloatingWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:click",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:keydown",
+        "js:music_app/static/js/runtime/floating-window.js#openFloatingWindow:event:resize"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/gallery-card-component.js#schedule",
       "action": "requestAnimationFrame timers installed by schedule",
       "entrypoints": [
@@ -6891,6 +6928,382 @@
       "requestOwnership": {
         "allowed": [
           "/utilities/edit-tags"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection-marks.js#loadPhysicalAlbumMarks",
+      "action": "fetch requests, setTimeout timers installed by loadPhysicalAlbumMarks",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection-marks.js#loadPhysicalAlbumMarks:request:fetch",
+        "js:music_app/static/js/runtime/physical-collection-marks.js#loadPhysicalAlbumMarks:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection-marks.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection-marks.js#physicalAlbumIsOwned",
+      "action": "setTimeout timers installed by physicalAlbumIsOwned",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection-marks.js#physicalAlbumIsOwned:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection-marks.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/physical-collection.js#<top-level>",
+      "action": "DOMContentLoaded/popstate listeners installed by <top-level>",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#<top-level>:event:DOMContentLoaded",
+        "js:music_app/static/js/runtime/physical-collection.js#<top-level>:event:popstate"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/physical-collection.js#addPhysicalCopy",
+      "action": "physicalCollectionFetch requests installed by addPhysicalCopy",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#addPhysicalCopy:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#handlePhysicalCollectionClick",
+      "action": "physicalCollectionFetch requests installed by handlePhysicalCollectionClick",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#handlePhysicalCollectionClick:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#load",
+      "action": "loadPhysicalWindowEditions requests installed by load",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#load:request:loadPhysicalWindowEditions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#loadPhysicalCollectionPage",
+      "action": "physicalCollectionFetch requests installed by loadPhysicalCollectionPage",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#loadPhysicalCollectionPage:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#loadPhysicalWindowEditions",
+      "action": "physicalCollectionFetch requests installed by loadPhysicalWindowEditions",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#loadPhysicalWindowEditions:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#openPhysicalAddWindow",
+      "action": "input/submit listeners, setTimeout timers installed by openPhysicalAddWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalAddWindow:event:input",
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalAddWindow:event:submit",
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalAddWindow:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/physical-collection.js#openPhysicalAlbumWindow",
+      "action": "choice-select-change/input listeners installed by openPhysicalAlbumWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalAlbumWindow:event:choice-select-change",
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalAlbumWindow:event:input"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/physical-collection.js#openPhysicalRecordWindow",
+      "action": "submit listeners, physicalCollectionFetch requests installed by openPhysicalRecordWindow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalRecordWindow:event:submit",
+        "js:music_app/static/js/runtime/physical-collection.js#openPhysicalRecordWindow:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#physicalCollectionFetch",
+      "action": "fetch requests installed by physicalCollectionFetch",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionFetch:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#physicalCollectionPageElement",
+      "action": "choice-select-change/input/keydown/scroll listeners, setTimeout timers installed by physicalCollectionPageElement",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionPageElement:event:choice-select-change",
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionPageElement:event:input",
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionPageElement:event:keydown",
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionPageElement:event:scroll",
+        "js:music_app/static/js/runtime/physical-collection.js#physicalCollectionPageElement:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/physical-collection.js#removePhysicalCopy",
+      "action": "physicalCollectionFetch requests installed by removePhysicalCopy",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#removePhysicalCopy:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#search",
+      "action": "loadPhysicalWindowEditions requests installed by search",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#search:request:loadPhysicalWindowEditions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#showPhysicalCollectionPage",
+      "action": "physicalCollectionFetch requests installed by showPhysicalCollectionPage",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#showPhysicalCollectionPage:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/physical-collection.js#togglePhysicalWant",
+      "action": "physicalCollectionFetch requests installed by togglePhysicalWant",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/physical-collection.js#togglePhysicalWant:request:physicalCollectionFetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/physical-collection.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/physical-collection",
+          "/api/physical-collection/*",
+          "/api/physical-collection/*/*"
         ],
         "forbidden": []
       }
@@ -15996,6 +16409,166 @@
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "rollback": "Live Postgres: POST /{id}/validate reads the artist's attention row and review rows by key (the provider lookup is stubbed). Reverting restores the review read of every present artist's album presence."
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#add_physical_copy",
+      "action": "Serve POST /api/physical-collection/copies",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#add_physical_copy:route:POST /api/physical-collection/copies"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#add_physical_want",
+      "action": "Serve PUT /api/physical-collection/wants/{release_id}",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#add_physical_want:route:PUT /api/physical-collection/wants/{release_id}"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#physical_collection_album_editions",
+      "action": "Serve GET /api/physical-collection/editions/for-album",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#physical_collection_album_editions:route:GET /api/physical-collection/editions/for-album"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#physical_collection_members",
+      "action": "Serve GET /api/physical-collection/members",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#physical_collection_members:route:GET /api/physical-collection/members"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#physical_collection_owned_albums",
+      "action": "Serve POST /api/physical-collection/owned-albums",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#physical_collection_owned_albums:route:POST /api/physical-collection/owned-albums"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#physical_collection_page",
+      "action": "Serve GET /api/physical-collection",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#physical_collection_page:route:GET /api/physical-collection"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#physical_collection_search",
+      "action": "Serve GET /api/physical-collection/editions/search",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#physical_collection_search:route:GET /api/physical-collection/editions/search"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#remove_physical_copy",
+      "action": "Serve DELETE /api/physical-collection/copies/{copy_id}",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#remove_physical_copy:route:DELETE /api/physical-collection/copies/{copy_id}"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#remove_physical_want",
+      "action": "Serve DELETE /api/physical-collection/wants/{release_id}",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#remove_physical_want:route:DELETE /api/physical-collection/wants/{release_id}"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/physical_collection_asgi.py#update_physical_copy",
+      "action": "Serve PATCH /api/physical-collection/copies/{copy_id}",
+      "entrypoints": [
+        "py:music_app/routes/physical_collection_asgi.py#update_physical_copy:route:PATCH /api/physical-collection/copies/{copy_id}"
+      ],
+      "owners": [
+        "music_app/routes/physical_collection_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/playback_control_asgi.py#acquire_playback",

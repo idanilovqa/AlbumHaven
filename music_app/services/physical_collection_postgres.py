@@ -12,11 +12,11 @@ from music_app.services.physical_collection_discogs import album_match_key
 from music_app.services.postgres_connections import pooled_connection as _connect
 
 PAGE_SIZE = 60
-MOST_ALBUM_KEYS = 300
+MOST_ALBUM_KEYS = 100
 MEDIA_CONDITIONS = ("", "M", "NM", "VG+", "VG", "G+", "G", "F", "P")
 SLEEVE_CONDITIONS = MEDIA_CONDITIONS + ("generic", "not_graded", "no_cover")
 _EDITION_COLUMNS = """e.discogs_release_id as release_id, e.artist, e.title, e.release_year as year, e.country, e.format,
-  e.label, e.catalog_number, e.thumbnail_url, e.album_match_key"""
+  e.label, e.catalog_number, e.thumbnail_url, e.cover_url, e.album_match_key"""
 
 
 class AlreadyOwned(Exception):
@@ -90,7 +90,7 @@ class PostgresPhysicalCollection:
         items = []
         for row in rows[:PAGE_SIZE]:
             item = {name: row[name] for name in ("copy_id", "release_id", "artist", "title", "year", "country", "format", "label",
-                                                 "catalog_number", "thumbnail_url", "media", "sleeve")}
+                                                 "catalog_number", "thumbnail_url", "cover_url", "media", "sleeve")}
             item["notes"] = row["notes"] if own else ""
             item["added_at"] = row["added_at"].isoformat()
             item["album"] = albums.get(row["album_match_key"])
@@ -120,43 +120,19 @@ class PostgresPhysicalCollection:
                 albums.setdefault(match_key, {"album_key": album["album_key"], "title": album["title"], "artist": album["artist"]})
         return albums
 
-    def album_identity(self, *, library_id: int | None, album_key: str) -> dict[str, str] | None:
-        if library_id is None:
-            return None
+    def owned_match_keys(self, *, account_id: int, match_keys: list[str]) -> set[str]:
+        """Which of these albums (by match key) have an owned edition. One keyed read, whatever the collection's size."""
+        keys = list(dict.fromkeys(match_keys))[:MOST_ALBUM_KEYS]
+        if not keys:
+            return set()
         with self._connection() as connection:
-            row = connection.execute(
-                """select la.title, ar.name as artist from library.local_albums la
-                   join library.local_artists ar on ar.id = la.artist_id
-                   where la.library_id = %s and la.album_key = %s""",
-                (library_id, str(album_key)),
-            ).fetchone()
-        return {"title": row["title"], "artist": row["artist"]} if row else None
-
-    def owned_album_keys(self, *, account_id: int, library_id: int | None, album_keys: list[str]) -> list[str]:
-        """Which of the given local albums have an owned edition. Two keyed reads, whatever the collection's size."""
-        owner = _id(account_id)
-        keys = list(dict.fromkeys(str(key) for key in album_keys))[:MOST_ALBUM_KEYS]
-        if library_id is None or not keys:
-            return []
-        with self._connection() as connection:
-            albums = connection.execute(
-                """select la.album_key, la.title, ar.name as artist from library.local_albums la
-                   join library.local_artists ar on ar.id = la.artist_id
-                   where la.library_id = %s and la.album_key = any(%s::text[])""",
-                (library_id, keys),
-            ).fetchall()
-            by_match_key: dict[str, list[str]] = {}
-            for album in albums:
-                by_match_key.setdefault(album_match_key(album["artist"], album["title"]), []).append(album["album_key"])
-            if not by_match_key:
-                return []
             owned = connection.execute(
                 """select distinct e.album_match_key from app.physical_copies c
                    join app.physical_editions e on e.discogs_release_id = c.discogs_release_id
                    where c.account_id = %s and e.album_match_key = any(%s::text[])""",
-                (owner, list(by_match_key)),
+                (_id(account_id), keys),
             ).fetchall()
-        return sorted(key for row in owned for key in by_match_key[row["album_match_key"]])
+        return {row["album_match_key"] for row in owned}
 
     def marks(self, *, account_id: int, release_ids: list[int]) -> dict[str, list[int]]:
         """Which of these editions the account owns and wants."""
@@ -182,13 +158,13 @@ class PostgresPhysicalCollection:
             return
         connection.execute(
             """insert into app.physical_editions(discogs_release_id, discogs_master_id, artist, title, album_match_key, release_year,
-                 country, format, label, catalog_number, barcode, thumbnail_url)
+                 country, format, label, catalog_number, barcode, thumbnail_url, cover_url)
                values (%(release_id)s, %(master_id)s, %(artist)s, %(title)s, %(album_match_key)s, %(year)s, %(country)s, %(format)s,
-                 %(label)s, %(catalog_number)s, %(barcode)s, %(thumbnail_url)s)
+                 %(label)s, %(catalog_number)s, %(barcode)s, %(thumbnail_url)s, %(cover_url)s)
                on conflict (discogs_release_id) do update set discogs_master_id = excluded.discogs_master_id, artist = excluded.artist,
                  title = excluded.title, album_match_key = excluded.album_match_key, release_year = excluded.release_year,
                  country = excluded.country, format = excluded.format, label = excluded.label,
-                 catalog_number = excluded.catalog_number, barcode = excluded.barcode, thumbnail_url = excluded.thumbnail_url,
+                 catalog_number = excluded.catalog_number, barcode = excluded.barcode, thumbnail_url = excluded.thumbnail_url, cover_url = excluded.cover_url,
                  fetched_at = now()""",
             dict(edition),
         )

@@ -16,6 +16,7 @@ create table if not exists app.physical_editions (
   catalog_number text not null default '',
   barcode text not null default '',
   thumbnail_url text not null default '',
+  cover_url text not null default '',
   fetched_at timestamptz not null default now(),
   constraint physical_editions_release_id_check check (discogs_release_id > 0)
 );

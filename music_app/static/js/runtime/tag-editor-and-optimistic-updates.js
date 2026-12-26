@@ -2667,7 +2667,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, album }),
   });
 }
 
@@ -2786,6 +2786,7 @@ function renderTrackModalRelease(album) {
         'data-album-key': albumKey,
       },
     })}
+    ${typeof buildPhysicalAlbumActionHtml === 'function' ? buildPhysicalAlbumActionHtml(album, { phone: true }) : ''}
   `;
   // A selected cover from the stack keeps only its provider, so its badge links to the provider's search.
   const coverSourceContext = {

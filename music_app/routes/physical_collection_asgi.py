@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
-from music_app.services.physical_collection_discogs import DiscogsUnavailable, shared_discogs_editions
+from music_app.services.physical_collection_discogs import DiscogsUnavailable, album_match_key, shared_discogs_editions
 from music_app.services.physical_collection_postgres import (
     MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, PostgresPhysicalCollection,
 )
@@ -49,9 +49,9 @@ def _cursor(value: object) -> tuple[str, int] | None:
     return (time_text, number) if number else None
 
 
-async def _body(request: Request) -> dict | JSONResponse:
+async def _body(request: Request, max_bytes: int = 16_384) -> dict | JSONResponse:
     try:
-        payload = await read_bounded_json_object(request)
+        payload = await read_bounded_json_object(request, max_bytes=max_bytes)
     except JSONBodyTooLarge:
         return _error("payload_too_large", 413)
     return payload if isinstance(payload, dict) else _error("invalid_request", 400)
@@ -85,11 +85,12 @@ async def physical_collection_members(request: Request) -> JSONResponse:
     return _answer({"members": members})
 
 
-async def _with_marks(request: Request, editions: list[dict[str, object]]) -> JSONResponse:
+async def _with_marks(request: Request, editions: list[dict[str, object]], choices: dict[str, object] | None = None) -> JSONResponse:
     marks = await run_in_threadpool(
         _repository(request).marks, account_id=request.state.current_actor.account_id, release_ids=[row["release_id"] for row in editions])
     owned, wanted = set(marks["owned"]), set(marks["wanted"])
-    return _answer({"editions": [{**row, "owned": row["release_id"] in owned, "wanted": row["release_id"] in wanted} for row in editions]})
+    marked = [{**row, "owned": row["release_id"] in owned, "wanted": row["release_id"] in wanted} for row in editions]
+    return _answer({"editions": marked} if choices is None else {"editions": marked, "choices": choices})
 
 
 def _filters(request: Request) -> dict[str, str]:
@@ -110,14 +111,12 @@ async def physical_collection_search(request: Request) -> JSONResponse:
 
 @router.get("/api/physical-collection/editions/for-album")
 async def physical_collection_album_editions(request: Request) -> JSONResponse:
-    actor = request.state.current_actor
+    artist, title = ((request.query_params.get(name) or "").strip() for name in ("artist", "title"))
+    if not title or len(artist) > 300 or len(title) > 300:
+        return _error("invalid_request", 400)
     try:
-        album = await run_in_threadpool(
-            _repository(request).album_identity, library_id=actor.current_library_id, album_key=request.query_params.get("album_key") or "")
-        if album is None:
-            return _error("album_not_found", 404)
-        editions = await run_in_threadpool(lambda: _discogs(request).album_editions(album["artist"], album["title"], **_filters(request)))
-        return await _with_marks(request, editions)
+        found = await run_in_threadpool(lambda: _discogs(request).album_editions(artist, title, **_filters(request)))
+        return await _with_marks(request, found["editions"], found["choices"])
     except DiscogsUnavailable as error:
         return _error(f"discogs_{error}", 503)
     except Exception:
@@ -213,18 +212,25 @@ async def remove_physical_want(request: Request, release_id: str) -> JSONRespons
     return _answer({"release_id": number})
 
 
+def _album(value: object) -> tuple[str, str] | None:
+    if not isinstance(value, dict) or set(value) != {"key", "artist", "title"} or not all(isinstance(part, str) and len(part) <= 600 for part in value.values()):
+        return None
+    return value["key"], album_match_key(value["artist"], value["title"])
+
+
 @router.post("/api/physical-collection/owned-albums")
 async def physical_collection_owned_albums(request: Request) -> JSONResponse:
-    payload = await _body(request)
+    """Which of the albums on screen have an owned edition. The page names each album; no library read is needed."""
+    payload = await _body(request, max_bytes=65_536)  # 100 albums, each a key, an artist and a title
     if isinstance(payload, JSONResponse):
         return payload
-    keys = payload.get("album_keys")
-    if set(payload) != {"album_keys"} or not isinstance(keys, list) or len(keys) > MOST_ALBUM_KEYS or not all(isinstance(key, str) for key in keys):
+    albums = payload.get("albums")
+    named = [_album(album) for album in albums] if set(payload) == {"albums"} and isinstance(albums, list) and len(albums) <= MOST_ALBUM_KEYS else [None]
+    if None in named:
         return _error("invalid_request", 400)
-    actor = request.state.current_actor
     try:
         owned = await run_in_threadpool(
-            _repository(request).owned_album_keys, account_id=actor.account_id, library_id=actor.current_library_id, album_keys=keys)
+            _repository(request).owned_match_keys, account_id=request.state.current_actor.account_id, match_keys=[match_key for _key, match_key in named])
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({"owned_album_keys": owned})
+    return _answer({"owned_album_keys": sorted({key for key, match_key in named if match_key in owned})})

@@ -21,9 +21,6 @@ class Repository:
     def marks(self, **kwargs):
         return {"owned": [21], "wanted": []}
 
-    def album_identity(self, **kwargs):
-        return {"artist": "Sample Band", "title": "First Record"} if kwargs["album_key"] == "known" else None
-
     def stored_edition(self, _release_id):
         return self.stored
 
@@ -47,9 +44,9 @@ class Repository:
     def remove_want(self, **kwargs):
         self.calls.append(("remove_want", kwargs))
 
-    def owned_album_keys(self, **kwargs):
-        self.calls.append(("owned_album_keys", kwargs))
-        return ["a"]
+    def owned_match_keys(self, **kwargs):
+        self.calls.append(("owned_match_keys", kwargs))
+        return {kwargs["match_keys"][0]}
 
 
 class Discogs:
@@ -66,7 +63,7 @@ class Discogs:
 
     def album_editions(self, artist, title, **filters):
         self._check()
-        return [dict(EDITION, release_id=22)]
+        return {"editions": [dict(EDITION, release_id=22)], "choices": {"format": ["Vinyl"]}}
 
     def release(self, release_id):
         self._check()
@@ -106,9 +103,9 @@ def test_search_and_album_editions_carry_owned_and_wanted_marks(client):
     _repository, discogs, call = client
     assert call("GET", "/api/physical-collection/editions/search", query={"q": "SL 804"}) == (
         200, {"editions": [dict(EDITION, owned=True, wanted=False)]})
-    assert call("GET", "/api/physical-collection/editions/for-album", query={"album_key": "known"}) == (
-        200, {"editions": [dict(EDITION, release_id=22, owned=False, wanted=False)]})
-    assert call("GET", "/api/physical-collection/editions/for-album", query={"album_key": "unknown"}) == (404, {"error": "album_not_found"})
+    assert call("GET", "/api/physical-collection/editions/for-album", query={"artist": "Sample Band", "title": "First Record"}) == (
+        200, {"editions": [dict(EDITION, release_id=22, owned=False, wanted=False)], "choices": {"format": ["Vinyl"]}})
+    assert call("GET", "/api/physical-collection/editions/for-album", query={"artist": "Sample Band"}) == (400, {"error": "invalid_request"})
     discogs.down = True
     assert call("GET", "/api/physical-collection/editions/search", query={"q": "SL 804"}) == (503, {"error": "discogs_unreachable"})
 
@@ -151,6 +148,9 @@ def test_wants_and_owned_albums(client):
     assert repository.calls[-1][0] == "add_want" and repository.calls[-1][1]["edition"]["release_id"] == 21
     assert call("DELETE", "/api/physical-collection/wants/21") == (200, {"release_id": 21})
     assert call("PUT", "/api/physical-collection/wants/zero") == (400, {"error": "invalid_request"})
-    assert call("POST", "/api/physical-collection/owned-albums", json_body={"album_keys": ["a", "b"]}) == (200, {"owned_album_keys": ["a"]})
-    for bad in ({}, {"album_keys": "a"}, {"album_keys": [1]}, {"album_keys": ["a"] * 301}):
+    albums = [{"key": "a", "artist": "The Sample Band", "title": "First Record (Remastered)"}, {"key": "b", "artist": "Sample Band", "title": "Second"},
+              {"key": "c", "artist": "sample band", "title": "first record"}]
+    assert call("POST", "/api/physical-collection/owned-albums", json_body={"albums": albums}) == (200, {"owned_album_keys": ["a", "c"]})
+    assert type(repository.calls[-1][1]["account_id"]) is int
+    for bad in ({}, {"albums": "a"}, {"albums": [1]}, {"albums": [{"key": "a"}]}, {"albums": [albums[0]] * 101}):
         assert call("POST", "/api/physical-collection/owned-albums", json_body=bad) == (400, {"error": "invalid_request"})

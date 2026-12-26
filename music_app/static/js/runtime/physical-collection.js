@@ -1,0 +1,492 @@
+/* Physical Collection: the records the signed-in user owns on a shelf, and the ones they want.
+   Every record is one exact Discogs edition, picked by the user. The page covers the gallery inside the main
+   surface and has its own address (#physical-collection). Its windows are FloatingWindows. */
+const PHYSICAL_COLLECTION_HASH = '#physical-collection';
+const PHYSICAL_SEARCH_DELAY_MS = 600;
+const PHYSICAL_GRADES = [['', 'Not graded'], ['M', 'Mint'], ['NM', 'Near Mint'], ['VG+', 'Very Good Plus'], ['VG', 'Very Good'],
+  ['G+', 'Good Plus'], ['G', 'Good'], ['F', 'Fair'], ['P', 'Poor']];
+const PHYSICAL_SLEEVE_GRADES = [...PHYSICAL_GRADES, ['generic', 'Generic sleeve'], ['no_cover', 'No sleeve']];
+const physicalCollection = {
+  open: false, wants: false, member: null, members: [], items: [], total: 0, cursor: null, search: '', loading: false, failed: false,
+  request: 0, searchTimer: null,
+  // The open window's editions and what it shows them for.
+  window: null,
+};
+
+async function physicalCollectionFetch(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || 'GET', credentials: 'same-origin',
+    headers: options.body ? { 'Content-Type': 'application/json' } : {},
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload?.error || `physical_collection_${response.status}`);
+    error.code = String(payload?.error || '');
+    throw error;
+  }
+  return payload;
+}
+
+function physicalCollectionErrorText(error) {
+  return {
+    discogs_not_configured: 'Discogs search is not set up on this server.',
+    discogs_busy: 'Discogs is busy. Try again in a minute.',
+    discogs_unreachable: 'Discogs cannot be reached right now.',
+  }[error?.code] || 'That did not work. Try again.';
+}
+
+function physicalDiscogsCreditHtml() {
+  return '<a class="physical-discogs-mark" href="https://www.discogs.com/" target="_blank" rel="noopener noreferrer" title="Data provided by Discogs" aria-label="Data provided by Discogs"></a>';
+}
+
+function physicalEditionLine(edition) {
+  return [edition.format, edition.country, edition.year].filter(Boolean).join(' · ');
+}
+
+function physicalGradeLabel(item) {
+  return [item.media, item.sleeve].some(Boolean) ? `${item.media || '–'} / ${{ generic: 'Generic', no_cover: 'None', not_graded: '–' }[item.sleeve] || item.sleeve || '–'}` : '';
+}
+
+/* ---- The page ---- */
+
+function physicalCollectionPageElement() {
+  let page = document.getElementById('physical-collection-page');
+  if (page) return page;
+  page = document.createElement('section');
+  page.id = 'physical-collection-page';
+  page.className = 'physical-collection-page';
+  page.hidden = true;
+  page.setAttribute('aria-labelledby', 'physical-collection-title');
+  page.innerHTML = '<div class="gallery-bar page-gallery-bar physical-collection-bar" data-gallery-bar data-gallery-bar-instance="physical-collection"></div>'
+    + '<div class="physical-collection-controls" data-physical-controls></div>'
+    + '<div class="physical-collection-scroll" data-physical-scroll tabindex="-1"><div class="album-row physical-collection-grid" data-physical-grid></div>'
+    + '<p class="physical-collection-empty" data-physical-empty role="status" hidden></p>'
+    + '<p class="physical-collection-credit"><a href="https://www.discogs.com/" target="_blank" rel="noopener noreferrer">Data provided by Discogs</a></p></div>';
+  document.getElementById('shell-main-surface').append(page);
+  page.querySelector('[data-physical-scroll]').addEventListener('scroll', (event) => {
+    const scroller = event.currentTarget;
+    if (physicalCollection.cursor && !physicalCollection.loading && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 600) loadPhysicalCollectionPage(false);
+  }, { passive: true });
+  page.addEventListener('choice-select-change', (event) => {
+    if (event.detail.name !== 'physical-member') return;
+    physicalCollection.member = Number(event.detail.value) || null;
+    physicalCollection.wants = false;
+    syncPhysicalCollectionControls();
+    loadPhysicalCollectionPage(true);
+  });
+  page.addEventListener('input', (event) => {
+    if (!event.target.matches('[data-physical-page-search]')) return;
+    clearTimeout(physicalCollection.searchTimer);
+    physicalCollection.searchTimer = setTimeout(() => {
+      physicalCollection.search = event.target.value.trim();
+      loadPhysicalCollectionPage(true);
+    }, 300);
+  });
+  page.addEventListener('keydown', handleChoiceSelectKeyDown);
+  return page;
+}
+
+function physicalCollectionViewsOwn() {
+  return !physicalCollection.member || physicalCollection.members.find((member) => member.account_id === physicalCollection.member)?.is_self === true;
+}
+
+function physicalCollectionCountText() {
+  return physicalCollection.failed ? '' : `${physicalCollection.total.toLocaleString('en-US')} ${physicalCollection.total === 1 ? 'record' : 'records'}`;
+}
+
+// The header (title, count, back on a phone) and the controls row (whose, which list, search, add).
+function renderPhysicalCollectionChrome() {
+  const page = physicalCollectionPageElement();
+  const back = ButtonComponent.renderActionButton({
+    presentation: 'bare', ariaLabel: 'Back', title: 'Back', icon: 'back', className: 'physical-collection-back', attributes: { 'data-physical-close-page': '1' },
+  });
+  page.querySelector('[data-gallery-bar]').innerHTML = buildGalleryBarContentsHtml({
+    pageHeading: true, leadingHtml: back, title: 'Physical Collection', titleId: 'physical-collection-title',
+    summary: physicalCollectionCountText(), summaryId: 'physical-collection-summary', summaryLive: 'polite',
+  });
+  const members = physicalCollection.members.length > 1 ? buildChoiceSelectHtml({
+    name: 'physical-member', label: 'Whose collection', className: 'physical-collection-member',
+    value: physicalCollection.member || physicalCollection.members.find((member) => member.is_self)?.account_id,
+    options: physicalCollection.members.map((member) => ({ value: member.account_id, label: member.is_self ? 'My collection' : member.display_name })),
+  }) : '';
+  const controls = page.querySelector('[data-physical-controls]');
+  // The search field is kept, with its text and focus; the rest of the row is redrawn.
+  const search = controls.querySelector('[data-physical-page-search]');
+  const searching = search && document.activeElement === search;
+  controls.innerHTML = `${members}${ButtonComponent.renderTextSwitch({ attribute: 'data-physical-list', label: 'List', onLabel: 'Collection', offLabel: 'Want list' })}`
+    + '<input class="utility-search-input physical-collection-search" type="search" data-physical-page-search placeholder="Search this list" aria-label="Search this list" autocomplete="off">'
+    + ButtonComponent.renderActionButton({ ariaLabel: 'Add record', title: 'Add record', iconClass: 'physical-add-icon', attributes: { 'data-physical-add': '1' } });
+  if (search) controls.querySelector('[data-physical-page-search]').replaceWith(search);
+  if (searching) search.focus({ preventScroll: true });
+  syncPhysicalCollectionControls();
+}
+
+// Which list is shown, and whether records can be added: only to one's own lists.
+function syncPhysicalCollectionControls() {
+  const page = physicalCollectionPageElement();
+  ButtonComponent.syncTextSwitch(page.querySelector('.ui-text-switch'), !physicalCollection.wants);
+  page.querySelector('[data-physical-add]').hidden = !physicalCollectionViewsOwn();
+}
+
+function buildPhysicalCardHtml(item, index, own) {
+  const picture = item.cover_url || item.thumbnail_url;
+  const artbox = buildAlbumArtboxHtml({
+    state: picture ? 'ready' : 'empty', label: `${item.title} cover`,
+    coverHtml: picture ? `<img src="${escapeHtml(picture)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : '',
+  });
+  const display = usesMobilePageLayout() ? 'list' : 'cards';
+  const cover = own
+    ? `<button class="album-card__artbox-trigger cover" type="button" data-physical-record="${index}" aria-label="Open ${escapeHtml(item.title)}">${artbox}</button>`
+    : `<div class="album-card__artbox-trigger cover">${artbox}</div>`;
+  const grade = physicalGradeLabel(item);
+  const chips = [grade ? `<span class="track-count">${escapeHtml(grade)}</span>` : '', item.album ? '' : '<span class="track-count">No files</span>'].join('');
+  return `<section class="album-card physical-card" data-gallery-display="${display}">${cover}`
+    + `<div class="album-body gallery-card-info"><h3 class="album-title">${escapeHtml(item.title)}</h3>`
+    + `<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist">${escapeHtml(item.artist)}</span></div></div>`
+    + `<p class="physical-card__edition">${escapeHtml(physicalEditionLine(item))}<br>${escapeHtml([item.label, item.catalog_number].filter(Boolean).join(' '))}</p>`
+    + `${chips ? `<div class="chip-row">${chips}</div>` : ''}</div></section>`;
+}
+
+function renderPhysicalCollectionItems() {
+  const page = physicalCollectionPageElement();
+  const own = physicalCollectionViewsOwn();
+  page.querySelector('[data-physical-grid]').innerHTML = physicalCollection.items.map((item, index) => buildPhysicalCardHtml(item, index, own)).join('');
+  const empty = page.querySelector('[data-physical-empty]');
+  const message = physicalCollection.failed ? 'This list cannot be loaded right now.'
+    : physicalCollection.loading || physicalCollection.items.length ? ''
+      : physicalCollection.search ? 'No match found'
+        : physicalCollection.wants ? 'No records in this want list yet.' : own ? 'No records yet. Use + to add your first one.' : 'No records in this collection yet.';
+  empty.textContent = message;
+  empty.hidden = !message;
+  page.querySelector('.physical-collection-credit').hidden = !physicalCollection.items.length;
+}
+
+// Loads the open list: its first page, or the page after the last one shown.
+async function loadPhysicalCollectionPage(fromStart) {
+  const request = ++physicalCollection.request;
+  const query = new URLSearchParams({ list: physicalCollection.wants ? 'wants' : 'collection' });
+  if (physicalCollection.member && !physicalCollectionViewsOwn()) query.set('member', String(physicalCollection.member));
+  if (physicalCollection.search) query.set('q', physicalCollection.search);
+  if (!fromStart && physicalCollection.cursor) query.set('cursor', physicalCollection.cursor);
+  physicalCollection.loading = true;
+  try {
+    const page = await physicalCollectionFetch(`/api/physical-collection?${query}`);
+    if (request !== physicalCollection.request) return;
+    physicalCollection.items = fromStart ? page.items : [...physicalCollection.items, ...page.items];
+    physicalCollection.total = page.total;
+    physicalCollection.cursor = page.next_cursor;
+    physicalCollection.failed = false;
+  } catch (_error) {
+    if (request !== physicalCollection.request) return;
+    if (fromStart) { physicalCollection.items = []; physicalCollection.failed = true; }
+    physicalCollection.cursor = null;
+  }
+  physicalCollection.loading = false;
+  if (!physicalCollection.open) return;
+  physicalCollectionPageElement().querySelector('#physical-collection-summary').textContent = physicalCollectionCountText();
+  renderPhysicalCollectionItems();
+  if (fromStart) physicalCollectionPageElement().querySelector('[data-physical-scroll]').scrollTop = 0;
+}
+
+function syncPhysicalCollectionRailButtons() {
+  document.querySelectorAll('[data-open-physical-collection]').forEach((button) => {
+    button.classList.toggle('is-active', physicalCollection.open);
+    button.setAttribute('aria-pressed', String(physicalCollection.open));
+  });
+}
+
+function showPhysicalCollectionPage() {
+  if (physicalCollection.open) return;
+  physicalCollection.open = true;
+  Object.assign(physicalCollection, { wants: false, member: null, items: [], total: 0, cursor: null, search: '', failed: false });
+  const page = physicalCollectionPageElement();
+  page.querySelector('[data-physical-page-search]')?.remove();
+  page.hidden = false;
+  document.getElementById('shell-main-surface').classList.add('has-physical-collection-page');
+  syncPhysicalCollectionRailButtons();
+  renderPhysicalCollectionChrome();
+  renderPhysicalCollectionItems();
+  page.querySelector('[data-physical-scroll]').focus({ preventScroll: true });
+  loadPhysicalCollectionPage(true);
+  physicalCollectionFetch('/api/physical-collection/members').then((payload) => {
+    physicalCollection.members = payload.members || [];
+    if (physicalCollection.open) renderPhysicalCollectionChrome();
+  }).catch(() => {});
+}
+
+function hidePhysicalCollectionPage() {
+  if (!physicalCollection.open) return;
+  physicalCollection.open = false;
+  physicalCollection.request += 1;
+  closeFloatingWindow({ restoreFocus: false });
+  physicalCollectionPageElement().hidden = true;
+  document.getElementById('shell-main-surface').classList.remove('has-physical-collection-page');
+  syncPhysicalCollectionRailButtons();
+}
+
+// The page follows the address: Back closes it, Forward or a reload at its address opens it.
+function syncPhysicalCollectionPageWithAddress() {
+  if (window.location.hash === PHYSICAL_COLLECTION_HASH) showPhysicalCollectionPage();
+  else hidePhysicalCollectionPage();
+}
+
+function openPhysicalCollectionPage() {
+  if (window.location.hash !== PHYSICAL_COLLECTION_HASH) {
+    const url = new URL(window.location.href);
+    url.hash = PHYSICAL_COLLECTION_HASH;
+    window.history.pushState(window.history.state, '', url);
+  }
+  showPhysicalCollectionPage();
+}
+
+function closePhysicalCollectionPage() {
+  // The entry this page pushed is left by going back; an address opened directly has none, so the hash is dropped.
+  if (window.location.hash === PHYSICAL_COLLECTION_HASH && window.history.length > 1) window.history.back();
+  else hidePhysicalCollectionPage();
+}
+
+/* ---- Edition rows, shared by the Add record and Find edition windows ---- */
+
+function buildPhysicalEditionRowHtml(edition, mode) {
+  const title = mode === 'album' ? physicalEditionLine(edition) || edition.title : edition.title;
+  const detail = mode === 'album' ? [edition.label, edition.catalog_number].filter(Boolean).join(' ')
+    : [edition.artist, physicalEditionLine(edition), edition.catalog_number].filter(Boolean).join(' · ');
+  const art = edition.thumbnail_url
+    ? `<img src="${escapeHtml(edition.thumbnail_url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : '';
+  const mark = (kind, on, label) => ButtonComponent.renderActionButton({
+    presentation: 'bare', ariaLabel: label, title: label,
+    className: `physical-mark physical-mark--${kind}${on ? ' is-on' : ''}`, iconClass: 'physical-mark__icon',
+    attributes: { [`data-physical-${kind}`]: String(edition.release_id), 'aria-pressed': String(on) },
+  });
+  return `<div class="navigation-tree-item physical-edition-row" role="listitem"><span class="navigation-tree-artwork physical-edition-row__art">${art}</span>`
+    + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title">${escapeHtml(title)}</span>`
+    + `<span class="utility-list-item-meta">${escapeHtml(detail)}</span></span>`
+    + mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
+    + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list') + '</div>';
+}
+
+function renderPhysicalWindowEditions(message = '') {
+  const open = physicalCollection.window;
+  if (!open?.list?.isConnected) return;
+  const narrow = String(open.narrow || '').toLowerCase();
+  const shown = narrow ? open.editions.filter((edition) => `${edition.label} ${edition.catalog_number} ${edition.title}`.toLowerCase().includes(narrow)) : open.editions;
+  open.list.innerHTML = shown.map((edition) => buildPhysicalEditionRowHtml(edition, open.mode)).join('')
+    || `<p class="navigation-tree-empty" role="status">${escapeHtml(message || 'No match found')}</p>`;
+}
+
+async function loadPhysicalWindowEditions(path) {
+  const open = physicalCollection.window;
+  const request = ++open.request;
+  open.list.setAttribute('aria-busy', 'true');
+  let message = '';
+  try {
+    const payload = await physicalCollectionFetch(path);
+    if (physicalCollection.window !== open || request !== open.request) return null;
+    open.editions = payload.editions || [];
+    open.list.removeAttribute('aria-busy');
+    renderPhysicalWindowEditions();
+    return payload;
+  } catch (error) {
+    if (physicalCollection.window !== open || request !== open.request) return null;
+    open.editions = [];
+    message = physicalCollectionErrorText(error);
+  }
+  open.list.removeAttribute('aria-busy');
+  renderPhysicalWindowEditions(message);
+  return null;
+}
+
+function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
+  const opened = openFloatingWindow({ title, bodyHtml, anchor, trailingHtml: physicalDiscogsCreditHtml(), onClose: () => { physicalCollection.window = null; } });
+  physicalCollection.window = { mode, editions: [], narrow: '', request: 0, body: opened.body, list: opened.body.querySelector('[data-physical-editions]') };
+  return opened;
+}
+
+function openPhysicalAddWindow(anchor) {
+  const opened = openPhysicalWindow({
+    title: 'Add record', anchor, mode: 'search',
+    bodyHtml: '<form class="physical-window-fields" data-physical-search-form><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
+      + ' placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off"></form>'
+      + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
+  });
+  const field = opened.body.querySelector('input');
+  let timer = null;
+  const search = () => {
+    clearTimeout(timer);
+    const text = field.value.trim();
+    if (text) loadPhysicalWindowEditions(`/api/physical-collection/editions/search?${new URLSearchParams({ q: text })}`);
+  };
+  opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+  field.addEventListener('input', () => {
+    clearTimeout(timer);
+    if (field.value.trim().length >= 3) timer = setTimeout(search, PHYSICAL_SEARCH_DELAY_MS);
+  });
+}
+
+function openPhysicalAlbumWindow(album, anchor) {
+  const artist = String(album.album_artist || album.artist || '');
+  const title = String(album.name || '');
+  const filterHtml = (choices = {}, chosen = {}) => [['format', 'Any format'], ['country', 'Any country'], ['year', 'Any year']].map(([name, any]) => buildChoiceSelectHtml({
+    name: `physical-${name}`, label: any.replace('Any ', ''), value: chosen[name] || '',
+    options: [{ value: '', label: any }, ...(choices[name] || []).map((value) => ({ value, label: value }))],
+  })).join('');
+  const opened = openPhysicalWindow({
+    title: 'Find edition', anchor, mode: 'album',
+    bodyHtml: '<div class="physical-window-fields"><input class="utility-search-input physical-window-input" type="search" data-physical-narrow'
+      + ` placeholder="Catalogue number or label" aria-label="Catalogue number or label" autocomplete="off"><div class="physical-window-filters" data-physical-filters>${filterHtml()}</div></div>`
+      + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
+  });
+  const chosen = { format: '', country: '', year: '' };
+  const load = async () => {
+    const payload = await loadPhysicalWindowEditions(`/api/physical-collection/editions/for-album?${new URLSearchParams({ artist, title, ...chosen })}`);
+    // The first answer names the formats, countries and years this album has; later answers keep those lists.
+    if (payload?.choices && !opened.body.dataset.physicalChoices) {
+      opened.body.dataset.physicalChoices = '1';
+      opened.body.querySelector('[data-physical-filters]').innerHTML = filterHtml(payload.choices, chosen);
+    }
+  };
+  opened.body.addEventListener('choice-select-change', (event) => {
+    chosen[event.detail.name.replace('physical-', '')] = event.detail.value;
+    load();
+  });
+  opened.body.querySelector('[data-physical-narrow]').addEventListener('input', (event) => {
+    physicalCollection.window.narrow = event.target.value.trim();
+    renderPhysicalWindowEditions();
+  });
+  load();
+}
+
+// A change to the lists: the open page reloads from its start and every drawn album is checked again.
+function physicalCollectionChanged() {
+  refreshPhysicalAlbumMarks();
+  if (physicalCollection.open) loadPhysicalCollectionPage(true);
+}
+
+async function addPhysicalCopy(releaseId, secondCopy = false) {
+  try {
+    await physicalCollectionFetch('/api/physical-collection/copies', { method: 'POST', body: { release_id: releaseId, second_copy: secondCopy } });
+  } catch (error) {
+    if (error.code !== 'already_owned') { showToast(physicalCollectionErrorText(error), 'error'); return false; }
+    const again = await showAppConfirmDialog({ title: 'Already in your collection', message: 'Add a second copy of this edition?', acceptLabel: 'Add second copy', cancelLabel: 'Cancel' });
+    return again ? addPhysicalCopy(releaseId, true) : false;
+  }
+  const edition = physicalCollection.window?.editions.find((item) => item.release_id === releaseId);
+  if (edition) Object.assign(edition, { owned: true, wanted: false });
+  renderPhysicalWindowEditions();
+  physicalCollectionChanged();
+  return true;
+}
+
+async function togglePhysicalWant(releaseId) {
+  const edition = physicalCollection.window?.editions.find((item) => item.release_id === releaseId);
+  const wanted = edition ? !edition.wanted : false;
+  try {
+    await physicalCollectionFetch(`/api/physical-collection/wants/${releaseId}`, { method: wanted ? 'PUT' : 'DELETE' });
+  } catch (error) {
+    showToast(physicalCollectionErrorText(error), 'error');
+    return;
+  }
+  if (edition) edition.wanted = wanted;
+  renderPhysicalWindowEditions();
+  if (physicalCollection.open && physicalCollection.wants) loadPhysicalCollectionPage(true);
+}
+
+/* ---- One record of the page ---- */
+
+function openPhysicalRecordWindow(item, anchor) {
+  const title = [physicalEditionLine(item), item.catalog_number].filter(Boolean).join(' · ') || item.title;
+  if (physicalCollection.wants) {
+    const opened = openFloatingWindow({
+      title, anchor, trailingHtml: physicalDiscogsCreditHtml(),
+      bodyHtml: `<div class="physical-window-actions">${ButtonComponent.renderButton({ label: 'Remove', attributes: { 'data-physical-unwant': String(item.release_id) } })}`
+        + `${ButtonComponent.renderButton({ label: 'Add to collection', variant: 'primary', attributes: { 'data-physical-move': String(item.release_id) } })}</div>`,
+    });
+    opened.body.querySelector('button')?.focus({ preventScroll: true });
+    return;
+  }
+  const grades = (name, label, options, value) => buildChoiceSelectHtml({
+    name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}` })),
+  });
+  openFloatingWindow({
+    title, anchor, trailingHtml: physicalDiscogsCreditHtml(),
+    bodyHtml: `<form class="physical-window-fields" data-physical-copy-form="${item.copy_id}"><div class="physical-window-filters physical-window-filters--two">`
+      + `${grades('physical-media', 'Media', PHYSICAL_GRADES, item.media)}${grades('physical-sleeve', 'Sleeve', PHYSICAL_SLEEVE_GRADES, item.sleeve)}</div>`
+      + `<input class="utility-search-input physical-window-input" type="text" name="notes" maxlength="2000" value="${escapeHtml(item.notes)}" placeholder="Notes" aria-label="Notes" autocomplete="off">`
+      + `<div class="physical-window-actions">${ButtonComponent.renderButton({ label: 'Remove', attributes: { 'data-physical-remove': String(item.copy_id) } })}`
+      + `${ButtonComponent.renderButton({ label: 'Save', variant: 'primary', type: 'submit' })}</div></form>`,
+  }).body.querySelector('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const value = (name) => form.querySelector(`[data-choice-select="${name}"]`).getAttribute('data-choice-value') || '';
+    try {
+      await physicalCollectionFetch(`/api/physical-collection/copies/${item.copy_id}`, {
+        method: 'PATCH', body: { media: value('physical-media'), sleeve: value('physical-sleeve'), notes: form.elements.notes.value },
+      });
+    } catch (error) {
+      showToast(physicalCollectionErrorText(error), 'error');
+      return;
+    }
+    closeFloatingWindow();
+    loadPhysicalCollectionPage(true);
+  });
+}
+
+async function removePhysicalCopy(copyId) {
+  const confirmed = await showAppConfirmDialog({ title: 'Remove this record?', message: 'It leaves your physical collection. Your files are not touched.', acceptLabel: 'Remove', cancelLabel: 'Cancel', danger: true });
+  if (!confirmed) return;
+  try {
+    await physicalCollectionFetch(`/api/physical-collection/copies/${copyId}`, { method: 'DELETE' });
+  } catch (error) {
+    showToast(physicalCollectionErrorText(error), 'error');
+    return;
+  }
+  closeFloatingWindow();
+  physicalCollectionChanged();
+}
+
+/* ---- Clicks ---- */
+
+// Returns true when the click belonged to the physical collection.
+function handlePhysicalCollectionClick(event) {
+  const target = event.target;
+  const pick = (attribute) => target.closest?.(`[${attribute}]`);
+  const number = (element, attribute) => Number(element.getAttribute(attribute));
+  let element;
+  if ((element = pick('data-open-physical-collection'))) {
+    if (typeof isArtistsDrawerMobileViewport === 'function' && isArtistsDrawerMobileViewport()) closeArtistsDrawer({ restoreFocus: false });
+    if (physicalCollection.open) closePhysicalCollectionPage();
+    else openPhysicalCollectionPage();
+  } else if ((element = pick('data-physical-album-action'))) {
+    const album = getCurrentTrackModalAlbum();
+    if (album) openPhysicalAlbumWindow(album, element);
+  } else if (pick('data-physical-close-page')) closePhysicalCollectionPage();
+  else if ((element = pick('data-physical-list'))) {
+    const wants = element.getAttribute('data-physical-list') === 'off';
+    if (wants !== physicalCollection.wants) {
+      physicalCollection.wants = wants;
+      syncPhysicalCollectionControls();
+      loadPhysicalCollectionPage(true);
+    }
+  } else if ((element = pick('data-physical-add'))) openPhysicalAddWindow(element);
+  else if ((element = pick('data-physical-record'))) {
+    const item = physicalCollection.items[number(element, 'data-physical-record')];
+    if (item) openPhysicalRecordWindow(item, element);
+  } else if ((element = pick('data-physical-own'))) addPhysicalCopy(number(element, 'data-physical-own'));
+  else if ((element = pick('data-physical-want'))) togglePhysicalWant(number(element, 'data-physical-want'));
+  else if ((element = pick('data-physical-remove'))) removePhysicalCopy(number(element, 'data-physical-remove'));
+  else if ((element = pick('data-physical-move'))) {
+    addPhysicalCopy(number(element, 'data-physical-move')).then((added) => { if (added) closeFloatingWindow(); });
+  } else if ((element = pick('data-physical-unwant'))) {
+    physicalCollectionFetch(`/api/physical-collection/wants/${number(element, 'data-physical-unwant')}`, { method: 'DELETE' })
+      .then(() => { closeFloatingWindow(); loadPhysicalCollectionPage(true); })
+      .catch((error) => showToast(physicalCollectionErrorText(error), 'error'));
+  } else if (physicalCollection.open && target.closest?.('#physical-collection-page')) return handleChoiceSelectClick(event);
+  else return false;
+  event.preventDefault();
+  return true;
+}
+
+window.addEventListener('popstate', syncPhysicalCollectionPageWithAddress);
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncPhysicalCollectionPageWithAddress, { once: true });
+else syncPhysicalCollectionPageWithAddress();

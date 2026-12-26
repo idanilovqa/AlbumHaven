@@ -97,6 +97,15 @@
     "app.password_reset_transactions": {
       "kind": "global"
     },
+    "app.physical_copies": {
+      "account": "account_id"
+    },
+    "app.physical_editions": {
+      "kind": "global"
+    },
+    "app.physical_wants": {
+      "account": "account_id"
+    },
     "app.playback_claims": {
       "account": "account_id"
     },

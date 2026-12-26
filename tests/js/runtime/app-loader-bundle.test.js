@@ -62,6 +62,7 @@ const expectedRuntimeOrder = [
   'album-additional-artbox.js',
   'gallery-main-components.js',
   'gallery-main-state.js',
+  'physical-collection-marks.js',
   'gallery-card-component.js',
   'album-details-components.js',
   'core-state-and-helpers.js',
@@ -133,6 +134,8 @@ const expectedRuntimeOrder = [
   'gallery-return-place.js',
   'in-page-tabs.js',
   'mobile-home.js',
+  'floating-window.js',
+  'physical-collection.js',
   'bootstrap-event-handlers.js',
   'bootstrap-init.js',
 ];

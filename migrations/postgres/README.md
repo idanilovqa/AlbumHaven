@@ -1081,3 +1081,13 @@ relation publication looks each name and connection key up through these indexes
 the albums it publishes; with fast update, every lookup also read all that was written since the last
 vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
 exclusively until the migration commits. For rollback, the setting can stay.
+
+## 0800: Physical collection
+
+Migration `0800_create_physical_collection.sql` creates `app.physical_editions` (one row per Discogs edition any
+user has picked: the release facts the app keeps as its own), `app.physical_copies` (one row per record a user
+owns) and `app.physical_wants` (one row per edition a user wants). Copies and wants belong to one account and are
+deleted with it; they do not reference local albums, so removing files never removes a record. It also adds
+`local_albums_library_lower_title_idx` on `library.local_albums (library_id, lower(title))`, which the collection
+page uses to find a record's album in the library by key. It writes no rows. Rollback: drop the three tables and
+the index.

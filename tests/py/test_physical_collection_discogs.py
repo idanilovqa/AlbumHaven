@@ -45,27 +45,32 @@ def test_album_editions_reads_the_master_versions_and_falls_back_to_a_release_se
     def answers(path, params):
         if path == "/database/search" and params["type"] == "master":
             return {"results": [{"id": 5}]}
-        return {"versions": [{"id": 21, "title": "First Record", "released": "1973-03-01", "country": "UK", "major_formats": ["Vinyl"],
+        return {"filter_facets": [{"id": "format", "values": [{"value": "Vinyl"}, {"value": "CD"}]}, {"id": "released", "values": [{"value": "1973"}]},
+                                  {"id": "label", "values": [{"value": "Sample Label"}]}],
+                "versions": [{"id": 21, "title": "First Record", "released": "1973-03-01", "country": "UK", "major_formats": ["Vinyl"],
                               "format": "LP, Album", "label": "Sample Label", "catno": "SL 804", "thumb": "http://insecure.example.test/a.jpg"}]}
     lookup, calls = editions(answers)
-    rows = lookup.album_editions("Sample Band", "First Record", country="UK")
+    found = lookup.album_editions("Sample Band", "First Record", country="UK")
+    rows = found["editions"]
+    assert found["choices"] == {"format": ["Vinyl", "CD"], "year": ["1973"]}
     assert calls[1] == ("/masters/5/versions", {"per_page": 100, "sort": "released", "country": "UK"})
     assert rows == [{"release_id": 21, "master_id": 5, "artist": "Sample Band", "title": "First Record", "year": 1973, "country": "UK",
                      "format": "Vinyl, LP, Album", "label": "Sample Label", "catalog_number": "SL 804", "thumbnail_url": ""}]
 
     lookup, calls = editions(lambda _path, params: {"results": [] if params["type"] == "master" else [result()]})
-    assert [row["release_id"] for row in lookup.album_editions("Sample Band", "First Record")] == [11]
+    found = lookup.album_editions("Sample Band", "First Record")
+    assert [row["release_id"] for row in found["editions"]] == [11] and found["choices"] == {}
 
 
 def test_release_facts_are_normalised_for_storage():
     lookup, _calls = editions(lambda _path, _params: {
         "id": 21, "master_id": 5, "title": " First  Record ", "year": 1973, "country": "UK", "thumb": "https://img.example.test/a.jpg",
         "artists": [{"name": "Sample Band (2)"}, {"name": "Guest"}], "labels": [{"name": "Sample Label", "catno": "SL 804"}],
-        "formats": [{"name": "Vinyl", "descriptions": ["LP", "Album"]}], "identifiers": [{"type": "Barcode", "value": "0 724382-975229"}]})
+        "formats": [{"name": "Vinyl", "descriptions": ["LP", "Album"]}], "identifiers": [{"type": "Barcode", "value": "0 724382-975229"}], "images": [{"uri": "https://img.example.test/big.jpg"}]})
     assert lookup.release(21) == {
         "release_id": 21, "master_id": 5, "artist": "Sample Band, Guest", "title": "First Record",
         "album_match_key": album_match_key("Sample Band, Guest", "First Record"), "year": 1973, "country": "UK", "format": "Vinyl, LP, Album",
-        "label": "Sample Label", "catalog_number": "SL 804", "barcode": "0724382975229", "thumbnail_url": "https://img.example.test/a.jpg"}
+        "label": "Sample Label", "catalog_number": "SL 804", "barcode": "0724382975229", "thumbnail_url": "https://img.example.test/a.jpg", "cover_url": "https://img.example.test/big.jpg"}
 
 
 @pytest.mark.parametrize("configured, answer, reason", [(False, {}, "not_configured"), (True, None, "unreachable")])

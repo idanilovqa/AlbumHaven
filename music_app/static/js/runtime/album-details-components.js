@@ -739,6 +739,7 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
     if (canOpenFolder) folderAttributes['data-open-track-modal-folder'] = '1';
   }
   return [
+    config.album && typeof buildPhysicalAlbumActionHtml === 'function' ? buildPhysicalAlbumActionHtml(config.album) : '',
     ButtonComponent.renderActionButton({
       presentation: 'bare',
       ariaLabel: editLabel,

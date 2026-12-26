@@ -294,6 +294,8 @@ word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* An edition stays in one piece: after the title where the title's last line has room for it, else on the next line. */
+.album-card[data-gallery-display="cards"] .gallery-card__edition { white-space: nowrap; }
 /* Set by syncGalleryCardMetadataMotion on a phone: a title cut at two lines fills both instead of ending early. */
 .album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped,
 .album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped [data-gallery-metadata-text] { word-break: break-all; }

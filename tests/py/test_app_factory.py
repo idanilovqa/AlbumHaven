@@ -98,6 +98,7 @@ def correction_refreshes(monkeypatch):
     monkeypatch.setattr(corrections, "_REFRESH_ENABLED", set())
     monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
     monkeypatch.setattr(corrections, "_ON_CHANGE", {})
+    monkeypatch.setattr(corrections, "sleep", lambda _seconds: None)
     monkeypatch.setattr(corrections.MusicBrainzCorrectionsPostgresRepository, "refresh",
                         lambda self, **_options: refreshed.append(self._database_url) or 0)
     return refreshed
@@ -1135,6 +1136,10 @@ def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "start", lambda _self: None)
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "stop", lambda _self: None)
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
+    import music_app
+
+    waits = []
+    monkeypatch.setattr(corrections, "sleep", waits.append)
 
     assert _run_asgi_lifespan(create_asgi_app()) == [
         {"type": "lifespan.startup.complete"},
@@ -1146,6 +1151,8 @@ def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
             break
         threading.Event().wait(0.05)
     assert correction_refreshes == [database_url]
+    # After the first pages, like the relation warm-up.
+    assert waits == [music_app._POSTGRES_RELATION_WARMUP_DELAY_SECONDS] and waits[0] >= 5
     # A later tag change is followed too, and the changed albums' caches are dropped.
     assert corrections._REFRESH_ENABLED == {database_url}
     assert set(corrections._ON_CHANGE) == {database_url}

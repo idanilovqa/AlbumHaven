@@ -255,6 +255,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await trackModalActions.openTagEditor();
         await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
         editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        await stopClock();
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
         await tagEditorActions.setAlbumArtist(CORRECTED_ARTIST);
@@ -276,6 +277,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         expect(exactIncident.posts).toHaveLength(1);
         const result = exactIncident.result;
         const saveTimingMs = performance.now() - startedAt;
+        await stopClock();
         saveTimingsMs.push(saveTimingMs);
         await editTagsPostEditLocalReport.recordTimingCheckpoint({
           key: 'edit-tags-typo-artist-concurrent-probe-diagnostic',
@@ -463,7 +465,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           await tagEditorActions.waitForOpen();
           editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
           await stopClock();
-          await stopClock();
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
           const startedAt = startClock();
@@ -471,7 +472,6 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
             timeout: 60000,
           });
           const saveTimingMs = performance.now() - startedAt;
-          await stopClock();
           await stopClock();
           saveTimingsMs.push(saveTimingMs);
           const successMessages = new Set(

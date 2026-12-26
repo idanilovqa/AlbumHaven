@@ -66,6 +66,14 @@ function uncoveredTimes(name, source) {
   }).map((match) => `${name}:${lineOf(source, match.index)} times from ${match[1]} without startClock()`);
 }
 
+// A clock started while the one before it still runs has lost its stop.
+function unstoppedClocks(name, source) {
+  const marks = [...source.matchAll(/\bstartClock\(\)|await stopClock\(\)/gu)];
+  const alone = marks.find((mark, index) => mark[0] !== (index % 2 ? 'await stopClock()' : 'startClock()'))
+    ?? (marks.length % 2 ? marks.at(-1) : null);
+  return alone ? [`${name}:${lineOf(source, alone.index)} ${alone[0]} has no partner`] : [];
+}
+
 function measuredSpecs() {
   return MEASURED.flatMap((folder) => fs.readdirSync(path.join(root, 'tests/e2e', folder))
     .filter((file) => file.endsWith('.js')).map((file) => path.join(root, 'tests/e2e', folder, file)));
@@ -90,6 +98,7 @@ test('no file a measured spec reaches waits in steps, and every hand-read time r
   assert.ok(specs.length > 30 && files.length > 100, `${specs.length} specs, ${files.length} files`);
   assert.deepEqual(files.flatMap((file) => steppedWaits(file, fs.readFileSync(path.join(root, file), 'utf8'))), []);
   assert.deepEqual(specs.flatMap((file) => uncoveredTimes(path.basename(file), fs.readFileSync(file, 'utf8'))), []);
+  assert.deepEqual(specs.flatMap((file) => unstoppedClocks(path.basename(file), fs.readFileSync(file, 'utf8'))), []);
   assert.deepEqual(Object.keys(PLAIN_SLEEPS).filter((file) => !files.includes(file)), [], 'a listed file is no longer reached');
 });
 
@@ -106,4 +115,7 @@ test('each stepped wait and each uncovered time is found', () => {
   assert.equal(times(`startClock();\nconst from = performance.now();\n${read}await stopClock();\n`), 0);
   assert.equal(times(`startClock();\nawait stopClock();\nconst from = Date.now();\n${read}`), 1);
   assert.equal(times('const from = performance.now();\n'), 0);
+  const clocks = (source) => unstoppedClocks('example.spec.js', source).length;
+  const [start, stop] = ['startClock();\n', 'await stopClock();\n'];
+  assert.deepEqual([start + stop + start + stop, start + start + stop + stop, start, stop + start].map((source) => clocks(source) > 0), [false, true, true, true]);
 });

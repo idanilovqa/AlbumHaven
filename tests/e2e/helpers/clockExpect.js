@@ -3,8 +3,8 @@ import { askAfterClock, clockIsRunning, FrameWaitTimeout, startLooks, waitAtEach
 
 // Playwright's expect, which looks once per frame while a clock runs (clockScope.js). The looks end the wait; then
 // Playwright's own assertion is asked at once for its verdict, which is awaited after the clock's end. A verdict that
-// disagrees fails the case, so no condition is weakened here. The looks are plain reads because a failed Playwright
-// assertion describes the whole page, which on a large library costs more than the wait it ends.
+// disagrees fails the case, so no condition is weakened here. The looks are plain reads where there is one, because a
+// failed Playwright assertion describes the whole page, which on a large library costs more than the wait it ends.
 const DEFAULT_TIMEOUT_MS = 5000;
 // A poll reads through a function, not a locator, so it names no page whose frames could pace it.
 const POLL_INTERVAL_MS = 16;
@@ -20,6 +20,13 @@ const LOOKS = {
   toBeVisible: (locator) => locator.isVisible(),
   toBeHidden: async (locator) => !await locator.isVisible(),
   toHaveCount: async (locator, [count]) => await locator.count() === count,
+  toBeInViewport: (locator) => readElement(locator, (elements) => Promise.all(elements.map((element) => new Promise((resolve) => {
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect();
+      resolve(entry.intersectionRatio > 0);
+    });
+    observer.observe(element);
+  })))),
   toBeEnabled: (locator) => readElement(locator, (elements) => elements.map((element) => !element.matches(':disabled'))),
   toBeDisabled: (locator) => readElement(locator, (elements) => elements.map((element) => element.matches(':disabled'))),
   toBeFocused: (locator) => readElement(locator, (elements) => elements.map((element) => element.getRootNode().activeElement === element)),
@@ -46,35 +53,45 @@ const LOOKS = {
 const NEGATED = new Set(['toBeVisible', 'toBeHidden', 'toHaveCount']);
 
 const isOptions = (value) => Object.prototype.toString.call(value) === '[object Object]';
+const isLocator = (value) => typeof value?.evaluateAll === 'function' && typeof value?.page === 'function';
+
+// The plain read of an assertion, or null when only Playwright can judge it: another kind, a list, an option.
+function plainLook(locator, name, values, options, expected) {
+  const known = Object.hasOwn(LOOKS, name) && (expected || NEGATED.has(name));
+  if (!known || values.some(Array.isArray) || Object.keys(options).some((key) => key !== 'timeout')) return null;
+  return async () => await LOOKS[name](locator, values) === expected;
+}
 
 // When the look never holds, Playwright asks a last time and words the failure, or passes what the look misread.
-function framed(locator, name, assertion, expected = true) {
+function framed(locator, name, assertion, expected) {
   return async (...args) => {
     const options = args.length && isOptions(args.at(-1)) ? args.at(-1) : {};
     const values = args.length && isOptions(args.at(-1)) ? args.slice(0, -1) : args;
-    const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
     // Playwright's first look is never cut short, so 1 ms is exactly one look, however busy the page is.
-    const verdict = () => assertion(...values, { ...options, timeout: 1 });
+    const once = { ...options, timeout: 1 };
+    const verdict = () => assertion(...values, once);
+    const plain = plainLook(locator, name, values, options, expected);
+    const asked = expected ? playwrightExpect(locator) : playwrightExpect(locator).not;
+    const look = plain || (() => asked[name](...values, once).then(() => true, () => false));
     try {
-      await waitAtEachFrame(locator.page(), async () => await LOOKS[name](locator, values) === expected, { timeout, message: `${expected ? '' : 'not '}${name} of ${locator}` });
+      await waitAtEachFrame(locator.page(), look, {
+        timeout: options.timeout ?? DEFAULT_TIMEOUT_MS, message: `${expected ? '' : 'not '}${name} of ${locator}`,
+      });
     } catch (error) {
       if (!(error instanceof FrameWaitTimeout)) throw error;
       await verdict();
       return;
     }
-    askAfterClock(verdict());
+    if (plain) askAfterClock(verdict());
   };
 }
-
-const isLocator = (value) => typeof value?.evaluateAll === 'function' && typeof value?.page === 'function';
 
 function watchedAssertions(assertions, locator, expected = true) {
   return new Proxy(assertions, {
     get(target, name) {
       const assertion = Reflect.get(target, name);
       if (name === 'not') return watchedAssertions(assertion, locator, !expected);
-      if (!Object.hasOwn(LOOKS, name) || !clockIsRunning() || !(expected || NEGATED.has(name))) return assertion;
-      return (...args) => (args.some(Array.isArray) ? assertion(...args) : framed(locator, name, assertion, expected)(...args));
+      return typeof assertion === 'function' && clockIsRunning() ? framed(locator, name, assertion, expected) : assertion;
     },
   });
 }

@@ -144,6 +144,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const selected = await utilityProblematicFilesActions.selectListItemByIndex(1);
       const selectedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       detailReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       // Owner: one click loads and shows its album's detail once, and it stays (no second load or render
       // when later list pages arrive).
       const { detailRequests, detailContentRenders } = await detailLoads.finish();
@@ -231,6 +232,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);
+      await stopClock();
       expect(missingDetail.problemReasons).toContain('Album not found');
 
       const activeBefore = await utilityProblematicFilesActions.readActiveListItem();
@@ -593,6 +595,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['cold off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         offPageResults = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key);
         const recorded = (await frames.finish()).filter((frame) => frame.search === words.offPage);
         expect(offPageResults).toEqual(expect.arrayContaining(expected));
@@ -614,6 +617,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
         timings.push(['repeat off-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         expect((await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.key)).toEqual(offPageResults);
       });
 
@@ -623,6 +627,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await utilityProblematicFilesActions.search(NOTHING_WORD);
         await utilityProblematicFilesActions.waitForNoSearchResults(NOTHING_WORD);
         timings.push(['no-match search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
+        await stopClock();
         const quiet = recordProblematicRequests(page, PROBLEMATIC_PATHS);
         await page.waitForTimeout(QUIET_MS);
         const { summary, detail } = quiet.stop();
@@ -741,11 +746,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await utilityProblematicFilesActions.search(words.manyPages);
         await utilityProblematicFilesActions.waitForSearchResults(words.manyPages);
         timings.push(['many-page search', evaluateTimingBudget(performance.now() - startedAt, SEARCH_BUDGET)]);
-        await stopClock();
-        await stopClock();
-        await stopClock();
-        await stopClock();
-        await stopClock();
         await stopClock();
         expect(await utilityProblematicFilesActions.scrollListToEnd({ timeout: 120000 })).toBeGreaterThan(PAGE_SIZE);
         const results = (await utilityProblematicFilesActions.readCompleteListItems({ timeout: 300000 }))

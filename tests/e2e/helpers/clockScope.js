@@ -113,9 +113,10 @@ export function startLooks(page, what) {
     async next(pauseMs, timeout) {
       if (looks === 0) looks = 1;
       missedAt = lookedAt;
-      const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+      let timer;
+      const pause = (ms) => new Promise((resolve) => { timer = setTimeout(resolve, ms); });
       if (!clockIsRunning()) await pause(pauseMs);
-      else if (page) await Promise.race([nextFrame(page), pause(timeout)]);
+      else if (page) await Promise.race([nextFrame(page), pause(timeout)]).finally(() => clearTimeout(timer));
       else await pause(FRAME_MS);
       began();
     },

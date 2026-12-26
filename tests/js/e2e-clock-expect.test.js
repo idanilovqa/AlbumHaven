@@ -24,6 +24,9 @@ test('each watched assertion ends its clock no later after the page changed than
   const { whileClockRuns } = await load('clockScope.js');
   const cases = [
     ['toHaveAttribute', ['data-state', 'open'], '<p id=a>x</p>', (element) => { element.dataset.state = 'open'; }],
+    ['toBeInViewport', [], '<div style="height:3000px"></div><p id=a>x</p>', (element) => { element.scrollIntoView(); }],
+    ['toHaveClass', ['open'], '<p id=a>x</p>', (element) => { element.className = 'open'; }],
+    ['not.toHaveText', ['old'], '<p id=a>old</p>', (element) => { element.textContent = 'new'; }],
     ['not.toBeVisible', [], '<p id=a>x</p>', (element) => { element.hidden = true; }],
     ['toBeVisible', [], '<p id=a hidden>x</p>', (element) => { element.hidden = false; }],
     ['toBeHidden', [], '<p id=a>x</p>', (element) => { element.hidden = true; }],

@@ -8,7 +8,9 @@ const SELECTORS = {
   headingSelector: '.heading', albumCardSelector: '.card', sidebarArtistSelector: '.artist', sidebarListSelector: '#sidebar-list',
 };
 
-// The page as its scripts see it, one state per frame; the wait asks once per frame, like Playwright's own.
+// The page as its scripts see it, one state per frame; the wait asks once per frame, like Playwright's own. It asks at
+// the frame's start: `drawnTree` is what the page's own frame callbacks draw after that look, before the frame shows.
+// As in Playwright, any promise ends the wait, whatever it resolves to.
 function pageWithFrames(frames) {
   return {
     async waitForFunction(predicate, argument) {
@@ -28,8 +30,11 @@ function pageWithFrames(frames) {
             ? (frame.headings || [ARTIST]).map((textContent) => ({ textContent }))
             : (frame.tree || []).map((name) => ({ getAttribute: () => name }))),
         };
-        const value = predicate(argument);
-        if (value) return { jsonValue: async () => value };
+        const looked = predicate(argument);
+        if (frame.drawnTree) frame.tree = frame.drawnTree;
+        if (!looked) continue;
+        const value = await looked;
+        return { jsonValue: async () => value };
       }
       throw new Error('Timeout');
     },
@@ -57,6 +62,15 @@ test('the first frame that shows the selected gallery is recorded, not the compl
     { tree: [ARTIST], ready: false },
     { tree: complete, ready: true },
   ]), { projectionReady: false, treeArtists: [ARTIST] });
+});
+
+test('a tree the page draws later in the same frame is recorded, as it shows together with the gallery', async () => {
+  assert.deepEqual(await record([
+    { tree: [], drawnTree: [ARTIST], ready: false },
+    { tree: [ARTIST, 'Fixture Artist B'], ready: true },
+  ]), { projectionReady: false, treeArtists: [ARTIST] });
+  assert.deepEqual(await record([{ tree: [], ready: false }, { tree: [ARTIST], ready: false }]),
+    { projectionReady: false, treeArtists: [] }, 'a tree that shows only a frame later is recorded as missing');
 });
 
 test('stale rows and a ready projection in that frame are recorded as they are', async () => {

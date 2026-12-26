@@ -17,6 +17,7 @@ from tests.py.test_musicbrainz_release_identity_postgres import NOW
 
 TITLE = "Harbor Field (Deluxe Edition)"
 PLAIN = "00000000-0000-4000-8000-0000000000e1"
+MIGRATION = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0760_*.sql"))
 
 
 def _titled(monkeypatch, *, tier=None, title=TITLE):
@@ -103,16 +104,41 @@ def test_a_write_is_refused_only_where_another_releases_album_holds_the_same_tit
 
 def test_0760_marks_only_the_albums_that_may_name_an_edition(monkeypatch):
     setup_url, _repository, _service = _titled(monkeypatch)
-    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-                 / "0760_move_album_title_editions_to_the_edition_tag.sql").read_text(encoding="utf-8")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         # On a schema that has all of it (another branch allows the field too), it changes the marks alone.
-        connection.execute(migration)
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
         marked = {row["album_key"] for row in connection.execute(
             "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
             " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
     assert marked == {"rel-harbor"}
+
+
+@pytest.mark.parametrize(("title", "tag", "changed", "queued"), [
+    ("Amber Cedar", "Deluxe Edition", "", 1),
+    ("Happy Anniversary", "2011 Remaster", "", 1),  # The word is the title's own: it names no edition.
+    ("Amber Cedar (Deluxe Edition)", "Deluxe Edition", "", 0),
+    ("Amber Cedar - 2011 Remaster", "2011 Remaster", "", 0),
+    ("Amber Cedar", "Mono", "", 0),
+    ("Amber Cedar", None, "", 0),
+    ("Amber Cedar", "Deluxe Edition", "decision_source = 'manual'", 0),
+    ("Amber Cedar", "Deluxe Edition", "state = 'release_group', release_mbid = null", 0),
+])
+def test_0760_queues_the_certain_decisions_the_editions_tag_can_change(monkeypatch, title, tag, changed, queued):
+    from tests.py.test_musicbrainz_release_group_title_marks_postgres import _decided
+
+    with isolatedPostgres._connect(_decided(monkeypatch)) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        [album] = connection.execute(
+            "update library.local_albums set title = %s, metadata = metadata || %s::jsonb where album_key = 'rel-cedar'"
+            " returning artist_id", (title, json.dumps({"edition": tag} if tag else {}))).fetchall()
+        if changed:
+            connection.execute(f"update library.local_album_musicbrainz_releases set {changed} where album_key = 'rel-cedar'")
+        for _again in range(2):  # Never beside a job that waits.
+            connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        jobs = connection.execute("select local_artist_id, job_kind from ops.metadata_enrichment_jobs"
+                                  " where reason = 'edition_tag_rules'").fetchall()
+    assert [tuple(job.values()) for job in jobs] == [(album["artist_id"], "musicbrainz_album_releases")] * queued
 
 
 def test_a_plain_title_that_once_took_an_edition_gives_it_to_the_tag_at_its_next_comparison(monkeypatch):

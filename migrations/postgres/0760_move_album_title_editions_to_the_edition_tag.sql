@@ -8,6 +8,10 @@
 -- 2. An album whose edition tag changes is compared again, as one whose title does (0260, 0404).
 -- 3. Only an album whose title, release title or stored title correction may name an edition is marked to be compared
 --    again, as one run per library (0456). The comparison itself decides; the words here only find the albums.
+-- 4. The matcher now reads the edition of the tag beside a title that names none, so it may choose another release.
+--    The idle sweep makes the less than certain decisions again (version 14, 0493); an artist with a certain,
+--    automatic decision of such an album is queued here, as 0493 does, never over an active job. The matcher leaves a
+--    release chosen by hand as it is.
 -- No tag, decision or correction row is changed here.
 -- Rollback: remove the rows whose field is 'edition' from the three tables, drop the two triggers and the two columns.
 
@@ -56,6 +60,33 @@ declare
   run bigint;
   marked bigint;
 begin
+  with retitled as (
+    select albums.library_id, albums.id as album_id, albums.artist_id
+    from library.local_album_musicbrainz_releases decision
+    join library.local_albums albums
+      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    where decision.decision_source = 'automatic' and decision.state = 'release'
+      and (albums.metadata ->> 'edition') collate "und-x-icu" ~* words
+      -- An edition the title names stands in brackets or after a dash or colon; the tag then adds nothing.
+      and albums.title collate "und-x-icu" !~* ('([(\[{:]|\s[-–—]\s).*' || words)
+  ), by_artist as (
+    insert into ops.metadata_enrichment_jobs (
+      library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select distinct library_id, artist_id, 'artist', 'musicbrainz_album_releases', 'edition_tag_rules', 'queued',
+           now(), now(), now()
+    from retitled where artist_id is not null
+    on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+    do nothing
+  )
+  insert into ops.metadata_enrichment_jobs (
+    library_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+  select library_id, album_id, 'album', 'musicbrainz_album_releases', 'edition_tag_rules', 'queued',
+         now(), now(), now()
+  from retitled where artist_id is null
+  on conflict (library_id, local_album_id, job_kind)
+    where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
+  do nothing;
+
   for library in select id from library.libraries order by id loop
     insert into library.musicbrainz_correction_refresh_runs (library_id, reason)
     values (library, 'rules-14') returning id into run;

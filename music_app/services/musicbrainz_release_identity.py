@@ -155,7 +155,8 @@ from music_app.services.tracklist_sections import (
 # 13: a release most songs' lengths fit nowhere is refused; the one song of a release may be 15 s longer or
 # shorter, in any year.
 # 14: an instrumental song, disc or release never matches the vocal one, and an album titled as a numbered part
-# only a release that names the part (release_versions.py); 0493 queues the certain decisions these can change.
+# only a release that names the part (release_versions.py), and the edition of an album's tag counts where its title
+# names none; 0493 and 0760 queue the certain decisions these can change.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of

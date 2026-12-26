@@ -14,7 +14,7 @@ from pathlib import Path
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
 PINNED_VERSION = 14
-PINNED_FINGERPRINT = "f945ef7f2f811417fd7b4c486df86aaf5d58625d6390b0b0e0e549440044b351"
+PINNED_FINGERPRINT = "15d3a19a37ec0b9de022c11e4d1a86e34aef7c110c63acfecb0afae3f7f5c3a6"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
@@ -40,7 +40,8 @@ def matcher_fingerprint() -> str:
     digest = hashlib.sha256()
     for module in _MATCHER_MODULES:
         source = (_SERVICES / f"{module}.py").read_text(encoding="utf-8")
-        digest.update(repr(_shape(ast.parse(source))).encode("utf-8"))
+        # ascii(), not repr(): which characters repr() escapes differs between Python versions.
+        digest.update(ascii(_shape(ast.parse(source))).encode("ascii"))
     return digest.hexdigest()
 
 

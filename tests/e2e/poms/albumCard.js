@@ -251,9 +251,13 @@ export class AlbumCard extends BasePage {
   }
 
   cardsByArtistAndAlbum(artistName, albumName, options = {}) {
+    // A card beside another edition of its album shows the edition after the title ("Name (Deluxe)"): the
+    // album's name is then the title's name part.
+    const title = this.page.locator(this.titleButtonSelector);
+    const named = { hasText: exactNormalizedText(albumName) };
     return this.sectionByArtistHeading(artistName)
       .locator(options.visible ? '.album-card:visible' : '.album-card').filter({
-      has: this.page.locator(this.titleButtonSelector).filter({ hasText: exactNormalizedText(albumName) }),
+      has: title.filter(named).or(title.locator('.gallery-card__title-name').filter(named)),
     });
   }
 

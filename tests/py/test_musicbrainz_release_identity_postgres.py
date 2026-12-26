@@ -275,9 +275,13 @@ def test_a_version_scoped_to_parts_re_checks_only_titles_naming_one_without_a_re
     from music_app.services import musicbrainz_matching_done as done
     from music_app.services import musicbrainz_release_identity_postgres as stored
     setup_url, repository, ids, albums = _seed(monkeypatch)
+    real = done.matching_done_sql("albums", "decision")
     monkeypatch.setattr(stored, "RELEASE_MATCHER_SCOPES", {7: "all", 8: "uncertain", 9: "parts"})
     monkeypatch.setattr(stored, "RELEASE_MATCHER_VERSION", 9)
     monkeypatch.setattr(done, "RELEASE_MATCHER_VERSION", 9)
+    # Its statement was written with the real versions when the module was loaded.
+    assert done._DONE_SQL.count(real) == 1
+    monkeypatch.setattr(done, "_DONE_SQL", done._DONE_SQL.replace(real, done.matching_done_sql("albums", "decision")))
 
     def decided(title, state, *, version=8, quality=None, edition=None, note=None):
         """Whether the album, so titled and decided, is asked again; read alike by "the matcher is done"."""

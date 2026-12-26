@@ -89,8 +89,10 @@ DECISIONS = frozenset({"undone", "approved"})
 # own wording where the source's would end inside its bracket (0489 marks every compared album once); 13, a title
 # keeps its version words and part number (release_versions.py) and takes only the capitals its language writes
 # (title_capitals.py), no tag loses an accent, and a known release group's original year applies (0493 marks the
-# albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums).
-COMPARE_RULES_VERSION = 14
+# albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
+# album titled as its release keeps that title, whatever its disc is called, and a disc's label ("bonus disc") is
+# never an album title (disc_album_title.py).
+COMPARE_RULES_VERSION = 15
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (

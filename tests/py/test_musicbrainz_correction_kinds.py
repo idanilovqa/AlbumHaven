@@ -1542,10 +1542,12 @@ def _box_disc(title):
 
 def test_an_album_that_is_a_named_disc_of_a_box_is_proposed_that_discs_name():
     # The local album holds one disc of a collection: its name is the disc's own name, not the box's.
-    rows = [row for row in _rows(_box_disc("Sea Shanty Treasures Collection")) if row[0] == "album"]
+    rows = [row for row in _rows(_box_disc("Pirate Dances")) if row[0] == "album"]
     assert rows == [("album", 0, "Swashbuckler Suites", "album_title", "review")]
     # Already named as its disc: nothing, and never the box's name.
     assert [row for row in _rows(_box_disc("Swashbuckler Suites")) if row[0] == "album"] == []
+    # Named as the box: that title stays, and the disc's name is the disc's alone.
+    assert [row for row in _rows(_box_disc("Sea Shanty Treasures Collection")) if row[0] == "album"] == []
 
 
 def _in_another_albums_folder(pairing=ORDER_EXACT):

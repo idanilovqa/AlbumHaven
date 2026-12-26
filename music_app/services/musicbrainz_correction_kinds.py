@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.artist_credits import alternative_names
+from music_app.services.disc_album_title import takes_disc_title
 from music_app.services.edition_title_normalization import split_edition, with_edition
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
@@ -983,11 +984,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          **({"local_track_id": track_id} if track_id else {})})
 
     # An album that is one disc of a larger release (a collection's fourth disc) is that disc's own title where it
-    # has one (matcher 12; a bare "CD 4" names nothing), unless other local albums hold the release's other discs:
-    # one album split in two, proposed to be combined instead.
+    # has one (matcher 12; a bare "CD 4" names nothing) and the tag is not the release's title already
+    # (disc_album_title), unless other local albums hold the release's other discs: one album split in two, proposed
+    # to be combined instead.
     disc_title = None if album.get("other_discs_local") else next(
         (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
-         if disc["position"] == int(album.get("disc_position") or 0)), None)
+         if disc["position"] == int(album.get("disc_position") or 0) and takes_disc_title(
+             album.get("title"), disc["name"], (album.get("release_title"), album.get("release_group_title")))), None)
     # An edition is no part of a title: the tag's and the release's are compared without it (edition_rows moves it).
     group_title = split_edition(album.get("release_group_title"))[0]
     named_title = disc_title or album.get("release_title")

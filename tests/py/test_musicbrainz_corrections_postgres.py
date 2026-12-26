@@ -2396,6 +2396,8 @@ def test_g10_deciding_the_other_half_of_a_split_album_drops_the_first_halfs_disc
         _store_release(connection, RELEASE, "Amber Cedar", _credit("Amberline"),
                        [{**_medium(1, ("one", "Amberline")), "title": "Verse"},
                         {**_medium(2, ("two", "Amberline")), "title": "Chorus"}])
+        # Titled neither as the release nor as its disc.
+        connection.execute("update library.local_albums set title = 'Cedar Songs' where album_key = 'rel-cedar'")
         _decide(connection, "rel-cedar", disc_position=1)
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))

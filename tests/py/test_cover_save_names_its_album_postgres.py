@@ -28,12 +28,18 @@ def saved(watcher_repair_inventory, tmp_path, monkeypatch):
     ensure_relation_projection_ready(library.fixture.config, connect=isolatedPostgres._connect)
     ensure_gallery_projection_ready(library.fixture.config, connect=isolatedPostgres._connect)
 
+    held: list[Future] = []
+
     class HeldExecutor:
         def submit(self, _action):
-            return Future()
+            held.append(Future())
+            return held[-1]
 
     monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", HeldExecutor())
-    return library
+    yield library
+    # Held work keeps its single-flight slot in this process until it ends; a later test's work would not be queued.
+    while held:
+        held.pop().set_result(None)
 
 
 def _head(library) -> int:

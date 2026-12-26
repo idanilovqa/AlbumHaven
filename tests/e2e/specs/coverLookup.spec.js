@@ -60,6 +60,7 @@ test.afterEach(async () => {
 });
 
 const COVER_LOOKUP_FILTERED_URL = `/albums?q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&artist=${encodeURIComponent(COVER_LOOKUP_TARGET.artist)}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
+const COVER_LOOKUP_ALL_ARTISTS_URL = `/?surface=albums&all_artists=1&q=${encodeURIComponent(COVER_LOOKUP_TARGET.artist.toLowerCase())}&gallery_scope=all&category=main_library&category=hoard&category=new_arrivals`;
 const SPLIT_FIXTURE = Object.freeze({
   artist: 'ДДТ',
   album: 'Студийные записи',
@@ -1183,9 +1184,10 @@ test('FTC-COVERS-075 a saved cover reaches another tab\'s gallery without either
   let place = null;
 
   await stepLogger.step('A second tab shows the album in its gallery and is scrolled away from it', async () => {
-    // A low window: the gallery is longer than it, so the card leaves it.
-    await otherTab.setViewportSize({ width: 1100, height: 520 });
-    await otherTab.goto(COVER_LOOKUP_FILTERED_URL);
+    // The same search under All Artists: a chosen artist's cards all stay in the page, here the gallery keeps only the
+    // rows within 320 px of its window. The window is low, so the first row is further than that from the last.
+    await otherTab.setViewportSize({ width: 1100, height: 420 });
+    await otherTab.goto(COVER_LOOKUP_ALL_ARTISTS_URL);
     await otherActions.waitForGalleryReady();
     before = await coverLookupActions.readDisplayedImageEvidence(otherCover, 'second tab card before the save');
     place = await otherActions.scrollGalleryToLoadedEnd();

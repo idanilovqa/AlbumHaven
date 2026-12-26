@@ -79,9 +79,11 @@ language sql stable security definer set search_path = pg_catalog as $$
     where judged.is_edition and exists (
       select 1 from library.local_tracks tracks
       where tracks.album_id = judged.partner_id
-        and (exists (select 1 from library.local_track_files files
-                     where files.track_id = tracks.id and files.scan_cache_stale is false)
-             or exists (select 1 from library.cue_track_segments segments where segments.track_id = tracks.id)))
+        -- By key for each song: an exists() under an OR may be planned as a read of its whole table.
+        and (coalesce((select true from library.local_track_files files
+                       where files.track_id = tracks.id and files.scan_cache_stale is false limit 1), false)
+             or coalesce((select true from library.cue_track_segments segments
+                          where segments.track_id = tracks.id limit 1), false)))
   )
   select count(*) > 1 and bool_or(present.partner_id = p_album_id) from present
 $$;

@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.edition_placement import edition_placement, plain_edition, settled_placement
-from music_app.services.musicbrainz_release_identity import backfill_edition_placement
+from music_app.services.musicbrainz_release_identity import read_due_editions
 
 MAIN = ["Copper Tide", "Willow Stair", "Slow Ember"]
 
@@ -159,13 +159,14 @@ def test_stored_releases_settle_it_only_where_every_plain_one_gives_the_same_ans
 
 class _Repository:
     def __init__(self, *groups):
-        self.groups, self.finished = groups, None
+        self.groups, self.stored = groups, None
 
-    def edition_placement_batch(self, *, limit, observed_at):
-        return {"library_id": 7, "groups": self.groups}
+    def due_editions(self, *, limit):
+        return self.groups
 
-    def finish_edition_placement_batch(self, **finished):
-        self.finished = finished
+    def store_read_editions(self, placements):
+        self.stored = [(row["album_key"], row["placement"], row["own_tracks"]) for row in placements]
+        return 1
 
 
 def _group(name, releases, edition):
@@ -173,7 +174,7 @@ def _group(name, releases, edition):
         {"album_key": f"{name}-album", "release_mbid": "deluxe", "disc_position": None, "track_pairing": _files(edition)}]}
 
 
-def test_the_pass_browses_only_the_groups_the_stored_releases_leave_open():
+def test_a_read_browses_only_the_groups_the_stored_releases_leave_open():
     longer = _release("deluxe", [*MAIN, "Night Ferry"])
     repository = _Repository(_group("same", [_release("deluxe", MAIN), PLAIN], _release("deluxe", MAIN)),
                              _group("open", [longer, PLAIN], longer), _group("gone", [], longer),
@@ -190,10 +191,8 @@ def test_the_pass_browses_only_the_groups_the_stored_releases_leave_open():
                 for name, date, songs in (("deluxe", "2004", [*MAIN, "Night Ferry"]), ("plain", "1998", MAIN))]},
                     "gone": {"classification": "not_found"}}.get(mbid, {"classification": "timeout"})
 
-    backfill_edition_placement(repository, Client(), observed_at=None)
-
-    assert Client.asked == ["open", "gone", "later"]
-    assert [(row["album_key"], row["placement"], row["own_tracks"]) for row in repository.finished["placements"]] == [
-        ("same-album", "none", []), ("open-album", "after", [(1, 4)])]
-    assert (repository.finished["checked"], repository.finished["after"], repository.finished["completed"]) == (
-        3, "gone", False), "an unanswered group is asked again by the next batch"
+    assert read_due_editions(repository, Client()) == {"groups": 3, "left": 1}
+    assert Client.asked == ["open", "gone", "later"], "an unanswered group is asked again by the next batch"
+    assert repository.stored == [("same-album", "none", []), ("open-album", "after", [(1, 4)]), ("gone-album", None, [])]
+    assert read_due_editions(_Repository(_group("later", [], longer)), Client()) is None
+    assert read_due_editions(_Repository(), None) is None

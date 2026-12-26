@@ -155,7 +155,8 @@ from music_app.services.tracklist_sections import (
 # 13: a release most songs' lengths fit nowhere is refused; the one song of a release may be 15 s longer or
 # shorter, in any year.
 # 14: an instrumental song, disc or release never matches the vocal one, and an album titled as a numbered part
-# only a release that names the part (release_versions.py); 0493 queues the certain decisions these can change.
+# only a release that names the part (release_versions.py), and the edition of an album's tag counts where its title
+# names none; 0493 and 0760 queue the certain decisions these can change.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
@@ -1416,17 +1417,13 @@ def backfill_release_group_tags(repository, client, *, observed_at: datetime,
         completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
 
 
-def backfill_edition_placement(repository, client, *, observed_at: datetime,
-                               limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
-    """One batch of the one-time edition placement pass (0765): each album matched before it learns where its
-    release's own songs stand, from the group's stored releases where they settle it (``settled_placement``), else
-    from one browse of the group, for its dates. A group MusicBrainz no longer has leaves its albums unplaced; any
-    other unanswered browse stops the batch, to be asked again by the next. Its progress, or None once completed."""
-    batch = repository.edition_placement_batch(limit=limit, observed_at=observed_at)
-    if batch is None:
-        return None
-    placements, done = [], []
-    for group in batch["groups"]:
+def read_due_editions(repository, client, *, limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """Where the own songs of the releases of up to ``limit`` groups stand, for the albums that show an edition and wait
+    for it (0765): from the group's stored releases where they settle it (``settled_placement``), else from one browse of
+    the group, for its dates. A group MusicBrainz no longer has leaves its albums unplaced; any other unanswered browse
+    stops the batch, to be asked again by the next. The groups read and the albums left; None when none was."""
+    placements, groups = [], 0
+    for group in repository.due_editions(limit=limit):
         asked = [{"release_mbid": album["release_mbid"], "disc_position": album["disc_position"],
                   "pairing": album["track_pairing"]} for album in group["albums"]]
         placed = [settled_placement(group["releases"], **album) for album in asked]
@@ -1439,11 +1436,9 @@ def backfill_edition_placement(repository, client, *, observed_at: datetime,
             placed = [edition_placement(listed, **album) for album in asked]
         placements.extend({"album_key": album["album_key"], "release_mbid": album["release_mbid"],
                            "placement": placement, "own_tracks": own}
-                          for album, (placement, own) in zip(group["albums"], placed) if placement)
-        done.append(group["release_group_mbid"])
-    return repository.finish_edition_placement_batch(
-        library_id=batch["library_id"], placements=placements, checked=len(done), after=done[-1] if done else None,
-        completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
+                          for album, (placement, own) in zip(group["albums"], placed))
+        groups += 1
+    return {"groups": groups, "left": repository.store_read_editions(placements)} if groups else None
 
 
 def release_group_edition_rows(editions: list[dict[str, object]]) -> list[dict[str, object]]:

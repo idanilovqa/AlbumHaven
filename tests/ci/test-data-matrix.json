@@ -117617,7 +117617,7 @@
     "expectedContracts": [
       "IAR-W32: offline, an artist never opened says Offline by name although every request for app-copy.js fails"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

@@ -37,7 +37,7 @@ def test_a_finished_changes_old_files_reach_the_page_as_words_only():
 
     finished = {"old_files": {"4": {"name": "Low Tide.ape", "state": "in_bin", "reason": None}}}
     assert _with_old_file([finished, {"old_files": None}, {}]) == [
-        {"old_file": "“Low Tide.ape” was moved to the Recycle Bin."}, {}, {}]
+        {"old_file": "“Low Tide.ape” was moved to the Recycle Bin.", "old_file_waits": False}, {}, {}]
 
 
 def test_rows_are_labelled_by_tag_and_name_their_disc_only_when_there_are_several():
@@ -778,3 +778,18 @@ def test_a_list_of_albums_offered_as_choices_gets_its_display_fields():
     project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, choices,
                                connect=lambda _url: _Connection([{"album_key": "b", "corrected_title": "Bee"}]))
     assert "display_title" not in choices[0] and choices[1]["display_title"] == "Bee"
+
+
+def test_a_finished_row_says_what_is_true_of_its_old_files_now_and_whether_that_may_change(monkeypatch):
+    from music_app.services import musicbrainz_corrections, old_files_waiting
+
+    moving = []
+    monkeypatch.setattr(old_files_waiting, "being_moved", lambda: bool(moving))
+    told = lambda state, reason=None: musicbrainz_corrections._old_file_told(  # noqa: E731
+        {"4": {"name": "Tide.ape", "state": state, "reason": reason}})
+    assert told("waiting") == {"old_file": "", "old_file_waits": True}
+    moving.append(True)
+    assert told("waiting") == {"old_file": "“Tide.ape” is being moved to the Recycle Bin.", "old_file_waits": True}
+    assert told("in_bin") == {"old_file": "“Tide.ape” was moved to the Recycle Bin.", "old_file_waits": False}
+    assert told("not_moved", "in_use")["old_file_waits"] is True, "it is tried again"
+    assert told("not_moved", "too_large")["old_file_waits"] is False

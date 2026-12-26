@@ -28,7 +28,7 @@ from music_app.services.cue_external_writer import (
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
-from music_app.services import library_file_changes, replaced_files_postgres
+from music_app.services import library_file_changes, old_files_waiting, replaced_files_postgres
 from music_app.services.library_file_changes import FileChange, FileChangeConflict, apply_file_change, begin_file_change
 from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
@@ -788,6 +788,8 @@ class OneFileSteps(FileConversion):
                 append_many(connection, library_id, [{"action": _action(move), "event_type": "file_change",
                                                       "source": "library", "level": said[0], "message": said[1]}])
             finish_step(connection, step, "done")
+        if removal is not None:
+            old_files_waiting.announce()
         if listed:
             self._recount(album_key)
         if cue:

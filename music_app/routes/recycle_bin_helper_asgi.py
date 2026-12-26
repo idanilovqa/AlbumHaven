@@ -4,16 +4,22 @@ session opens neither, and the key opens no other route. File paths are only in 
 address, a log line or an error."""
 from __future__ import annotations
 
+import json
+import time
+
 from fastapi import APIRouter, Body, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.musicbrainz_corrections_writer_asgi import file_writes_enabled
-from music_app.services import replaced_files_postgres
+from music_app.services import old_files_waiting, replaced_files_postgres
 from music_app.services.recycle_bin_helper_key import HEADER, library_for_key
 
 router = APIRouter(prefix="/api/recycle-bin")
 _NO_STORE = {"Cache-Control": "no-store"}
 _LARGEST_STEP = 2 ** 63 - 1
+# How long a question with nothing to answer is held for a file recorded meanwhile.
+_HELD_SECONDS = 25.0
 
 
 def _connection(config):
@@ -30,23 +36,38 @@ def _library(connection, request: Request) -> int:
 
 
 @router.get("/files")
-def list_waiting_files(request: Request, after: int = 0, again: bool = False):
-    """A few of the files waiting for the bin after step ``after``; ``again``: also the ones that were in use. None
-    while this server may not change files: a copy of a library names files that are not its own."""
-    from music_app.services.library_roots import get_library_roots
+async def list_waiting_files(request: Request, after: int = 0, again: bool = False, wait: bool = False):
+    """A few of the files waiting for the bin after step ``after``; ``again``: also the ones that were in use. With
+    ``wait`` a question that finds none is held on the event loop, with no thread and no connection, until a file is
+    recorded, for ``_HELD_SECONDS`` or until this server stops."""
+    seen = old_files_waiting.recorded()
+    found = await run_in_threadpool(_look, request, after, again)
+    if found["files"] or found["next_after"] is not None or not wait:
+        return JSONResponse(found, headers=_NO_STORE)
 
+    async def held():
+        # The answer has begun: a held question is not a request in progress that background work steps aside for.
+        answer, known, until = found, seen, time.monotonic() + _HELD_SECONDS
+        while not answer["files"] and await old_files_waiting.wait_for_more(known, until - time.monotonic()):
+            known = old_files_waiting.recorded()
+            answer = await run_in_threadpool(_look, request, after, again)
+        yield json.dumps(answer)
+
+    return StreamingResponse(held(), media_type="application/json", headers=_NO_STORE)
+
+
+def _look(request: Request, after: int, again: bool) -> dict[str, object]:
     config = request.app.state.config
     with _connection(config) as connection:
         library_id = _library(connection, request)
         if not 0 <= after <= _LARGEST_STEP:
             raise HTTPException(400, "Invalid request.", headers=_NO_STORE)
-        if not file_writes_enabled(config) or replaced_files_postgres.cannot_be_handed(config) is not None:
-            return JSONResponse({"files": [], "next_after": None}, headers=_NO_STORE)
-        found = replaced_files_postgres.waiting(connection, library_id, get_library_roots(dict(config)), after=after,
-                                                again=again, config=config)
-    files = [{**file, "object_id": None if file["object_id"] is None else int(file["object_id"])}
-             for file in found["files"]]
-    return JSONResponse({"files": files, "next_after": found["next_after"]}, headers=_NO_STORE)
+        may_write = file_writes_enabled(config)
+        if may_write and replaced_files_postgres.cannot_be_handed(config) is None:
+            old_files_waiting.note_helper()
+        found = replaced_files_postgres.page(connection, config, library_id, may_write=may_write, after=after,
+                                             again=again)
+    return {"files": found["files"], "next_after": found["next_after"]}
 
 
 @router.post("/results")

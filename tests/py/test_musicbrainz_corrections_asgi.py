@@ -27,6 +27,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/old-files", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/clear-applied", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
@@ -82,6 +83,10 @@ class Corrections:
         if self.fail:
             raise RuntimeError("database unavailable")
         return next((album for album in self.albums if album["album_key"] == album_key), None)
+
+    def old_files(self, *, change_ids):
+        self.calls.append(("old_files", {"change_ids": change_ids}))
+        return {change_ids[0]: {"old_file": "Said.", "old_file_waits": False, "private": "x"}}
 
     def edits_queue(self, *, section, collapsed=frozenset()):
         self.calls.append(("edits_queue", {"section": section, "collapsed": collapsed}))
@@ -174,6 +179,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("GET", "/api/musicbrainz/corrections?album_key=lumor", None),
     ("GET", "/api/musicbrainz/corrections/edits?section=applied", None),
     ("GET", "/api/musicbrainz/corrections/edits/case?section=applied", None),
+    ("GET", "/api/musicbrainz/corrections/old-files?changes=3", None),
     ("POST", "/api/musicbrainz/corrections/rows/undo", {"section": "applied", "all": True}),
     ("POST", "/api/musicbrainz/corrections/clear-applied", None),
     ("PUT", "/api/musicbrainz/corrections/settings", {"auto_submit_bulks": True}),
@@ -290,6 +296,16 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
         assert request(app(), "GET", f"/api/musicbrainz/corrections/edits/case?after={quote(bad)}")[0] == 400
     assert "private" not in page["albums"][0]["rows"][0] and "track_title" in page["albums"][0]["rows"][0]
     assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=every")[0] == 400
+
+
+def test_the_old_files_of_the_named_changes_are_read_at_most_a_hundred_at_once():
+    corrections, path = Corrections(), "/api/musicbrainz/corrections/old-files?changes="
+    status, told = request(app(corrections=corrections), "GET", path + "12,3")
+    assert (status, told) == (200, {"changes": {"12": {"old_file": "Said.", "old_file_waits": False}}})
+    assert corrections.calls == [("old_files", {"change_ids": [12, 3]})]
+    for bad in ("", "0", "-1", "1,", "1;2", "x", "9" * 19, ",".join(["1"] * 101)):
+        assert request(app(corrections=corrections), "GET", path + quote(bad))[0] == 400
+    assert len(corrections.calls) == 1
 
 
 def test_a_page_read_through_an_album_says_whether_it_reached_it_and_a_plain_page_says_nothing():

@@ -839,7 +839,8 @@ _LISTED_SQL = _active_library_cte() + f"""
                   when decision.decision in ('undone', 'skipped') then 'undone'
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
-             end as state, null::text as made, null::jsonb as old_files
+             end as state, null::text as made, null::jsonb as old_files,
+             null::bigint as change_id
       from keys
       cross join lateral (
         select review_whole from library.local_album_musicbrainz_corrections
@@ -862,7 +863,7 @@ _LISTED_SQL = _active_library_cte() + f"""
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
       select 'applied', finished.kind, finished.leaves_at, correction.*, false, true,
-             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files
+             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files, finished.id
       from keys
       cross join lateral (
         select * from library.replaced_file_changes
@@ -871,6 +872,13 @@ _LISTED_SQL = _active_library_cte() + f"""
       cross join lateral jsonb_populate_record(
         null::library.local_album_musicbrainz_correction_rows, to_jsonb(finished)) correction
     )
+"""
+# What became of the old files of the finished changes a page shows, by their ids.
+_OLD_FILES_SQL = _active_library_cte() + """
+    select changes.id, changes.old_files
+    from active_library
+    join library.replaced_file_changes changes on changes.library_id = active_library.library_id
+    where changes.id = any(%(change_ids)s::bigint[]);
 """
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
 # written, so only a change adds to the totals; the groups a change touched are returned, for
@@ -1191,7 +1199,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
                                       'state', listed.state, 'made', listed.made,
-                                      'old_files', listed.old_files, 'track_title', track.title, 'extra', listed.extra,
+                                      'old_files', listed.old_files, 'change_id', listed.change_id,
+                                      'track_title', track.title, 'extra', listed.extra,
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
                                       'move_folder_custom', target.folder_name_custom)
@@ -1890,6 +1899,12 @@ class MusicBrainzCorrectionsPostgresRepository:
         for page in pages.values():
             page["reached"] = page["reached"] or not page["more"]
         return pages
+
+    def old_files(self, *, change_ids: list[int]) -> dict[int, dict[str, object]]:
+        """The old files of the finished changes named, each by its step."""
+        with self._connect(self._database_url) as connection:
+            rows = connection.execute(_OLD_FILES_SQL, {"change_ids": list(change_ids)}).fetchall()
+        return {int(row["id"]): _json(row["old_files"]) for row in map(_row_mapping, rows)}
 
     def write_albums(self, *, after: tuple[str, str] | None, limit: int) -> list[dict[str, object]]:
         """The next albums with rows Write to files writes (see ``kinds``), in title order, after ``after``

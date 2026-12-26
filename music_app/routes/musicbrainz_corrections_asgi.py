@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 
 from fastapi import APIRouter, HTTPException, Request
@@ -45,7 +46,9 @@ _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value",
 # An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
 _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
 # Only on a finished split or conversion: the format it made and what became of its old files.
-_FINISHED_ROW_FIELDS = ("made", "old_file")
+_FINISHED_ROW_FIELDS = ("made", "old_file", "old_file_waits", "change_id")
+# The finished changes one read of their old files names.
+_CHANGES_LIMIT = 100
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -187,6 +190,19 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
         _logger(request).warning("The MusicBrainz corrections notification could not be read.")
         return None
     return {"raised_at": notice["raised_at"].isoformat(), "albums": int(notice["albums"])} if notice else None
+
+
+@router.get("/old-files")
+async def get_old_files(request: Request, changes: str = ""):
+    """What became of the old files of the finished changes a page shows as waiting (``changes``: their ids, comma
+    separated), read again when the live event stream says that one was settled."""
+    await _require_current_library_owner(request)
+    ids = changes.split(",")
+    if len(ids) > _CHANGES_LIMIT or not all(re.fullmatch(r"[1-9][0-9]{0,17}", part) for part in ids):
+        raise HTTPException(400, "Invalid data correction request.")
+    told = await _call(request, "old_files", change_ids=[int(part) for part in ids])
+    return {"changes": {str(change_id): {"old_file": item["old_file"], "old_file_waits": item["old_file_waits"] is True}
+                        for change_id, item in told.items()}}
 
 
 @router.get("/edits/{kind}")

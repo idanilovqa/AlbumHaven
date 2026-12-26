@@ -104,7 +104,7 @@ function scheduleLibraryLiveEventsFlush(delay) {
 // Kinds owned by one surface each; every other kind (inventory, covers, ratings, track
 // preferences, MusicBrainz matches, a resync or a kind this page does not know yet) reaches the
 // gallery, album pages and Problematic Files through the view refresh.
-const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings']);
+const LIBRARY_LIVE_SURFACE_KINDS = new Set(['collections', 'loops', 'appearance', 'library_settings', 'edits_queue']);
 // A watcher burst commits many small changes; the view follows them at most once a second.
 const LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS = 1000;
 
@@ -131,6 +131,7 @@ function flushLibraryLiveEvents() {
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
+  if (kinds.has('edits_queue') || resync) void refreshEditsQueueOldFiles();
   if (kinds.has('appearance') || resync) {
     const controller = window.AlbumHavenAppearance?.instance?.controller;
     // Unsaved edits in this tab's Appearance editor stay; its Save reports the newer revision.

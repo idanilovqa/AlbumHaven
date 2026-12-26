@@ -35,7 +35,7 @@ create table if not exists library.replaced_files (
   check ((state = 'not_moved') = (reason is not null)),
   check ((state = 'waiting') = (reported_at is null))
 );
--- What the helper asks for: the files waiting, and the ones that were in use, which it tries again at its next start.
+-- What the helper asks for: the files waiting, and the ones that were in use, which it tries again after a while.
 create index if not exists replaced_files_open_idx on library.replaced_files (library_id, step_id)
   where state = 'waiting' or reason = 'in_use';
 

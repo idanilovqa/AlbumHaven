@@ -9902,3 +9902,82 @@ test('request capture: an exact search outside the held window reads the window 
     },
   });
 });
+
+// A saved cover's named event: the gallery holds `size` albums, one of them saved.
+function coverSaveGallery(size, { open = false } = {}) {
+  const { context } = createContext();
+  const albums = Array.from({ length: size }, (_unused, index) => ({ key: `album-${index}`, album_id: index + 1 }));
+  const calls = { reads: [], viewReloads: 0, shown: [], polls: 0, dropped: [] };
+  context.state.view.artist_groups = [{ artist: 'Artist', albums }];
+  context.state.utility.loaded = false;
+  context.state.ui.pendingInventoryMutationViewRefresh = false;
+  context.state.modalReleases = open ? [albums[0]] : [];
+  context.state.modalReleaseIndex = 0;
+  Object.assign(context, {
+    scheduleBrowserTimeout: () => { calls.polls += 1; return calls.polls; },
+    getAlbumRequestKey: (album) => String(album?.key || ''),
+    getTrackModalElements: () => ({ overlay: { hidden: !open } }),
+    flattenVisibleAlbums: () => context.state.view.artist_groups.flatMap((group) => group.albums),
+    albumRequiresHydration: () => false,
+    hasPendingTagEditViewMutations: () => false,
+    albumDetailsAnswerIsComplete: (album) => album?.tracks?.length > 0,
+    invalidateAllHydratedTrackModalAlbumDetails: (revision, keys = []) => { calls.dropped.push([revision, [...keys]]); },
+    loadTrackModalAlbumDetails: async (key, options) => {
+      calls.reads.push([key, options.albumId, options.canonicalRefresh]);
+      return { key, cover_ref: 'new', tracks: [{}] };
+    },
+    showSavedAlbumCover: (album) => calls.shown.push(album.key),
+  });
+  const reloads = () => context.state.ui.pendingInventoryMutationViewRefresh === true;
+  return { context, calls, reloads };
+}
+
+test('a saved cover costs one album read whatever the gallery holds, open or not', async () => {
+  for (const size of [3, 30000]) {
+    for (const open of [false, true]) {
+      const { context, calls, reloads } = coverSaveGallery(size, { open });
+      await context.refreshAlbumsAfterCoverSave(['album-0']);
+      assert.deepEqual(calls.reads, [['album-0', 1, true]], `${size} albums, open=${open}`);
+      assert.deepEqual(calls.shown, ['album-0']);
+      assert.deepEqual(calls.dropped, [[0, ['album-0']]], 'other albums keep their loaded details');
+      assert.equal(calls.polls, 1, 'Problematic Files still follows with the status');
+      assert.equal(reloads(), false);
+    }
+  }
+});
+
+test('a saved cover of an album the page does not show reads nothing, and its kept details go', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  assert.deepEqual([calls.reads, calls.dropped, reloads()], [[], [[0, ['elsewhere']]], false]);
+});
+
+for (const [name, arrange, keys = ['album-0']] of [
+  ['more albums than the reload would read', () => {}, ['album-0', 'album-1']],
+  ['a scan', (context) => { context.state.status = { scan_in_progress: true }; }],
+  ['a cover run', (context) => { context.state.status = { covers_in_progress: true }; }],
+  ['a view still loading', (context) => { context.state.busy = true; }],
+  ['a tag edit still saving', (context) => { context.hasPendingTagEditViewMutations = () => true; }],
+  ['a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }],
+  ['an artist about to open', (context) => { context.state.ui.pendingSidebarSelectedArtist = 'Other'; }],
+]) {
+  test(`${name}: a saved cover loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    arrange(context);
+    await context.refreshAlbumsAfterCoverSave(keys);
+    assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [], true]);
+  });
+}
+
+for (const [name, answer] of [
+  ['fails', async () => { throw new Error('unreachable'); }],
+  ['comes from the device copy', async (key) => ({ key, tracks: [{}], fromDeviceCopy: true })],
+  ['holds no tracks yet', async (key) => ({ key, tracks: [] })],
+]) {
+  test(`a saved cover whose album read ${name} loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    context.loadTrackModalAlbumDetails = answer;
+    await context.refreshAlbumsAfterCoverSave(['album-0']);
+    assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}

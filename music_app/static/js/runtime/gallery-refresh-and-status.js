@@ -486,6 +486,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -494,6 +499,52 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page shows are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  const keys = new Set(albumKeys);
+  const isNamed = (album) => keys.has(String(album?.key || '')) || keys.has(getAlbumRequestKey(album));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  const openAlbumIsNamed = isNamed(openAlbum);
+  const shown = new Map(flattenVisibleAlbums().filter(isNamed).map((album) => [getAlbumRequestKey(album), album]));
+  if (openAlbumIsNamed) shown.set(getAlbumRequestKey(openAlbum), openAlbum);
+  // Never more reads than loading the view takes: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || shown.size > (openAlbum ? 2 : 1)
+    || (openAlbumIsNamed && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  pollStatusForLiveChange();
+  try {
+    const albums = await Promise.all([...shown].map(([key, album]) => loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })));
+    if (albums.some((album) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    albums.forEach(showSavedAlbumCover);
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {

@@ -10588,3 +10588,35 @@ require('node:test')('an ordered save hands the gallery cache the decoded front 
   context.rememberSavedOrderedFrontCover(album, [{ selection_id: 'c', image_url: '/cover?selection_id=c' }]);
   assert.deepEqual(shown, [decoded]);
 });
+
+require('node:test')('a saved cover read back is put on every card of its album and draws nothing that shows it already', () => {
+  const { context } = coverSaveContext({ ok: true });
+  const drawn = [];
+  const modal = [];
+  const card = { key: 'saved', name: 'Saved', preview_only: true, cover_ref: 'before', remote_cover_url: 'https://images.example/old.jpg' };
+  const other = { key: 'other', cover_ref: 'other' };
+  context.state.view = { artist_groups: [{ artist: 'One', albums: [card, other] }],
+    primary_artist_groups: [{ artist: 'One', albums: [{ ...card }] }], family_artist_groups: [] };
+  Object.assign(context, {
+    preserveDocumentScrollPosition: (callback) => callback(),
+    mergeViewPayload: (patch) => Object.assign(context.state.view, patch),
+    refreshRenderedAlbumCoverOnly: (album) => drawn.push(album.cover_ref),
+    updateTrackModalIfStillShowingAlbum: (_album, _albums, options) => modal.push({ ...options.coverFields }),
+  });
+  context.state.modalReleases = [{ key: 'saved', cover_ref: 'before', remote_cover_source: 'provider' }];
+  context.state.modalReleaseIndex = 0;
+  const saved = { key: 'saved', name: 'Saved', cover_ref: 'after', cover_revision: 'r2', tracks: [{ path: 'one' }] };
+
+  context.showSavedAlbumCover(saved);
+
+  const { artist_groups: [group], primary_artist_groups: [primary] } = context.state.view;
+  for (const shown of [group.albums[0], primary.albums[0]]) {
+    assert.deepEqual([shown.cover_ref, shown.cover_revision, shown.remote_cover_url, shown.preview_only], ['after', 'r2', null, true]);
+  }
+  assert.equal(group.albums[1], other);
+  assert.deepEqual(drawn, ['after']);
+  assert.deepEqual(modal, [{ cover_ref: 'after', remote_cover_source: null, cover_revision: 'r2' }]);
+
+  context.showSavedAlbumCover(saved);
+  assert.deepEqual(drawn, ['after'], 'the same cover again draws no card');
+});

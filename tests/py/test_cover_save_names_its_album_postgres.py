@@ -1,0 +1,127 @@
+"""A cover save's live event names its album, and what a page reads on that event is already current.
+
+A throwaway migrated database, the app's own role and the real routes. The work the save queues for afterwards
+is held back, so every read happens where the event finds the library: committed, not yet caught up.
+"""
+from __future__ import annotations
+
+from concurrent.futures import Future
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.asgi_testing import decode_json
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_route_library_sql_scans_postgres import _Library
+
+SIBLING_ALBUMS = 3
+
+
+@pytest.fixture
+def saved(watcher_repair_inventory, tmp_path, monkeypatch):
+    from music_app.services import cache
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.relation_projection_postgres import ensure_relation_projection_ready
+
+    library = _Library(watcher_repair_inventory, tmp_path, monkeypatch)
+    library.grow(SIBLING_ALBUMS)
+    ensure_relation_projection_ready(library.fixture.config, connect=isolatedPostgres._connect)
+    ensure_gallery_projection_ready(library.fixture.config, connect=isolatedPostgres._connect)
+
+    class HeldExecutor:
+        def submit(self, _action):
+            return Future()
+
+    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", HeldExecutor())
+    return library
+
+
+def _head(library) -> int:
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        return connection.execute("select coalesce(max(revision), 0) as head from library.change_events").fetchone()["head"]
+
+
+def _events_after(library, head: int) -> list[tuple[list[str], dict]]:
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        return [(row["kinds"], row["refs"]) for row in connection.execute(
+            "select kinds, refs from library.change_events where revision > %s order by revision", (head,),
+        ).fetchall()]
+
+
+def _save_front(library):
+    from music_app.services import cache
+
+    return cache.persist_cover_selection_for_tracks_for_config(
+        library.app.state.config, set(library.track_paths), library.folder / "front.jpg",
+        cover_revision="front-revision", cover_selection_origin="user", explicit_selection=True,
+    )
+
+
+def _selected_card(library, path: str) -> dict:
+    body = decode_json(library.request("GET", path)[2])
+    cards = {
+        id(album): album
+        for groups in (body.get("primary_artist_groups"), body.get("family_artist_groups"), body.get("artist_groups"))
+        for group in groups or [] for album in group["albums"] if album["key"] == library.album_key
+    }
+    assert cards, f"{path} does not hold the saved album"
+    revisions = {(card["cover_ref"], card["cover_revision"]) for card in cards.values()}
+    assert len(revisions) == 1, revisions
+    return next(iter(cards.values()))
+
+
+def test_a_cover_save_names_its_album_in_its_one_event(saved):
+    head = _head(saved)
+
+    assert _save_front(saved)["album_rows_updated"] == 1
+
+    assert _events_after(saved, head) == [(["covers"], {"cover_album_keys": [saved.album_key]})]
+
+
+def test_a_rejected_cover_save_announces_nothing(saved):
+    from music_app.services import cache
+
+    _save_front(saved)
+    head = _head(saved)
+
+    result = cache.persist_cover_selection_for_tracks_for_config(
+        saved.app.state.config, set(saved.track_paths), saved.cover, cover_revision="automatic",
+        cover_selection_origin="automatic", reject_if_user_controlled=True,
+    )
+
+    assert result["blocked_by_user_selection"] is True
+    assert _events_after(saved, head) == []
+
+
+def test_a_change_that_shows_on_other_albums_too_names_none(saved):
+    from music_app.services import scan_cache_persistence as persistence
+
+    head = _head(saved)
+    with isolatedPostgres._connect(saved.fixture.runtime_url) as connection:
+        connection.execute(persistence._increment_cover_mutation_revision_sql())
+        persistence.record_album_cover_changes(connection, [saved.album_id], names_every_change=False)
+
+    assert _events_after(saved, head) == [(["covers"], {})]
+
+
+def test_every_read_after_the_event_shows_the_saved_cover(saved):
+    pages = ("/view-data", "/view-data?artist=Selected+Artist")
+    before = {path: _selected_card(saved, path)["cover_ref"] for path in pages}
+
+    _save_front(saved)
+
+    details = decode_json(saved.request("GET", f"/album-details?album_key={saved.album_key}&album_id={saved.album_id}")[2])
+    album = details["album"]
+    assert album["cover_revision"] == "front-revision"
+    assert len(album["tracks"]) == 2, "the details are whole although the queued work has not run"
+    with isolatedPostgres._connect(saved.fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as rows from library.local_relation_dirty_albums").fetchone()["rows"], (
+            "the queued work had already run")
+    for path in pages:
+        card = _selected_card(saved, path)
+        assert card["cover_ref"] != before[path], path
+        assert (card["cover_ref"], card["cover_revision"]) == (album["cover_ref"], "front-revision"), path
+        # The page puts the details' cover fields on the card: no field of the card may be missing or differ there.
+        fields = {name: value for name, value in card.items() if value not in (None, "") and (
+            name == "poor_art_quality" or name.startswith(("cover_", "remote_cover_", "local_cover_", "selected_cover")))}
+        assert {name: album.get(name) for name in fields} == fields, path

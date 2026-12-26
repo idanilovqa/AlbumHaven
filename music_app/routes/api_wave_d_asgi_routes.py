@@ -2977,7 +2977,11 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
         )
         if write_backs:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
-            record_album_cover_changes(connection, {album_id for write_back in write_backs for album_id in write_back.album_ids})
+            # The second artbox's own album is not among the albums whose files are put back.
+            record_album_cover_changes(
+                connection, {album_id for write_back in write_backs for album_id in write_back.album_ids},
+                names_every_change=False,
+            )
 
     def commit(commit_action) -> object:
         # Each written-back file is replaced before the commit and put back if anything after it fails.

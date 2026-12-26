@@ -29696,6 +29696,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -29704,6 +29709,52 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page shows are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  const keys = new Set(albumKeys);
+  const isNamed = (album) => keys.has(String(album?.key || '')) || keys.has(getAlbumRequestKey(album));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  const openAlbumIsNamed = isNamed(openAlbum);
+  const shown = new Map(flattenVisibleAlbums().filter(isNamed).map((album) => [getAlbumRequestKey(album), album]));
+  if (openAlbumIsNamed) shown.set(getAlbumRequestKey(openAlbum), openAlbum);
+  // Never more reads than loading the view takes: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || shown.size > (openAlbum ? 2 : 1)
+    || (openAlbumIsNamed && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  pollStatusForLiveChange();
+  try {
+    const albums = await Promise.all([...shown].map(([key, album]) => loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })));
+    if (albums.some((album) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    albums.forEach(showSavedAlbumCover);
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -32394,6 +32445,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // Albums whose cover was saved: with nothing else pending, only these are read again.
+  pendingCoverAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -32421,6 +32474,9 @@ function noteLibraryLiveChange(message) {
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else if (String(kind) === 'covers' && !bulk.has('covers')
+        && Array.isArray(refs.cover_album_keys) && refs.cover_album_keys.length) {
+        refs.cover_album_keys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(String(key)));
       } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
@@ -32493,13 +32549,19 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
-    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
+  if (viewKinds.length) {
+    // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
+    const onlyNamedCovers = viewKinds.length === 1 && coverAlbumKeys.size > 0 && inventoryRevision === 0;
+    if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
+    else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
@@ -32528,6 +32590,18 @@ function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
   requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
+}
+
+function refreshLibraryLiveCovers(albumKeys) {
+  const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
+  if (wait > 0) {
+    libraryLiveEvents.pendingKinds.add('covers');
+    albumKeys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(key));
+    scheduleLibraryLiveEventsFlush(wait);
+    return;
+  }
+  libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
+  void refreshAlbumsAfterCoverSave([...albumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {
@@ -49797,6 +49871,43 @@ function orderedCoverAlbumId(album) {
 function savedAlbumCoverFields(savedAlbum) {
   return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => field === 'poor_art_quality'
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
+}
+
+// The album's cover as the server has it now, on its gallery cards and in Album Details; what already shows it is
+// not drawn again. Cards are found by the album's key: a card need not name its tracks.
+function showSavedAlbumCover(savedAlbum) {
+  const requestKey = getAlbumRequestKey(savedAlbum);
+  const savedFields = savedAlbumCoverFields(savedAlbum);
+  // A field the server no longer sends belongs to the replaced cover.
+  const fieldsFor = (album) => ({
+    ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields,
+  });
+  let changedCard = null;
+  const withSavedCover = (groups) => (Array.isArray(groups) ? groups.map((group) => ({
+    ...group,
+    albums: (group.albums || []).map((album) => {
+      if (getAlbumRequestKey(album) !== requestKey) return album;
+      const fields = fieldsFor(album);
+      if (Object.keys(fields).every((field) => (
+        JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+      ))) return album;
+      changedCard = { ...album, ...fields };
+      return changedCard;
+    }),
+  })) : groups);
+  const groups = {
+    artist_groups: withSavedCover(state.view.artist_groups),
+    primary_artist_groups: withSavedCover(state.view.primary_artist_groups),
+    family_artist_groups: withSavedCover(state.view.family_artist_groups),
+  };
+  if (changedCard) {
+    preserveDocumentScrollPosition(() => {
+      mergeViewPayload(groups, { trackSidebarReveal: false });
+      refreshRenderedAlbumCoverOnly(changedCard);
+    });
+  }
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || {};
+  updateTrackModalIfStillShowingAlbum(savedAlbum, [savedAlbum], { coverFields: fieldsFor(openAlbum) });
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {

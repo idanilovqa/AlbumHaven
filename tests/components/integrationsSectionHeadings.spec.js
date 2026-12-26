@@ -205,3 +205,26 @@ test('subsection label gold keeps 4.5:1 on light Settings and gallery surfaces a
     }
   }
 });
+
+for (const width of [1100, 390]) {
+  test(`a long library path stays inside its closed destination dropdown at ${width}px`, async ({ page }) => {
+    await mountIntegrations(page, width, 'midnight');
+    const longPath = `D:/${'a-long-library-folder-name/'.repeat(8)}media`;
+    await page.evaluate((path) => {
+      const owner = window.state.utility.librarySettings;
+      owner.settings.main_library_roots = [{ id: 'm1', path }, { id: 'm2', path: 'Music' }];
+      owner.moveAutomationDraft = { preferred_main_write_root: true };
+    }, longPath);
+    await renderTab(page, 'library');
+    const trigger = page.getByRole('button', { name: 'Library destination', exact: true });
+    await expect(trigger).toHaveText(longPath);
+    const seen = await trigger.evaluate((button) => {
+      const label = button.querySelector('.ui-button__content');
+      const style = getComputedStyle(label);
+      return { button: button.getBoundingClientRect().right, label: label.getBoundingClientRect().right,
+        longer: label.scrollWidth > label.clientWidth, x: style.overflowX, y: style.overflowY, end: style.textOverflow };
+    });
+    expect(seen.label, 'the path ends before the button does').toBeLessThan(seen.button);
+    expect(seen).toMatchObject({ longer: true, x: 'clip', y: 'visible', end: 'ellipsis' });
+  });
+}

@@ -1081,8 +1081,8 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
-// Every album object the page holds: the view, its unfiltered family, the views kept for going back, what the grid
-// draws from and the releases of Album Details. A change made to an album in place is made to all of them.
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
 function listHeldAlbums() {
   const kept = getRelatedFilterCacheState() || {};
   const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
@@ -1095,7 +1095,7 @@ function listHeldAlbums() {
     kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
     typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
   ].flatMap((list) => list || []);
-  return new Set([...groups.flatMap((group) => group?.albums || []), ...(state.modalReleases || [])].filter(Boolean));
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
 }
 
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
@@ -29749,8 +29749,10 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
   const keys = new Set(albumKeys.map(storedKey));
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  const held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
     .map((album) => [getAlbumRequestKey(album), album]));
+  // A key the page holds exactly as named is that release, not its siblings of other years.
+  if (albumKeys.every((key) => held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
   // No more albums than loading the view reads: the view, and the open album.
   if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
     || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
@@ -29759,7 +29761,8 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
   }
   invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
-  // Two reads can answer in either order, and a cover saved here meanwhile is newer than both.
+  if (!held.size) return;
+  // Two reads can answer in either order.
   oneAlbumCoverReads += 1;
   const read = oneAlbumCoverReads;
   const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
@@ -29767,11 +29770,15 @@ async function refreshAlbumsAfterCoverSave(albumKeys) {
     const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
       albumId: album.album_id || album.id, canonicalRefresh: true,
     })]));
-    if (albums.length && (read !== oneAlbumCoverReads
-      || coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)
+    if (read !== oneAlbumCoverReads
       || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover())) {
+      || !galleryAcceptsOneAlbumsCover()) {
       requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
       return;
     }
     albums.forEach(([key, album]) => showSavedAlbumCover(key, album));

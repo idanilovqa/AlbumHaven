@@ -9995,23 +9995,56 @@ test('an album whose page key carries its year is found by its stored key, and i
   assert.deepEqual([two.calls.reads, two.reloads()], [[], true]);
 });
 
-for (const [name, meanwhile] of [
-  ['a later read', (context) => context.refreshAlbumsAfterCoverSave(['album-0'])],
-  ['a cover saved on this page', (context) => { context.state.ui.albumCoverMutationRevision = 1; }],
-]) {
-  test(`an album read that ${name} overtook never shows its older cover: the view is loaded`, async () => {
-    const { context, calls, reloads } = coverSaveGallery(3);
-    const answers = [];
-    context.loadTrackModalAlbumDetails = (key) => new Promise((resolve) => {
-      answers.push((cover) => resolve({ key, cover_ref: cover, tracks: [{}] }));
-    });
-    const first = context.refreshAlbumsAfterCoverSave(['album-0']);
-    const second = meanwhile(context);
-    answers[1]?.('newer');
-    await second;
-    answers[0]('older');
-    await first;
-    assert.equal(calls.shown.some(([, cover]) => cover === 'older'), false);
-    assert.equal(reloads(), true);
+// Holds each album read until the test answers it.
+function heldAlbumReads(context) {
+  const answers = [];
+  context.loadTrackModalAlbumDetails = (key) => new Promise((resolve) => {
+    answers.push((cover) => resolve({ key, cover_ref: cover, tracks: [{}] }));
   });
+  return answers;
 }
+
+test('an album read that a later one overtook never shows its older cover: the view is loaded', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const first = context.refreshAlbumsAfterCoverSave(['album-0']);
+  const second = context.refreshAlbumsAfterCoverSave(['album-0']);
+  answers[1]('newer');
+  await second;
+  answers[0]('older');
+  await first;
+  assert.deepEqual(calls.shown, [['album-0', 'newer']]);
+  assert.equal(reloads(), true);
+});
+
+test('a cover drawn on this page during the read is asked for once more, without loading the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  context.state.ui.albumCoverMutationRevision = 1;
+  answers[0]('older');
+  await flushMicrotasks();
+  assert.deepEqual(calls.shown, []);
+  answers[1]('newer');
+  await refresh;
+  assert.deepEqual([calls.shown, answers.length, reloads()], [[['album-0', 'newer']], 2, false]);
+});
+
+test('a save of an album this page does not hold leaves another album\'s read alone', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  answers[0]('new');
+  await refresh;
+  assert.deepEqual([calls.shown, reloads()], [[['album-0', 'new']], false]);
+});
+
+test('a release held under exactly the named key is read alone, beside its sibling of another year', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split::year::1999';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split::year::2004']);
+  assert.deepEqual([calls.shown, reloads()], [[['split::year::2004', 'new']], false]);
+});

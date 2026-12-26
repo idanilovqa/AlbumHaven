@@ -704,8 +704,8 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
-// Every album object the page holds: the view, its unfiltered family, the views kept for going back, what the grid
-// draws from and the releases of Album Details. A change made to an album in place is made to all of them.
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
 function listHeldAlbums() {
   const kept = getRelatedFilterCacheState() || {};
   const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
@@ -718,7 +718,7 @@ function listHeldAlbums() {
     kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
     typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
   ].flatMap((list) => list || []);
-  return new Set([...groups.flatMap((group) => group?.albums || []), ...(state.modalReleases || [])].filter(Boolean));
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
 }
 
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;

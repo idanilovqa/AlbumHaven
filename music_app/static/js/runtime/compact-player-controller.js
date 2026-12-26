@@ -400,9 +400,8 @@ function syncCompactPlayerUi(snapshot = {}) {
   }
   scheduleCompactPlayerMetadataRowRefresh(els);
   if (els.cover) {
-    els.cover.style.backgroundImage = track?.coverRef
-      ? `url("/cover/${encodeURIComponent(track.coverRef)}")`
-      : '';
+    const coverSrc = playerCoverUrl(track);
+    els.cover.style.backgroundImage = coverSrc ? `url("${coverSrc}")` : '';
     els.cover.classList.toggle('is-idle-placeholder', !track);
     els.cover.disabled = !track && !['docked', 'rail_artbox'].includes(compactPlayerPresentation);
     const openLabel = compactPlayerPresentation === 'floating' ? 'Double-click to open album details' : 'Expand player; double-click or Arrow Up for album details';

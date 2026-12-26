@@ -32,6 +32,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
     ("/api/musicbrainz/corrections/split-plan", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/convert-plan", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/written-cue/undo", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/history/undo", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/history/undo", "POST", "library.metadata_matches.review"),
@@ -133,6 +134,12 @@ class Corrections:
         return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
             if album_key == "harbor" else None
 
+    def conversion_plan(self, *, album_key):
+        self.calls.append(("conversion_plan", {"album_key": album_key}))
+        return {"formats": "WavPack", "format": "flac", "dsd": False,
+                "files": [{"name": "01 - Tide.wv", "new_name": "01 - Tide.flac", "length_seconds": 185}]} \
+            if album_key == "tide" else None
+
     def save_queue_settings(self, *, auto_submit_bulks, actor_account_id):
         self.calls.append(("save_queue_settings", {"auto_submit_bulks": auto_submit_bulks,
                                              "actor_account_id": actor_account_id}))
@@ -176,6 +183,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
     ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
     ("GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor", None),
+    ("GET", "/api/musicbrainz/corrections/convert-plan?album_key=tide", None),
     ("POST", "/api/musicbrainz/corrections/written-cue/undo", {"album_key": "harbor"}),
     ("GET", "/api/musicbrainz/corrections/history/undo?undo_ref=tags:12", None),
     ("POST", "/api/musicbrainz/corrections/history/undo", {"undo_ref": "tags:12"}),
@@ -632,6 +640,24 @@ def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_al
     assert album["rows"] == [{key: value for key, value in folder_row.items() if key != "private"}]
 
 
+def test_only_a_finished_split_or_conversion_says_what_it_made_and_what_became_of_its_old_file():
+    finished = {"field": "convert", "label": "Files", "disc_number": 0, "track_number": 0, "current_value": "APE",
+                "proposed_value": "1", "kind": "files_convert", "state": "finished", "made": "flac",
+                "old_file": "“Low Tide.ape” was moved to the Recycle Bin."}
+
+    class Finished(Corrections):
+        @staticmethod
+        def _page(after, limit):
+            return {"albums": [{**ALBUM, "sort_title": "tide", "rows": [
+                finished, {**finished, "state": "pending", "made": None, "old_file": None}]}], "more": False}
+
+    _status, payload = request(app(corrections=Finished()), "GET",
+                               "/api/musicbrainz/corrections/edits/files_convert?section=applied")
+    first, second = payload["albums"][0]["rows"]
+    assert (first["made"], first["old_file"]) == ("flac", finished["old_file"])
+    assert not {"made", "old_file"} & set(second)
+
+
 def test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count(tmp_path, monkeypatch):
     # One realpath of the named folder and of each root, one isdir: never a listing, whatever the library holds.
     from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
@@ -719,6 +745,21 @@ def test_approving_a_cue_sheet_needs_the_write_files_capability(field):
     status, _payload = request(app(writer, corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
                                json_body={"section": "review", "rows": [row]})
     assert status == 200
+
+
+def test_the_convert_dialog_reads_the_new_files_of_that_album_alone():
+    corrections = Corrections()
+    status, payload = request(app(corrections=corrections), "GET",
+                              "/api/musicbrainz/corrections/convert-plan?album_key=tide")
+    assert status == 200
+    assert payload["files"] == [{"name": "01 - Tide.wv", "new_name": "01 - Tide.flac", "length_seconds": 185}]
+    assert corrections.calls == [("conversion_plan", {"album_key": "tide"})]
+    status, _payload = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/convert-plan?album_key=lumor")
+    assert status == 404
+    status, _payload = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/convert-plan?album_key=%20")
+    assert status == 400
 
 
 def test_the_split_dialog_reads_the_new_files_of_that_album_alone():

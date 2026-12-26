@@ -157,6 +157,9 @@
     "integration.discogs_artists": {
       "kind": "global"
     },
+    "integration.discogs_masters": {
+      "kind": "global"
+    },
     "integration.discogs_release_musicbrainz_releases": {
       "kind": "global"
     },
@@ -1236,6 +1239,26 @@
     },
     "library.remote_cover_previews": {
       "kind": "append"
+    },
+    "library.replaced_file_changes": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.replaced_files": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ],
+        [
+          "path",
+          "path"
+        ]
+      ]
     },
     "library.separate_releases": {
       "owner": [

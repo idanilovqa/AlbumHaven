@@ -2,6 +2,8 @@
 tags or other albums' corrections are stored (real isolated PostgreSQL)."""
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
 from music_app.services import library_browse_postgres as browse
@@ -46,6 +48,15 @@ def _rows_read(connection, statement, params, *relations):
     (plan,) = connection.execute("explain (analyze, format json) " + statement, params).fetchone().values()
     return sum(rows for rows, node in node_work(plan[0]["Plan"])
                if not relations or any(relation in node.split() for relation in relations))
+
+
+def _node_rows(connection, statement, params):
+    """The rows of each plan node, by the node's name: a failure names the nodes that differ between two sizes."""
+    (plan,) = connection.execute("explain (analyze, format json) " + statement, params).fetchone().values()
+    rows = Counter()
+    for count, node in node_work(plan[0]["Plan"]):
+        rows[node] += count
+    return rows
 
 
 def test_the_genre_read_looks_the_artists_tags_up_by_the_albums_own_artist():
@@ -155,9 +166,11 @@ def test_live_a_page_of_albums_without_a_release_reads_as_much_at_many_artists_a
             given = {**params, "gallery_album_ids": page}
             rows = connection.execute(browse._root_gallery_page_rows_sql(), given).fetchall()
             assert [row["album_genres"] for row in rows] == [["Genre 5"]] * 50
-            read[last] = _rows_read(connection, browse._root_gallery_page_rows_sql(), given)
+            read[last] = _node_rows(connection, browse._root_gallery_page_rows_sql(), given)
             connection.rollback()
-    assert read[LARGE] == read[SMALL], read
+    grown = {node: (read[SMALL][node], read[LARGE][node])
+             for node in read[SMALL] | read[LARGE] if read[SMALL][node] != read[LARGE][node]}
+    assert not grown, grown
 
 
 def test_the_labels_statement_looks_its_artist_and_correction_up_by_the_albums_own_row():

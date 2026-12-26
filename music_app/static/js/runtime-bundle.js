@@ -1081,6 +1081,23 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
+function listHeldAlbums() {
+  const kept = getRelatedFilterCacheState() || {};
+  const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
+  const groups = [
+    ...views.flatMap((view) => [
+      view?.artist_groups, view?.primary_artist_groups, view?.family_artist_groups,
+      view?.related_filter_base_primary_groups, view?.related_filter_base_family_groups,
+    ]),
+    kept.relatedFilterBasePrimaryGroups, kept.relatedFilterBaseFamilyGroups,
+    kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
+    typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
+  ].flatMap((list) => list || []);
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
+}
+
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
 
 function isReusableRootBrowseViewCandidate(view) {
@@ -5957,10 +5974,9 @@ function handleUtilityAlbumArtboxError(image) {
   if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
-    image.src = fallback;
+    image.src = buildRemoteCoverLookupImageUrl(remoteUrl, '', { preview: true });
     const trigger = image.closest('[data-open-lightbox]');
-    trigger?.setAttribute('data-cover-src', fallback);
+    trigger?.setAttribute('data-cover-src', buildRemoteCoverLookupImageUrl(remoteUrl));
     return;
   }
   const artbox = image.closest('.album-artbox');
@@ -21726,9 +21742,9 @@ function takeSameTabPlaybackClaim() {
   const raw = getSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   try {
-    const { clientId, claimToken } = JSON.parse(raw || 'null') || {};
+    const { clientId, claimToken, givenBack } = JSON.parse(raw || 'null') || {};
     if (/^[0-9a-f-]{36}$/i.test(String(clientId || '')) && /^[A-Za-z0-9_-]{43}$/.test(String(claimToken || ''))) {
-      return { clientId: String(clientId), claimToken: String(claimToken) };
+      return { clientId: String(clientId), claimToken: String(claimToken), givenBack: givenBack === true };
     }
   } catch (_error) {
     // A damaged record is no identity.
@@ -21736,13 +21752,19 @@ function takeSameTabPlaybackClaim() {
   return null;
 }
 
-/** At unload: the claim this page holds goes to the next page of the same tab. */
+/**
+ * At unload: the claim this page holds, or whose give-back is still unanswered, goes to the next page of the
+ * same tab. A claim given back is marked: that page is the same client, so the server's row reads as its own
+ * and not as another tab's, but its Play is a new claim, which the late give-back cannot end.
+ */
 function keepPlaybackClaimForThisTab() {
   const ownership = getPlaybackOwnershipState();
-  const claim = ownership.activeClaim || ownership.unreleasedClaim || ownership.handedOver?.claim;
+  const releasing = ownership.releasingClaim;
+  const claim = ownership.activeClaim || releasing || ownership.unreleasedClaim || ownership.handedOver?.claim;
   const claimToken = claim?.claimToken;
+  const givenBack = claim === releasing || claim === ownership.unreleasedClaim || !isPlaybackClaimRenewable();
   // Playing, the leaving beacon says it; not playing, the page says now that it is silent.
-  if (claimToken && !isPlaybackClaimRenewable()) {
+  if (claimToken && claim !== releasing && !isPlaybackClaimRenewable()) {
     ownership.activeClaim = null;
     ownership.unreleasedClaim = claim;
     updatePlaybackSoundPermission();
@@ -21750,7 +21772,7 @@ function keepPlaybackClaimForThisTab() {
   }
   if (!claimToken || !ownership.tabId || typeof setSessionStorageItem !== 'function') return false;
   return setSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY,
-    JSON.stringify({ clientId: ownership.tabId, claimToken }));
+    JSON.stringify({ clientId: ownership.tabId, claimToken, ...(givenBack ? { givenBack } : {}) }));
 }
 
 function createPlaybackOwnershipHandoff() {
@@ -21967,7 +21989,7 @@ function endClaimWait() {
 
 // Sent until answered, as nothing else frees the claim: a give-back nobody answered, or the claim this
 // tab's previous page left while this page is not playing. A press never waits for it: a new claim is a new
-// token, which a late give-back cannot delete. Only the inherited token, which a press may renew, is in turn.
+// token, which a late give-back cannot delete. Only an inherited token a press may renew is in turn.
 function retryPlaybackRelease() {
   const ownership = getPlaybackOwnershipState();
   if (ownership.activeClaim || ownership.releasing) return;
@@ -21993,7 +22015,7 @@ function retryPlaybackRelease() {
     announcePlaybackOwnership();
     return true;
   })().finally(() => { ownership.releasing = false; });
-  if (claim === sameTabPlaybackClaim) ownership.pendingOperation = operation;
+  if (claim === sameTabPlaybackClaim && !claim.givenBack) ownership.pendingOperation = operation;
 }
 
 // The pause ends any start still waiting on the browser, and is what makes this tab silent.
@@ -22440,7 +22462,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
         const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
-        const inherited = !claim && !options.takeover && sameTabPlaybackClaim
+        const inherited = !claim && !options.takeover && sameTabPlaybackClaim && !sameTabPlaybackClaim.givenBack
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
         const result = inherited || (handoff
@@ -22487,11 +22509,14 @@ async function claimPlaybackOwnership(track, options = {}) {
   return operation;
 }
 
-/** A grant this tab will not use: given back, and again until the server answers. */
-async function discardPlaybackClaim(result) {
-  await deletePlaybackClaim(result).catch((error) => {
-    if (error?.unanswered) getPlaybackOwnershipState().unreleasedClaim = result;
+/** A claim this tab will not use: given back, and again until the server answers. */
+async function discardPlaybackClaim(claim) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.releasingClaim = claim;
+  await deletePlaybackClaim(claim).catch((error) => {
+    if (error?.unanswered) ownership.unreleasedClaim = claim;
   });
+  if (ownership.releasingClaim === claim) ownership.releasingClaim = null;
 }
 
 /**
@@ -25741,7 +25766,7 @@ function handleAlbumDisplayCoverImageError(imageElement) {
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl, '', { preview: true });
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -25858,7 +25883,9 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   ).trim();
   if (!remoteUrl) return '';
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
+  return buildRemoteCoverLookupImageUrl(
+    remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`, { preview: preferThumbnail },
+  );
 }
 
 // A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.
@@ -25884,6 +25911,20 @@ function albumHasDisplayCover(album) {
 // album's current cover file. Only image addresses use the hash; it never identifies a saved art choice.
 function albumCoverUrlRevision(album) {
   return String(album?.cover_revision || album?.cover_file_sha256 || '').trim();
+}
+
+// The last revision the gallery showed each played cover at: it may move on to other albums while the song plays.
+// A cover changed outside this page meanwhile shows once the gallery has loaded its album again.
+const playerCoverRevisions = new Map();
+
+// The small cover both players show, at the gallery's address once the playing album has been loaded there.
+function playerCoverUrl(track) {
+  const coverRef = String(track?.coverRef || '');
+  if (!coverRef) return '';
+  const album = state.gallery?.albumIndex?.get(state.player.playbackQueue?.albumRef);
+  const shownRevision = album?.cover_ref === coverRef ? albumCoverUrlRevision(album) : '';
+  if (shownRevision) playerCoverRevisions.set(coverRef, shownRevision);
+  return buildCoverUrl(coverRef, { size: DISPLAY_COVER_MAX_SIZE, revision: playerCoverRevisions.get(coverRef) });
 }
 
 function buildAlbumDisplayCoverUrl(album) {
@@ -30783,6 +30824,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -30791,6 +30837,66 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
+  pollStatusForLiveChange();
+  if (!held.size) return;
+  // Two reads can answer in either order.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
+  try {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })]));
+    if (read !== oneAlbumCoverReads
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
+      return;
+    }
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -33508,6 +33614,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // Albums whose cover was saved: with nothing else pending, only these are read again.
+  pendingCoverAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -33535,6 +33643,9 @@ function noteLibraryLiveChange(message) {
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else if (String(kind) === 'covers' && !bulk.has('covers')
+        && Array.isArray(refs.cover_album_keys) && refs.cover_album_keys.length) {
+        refs.cover_album_keys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(String(key)));
       } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
@@ -33607,13 +33718,19 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
-    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
+  if (viewKinds.length) {
+    // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
+    const onlyNamedCovers = viewKinds.length === 1 && coverAlbumKeys.size > 0 && inventoryRevision === 0;
+    if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
+    else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
@@ -33642,6 +33759,18 @@ function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
   requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
+}
+
+function refreshLibraryLiveCovers(albumKeys) {
+  const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
+  if (wait > 0) {
+    libraryLiveEvents.pendingKinds.add('covers');
+    albumKeys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(key));
+    scheduleLibraryLiveEventsFlush(wait);
+    return;
+  }
+  libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
+  void refreshAlbumsAfterCoverSave([...albumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {
@@ -47249,6 +47378,7 @@ async function fetchCoverForAlbum(album, options = {}) {
       : [data.updated_album].filter(Boolean);
     if (Number(data.downloaded_count || 0) > 0) {
       markAlbumCoverRefsFresh(updatedAlbums);
+      window.AlbumHavenAppCopy?.forgetCovers(updatedAlbums.map(updated => updated.cover_ref));
     }
     applyUpdatedAlbumsToCurrentView(updatedAlbums, { originalAlbum: album, preserveScroll: true, preserveGrouping: true });
     updateTrackModalIfStillShowingAlbum(album, updatedAlbums);
@@ -50090,7 +50220,13 @@ function renderTagEditorArtwork(selectedPaths) {
     ? String(state.tagEditor.anchorPath || '')
     : (selectedPaths[0] || '');
   const track = (state.tagEditor.tracks || []).find((item) => getTagEditorTrackIdentity(item) === focusedPath);
-  const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
+  const album = state.tagEditor.album;
+  const coverRef = track?.cover_ref || album?.cover_ref || '';
+  // The address the gallery and Album Details already show this cover at: small, and new as soon as the cover is.
+  const coverSrc = coverRef && buildCoverUrl(coverRef, {
+    size: DISPLAY_COVER_MAX_SIZE,
+    revision: (coverRef === album?.cover_ref && albumCoverUrlRevision(album)) || albumCoverUrlRevision(track),
+  });
   const label = getTagEditorTrackDisplayName(track) || 'selected track';
   // Only an actor who may read paths gets a track's real location (`display_path`). A CUE track shows the
   // image file it plays (owner-only: only the owner's CUE structure carries it).
@@ -50100,7 +50236,7 @@ function renderTagEditorArtwork(selectedPaths) {
   const locationLabel = folderPath
     || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
-    ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
+    ? `<img src="${escapeHtml(coverSrc)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
   const canOpenFolder = Boolean(folderPath) && !(typeof window !== 'undefined' && window.AlbumHavenCapabilities
     && !window.AlbumHavenCapabilities.allows('library.files.open_location'));
@@ -52360,6 +52496,32 @@ function savedAlbumCoverFields(savedAlbum) {
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
+// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
+// it is not drawn again.
+function showSavedAlbumCover(albumKey, savedAlbum) {
+  const savedFields = savedAlbumCoverFields(savedAlbum);
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
+  let changedAlbum = null;
+  listHeldAlbums().forEach((album) => {
+    if (getAlbumRequestKey(album) !== albumKey) return;
+    // A field the server no longer sends belongs to the replaced cover.
+    const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
+    if (Object.keys(fields).every((field) => (
+      JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+    ))) return;
+    Object.assign(album, fields);
+    changedAlbum = album;
+  });
+  if (!changedAlbum) return;
+  preserveDocumentScrollPosition(() => {
+    refreshRenderedAlbumCoverOnly(changedAlbum);
+    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+      && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
+      renderTrackModalRelease(openAlbum);
+    }
+  });
+}
+
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
   if (!album) return;
   const albumId = orderedCoverAlbumId(album);
@@ -52511,6 +52673,7 @@ async function saveOrderedCoverSelection() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to save cover selection.');
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     const libraryId = Number(album.selected_covers_library_id || 0);
     const saved = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
       ...item,
@@ -55420,6 +55583,10 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   }
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
+    // The server writes cover.jpg, or an album file that already holds this picture: the album's cover now.
+    window.AlbumHavenAppCopy?.forgetCovers([
+      pendingRemoteSave.savedCoverRef, task.matched_cover_ref, readCoverUrlReference(task.current_cover_preview_url),
+    ]);
     if (task.matched_cover_ref) {
       dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
       selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
@@ -57314,6 +57481,7 @@ async function saveLocalCoverFromLookup(sourceRef) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to select local cover art');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums
@@ -57741,6 +57909,8 @@ async function saveRemoteCoverFromLookup() {
           ? previousOptimisticCovers[optimisticEntry[0]]
           : undefined,
         previousGallery,
+        // The file the worker writes when the album holds no copy of this picture.
+        savedCoverRef: optimisticCoverRef,
         saveGeneration: String(data.task?.save_generation || ''),
       });
       markCoverLookupTaskActionTaken(acceptedTaskId, optimisticAlbum || album, { persist: false });
@@ -57976,6 +58146,7 @@ async function savePastedCoverFromLookup(imageId) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);
@@ -59780,11 +59951,13 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
   // An album held as one file of its whole release, approved from its Split: a split (MP3, disc image), else a CUE sheet.
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
+  // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
+  files_convert: 'Album in a rare lossless format: conversion suggested',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
 function musicBrainzCorrectionSource(rows) {
@@ -59910,11 +60083,13 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
 // row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
 // Write to files writes it.
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
-const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
+// A finished split or conversion may stand beside the same change suggested again (its old file was restored).
+const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}${
+  JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]))}`;
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -59980,20 +60155,26 @@ function editsQueueSelectedRows() {
 function editsQueueAllApproved() {
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
   if (!pages.every(([group, page]) => page && page.nextAfter === null && page.rows.length === group.rows)) return false;
-  // An album in one file is approved from its Split dialog, never by Approve all.
-  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOneFileRow(row));
+  // A row with a dialog of its own (a split, a conversion) is approved there, never by Approve all.
+  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOwnDialogRow(row));
   return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
 }
 
-// Whether Approve all has a row to approve: a waiting kind other than an album in one file.
+// Whether Approve all has a row to approve: a waiting kind other than one approved from its own dialog.
 function editsQueueHasApprovable() {
-  return (editsQueue.sections.review || []).some((group) => !EDITS_QUEUE_ONE_FILE_KINDS.has(group.kind));
+  return (editsQueue.sections.review || []).some((group) => !isOwnDialogRow(group));
 }
 
 // An album held as one file: split into files, or (a file the app does not cut) given a CUE sheet.
 const EDITS_QUEUE_ONE_FILE_KINDS = new Set(['one_file_split', 'one_file_cue']);
 function isOneFileRow(row) {
   return EDITS_QUEUE_ONE_FILE_KINDS.has(row.kind);
+}
+// An album's files in a rare lossless format, converted file by file.
+const EDITS_QUEUE_CONVERT_KIND = 'files_convert';
+// A row (or a group, by its kind) decided in a dialog of its own: Split, or Convert.
+function isOwnDialogRow(row) {
+  return isOneFileRow(row) || row.kind === EDITS_QUEUE_CONVERT_KIND;
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
@@ -60026,12 +60207,18 @@ function buildEditsQueueTopActionsHtml() {
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
+  // A finished split or conversion has no Undo: its old file has left the library.
+  if (row.state === 'finished') {
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
+  }
   // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
   // files, a CUE sheet writes one.
+  // A conversion replaces files with new ones, as a split does.
+  const converts = row.kind === EDITS_QUEUE_CONVERT_KIND;
   const oneFile = isOneFileRow(row);
-  const needed = row.kind === 'one_file_split' ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
-  const decide = oneFile && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
-    : buildEditsQueueApproveHtml(oneFile ? 'Split' : 'Approve', row.state === 'approved',
+  const needed = row.kind === 'one_file_split' || converts ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
+  const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
+    : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   // Undoing a written CUE sheet removes a file: only where writing files is allowed.
@@ -60096,6 +60283,18 @@ function buildOneFileChangeHtml(row) {
   return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
 }
 
+// The format a conversion makes, as its row and dialog name it: the library's "Convert rare lossless formats to".
+function editsQueueConvertedFormat(format = editsQueue.settings?.rare_lossless_format) {
+  return format === 'mp3' ? 'MP3' : 'FLAC';
+}
+
+// An album's files in a rare lossless format: how many become files in the library's chosen format.
+function buildConvertChangeHtml(row) {
+  const count = Number(row.proposed_value);
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from: `${count} ${count === 1 ? 'file' : 'files'}`,
+    to: editsQueueConvertedFormat(row.made || undefined) });
+}
+
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
 // An album's files outside its folder: from that folder to "New folder" (the row's Move to line holds the folder).
 function buildFolderChangeHtml(from) {
@@ -60117,8 +60316,16 @@ function editsQueueMoveLine(row) {
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
 
-// A row, and a found track's "Move to" line under it.
+// What became of a finished split's or conversion's old file, attached under its row like the "Move to" line.
+function editsQueueOldFileLine(row) {
+  return row.old_file ? { key: `${row.id}:old`, attached: true, fullSpanContent: '<div class="edits-queue-move">'
+    + `<span class="edits-queue-move__label">Old file</span><span>${escapeHtml(row.old_file)}</span></div>` } : null;
+}
+
+// A row, and under it a found track's "Move to" line or a finished change's "Old file" line.
 function editsQueueTableRows(row) {
+  const oldFile = editsQueueOldFileLine(row);
+  if (oldFile) return [editsQueueTableRow(row), oldFile];
   const line = editsQueueMoveLine(row);
   return line ? [editsQueueTableRow(row, { moves: true }), line] : [editsQueueTableRow(row)];
 }
@@ -60188,7 +60395,8 @@ function editsQueueTableRow(row, { moves = false } = {}) {
       : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
-            : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+            : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
@@ -60958,7 +61166,8 @@ async function sendEditsQueueChange(url, options, failure) {
 async function setEditsQueueAutoSubmit(on) {
   const payload = await sendEditsQueueChange('/api/musicbrainz/corrections/settings',
     { method: 'PUT', body: JSON.stringify({ auto_submit_bulks: on }) }, 'Auto submit bulks could not be saved.');
-  if (payload?.settings) editsQueue.settings = payload.settings;
+  // A saved setting answers with its own fields: the rest (the library's conversion format) stay as read.
+  if (payload?.settings) editsQueue.settings = { ...editsQueue.settings, ...payload.settings };
   renderUtilityEditsQueue();
 }
 
@@ -61142,6 +61351,57 @@ async function confirmEditsQueueSplit(row) {
   }
 }
 
+// How a conversion makes its new files, as its dialog says: in the library's "Convert rare lossless formats to"
+// choice. DSD has no PCM form to keep exactly: its FLAC files are 24-bit PCM.
+const EDITS_QUEUE_CONVERT_FORMATS = {
+  flac: ['FLAC files, without quality loss', 'a FLAC file, without quality loss'],
+  dsd: ['24-bit FLAC files', 'a 24-bit FLAC file'],
+  mp3: ['MP3 files (320 kbps), with some quality loss', 'an MP3 file (320 kbps), with some quality loss'],
+};
+
+// A conversion is decided in its own dialog, each file listed with its new file: Approve (the next Write to files
+// converts them), or on an approved conversion Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+async function confirmEditsQueueConversion(row) {
+  let plan;
+  try {
+    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/convert-plan?album_key=${encodeURIComponent(row.album_key)}`);
+    if (!Array.isArray(plan?.files) || !plan.files.length) throw new Error('This album has no file to convert.');
+  } catch (error) {
+    showToast(error?.message || 'The conversion could not be read.', 'error', 3200);
+    return;
+  }
+  const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const table = buildCompactDataTable({
+    id: 'edits-queue-convert-files', ariaLabel: 'Files',
+    columns: '40px minmax(0,1fr) minmax(0,1fr) 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: 'File' }, { key: 'made', label: 'New file' },
+      { key: 'length', label: 'Length' }],
+    // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped',
+    mobileColumns: '28px minmax(0,1fr) minmax(0,1fr) 44px',
+    rows: plan.files.map((file, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
+      file: escapeHtml(file.name), made: escapeHtml(file.new_name),
+      length: escapeHtml(length(Number(file.length_seconds) || 0)) } })) });
+  const approved = row.state === 'approved';
+  const count = plan.files.length;
+  const one = count === 1;
+  const made = EDITS_QUEUE_CONVERT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+    || EDITS_QUEUE_CONVERT_FORMATS.flac;
+  const description = one
+    ? `1 ${plan.formats} file is converted to ${made[1]}. The new file keeps its track's tags and cover. `
+      + 'The original file is removed only after the new file is written and checked.'
+    : `${count} ${plan.formats} files are converted to ${made[0]}. Each new file keeps its track's tags and cover. `
+      + 'Each original file is removed only after every new file is written and checked.';
+  const decided = await showAppFormDialog({
+    title: `Convert ${count} ${one ? 'file' : 'files'} to ${editsQueueConvertedFormat(plan.format)}?`,
+    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
+    description, contentHtml: table });
+  if (!decided) return;
+  // An approval keeps the format this dialog named, not whatever the setting is later.
+  await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members || [row],
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
+}
+
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
 async function undoEditsQueueWrittenCue(row) {
   const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
@@ -61154,7 +61414,10 @@ async function undoEditsQueueWrittenCue(row) {
 
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
-  const chosen = editsQueueSelectedRows();
+  // A finished split or conversion can be selected with other rows, but nothing decides it again.
+  const selected = editsQueueSelectedRows();
+  const chosen = selected.filter((row) => row.state !== 'finished');
+  if (selected.length && !chosen.length) return Promise.resolve();
   // Only changes waiting for approval are approved: a selection of none never stands for all of the page.
   const picked = chosen.filter((row) => action !== 'approve' || row.section === 'review');
   if (chosen.length && !picked.length) return Promise.resolve();
@@ -61280,6 +61543,7 @@ function handleMusicBrainzCorrectionEvent(event) {
       if (!row || node.disabled) return;
       if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
       else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
+      else if (action === 'approve' && row.kind === EDITS_QUEUE_CONVERT_KIND) void confirmEditsQueueConversion(row);
       else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
@@ -73493,18 +73757,19 @@ function setCurrentPlayerTrack(track, options = {}) {
 // Loads a cover only when the shown song or its artwork changes: redraws while it plays reuse it.
 function renderGlobalPlayerCover(els, track) {
   if (!els.coverButton) return;
-  const coverRef = track?.coverRef || '';
-  const coverKey = track ? `${playerTrackKey(track)}\n${coverRef}` : '';
+  const coverSrc = playerCoverUrl(track);
+  const coverKey = track ? `${playerTrackKey(track)}\n${coverSrc}` : '';
   if (state.player.coverKey === coverKey) return;
+  // The same song's cover at a new address: its picture stays unless the new one loads.
+  const keepsPicture = coverSrc && String(state.player.coverKey || '').startsWith(`${playerTrackKey(track)}\n`);
   state.player.coverKey = coverKey;
   const loadId = (state.player.coverLoadId || 0) + 1;
   state.player.coverLoadId = loadId;
   els.coverButton.hidden = false;
   els.coverButton.classList.toggle('is-idle-placeholder', !track);
-  els.coverButton.style.backgroundImage = '';
+  if (!keepsPicture) els.coverButton.style.backgroundImage = '';
   els.coverButton.textContent = '';
-  if (track && coverRef) {
-    const coverSrc = `/cover/${encodeURIComponent(coverRef)}`;
+  if (coverSrc) {
     const probe = new Image();
     probe.onload = () => {
       if (state.player.coverLoadId !== loadId) return;
@@ -73514,7 +73779,7 @@ function renderGlobalPlayerCover(els, track) {
     };
     probe.onerror = () => {
       if (state.player.coverLoadId !== loadId) return;
-      els.coverButton.style.backgroundImage = '';
+      if (!keepsPicture) els.coverButton.style.backgroundImage = '';
       els.coverButton.hidden = false;
       els.coverButton.classList.remove('is-idle-placeholder');
     };
@@ -75214,9 +75479,8 @@ function syncCompactPlayerUi(snapshot = {}) {
   }
   scheduleCompactPlayerMetadataRowRefresh(els);
   if (els.cover) {
-    els.cover.style.backgroundImage = track?.coverRef
-      ? `url("/cover/${encodeURIComponent(track.coverRef)}")`
-      : '';
+    const coverSrc = playerCoverUrl(track);
+    els.cover.style.backgroundImage = coverSrc ? `url("${coverSrc}")` : '';
     els.cover.classList.toggle('is-idle-placeholder', !track);
     els.cover.disabled = !track && !['docked', 'rail_artbox'].includes(compactPlayerPresentation);
     const openLabel = compactPlayerPresentation === 'floating' ? 'Double-click to open album details' : 'Expand player; double-click or Arrow Up for album details';

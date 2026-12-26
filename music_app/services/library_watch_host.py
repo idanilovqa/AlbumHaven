@@ -12,6 +12,7 @@ background folder check, which resumes from its checkpoint after a restart.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import partial
 import logging
 from pathlib import Path
 import sys
@@ -372,7 +373,7 @@ class LibraryWatchHost:
                 runtime.config
             ),
             after_commit=self._after_commit,
-            reservation_acquirer=acquire_structural_tag_edit_reservation,
+            reservation_acquirer=partial(acquire_structural_tag_edit_reservation, caller="watcher"),
             publication_guard=runtime.library_watch_health_service.publication_guard,
             folder_file_counts=FolderFileCountStore(runtime.config),
             prepare_stable_file=(

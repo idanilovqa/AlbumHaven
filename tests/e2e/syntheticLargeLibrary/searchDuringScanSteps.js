@@ -1,4 +1,5 @@
 import { expect } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import { measureInteractionToPaint, samplePresses } from '../helpers/index.js';
 
@@ -21,6 +22,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
   const measurements = {};
   const timedSearch = async (key, query = QUERY) => {
     let submittedAt = 0;
+    startClock();
     const measurement = await measureInteractionToPaint(
       page,
       () => searchToolbarActions.search(query, { recordSubmissionBoundary() { submittedAt = Date.now(); } }),
@@ -28,7 +30,9 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
       // scan's own gallery refreshes, which do not hide the result.
       () => galleryActions.waitForFirstAlbumVisibleUnderHeading(ARTIST, { album: ALBUM, timeout: 120000 }),
     );
-    measurements[key] = { ...measurement, query, submittedMs: Date.now() - submittedAt };
+    const submittedMs = Date.now() - submittedAt;
+    await stopClock();
+    measurements[key] = { ...measurement, query, submittedMs };
   };
   const expectScanStillRunning = async (when) => {
     // A measure only means something if the scan was still running when it ended.

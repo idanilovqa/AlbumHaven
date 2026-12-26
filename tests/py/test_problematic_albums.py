@@ -831,8 +831,10 @@ def _ready_problematic_index(database_url):
     # Duplicate sources resolve before the backfill evaluates them (the warm-up is off in tests).
     with repository._search_connection_context() as connection:
         browse._load_duplicate_candidate_album_ids(connection, [], repository=repository)
-    if not problematic_index.refresh(repository):
-        problematic_index.wait_for_background_work()
+    problematic_index.refresh(repository)
+    # Readable is not up to date: while the pass a save queued evaluates the marks, a refresh answers at once and
+    # the list still shows the state before the save.
+    problematic_index.wait_for_background_work()
     assert problematic_index.refresh(repository), "The backfill makes the index readable."
 
 
@@ -1353,7 +1355,6 @@ def test_live_builder_bump_keeps_duplicate_results_readable_and_evaluates_their_
     assert owner_id not in {
         row[0] for row in sql(problematic_index._SCOPE_SQL, {
             "library_id": library_id, "album_ids": [other_id], "old_identities": [],
-            **problematic_index.musicbrainz_problem_labels.LABEL_PARAMETERS,
         })
     }, "Only linked_album_ids can reach the former twin."
     monkeypatch.setattr(problematic_index, "BUILDER_VERSION", "next")

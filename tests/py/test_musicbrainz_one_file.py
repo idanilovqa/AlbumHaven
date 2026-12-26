@@ -60,30 +60,57 @@ def test_the_exact_title_decides_the_whole_release_in_one_file():
 
 # -- Rows ------------------------------------------------------------------------------------------------------------
 
-def test_an_mp3_album_in_one_file_gets_one_split_row_waiting():
+def test_an_mp3_album_in_one_file_gets_its_cue_sheet_applied_and_a_split_row_waiting():
     rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
                          exceptions={})
-    # One row, waiting for approval: the file the app can cut is split, nothing written until approved.
+    # The sheet applies by itself, so the album shows as its songs at once; the split waits for approval.
     assert [(row["kind"], row["field"], row["mode"], row["current_value"], row["proposed_value"]) for row in rows] == [
+        (CUE_KIND, "cue", "auto", "Tidewater Hours.mp3", "11"),
         (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
 
 
-@pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.wv", "Album.tta", "Album.ape"])
-def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_waiting_for_approval(name):
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.m4a", "Album.ogg"])
+def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_applied(name):
     rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "review")]
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "auto")]
 
 
-def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_converted():
-    assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "convert"}
-    assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
-                                                 source="musicbrainz", exceptions={})] == [SPLIT_KIND]
+def test_the_split_formats_are_one_table_mp3_copied_and_every_rare_lossless_format_converted():
+    assert SPLIT_FORMATS == {".mp3": "copy", **{ending: "convert" for ending in (
+        ".iso.wv", ".wv", ".ape", ".tta", ".dsf", ".mdf")}}
+
+
+@pytest.mark.parametrize("name", ["Album.ISO.wv", "Album.wv", "Album.APE", "Album.tta", "Album.dsf", "Album.mdf"])
+def test_a_rare_lossless_file_gets_its_sheet_applied_and_its_split_waiting(name):
+    rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["mode"]) for row in rows] == [(CUE_KIND, "auto"), (SPLIT_KIND, "review")]
 
 
 def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks():
     rows = one_file_rows({"written_cues": [{"file_name": "Northbound Static.flac", "track_count": 12}]},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "review")]
+    assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "auto")]
+
+
+def test_a_written_sheet_of_a_file_the_app_cuts_keeps_its_split_row_under_the_same_key():
+    before = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}},
+                           source="musicbrainz", exceptions={})
+    # Once the sheet is written the album has several songs: its written sheet still ties the file to its rows, so
+    # the split row stays, with the key it was approved under.
+    after = one_file_rows({"written_cues": [{"part": 0, "file_part": 0, "file_name": "Tidewater Hours.mp3",
+                                             "shown_name": "Tidewater Hours.mp3", "track_count": 11}]},
+                          source="musicbrainz", exceptions={})
+    assert after == before
+    # A sheet whose file is no longer the album's file keeps only its own row, with its Undo.
+    apart = one_file_rows({"written_cues": [{"part": 0, "file_part": None, "file_name": "Tidewater Hours.mp3",
+                                             "track_count": 11}]}, source="musicbrainz", exceptions={})
+    assert [row["kind"] for row in apart] == [CUE_KIND]
+
+
+def test_an_undone_sheet_hides_only_its_own_row_and_the_split_row_waits_on():
+    rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
+                         exceptions={("cue", 0, 0, "Tidewater Hours.mp3", "11"): "removed_correction"})
+    assert [(row["kind"], row["mode"]) for row in rows] == [(SPLIT_KIND, "review")]
 
 
 def test_a_written_cue_sheet_is_listed_with_its_undo_whatever_its_recorded_track_count():
@@ -102,14 +129,15 @@ def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
     assert one_file_rows({}, source="musicbrainz", exceptions={}) == []
 
 
-def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_replacement():
+def test_a_cue_sheet_already_there_that_the_app_does_not_play_is_replaced_by_itself():
     rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10, "cue_present": True}},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "review")]
+    # Applied by itself as any sheet; its Undo puts the old sheet back.
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "auto")]
     # Written over the old sheet, it keeps its field: its Undo puts the old sheet back.
     written = one_file_rows({"written_cues": [{"file_name": "Salt and Cedar.flac", "track_count": 10, "replaced": True}]},
                             source="musicbrainz", exceptions={})
-    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review")]
+    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "auto")]
 
 
 def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
@@ -139,7 +167,8 @@ def test_several_files_each_get_their_own_row_numbered_by_their_part():
         (1, "Side A.mp3", 5, True), (2, "Side B.mp3", 2, True)]
     rows = one_file_rows({"several_files": parts}, source="discogs", exceptions={})
     assert [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"], row["mode"])
-            for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "5", "review"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
+            for row in rows] == [(CUE_KIND, 1, "Side A.mp3", "5", "auto"), (SPLIT_KIND, 1, "Side A.mp3", "5", "review"),
+                                 (CUE_KIND, 2, "Side B.mp3", "2", "auto"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
     # The same name in two folders is two rows: each file is its part.
     flacs = [{**part, "file_name": "image.flac", "shown_name": f"CD{part['part']}/image.flac"} for part in parts]
     assert [(row["kind"], row["track_number"]) for row in one_file_rows(
@@ -161,12 +190,14 @@ def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
     sheet = {"part": 2, "file_part": 1, "file_name": "Side B.mp3", "track_count": 2}
     rows = one_file_rows({"several_files": swapped, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
     assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == [
-        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 2, "Side A.mp3")]
+        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 1, "Side B.mp3"), (CUE_KIND, 2, "Side A.mp3"),
+        (SPLIT_KIND, 2, "Side A.mp3")]
     # Removed from the queue at its old place, the row of that file stays removed at its new one; the other file's
-    # row stays.
+    # rows stay.
     removed = {("split", 0, 2, "Side B.mp3", "2"): "removed"}
-    assert [row["current_value"] for row in one_file_rows({"several_files": swapped}, source="musicbrainz",
-                                                          exceptions=removed)] == ["Side A.mp3"]
+    assert [(row["kind"], row["current_value"]) for row in one_file_rows(
+        {"several_files": swapped}, source="musicbrainz", exceptions=removed)] == [
+        (CUE_KIND, "Side B.mp3"), (CUE_KIND, "Side A.mp3"), (SPLIT_KIND, "Side A.mp3")]
 
 
 def test_two_files_of_one_album_with_the_same_name_are_removed_one_at_a_time_by_their_folder():
@@ -175,18 +206,21 @@ def test_two_files_of_one_album_with_the_same_name_are_removed_one_at_a_time_by_
     runs = [{**_RUNS[0], "count": 2, "file_name": "Image.mp3", "shown_name": f"{disc}/Image.mp3",
              "release_position": position} for disc, position in (("CD1", 1), ("CD2", 3))]
     parts = file_parts(runs, _HEADINGS)
-    assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
-                                                          exceptions={})] == ["CD1/Image.mp3", "CD2/Image.mp3"]
+
+    def splits(exceptions):
+        return [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
+                                                              exceptions=exceptions) if row["kind"] == SPLIT_KIND]
+
+    assert splits({}) == ["CD1/Image.mp3", "CD2/Image.mp3"]
     # Removing one, at either place, leaves the other.
     for part in (1, 2):
-        removed = {("split", 0, part, "CD1/Image.mp3", "2"): "removed"}
-        assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
-                                                              exceptions=removed)] == ["CD2/Image.mp3"]
-    # A written sheet of one keeps its own row, written, beside the other's split.
+        assert splits({("split", 0, part, "CD1/Image.mp3", "2"): "removed"}) == ["CD2/Image.mp3"]
+    # A written sheet of one keeps its own row, written, and both files keep their split.
     sheet = {"part": 2, "file_part": 2, "file_name": "Image.mp3", "shown_name": "CD2/Image.mp3", "track_count": 2}
     rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["current_value"]) for row in rows] == [(SPLIT_KIND, "CD1/Image.mp3"),
-                                                                    (CUE_KIND, "CD2/Image.mp3")]
+    assert [(row["kind"], row["current_value"]) for row in rows] == [
+        (CUE_KIND, "CD1/Image.mp3"), (SPLIT_KIND, "CD1/Image.mp3"), (CUE_KIND, "CD2/Image.mp3"),
+        (SPLIT_KIND, "CD2/Image.mp3")]
 
 
 def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_several_files():
@@ -194,9 +228,9 @@ def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_severa
 
     parts = file_parts(_RUNS, _HEADINGS)
     # The sheet of a file now among the runs is that file's row; one whose file is not, a row of its own (part 0).
-    for file_part, expected in ((1, [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3")]),
-                                (None, [(SPLIT_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3"),
-                                        (CUE_KIND, 0, "Whole Album.mp3")])):
+    each = [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 1, "Side A.mp3"), (CUE_KIND, 2, "Side B.mp3"),
+            (SPLIT_KIND, 2, "Side B.mp3")]
+    for file_part, expected in ((1, each), (None, [*each, (CUE_KIND, 0, "Whole Album.mp3")])):
         name = "Side A.mp3" if file_part else "Whole Album.mp3"
         sheet = {"part": 0, "file_part": file_part, "file_name": name, "track_count": 7}
         rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
@@ -468,8 +502,10 @@ class _Database:
     def __init__(self, written=None, segments=SEGMENTS):
         self.statements, self.steps, self.written = [], {}, written
         self.segments = list(segments)
-        # A handed-off split's parts still waiting for their apply, and the originals done splits keep handed off.
-        self.waiting, self.kept = False, []
+        # A handed-off split's parts still waiting for their apply, and whether it was published (its original's
+        # path handed off by the apply). Each transaction is numbered, with the one each statement ran in.
+        self.waiting, self.published = False, True
+        self.transactions, self.ran_in, self.open = 0, [], 0
 
     def __call__(self, _url):
         return self
@@ -478,9 +514,12 @@ class _Database:
         import copy
 
         self._before = copy.deepcopy((self.steps, self.written))
+        self.transactions += 1
+        self.open += 1
         return self
 
     def __exit__(self, kind, *_exc):
+        self.open -= 1
         # A transaction that raised keeps nothing it wrote, as Postgres rolls it back.
         if kind is not None:
             self.steps, self.written = self._before
@@ -488,10 +527,18 @@ class _Database:
 
     def execute(self, sql, params=None):
         self.statements.append((sql, params))
+        self.ran_in.append(self.transactions)
         if "insert into library.musicbrainz_file_steps" in sql:
             step = len(self.steps) + 1
             self.steps[step] = {**params, "state": "planned", "moves": json.loads(params["moves"])}
             return _Result({"id": step})
+        if "update library.musicbrainz_file_steps set reason" in sql:
+            # An open step's reason: noted once, answered only when it changed.
+            step = self.steps[params["id"]]
+            if step["state"] != "planned" or step.get("reason") == params["reason"]:
+                return _Result()
+            step["reason"] = params["reason"]
+            return _Result({"id": params["id"]})
         if "update library.musicbrainz_file_steps" in sql:
             self.steps[params["id"]].update(state=params["state"], reason=params["reason"])
             return _Result()
@@ -508,9 +555,7 @@ class _Database:
         if "cue_track_segments" in sql:
             return _Result([{"track_id": track, "start_frame": start} for track, start in self.segments])
         if "track_file_handoffs" in sql and "'new'" in sql:
-            return _Result({"waiting": self.waiting})
-        if "track_file_handoffs" in sql and "'original'" in sql:
-            return _Result([{"library_id": 7, "step_id": step, "path": path} for step, path in self.kept])
+            return _Result({"waiting": self.waiting, "published": self.published})
         return _Result()
 
     def undone(self):
@@ -550,8 +595,9 @@ class _Changes:
         self.events.append(("apply", step_id, sorted(Path(path).name for path in entries), action))
         return None if self.playing else {"tracks": len(entries)}
 
-    def release_step(self, _connection, _library_id, step_id):
+    def release_step(self, connection, _library_id, step_id):
         self.events.append(("release_step", step_id))
+        self.released_in = getattr(connection, "transactions", None)
 
     def release_originals(self, _connection, _library_id, step_id):
         self.events.append(("release_originals", step_id))
@@ -560,8 +606,24 @@ class _Changes:
         return set(originals) if self.playing else set()
 
 
+class _OldFiles:
+    """replaced_files_postgres as a split uses it: what became of the original as given (the file itself stays), and
+    each outcome recorded, in ``recorded``."""
+
+    def __init__(self, recorded, outcome=("in_bin", None), listed=False):
+        self.recorded, self.outcome, self.listed = recorded, outcome, listed
+
+    def move_to_bin(self, _config, _file):
+        return self.outcome
+
+    def record(self, _connection, **record):
+        self.recorded.append(record)
+        return self.listed
+
+
 def _steps(database, **options):
     reconciled = []
+    options.setdefault("old_files", _OldFiles([]))
     options.setdefault("file_changes", _Changes())
     options.setdefault("read_entry", lambda path, _root: {"path": str(path)})
     options.setdefault("stored_levels", _measured_six_seconds)
@@ -1089,8 +1151,8 @@ def one_file_album(tmp_path):
 
 
 def _split_steps(database, removed):
-    return _steps(database, remove_original=lambda removal: (removed.append(removal),
-                                                              Path(removal["source"]).unlink()))[0]
+    """What became of its originals is told in ``removed``."""
+    return _steps(database, old_files=_OldFiles(removed))[0]
 
 
 def test_an_mp3_is_cut_into_its_tracks_tagged_and_only_then_its_original_removed(one_file_album):
@@ -1101,8 +1163,10 @@ def test_an_mp3_is_cut_into_its_tracks_tagged_and_only_then_its_original_removed
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
     assert steps.split(_plan(one_file_album)) is None
     names = sorted(path.name for path in one_file_album.iterdir())
-    assert names == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
-    for number, name in enumerate(names, start=1):
+    # The original stays in its folder, recorded for the Recycle Bin.
+    assert names == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3",
+                     "Tidewater Hours.mp3"]
+    for number, name in enumerate(names[:3], start=1):
         audio = MutagenFile(one_file_album / name, easy=True)
         assert abs(audio.info.length - 2.0) <= 1.0
         assert audio["tracknumber"] == [str(number)] and audio["album"] == ["Tidewater Hours"]
@@ -1127,7 +1191,7 @@ def test_an_mp3_cut_into_its_tracks_keeps_its_embedded_cover_on_every_part(one_f
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
     assert steps.split(_plan(one_file_album)) is None
-    parts = sorted(one_file_album.glob("*.mp3"))
+    parts = sorted(one_file_album.glob("0*.mp3"))
     assert len(parts) == 3
     for part in parts:
         assert [bytes(frame.data) for frame in ID3(part).getall("APIC")] == [made_cover.getvalue()]
@@ -1149,7 +1213,7 @@ def test_an_mp3_cut_into_its_tracks_carries_its_album_tags_with_every_value(one_
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
     assert steps.split(_plan(one_file_album)) is None
-    parts = sorted(one_file_album.glob("*.mp3"))
+    parts = sorted(one_file_album.glob("0*.mp3"))
     assert len(parts) == 3
     for part in parts:
         easy = EasyID3(part)
@@ -1196,7 +1260,7 @@ def test_an_mp3s_own_comment_goes_to_its_parts_but_no_itunes_player_data(one_fil
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
     assert steps.split(_plan(one_file_album)) is None
-    for part in sorted(one_file_album.glob("*.mp3")):
+    for part in sorted(one_file_album.glob("0*.mp3")):
         tags = ID3(part)
         texts = [str(text) for frame in tags.getall("COMM") for text in frame.text]
         assert "Recorded at the harbor" in texts and not any(text.startswith(" 0000") for text in texts)
@@ -1222,7 +1286,7 @@ def test_a_converted_split_records_its_temporary_cover_and_recovery_removes_it(d
         covers[0].write_bytes(b"cover")
         if state == "source gone":
             (disc_image_album / "Tidewater Hours.iso.wv").rename(disc_image_album / "elsewhere.bin")
-        database.steps[1] = {"state": "planned"}
+        database.steps[1], database.waiting = {"state": "planned"}, True  # A crash before its apply.
         steps.recover({"id": 1, "kind": "split", "library_id": 7, "album_key": "k", "moves": [move]})
         assert not covers[0].exists(), state
 
@@ -1305,7 +1369,7 @@ def test_a_part_name_already_taken_stops_the_split_before_any_file_is_touched(on
     assert removed == []
 
 
-@pytest.mark.parametrize("name", ["Album.flac", "Album.wv"])
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wav"])
 def test_other_formats_are_never_split(tmp_path, name):
     database = _Database()
     steps, _reconciled = _steps(database)
@@ -1445,15 +1509,17 @@ def disc_image_album(tmp_path):
     return _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={}))
 
 
-def _split_image(folder: Path, made: str) -> list[Path]:
+def _split_image(folder: Path, made: str, name: str = "Tidewater Hours.iso.wv") -> list[Path]:
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(folder))
-    assert steps.split(_plan(folder, name="Tidewater Hours.iso.wv", format=made)) is None
+    assert steps.split(_plan(folder, name=name, format=made)) is None
     assert len(removed) == 1 and [step["state"] for step in database.steps.values()] == ["done"]
     # The step records the format its parts were made in: recovery never reads the setting.
     assert [move["format"] for step in database.steps.values() for move in step["moves"]] == [made]
-    return sorted(folder.iterdir())
+    [original] = [Path(handed["file"]["source"]) for handed in removed]
+    assert original == folder / name and original.exists(), "recorded for the Recycle Bin, never taken out by the app"
+    return sorted(path for path in folder.iterdir() if path != original)
 
 
 def _samples(path: Path, rate: int) -> list[int]:
@@ -1620,6 +1686,80 @@ def test_a_high_sample_rate_disc_image_makes_mp3_parts_at_its_familys_rate(tmp_p
         assert abs(decoded_length(str(part)) - 2.0) <= 0.05
 
 
+# Every rare lossless format the library holds is converted the same way, not only a disc image.
+@pytest.mark.parametrize("ending", [".wv", ".tta"])
+def test_a_rare_lossless_album_file_splits_into_flac_files_that_joined_are_its_every_sample(tmp_path, ending):
+    source = write_tagged_track(tmp_path / f"Tidewater Hours{ending}", seconds=6, tags={"genre": "Shoegaze"})
+    samples = _pcm(str(source), "s16le")
+
+    parts = _split_image(tmp_path, "flac", source.name)
+
+    assert [part.name for part in parts] == ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac",
+                                             "03 - Copper Morning.flac"]
+    assert b"".join(_pcm(str(part), "s16le") for part in parts) == samples
+
+
+def test_a_cd_image_with_its_table_of_contents_splits_into_flac_files_of_its_audio(tmp_path):
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+    from tests.py.lossless_formats_testing import ImageTrack, write_cd_image
+
+    image = write_cd_image(tmp_path, "Tidewater Hours", [ImageTrack(150), ImageTrack(150), ImageTrack(150)])
+
+    parts = [part for part in _split_image(tmp_path, "flac", image.name) if part.suffix == ".flac"]
+
+    assert [part.name for part in parts] == ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac",
+                                             "03 - Copper Morning.flac"]
+    assert all(abs(decoded_length(str(part)) - 2.0) <= 0.05 for part in parts)
+
+
+def test_a_cd_image_without_its_table_of_contents_is_not_split_and_is_kept(tmp_path):
+    from tests.py.lossless_formats_testing import ImageTrack, write_cd_image
+
+    image = write_cd_image(tmp_path, "Tidewater Hours", [ImageTrack(150)] * 3, descriptor=False)
+    kept = image.read_bytes()
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+
+    reason = steps.split(_plan(tmp_path, name=image.name, format="flac"))
+
+    # Raw CD sectors are audio only by their table of contents: without it nothing is guessed.
+    assert reason == "This album's audio could not be read, so nothing was converted."
+    assert removed == [] and [path.name for path in tmp_path.iterdir()] == [image.name]
+    assert image.read_bytes() == kept
+
+
+def test_a_dsd_stream_file_splits_into_24_bit_flac_at_half_its_decoded_rate_with_its_tags_and_cover(tmp_path):
+    from mutagen import id3
+    from mutagen.dsf import DSF
+    from mutagen.flac import FLAC
+
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+    from tests.py.lossless_formats_testing import dsf_audio
+
+    source = tmp_path / "Tidewater Hours.dsf"
+    source.write_bytes(dsf_audio(6, whole=True))
+    import io
+
+    from PIL import Image
+
+    picture = io.BytesIO()
+    Image.new("RGB", (8, 8), (40, 90, 140)).save(picture, format="PNG")
+    cover = picture.getvalue()
+    tagged = DSF(source)
+    tagged.add_tags()
+    tagged.tags.add(id3.TCON(text="Shoegaze"))
+    tagged.tags.add(id3.APIC(mime="image/png", type=3, data=cover))
+    tagged.save()
+
+    for part in _split_image(tmp_path, "flac", source.name):
+        audio = FLAC(part)
+        # DSD64 has no PCM form to keep: 24-bit PCM at 176.4 kHz, as a disc image's DSD.
+        assert (audio.info.sample_rate, audio.info.bits_per_sample) == (176400, 24)
+        assert abs(decoded_length(str(part)) - 2.0) <= 0.05
+        assert audio["genre"] == ["Shoegaze"] and [found.data for found in audio.pictures] == [cover]
+
+
 @pytest.mark.parametrize("made", ["flac", "mp3"])
 def test_a_dsd_wavpack_disc_image_is_decoded_at_its_speed_and_split(tmp_path, made):
     from mutagen import File as MutagenFile
@@ -1773,11 +1913,20 @@ def test_undo_of_corrections_keeps_a_sheet_changed_since_and_its_copy(tmp_path):
 
 # -- A split published as one file change (library_file_changes) ----------------------------------------------------
 
+class _TellsEvents(_OldFiles):
+    def move_to_bin(self, _config, file):
+        self.recorded.append(("to_bin", Path(file["source"]).name))
+        return self.outcome
+
+    def record(self, _connection, **record):
+        self.recorded.append(("recorded", record["kind"], record["state"]))
+        return False
+
+
 def _publishing_split(folder, events, **database):
     database = _Database(**database)
     steps, reconciled = _steps(database, file_changes=_Changes(events),
-                               remove_original=lambda removal: (events.append(("removed", Path(removal["source"]).name)),
-                                                                Path(removal["source"]).unlink()))
+                               old_files=_TellsEvents(events))
     steps._root_of = lambda _path: ("root-1", str(folder))
     return database, steps, reconciled
 
@@ -1796,7 +1945,7 @@ def test_a_split_hands_its_parts_to_their_tracks_before_writing_and_publishes_th
         ("hand_off", 1, 5, [(11, parts[0], 0.0, "Tidewater Hours.mp3", False),
                             (12, parts[1], 2.0, "Tidewater Hours.mp3", False),
                             (13, parts[2], 4.0, "Tidewater Hours.mp3", False)]),
-        ("prove", 1), ("apply", 1, parts, "Split"), ("removed", "Tidewater Hours.mp3"), ("release_originals", 1)]
+        ("prove", 1), ("apply", 1, parts, "Split"), ("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "in_bin")]
     assert [step["state"] for step in database.steps.values()] == ["done"]
     # The library knows the parts at once: nothing waits for a scan of them.
     assert not [item for item in reconciled if str(item.get("queued", "")).endswith(".mp3")]
@@ -1838,11 +1987,11 @@ def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it
     assert step["state"] == "planned"
 
     events.clear()
-    steps._file_changes.playing = False
+    steps._file_changes.playing, database.waiting = False, True  # Not applied: its parts still wait.
     steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
                    "moves": step["moves"]})
     # Every part named: proven again (it is idempotent), published, and only then the original out.
-    assert [event[0] for event in events] == ["prove", "apply", "removed", "release_originals"]
+    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
     assert database.steps[step_id]["state"] == "done"
 
 
@@ -1855,52 +2004,96 @@ def test_recovery_of_a_handed_off_split_not_proven_removes_its_parts_and_release
 
     assert [event[0] for event in events] == ["hand_off", "release_step"]
     assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"]
+    # Released and failed in one transaction: no crash can leave the step open with its paths released, which
+    # would read as a split published.
+    [failed_in] = [database.ran_in[index] for index, (sql, params) in enumerate(database.statements)
+                   if "update library.musicbrainz_file_steps" in sql and (params or {}).get("state") == "failed"]
+    assert steps._file_changes.released_in == failed_in
 
 
-def test_an_original_the_recycle_bin_refuses_stays_on_disk_the_split_is_complete_and_log_history_says_so(
-        one_file_album):
-    from music_app.services.musicbrainz_file_steps import FileStepFailed
+def test_a_split_refused_because_its_album_is_being_saved_releases_its_paths_with_its_failure(one_file_album,
+                                                                                              monkeypatch):
+    from music_app.services import save_tasks
 
+    monkeypatch.setattr(save_tasks, "acquire_structural_tag_edit_reservation", lambda _keys: None)
     events = []
-    database = _Database()
-    refusal = "Tidewater Hours.mp3 could not be moved to the Recycle Bin: The file is too large."
+    database, steps, _reconciled = _publishing_split(one_file_album, events)
 
-    def refuse(_removal):
-        events.append(("refused",))
-        raise FileStepFailed(refusal)
+    assert steps.split(_plan(one_file_album, album_id=5)) == "Tidewater Hours.mp3 is being saved, so it was not split."
 
-    steps, _reconciled = _steps(database, file_changes=_Changes(events), remove_original=refuse)
+    # Its parts' paths are free again, so a later split of the album is not refused by its own leftovers.
+    assert [event[0] for event in events] == ["hand_off", "release_step"]
+    [failed_in] = [database.ran_in[index] for index, (sql, params) in enumerate(database.statements)
+                   if "update library.musicbrainz_file_steps" in sql and (params or {}).get("state") == "failed"]
+    assert steps._file_changes.released_in == failed_in
+
+
+def test_a_split_moves_its_exact_original_once_its_parts_are_published_with_no_connection_held(one_file_album):
+    status = (one_file_album / "Tidewater Hours.mp3").stat()
+    database, recorded, given = _Database(), [], []
+    row = {"field": "split", "run_id": "run"}
+
+    class Bin(_OldFiles):
+        def move_to_bin(self, config, file):
+            given.append((file, sorted(path.name for path in one_file_album.glob("0*.mp3")), database.open))
+            return super().move_to_bin(config, file)
+
+    steps = _steps(database, old_files=Bin(recorded, listed=True), recount=lambda key: recorded.append(key))[0]
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+
+    assert steps.split(_plan(one_file_album, album_id=5, queue_row=row)) is None
+
+    [(file, parts, connections)] = given
+    assert (file["root_id"], file["root_path"], file["size"], file["mtime_ns"]) == (
+        "root-1", str(one_file_album), status.st_size, status.st_mtime_ns)
+    assert parts == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
+    assert connections == 0
+    [stored, counted] = recorded
+    assert (stored["library_id"], stored["album_key"], stored["kind"], stored["step_id"], stored["file"], stored["state"],
+            stored["reason"], stored["queue_row"]) == (
+        7, "marlow kite|tidewater hours", "split", 1, file, "in_bin", None, row)
+    assert counted == "marlow kite|tidewater hours", "its finished row is counted once the step is done"
+
+
+@pytest.mark.parametrize("outcome,state", [
+    (("in_bin", None), "done"), (("not_moved", "too_large"), "done"), (("not_moved", "unsupported"), "done"),
+    (("unknown", None), "done"), (("not_moved", "in_use"), "planned"), (None, "planned")])
+def test_a_split_stands_whatever_becomes_of_its_original_and_only_one_to_try_again_keeps_its_step_open(
+        one_file_album, outcome, state):
+    database, recorded = _Database(), []
+    steps = _steps(database, old_files=_OldFiles(recorded, outcome))[0]
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
 
     assert steps.split(_plan(one_file_album, album_id=5)) is None
 
-    # Applied first, then refused: the parts play, the original stays where it was, never deleted, and still out of
-    # the library (its path stays handed off); the step is done and Log History says why the original stayed.
-    assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused"]
-    assert (one_file_album / "Tidewater Hours.mp3").exists() and len(list(one_file_album.glob("0*.mp3"))) == 3
-    assert [step["state"] for step in database.steps.values()] == ["done"]
-    [entry] = [payload.obj for _sql, params in database.statements if isinstance(params, dict)
-               for payload in params.get("payloads") or ()]
-    assert (entry["action"], entry["message"]) == (
-        "Original kept", f"{refusal} It stays in its folder, out of the library.")
+    assert len(list(one_file_album.glob("0*.mp3"))) == 3
+    assert [(stored["state"], stored["reason"]) for stored in recorded] == ([] if outcome is None else [outcome])
+    assert [step["state"] for step in database.steps.values()] == [state]
+    if state == "planned":  # The writer's next pass over the open steps tries again, and ends it.
+        [(step_id, step)] = database.steps.items()
+        steps._old_files.outcome, steps._length, database.published = ("in_bin", None), lambda _path: 2.0, True
+        steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
+                       "moves": step["moves"]})
+        assert recorded[-1]["state"] == "in_bin" and step["state"] == "done"
 
 
-def test_an_original_without_a_recycle_bin_goes_to_its_roots_trash_folder_never_deleted(one_file_album, monkeypatch):
-    from music_app.services import musicbrainz_file_steps
+@pytest.mark.parametrize("platform,enabled,reason", [
+    ("win32", False, "switched_off"), ("win32", None, "switched_off"), ("linux", True, "unsupported"),
+    ("darwin", True, "unsupported")])
+def test_where_the_app_uses_no_recycle_bin_the_old_file_stays_with_its_reason(tmp_path, platform, enabled, reason):
+    from music_app.services.musicbrainz_file_steps import plan_removal
+    from music_app.services.replaced_files_postgres import move_to_bin
 
-    real_plan = musicbrainz_file_steps.plan_removal
-    monkeypatch.setattr(musicbrainz_file_steps, "plan_removal",
-                        lambda path, root, *, today: real_plan(path, root, today=today, recycle_bin=lambda _p: False))
-    original = (one_file_album / "Tidewater Hours.mp3").read_bytes()
-    database = _Database()
-    steps, _reconciled = _steps(database, file_changes=_Changes())
-    steps._root_of = lambda _path: ("root-1", str(one_file_album))
-    steps._today = lambda: __import__("datetime").date(2026, 12, 23)
+    path = tmp_path / "Tidewater Hours.ape"
+    path.write_bytes(b"the whole album")
+    file = {**plan_removal(str(path)), "root_id": "root-1", "root_path": str(tmp_path)}
+    config = {} if enabled is None else {"ALBUM_HAVEN_RECYCLE_BIN_ENABLED": enabled}
 
-    assert steps.split(_plan(one_file_album, album_id=5)) is None
-
-    [kept] = list(one_file_album.rglob("Tidewater Hours.mp3"))
-    assert kept.read_bytes() == original and "2026-12-23" in kept.parts
+    assert move_to_bin(config, file, platform=platform) == ("not_moved", reason)
+    path.write_bytes(b"another album under its name")
+    assert move_to_bin(config, file, platform=platform) == ("kept", None)
+    path.unlink()
+    assert move_to_bin(config, file, platform=platform) == ("gone", None)
 
 
 def _handed_off_split(folder, *, parts_there):
@@ -1925,8 +2118,9 @@ def test_recovery_publishes_a_proven_split_whose_original_went_before_its_apply(
 
     steps.recover(step)
 
-    # Every part there: proven and published first, so the tracks play them; then finished (nothing to take out).
-    assert [event[0] for event in events] == ["prove", "apply", "release_originals"]
+    # Every part there: proven and published first, so the tracks play them; then the original, gone from its folder, is
+    # looked for in the bin, where a stopped server may have put it.
+    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
     assert database.steps[1]["state"] == "done"
 
 
@@ -1938,7 +2132,7 @@ def test_recovery_of_a_split_applied_before_its_original_went_only_finishes_it(o
 
     steps.recover(step)
 
-    assert [event[0] for event in events] == ["release_originals"] and database.steps[1]["state"] == "done"
+    assert [event[0] for event in events] == ["to_bin", "recorded"] and database.steps[1]["state"] == "done"
 
 
 def test_recovery_of_a_split_whose_original_and_a_part_are_gone_says_so_and_releases_its_paths(one_file_album):
@@ -1958,19 +2152,7 @@ def test_recovery_of_a_split_whose_original_and_a_part_are_gone_says_so_and_rele
     assert entry["message"] == reason
 
 
-def test_a_kept_originals_path_is_released_once_the_file_is_gone(one_file_album):
-    events = []
-    database, steps, _reconciled = _publishing_split(one_file_album, events)
-    there = one_file_album / "Tidewater Hours.mp3"
-    database.kept = [(1, str(there)), (2, str(one_file_album / "Deleted.mp3"))]
-
-    steps.release_gone_originals()
-
-    # Only the original no longer on disk is read by scans again; the one still there stays out of the library.
-    assert events == [("release_originals", 2)]
-
-
-def test_a_scan_leaves_a_kept_originals_path_out():
+def test_a_scan_leaves_an_open_splits_original_out():
     from music_app.services.file_lock_keys import local_path_key
     from music_app.services.library_file_changes import handed_off
 
@@ -1983,6 +2165,110 @@ def test_a_scan_leaves_a_kept_originals_path_out():
 
     found = handed_off(Connection(), {kept: {"path": kept}, other: {"path": other}})
     assert found.skip == frozenset({kept}) and found.ready == ()
+
+
+def _messages(database):
+    return [payload.obj["message"] for _sql, params in database.statements if isinstance(params, dict)
+            for payload in params.get("payloads") or ()]
+
+
+@pytest.mark.parametrize("waiting,parts_there", [(True, 0), (True, 2), (False, 3)])
+def test_recovery_leaves_a_split_as_it_is_while_its_root_cannot_be_read(one_file_album, monkeypatch, waiting,
+                                                                         parts_there):
+    from music_app.services import musicbrainz_one_file_steps
+
+    # The drive or share dropped out: what is not there is not gone.
+    monkeypatch.setattr(musicbrainz_one_file_steps, "missing_reason_for_path", lambda _root, _path: "unreachable")
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events)
+    step = _handed_off_split(one_file_album, parts_there=parts_there)
+    database.steps[1], database.waiting = {"state": "planned"}, waiting
+
+    assert steps.recover(step) is None
+    assert events == [] and database.steps[1]["state"] == "planned" and _messages(database) == []
+
+
+def _published_split(folder, events, **removal):
+    """A split published and still open: its parts on disk, its original in its folder."""
+    database, steps, _reconciled = _publishing_split(folder, events)
+    source = folder / "Tidewater Hours.mp3"
+    audio = source.read_bytes()
+    step = _handed_off_split(folder, parts_there=3)
+    source.write_bytes(audio)
+    step["moves"][0]["removal"].update(removal)
+    database.steps[1], database.waiting, database.published = {"state": "planned"}, False, True
+    steps._length = lambda _path: 2.0
+    return database, steps, step, source
+
+
+def test_recovery_never_takes_out_the_original_of_a_split_that_was_not_published(one_file_album):
+    events = []
+    database, steps, step, source = _published_split(one_file_album, events)
+    # A failed split whose paths were released, its failure never recorded (a crash between the two, as older
+    # versions could leave it): no part waits, and nothing says it was published.
+    database.published = False
+    for part in step["moves"][0]["parts"]:
+        Path(part["target"]).unlink()
+
+    assert steps.recover(step) is None
+
+    assert source.exists() and events == [], "the only copy stays where it is"
+    assert database.steps[1]["state"] == "cancelled"
+
+
+def test_recovery_keeps_the_original_of_a_published_split_while_a_part_is_missing_or_wrong(one_file_album):
+    for wrong in ("missing", "short"):
+        events = []
+        database, steps, step, source = _published_split(one_file_album, events)
+        if wrong == "missing":
+            Path(step["moves"][0]["parts"][1]["target"]).unlink()
+        else:
+            steps._length = lambda _path: 0.5
+
+        assert steps.recover(step) is None
+
+        # The original is the only whole copy of that song: it stays, and scans read it again.
+        assert source.exists() and events == [("recorded", "split", "kept")]
+        assert database.steps[1]["state"] == "done"
+        assert _messages(database) == [
+            "Tidewater Hours.mp3 was kept in its folder: 02 - Low Tide Signal.mp3 of its split is missing."
+            if wrong == "missing" else
+            "Tidewater Hours.mp3 was kept in its folder: 01 - Harbor Gate.mp3 of its split does not play as cut."]
+
+
+def test_another_file_under_the_originals_name_is_never_taken_out(one_file_album):
+    replaced = "Tidewater Hours.mp3 has been replaced by another file, so it was left where it is."
+    events = []
+    database, steps, step, source = _published_split(one_file_album, events)
+    steps._old_files.outcome = ("kept", None)
+
+    assert steps.recover(step) is None
+
+    # Nothing moved; the step ends with one plain line, and the file there is read by scans as any other.
+    assert source.exists() and events == [("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "kept")]
+    assert database.steps[1]["state"] == "done" and _messages(database) == [replaced]
+
+
+def test_recovery_takes_no_original_out_while_its_album_is_being_saved(one_file_album, monkeypatch):
+    from music_app.services import save_tasks
+
+    events = []
+    database, steps, step, source = _published_split(one_file_album, events)
+    monkeypatch.setattr(save_tasks, "acquire_structural_tag_edit_reservation", lambda _keys: None)
+
+    assert steps.recover(step) is None
+    assert source.exists() and events == [] and database.steps[1]["state"] == "planned"
+
+
+def test_an_original_the_user_took_away_finishes_its_split_without_a_retry_line(one_file_album):
+    events = []
+    database, steps, step, source = _published_split(one_file_album, events)
+    source.unlink()
+    steps._old_files.outcome = ("gone", None)
+
+    assert steps.recover(step) is None
+    assert events == [("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "gone")] and database.steps[1]["state"] == "done"
+    assert _messages(database) == []
 
 
 @pytest.mark.parametrize("case", ["held", "written before the root was kept", "root removed", "root's path changed"])

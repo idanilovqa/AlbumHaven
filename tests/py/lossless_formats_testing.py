@@ -76,10 +76,12 @@ def ape_header(seconds: int) -> bytes:
     return bytes(head) + bytes(4096)
 
 
-def dsf_audio(seconds: int) -> bytes:
+def dsf_audio(seconds: int, *, whole: bool = False) -> bytes:
     """A DSF file's DSD, fmt and data chunks for `seconds` of stereo DSD64, with no metadata chunk. Its data
-    chunk holds one block of silence per channel: the length is the fmt chunk's sample count over its rate."""
-    data = b"\x69" * (_DSF_BLOCK * 2)
+    chunk holds one block of silence per channel: the length is the fmt chunk's sample count over its rate.
+    ``whole``: every block of its length, so it decodes as long as it says."""
+    blocks = -(-DSD64 * seconds // 8 // _DSF_BLOCK) if whole else 1
+    data = b"\x69" * (_DSF_BLOCK * 2 * blocks)
     fmt = struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, 2, 2, DSD64, 1, DSD64 * seconds, _DSF_BLOCK, 0)
     body = fmt + struct.pack("<4sQ", b"data", 12 + len(data)) + data
     return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(body), 0) + body

@@ -259,10 +259,7 @@ _SCOPE_TEMPLATE = """
           offset 0
         ) files
         where tracks.album_id = scoped.id
-      ), '{}'::text[]) as identities,
-      -- The library owner's MusicBrainz labels (0393), in this statement: the batch reads them with its scope.
-      """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
-        as musicbrainz_labels
+      ), '{}'::text[]) as identities{labels}
     from scoped
     left join lateral (
       select albums.album_key
@@ -273,9 +270,13 @@ _SCOPE_TEMPLATE = """
 """
 # The scope of the albums ``%(album_ids)s`` names, with the duplicate identities they had before (a copy they no
 # longer match is rewritten too): given as ``%(old_identities)s``, or, for an index batch, read from their stored
-# items in the same statement.
-_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", "from unnest(%(old_identities)s::text[]) old")
-_STORED_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{old_identities}", """from library.problematic_index_items items
+# items in the same statement. Only the batch reads the library owner's MusicBrainz labels (0393) with it: a save
+# has no use for them and would wait for them.
+_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{labels}", "").replace(
+    "{old_identities}", "from unnest(%(old_identities)s::text[]) old")
+_STORED_SCOPE_SQL = _SCOPE_TEMPLATE.replace("{labels}", """,
+      """ + musicbrainz_problem_labels.album_labels_column(library_id="%(library_id)s", album_id="scoped.id") + """
+        as musicbrainz_labels""").replace("{old_identities}", """from library.problematic_index_items items
       cross join lateral unnest(items.duplicate_identities) old
       where items.library_id = %(library_id)s and items.album_id = any(%(album_ids)s::bigint[]) and old <> ''""")
 

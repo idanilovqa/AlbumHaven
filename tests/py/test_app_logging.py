@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import io
+import linecache
 import logging
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+import re
+import sys
+import tokenize
 from types import SimpleNamespace
 
 import pytest
@@ -36,6 +42,122 @@ def test_configure_app_logging_is_console_only_and_creates_no_log_directory(tmp_
             if handler not in original_handlers:
                 handler.close()
         root_logger.handlers = original_handlers
+
+
+@pytest.fixture
+def app_log():
+    """What the app's own logging setup writes for the loggers `asyncio` and `tests.app_log`; the process gets its
+    logging back afterwards."""
+    root_logger = logging.getLogger()
+    asyncio_logger = logging.getLogger("asyncio")
+    before = (root_logger.level, list(root_logger.handlers), list(asyncio_logger.filters), logging.getLogRecordFactory())
+    written = io.StringIO()
+    handler = logging.StreamHandler(written)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root_logger.handlers = [handler]
+    asyncio_logger.filters = []
+    try:
+        app_logging.configure_app_logging(SimpleNamespace(config={}, logger=logging.getLogger("tests.app_log.app")))
+        yield written
+    finally:
+        root_logger.setLevel(before[0])
+        root_logger.handlers = before[1]
+        asyncio_logger.filters = before[2]
+        logging.setLogRecordFactory(before[3])
+
+
+@pytest.fixture
+def source_reads(monkeypatch):
+    """The source files read for their lines, none of them cached yet."""
+    reads = []
+    real_open = tokenize.open
+    monkeypatch.setattr(tokenize, "open", lambda name: reads.append(name) or real_open(name))
+    linecache.clearcache()
+    return reads
+
+
+def _fail_with_a_cause():
+    try:
+        raise KeyError("the cause")
+    except KeyError as error:
+        raise RuntimeError("the failure") from error
+
+
+def test_a_callback_that_fails_on_the_event_loop_is_logged_without_reading_source(app_log, source_reads):
+    """asyncio logs a failed callback on the loop itself. On a cold disk, reading the source files for its traceback
+    held every request for 2.2 seconds."""
+    async def run():
+        asyncio.get_running_loop().call_soon(_fail_with_a_cause)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+
+    text = app_log.getvalue()
+    assert source_reads == []
+    assert "ERROR asyncio: Exception in callback _fail_with_a_cause()" in text
+    assert text.count("Traceback (most recent call last):") == 2
+    assert re.search(r'File ".*test_app_logging\.py", line \d+, in _fail_with_a_cause\n', text)
+    assert "KeyError: 'the cause'" in text and "RuntimeError: the failure" in text
+    assert "direct cause of the following exception" in text
+    assert 'raise RuntimeError("the failure")' not in text
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="exception groups are new in Python 3.11")
+def test_an_exception_group_logged_on_the_event_loop_reads_no_source(app_log, source_reads):
+    async def run():
+        try:
+            try:
+                _fail_with_a_cause()
+            except RuntimeError as error:
+                raise ExceptionGroup("several", [error])  # noqa: F821
+        except Exception:
+            logging.getLogger("tests.app_log").exception("The group failed.")
+
+    asyncio.run(run())
+
+    assert source_reads == []
+    assert "The group failed." in app_log.getvalue() and "KeyError: 'the cause'" in app_log.getvalue()
+
+
+def test_an_error_logged_off_the_event_loop_keeps_its_source_lines(app_log):
+    try:
+        _fail_with_a_cause()
+    except RuntimeError:
+        logging.getLogger("tests.app_log").exception("It failed.")
+
+    assert 'raise RuntimeError("the failure") from error' in app_log.getvalue()
+
+
+def test_a_record_without_an_error_is_logged_on_the_event_loop_as_before(app_log):
+    async def run():
+        logging.getLogger("tests.app_log").error("No error is being handled.", exc_info=True)
+
+    asyncio.run(run())
+
+    assert app_log.getvalue() == "ERROR tests.app_log: No error is being handled.\nNoneType: None\n"
+
+
+def _connection_lost(error, message="Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)"):
+    logging.getLogger("asyncio").error(message, exc_info=(type(error), error, None))
+
+
+def test_the_apps_logging_drops_only_a_browsers_closed_connection(app_log):
+    """Windows' Proactor loop logs an error when a browser resets a connection the server is closing."""
+    app_logging.configure_app_logging(SimpleNamespace(config={}, logger=logging.getLogger("tests.app_log.app")))
+    assert len(logging.getLogger("asyncio").filters) == 1
+    reset = ConnectionResetError(10054, "connection reset")
+    reset.winerror = 10054
+    other_reset = ConnectionResetError(10053, "connection aborted")
+    other_reset.winerror = 10053
+
+    _connection_lost(reset)
+    assert app_log.getvalue() == ""
+
+    _connection_lost(reset, "Exception in callback another_callback()")
+    _connection_lost(other_reset)
+    _connection_lost(RuntimeError("failed"))
+    assert app_log.getvalue().count("ERROR asyncio: ") == 3
 
 
 @pytest.mark.parametrize(

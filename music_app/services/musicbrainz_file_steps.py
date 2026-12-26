@@ -24,7 +24,6 @@ import os
 import posixpath
 import shutil
 from collections.abc import Iterable, Mapping
-from datetime import date
 from uuid import uuid4
 
 from music_app.services.moved_cue_sheets import (
@@ -215,38 +214,6 @@ def roll_forward(moves: list[Mapping[str, object]]) -> None:
         raise FileStepFailed(f"The renames could not be finished: {error.strerror or error}.") from error
 
 
-def recycle_bin_available(path: str) -> bool:
-    """Whether the drive holding ``path`` has a Recycle Bin (Windows only; a network drive has none)."""
-    if os.name != "nt":
-        return False
-    import ctypes
-
-    class _BinInfo(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_uint32), ("i64Size", ctypes.c_int64), ("i64NumItems", ctypes.c_int64)]
-
-    info = _BinInfo(ctypes.sizeof(_BinInfo), 0, 0)
-    drive = ntpath.splitdrive(path)[0]
-    return bool(drive) and ctypes.windll.shell32.SHQueryRecycleBinW(drive + "\\", ctypes.byref(info)) == 0
-
-
-def move_to_recycle_bin(path: str) -> None:
-    """``path`` to the Recycle Bin, with no window shown; OSError when the shell refused."""
-    import ctypes
-    from ctypes import wintypes
-
-    class _FileOperation(ctypes.Structure):
-        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", ctypes.c_uint), ("pFrom", wintypes.LPCWSTR),
-                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
-                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
-
-    fo_delete, allow_undo, silent, no_confirmation, no_error_ui = 3, 0x40, 0x4, 0x10, 0x400
-    operation = _FileOperation(None, fo_delete, path + "\0", None, allow_undo | silent | no_confirmation | no_error_ui,
-                               False, None, None)
-    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
-    if result or operation.fAnyOperationsAborted or os.path.lexists(path):
-        raise OSError(result or 0, "The Recycle Bin refused it")
-
-
 def has_audio(path: str) -> bool:
     """Whether ``path`` reads as audio with a length now."""
     import mutagen
@@ -258,45 +225,43 @@ def has_audio(path: str) -> bool:
     return bool(audio is not None and getattr(audio.info, "length", 0) and audio.info.length > 0)
 
 
-def plan_removal(path: str, root_path: str, *, today, recycle_bin=recycle_bin_available) -> dict[str, object]:
-    """A broken file's removal, as recorded: to the Recycle Bin where its drive has one, otherwise to its root's
-    trash folder, under the day's date and its place in the root."""
-    from music_app.services.library_trash import TRASH_FOLDER
-
+def plan_removal(path: str) -> dict[str, object]:
+    """A file taken out of the library, as recorded: by its identity, size and time, so another file that takes its
+    name is never moved for it."""
     identity = _identity(path)
-    paths = _paths(path)
-    relative_folder = paths.dirname(paths.relpath(path, root_path))
-    return {"source": path, "recycle": bool(recycle_bin(path)),
-            "trash_folder": paths.join(root_path, TRASH_FOLDER, today.isoformat(), relative_folder),
-            "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None}
+    try:
+        status = os.stat(path)
+        size, modified = status.st_size, status.st_mtime_ns
+    except OSError:
+        size = modified = None
+    return {"source": path, "volume_id": identity[0] if identity else None,
+            "object_id": identity[1] if identity else None, "size": size, "mtime_ns": modified}
 
 
-def remove_broken_file(move: Mapping[str, object], *, has_audio=has_audio, recycle=move_to_recycle_bin) -> None:
-    """Move a broken file out of the library, never deleting it for good; ``FileStepFailed`` says why it stayed."""
+def is_planned_file(move: Mapping[str, object]) -> bool:
+    """Whether the file at the removal's path is the one recorded: by its drive's file ID where it has one, and by
+    its size and time where they were recorded."""
+    source = str(move["source"])
+    try:
+        status = os.stat(source)
+    except OSError:
+        return False
+    if move.get("object_id") is not None and _identity(source) != (move.get("volume_id"), move["object_id"]):
+        return False
+    return ((move.get("size") is None or status.st_size == move["size"])
+            and (move.get("mtime_ns") is None or status.st_mtime_ns == move["mtime_ns"]))
+
+
+def check_broken_file(move: Mapping[str, object], *, has_audio=has_audio) -> None:
+    """``FileStepFailed`` says why an approved broken file is not taken out of the library."""
     source = str(move["source"])
     name = _name(source)
     if not os.path.isfile(source):
         raise FileStepFailed(f"{name} is no longer in its folder.")
     if has_audio(source):
         raise FileStepFailed(f"{name} plays now, so it was not removed.")
-    if move["recycle"]:
-        try:
-            recycle(source)
-        except OSError as error:
-            raise FileStepFailed(f"{name} could not be moved to the Recycle Bin: {error.strerror or error}.") from error
-        return
-    folder = str(move["trash_folder"])
-    stem, extension = os.path.splitext(name)
-    try:
-        os.makedirs(folder, exist_ok=True)
-        for copy in range(1, 1000):
-            target = _paths(folder).join(folder, name if copy == 1 else f"{stem} ({copy}){extension}")
-            if not os.path.lexists(target):
-                _rename(source, target)
-                return
-        raise FileExistsError(folder)
-    except OSError as error:
-        raise FileStepFailed(f"{name} could not be moved to the trash: {error.strerror or error}.") from error
+    if not is_planned_file(move):
+        raise FileStepFailed(f"{name} has been replaced by another file, so it was left where it is.")
 
 
 # The step's record, on the caller's connection: one keyed statement each.
@@ -316,10 +281,18 @@ _FINISH_SQL = """
     update library.musicbrainz_file_steps set state = %(state)s, reason = %(reason)s, updated_at = now()
     where id = %(id)s and state = 'planned'
 """
-# The partial index on planned steps answers this.
+# The partial index on planned steps answers both: the open steps are few. The one touched longest ago first, so a
+# step a pass left open (an offline drive, a locked file) goes behind the others; ``idle_seconds`` leaves out the
+# steps touched since, which a request is still making.
 _PLANNED_SQL = """
     select id, library_id, album_key, kind, moves, request_id::text as request_id
-    from library.musicbrainz_file_steps where state = 'planned' order by id limit %(limit)s
+    from library.musicbrainz_file_steps
+    where state = 'planned' and updated_at <= now() - make_interval(secs => %(idle_seconds)s)
+    order by updated_at, id limit %(limit)s
+"""
+_TOUCH_SQL = """
+    update library.musicbrainz_file_steps set updated_at = now()
+    where id = any(%(ids)s::bigint[]) and state = 'planned'
 """
 # The unique private_path index answers this.
 _RELATIVE_PATHS_SQL = """
@@ -343,8 +316,14 @@ def finish_step(connection, step_id: int, state: str, reason: str | None = None)
     return connection.execute(_FINISH_SQL, {"id": int(step_id), "state": state, "reason": reason}).rowcount == 1
 
 
-def planned_steps(connection, limit: int = 50) -> list[Mapping[str, object]]:
-    return [dict(_mapping(row)) for row in connection.execute(_PLANNED_SQL, {"limit": int(limit)}).fetchall()]
+def planned_steps(connection, limit: int = 50, *, idle_seconds: int = 0) -> list[Mapping[str, object]]:
+    return [dict(_mapping(row)) for row in connection.execute(
+        _PLANNED_SQL, {"limit": int(limit), "idle_seconds": int(idle_seconds)}).fetchall()]
+
+
+def touch_steps(connection, step_ids: list[int]) -> None:
+    """The steps a pass tried: those still open are tried after the others next time."""
+    connection.execute(_TOUCH_SQL, {"ids": [int(step_id) for step_id in step_ids]})
 
 
 def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id: int | None = None,
@@ -445,8 +424,8 @@ class FileStepsPostgres:
     """The writer's file steps: recorded, run under a media-write reservation with the watcher's events for their
     files suppressed, and finished in the transaction that repoints their tracks."""
 
-    def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, retire=None, today=None,
-                 remove=remove_broken_file, count=None) -> None:
+    def __init__(self, config: Mapping[str, object], *, connect=None, roots=None, retire=None,
+                 check=check_broken_file, count=None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -454,8 +433,7 @@ class FileStepsPostgres:
         self._connect = connect or leased_connection
         self._roots = roots
         self._retire = retire
-        self._today = today or date.today
-        self._remove = remove
+        self._check = check
         self._count = count
 
     def _root_of(self, path: str) -> tuple[str, str] | None:
@@ -482,8 +460,10 @@ class FileStepsPostgres:
             root_id=root_id, active_file_entries={}, deleted_paths=(path,))
 
     def remove_broken(self, *, library_id: int, album_key: str, track: Mapping[str, object]) -> str | None:
-        """Move an approved broken file out of the library and retire its track; the readable reason it stayed,
-        or None. A failure past the move leaves the step planned: recovery publishes the file's removal."""
+        """Take an approved broken file out of the library: its path ignored, its track retired and the file moved to
+        the Recycle Bin (replaced_files_postgres); the readable reason it stayed in the library, or None. A failure
+        once its path is ignored leaves the step planned: recovery does the rest."""
+        from music_app.services import library_file_changes
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
             acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
@@ -492,7 +472,7 @@ class FileStepsPostgres:
         root = self._root_of(path)
         if root is None:
             return f"{_name(path)} is not in a library folder, so it was not removed."
-        move = {**plan_removal(path, root[1], today=self._today()), "root_id": root[0],
+        move = {**plan_removal(path), "root_id": root[0],
                 "disc_number": int(track["disc_number"] or 0), "track_number": int(track["track_number"] or 0)}
         step = self.record(library_id=library_id, album_key=album_key, kind="trash", moves=[move], request_id=None)
         reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, {path}))
@@ -503,15 +483,33 @@ class FileStepsPostgres:
         try:
             with suppress_library_watch_events({path}):
                 try:
-                    self._remove(move)
+                    self._check(move)
                 except FileStepFailed as error:
                     self.finish(step, "failed", str(error))
                     return str(error)
+                with self._connect(self._database_url) as connection:
+                    library_file_changes.ignore_original(connection, library_id, step, path)
                 self._retire_removed(root[0], path)
-            self.finish(step, "done")
+                self._put_in_bin(step, library_id, album_key, {**move, "root_path": root[1]})
         finally:
             reservation.release()
         return None
+
+    def _put_in_bin(self, step: int, library_id: int, album_key: str, file: Mapping[str, object]) -> None:
+        """The retired broken file moved to the Recycle Bin and its step done; the step stays open while the file is
+        in use or its drive does not answer."""
+        from music_app.services import replaced_files_postgres
+        from music_app.services.recycle_bin import IN_USE
+
+        outcome = replaced_files_postgres.move_to_bin(self._config, file)
+        if outcome is None:
+            return
+        state, reason = outcome
+        with self._connect(self._database_url) as connection:
+            replaced_files_postgres.record(connection, library_id=library_id, album_key=album_key, kind="broken",
+                                           step_id=step, file=file, state=state, reason=reason)
+            if reason != IN_USE:
+                finish_step(connection, step, "done")
 
     def relocate(self, *, library_id: int, album_key: str, move: Mapping[str, object],
                  files=relocate_file, recorded: list[int] | None = None) -> str | None:
@@ -738,15 +736,19 @@ class FileStepsPostgres:
         queue_journaled_relation_drain(self._config)
         return None
 
-    def recover(self) -> list[tuple[int, str | None]]:
-        """Finish or cancel the planned steps a crash left, by their tag save's outcome; (step, reason) for each
-        one resolved. Run only by the writer's own task, between albums."""
+    def recover(self, *, idle_seconds: int = 0) -> list[tuple[int, str | None]]:
+        """Finish or cancel the planned steps a crash left, by their tag save's outcome, and try again the ones
+        left open (an original still to take out); (step, reason) for each one handled. Run only by the writer's
+        own task, between albums; its periodic retry passes ``idle_seconds`` so a step another request is making
+        right now is left to it."""
+        from music_app.services import library_file_changes, replaced_files_postgres
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
-        OneFileSteps(self._config, connect=self._connect).release_gone_originals()
         with self._connect(self._database_url) as connection:
-            steps = planned_steps(connection)
+            steps = planned_steps(connection, idle_seconds=idle_seconds)
+            if steps:
+                touch_steps(connection, [int(step["id"]) for step in steps])
         if not steps:
             return []
         statuses = PostgresTagEditIntentRepository(self._config).request_statuses(
@@ -766,12 +768,20 @@ class FileStepsPostgres:
             elif step["kind"] in (CUE_STEP, SPLIT_STEP):
                 resolved.append((int(step["id"]), OneFileSteps(self._config, connect=self._connect).recover(step)))
             elif step["kind"] == "trash":
-                # Moved out but not yet retired: retired now. Still in place: never moved.
+                # Its path ignored (or, by an older version, the file moved out): retired, unless that is done, and
+                # moved to the Recycle Bin. Still in place and read by scans: never taken out.
                 [move] = step["moves"]
-                if os.path.lexists(str(move["source"])):
-                    self.finish(int(step["id"]), "cancelled")
+                library_id, step_id, source = int(step["library_id"]), int(step["id"]), str(move["source"])
+                with self._connect(self._database_url) as connection:
+                    ignored = library_file_changes.ignores_original(connection, library_id, step_id)
+                    in_use = replaced_files_postgres.is_recorded(connection, library_id, step_id, source)
+                if not ignored and os.path.lexists(source):
+                    self.finish(step_id, "cancelled")
                 else:
-                    self._retire_removed(str(move["root_id"]), str(move["source"]))
-                    self.finish(int(step["id"]), "done")
+                    if not in_use:
+                        self._retire_removed(str(move["root_id"]), source)
+                    root = self._root_of(source)
+                    self._put_in_bin(step_id, library_id, str(step["album_key"]),
+                                     {**move, "root_path": "" if root is None else root[1]})
                 resolved.append((int(step["id"]), None))
         return resolved

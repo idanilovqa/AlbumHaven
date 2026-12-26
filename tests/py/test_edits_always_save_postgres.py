@@ -34,6 +34,29 @@ def numbered_library(watcher_repair_inventory):
     yield from _library(watcher_repair_inventory, numbered=True)
 
 
+@pytest.fixture
+def no_autovacuum(watcher_repair_inventory):
+    """Autovacuum is off on every table a measured save reads, in every statistics state, so it cannot act between
+    a seed and a save: the setting is each table's own, in the isolated test database only, and is put back after
+    the test, passed or failed.
+
+    Two effects changed the rows read by more than the library's size did. A vacuum that empties the change
+    journal's pages makes the same lookups read that table whole (8 rows more). A session holding an old snapshot
+    while the seed is vacuumed, as an autovacuum worker can, added 53 rows between 2,001 and 6,001 albums."""
+    tables = [row["name"] for row in _rows(watcher_repair_inventory, """
+        select format('%%I.%%I', schemaname, relname) as name
+        from pg_stat_user_tables where schemaname in ('library', 'app', 'ops')""")]
+
+    def switch(setting):
+        with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+            for table in tables:
+                connection.execute(f"alter table {table} {setting}")
+
+    switch("set (autovacuum_enabled = false)")
+    yield
+    switch("reset (autovacuum_enabled)")
+
+
 def test_live_an_edited_track_loads_its_folder_and_disc_subfolders_only(watcher_repair_inventory):
     """The sibling load of an edit: the edited file's own folder and that folder's disc subfolders, nothing
     else. The folder name carries characters special to a pattern, a neighbour shares its name as a prefix,
@@ -392,7 +415,7 @@ SIZE_GROWTH_ROWS = 25
 
 @pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
 def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_with_custom_scopes(
-        library, analysed, monkeypatch):
+        no_autovacuum, library, analysed, monkeypatch):
     """Both statistics states: a save right after a bulk change runs on missing statistics in production
     (case 55), so the save's reads must stay flat without ANALYZE too, by keyed lookups, not by statistics.
 
@@ -437,7 +460,8 @@ STATISTICS_PARAMETERS = pytest.mark.parametrize(
 
 
 @STATISTICS_PARAMETERS
-def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(library, analysed, monkeypatch):
+def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
+        no_autovacuum, library, analysed, monkeypatch):
     """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
     the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
     fixture = library
@@ -567,7 +591,7 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
 
 @STATISTICS_PARAMETERS
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
-        numbered_library, analysed, monkeypatch):
+        no_autovacuum, numbered_library, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
     same and the rows read stay flat from 1 to 6,001 albums."""
     fixture = numbered_library
@@ -599,7 +623,8 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
 
 
 @STATISTICS_PARAMETERS
-def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
+def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(
+        no_autovacuum, library, analysed, monkeypatch):
     """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those albums, at a
     small constant per album, and no more in a larger library. Three points: 20 of the artist's albums in a
     library of 2,020, 200 in 2,200, and 200 in 6,001. The first pair isolates the artist's albums (180 added);
@@ -653,7 +678,7 @@ def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(libra
 COMPONENT_ROWS_PER_ALBUM = 25
 
 
-def test_live_a_save_reads_its_artist_component_at_a_small_constant_per_album(library, monkeypatch):
+def test_live_a_save_reads_its_artist_component_at_a_small_constant_per_album(no_autovacuum, library, monkeypatch):
     fixture = library
     # The save and then the journal owner's drain it queues are both counted, in that order on this thread.
     _hold_background_owners(monkeypatch)
@@ -682,6 +707,64 @@ def _app_caller():
         if "music_app" in frame.filename.replace("\\", "/"):
             return f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
     return "?"
+
+
+def _album_track_index_reads(fixture):
+    """(scans, entries read) so far of the index an album's tracks are read through."""
+    _rows_read(fixture)  # Every backend's pending statistics have flushed.
+    row = _rows(fixture, """select idx_scan, idx_tup_read from pg_stat_user_indexes
+                            where schemaname = 'library' and indexrelname = 'local_tracks_album_id_idx'""")[0]
+    return int(row["idx_scan"] or 0), int(row["idx_tup_read"] or 0)
+
+
+def _dead_album_track_entries(fixture):
+    """The index entries under the saved album's id that none of its tracks stands behind: a bitmap read of the
+    index returns every entry, and the table keeps the tracks. The planner settings end with the transaction."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection, connection.transaction(force_rollback=True):
+        connection.execute("set local enable_seqscan = off")
+        connection.execute("set local enable_indexscan = off")
+        table = connection.execute(
+            """explain (analyze, format json) select tracks.id from library.local_tracks tracks
+               where tracks.album_id = (select album_id from library.local_tracks first
+                                        join library.local_track_files files on files.track_id = first.id
+                                        where files.private_path = %s)""",
+            (fixture.tracks[0]["path"],)).fetchone()["QUERY PLAN"][0]["Plan"]
+    index = next(node for node in table["Plans"] if node["Node Type"] == "Bitmap Index Scan")
+    assert (table["Node Type"], index["Index Name"]) == ("Bitmap Heap Scan", "local_tracks_album_id_idx"), table
+    return int(float(index["Actual Rows"])) - int(float(table["Actual Rows"]))
+
+
+def test_live_a_repeated_blank_album_save_reads_more_only_by_the_index_entries_its_edits_left(
+        numbered_library, monkeypatch):
+    """Why (d)'s blank-Album save reads more from one save to the next without statistics. Each blank-and-restore
+    cycle moves a track out of its album and back, and the old row versions' index entries stay under the album
+    until a vacuum. Without statistics the album's tracks are read through a bitmap, which returns those entries
+    on every read and never marks them. So in a library that stays the same size the save reads the album's
+    tracks the same number of times in every cycle, and reads at most the entries a cycle left, once per read,
+    more than the cycle before."""
+    fixture = numbered_library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    _set_statistics(fixture, analysed=False)
+    _seed_albums(fixture, 2000, analyse=False)
+
+    cycles = []
+    for guest in ("Wick Guest", "Ember Guest", "Lamp Guest", "Reed Guest"):
+        dead = _dead_album_track_entries(fixture)
+        scans, entries = _album_track_index_reads(fixture)
+        _measure_save(fixture, guest, adapter, counted, edit=_blank_album_joint_artist)
+        scans_after, entries_after = _album_track_index_reads(fixture)
+        cycles.append((dead, scans_after - scans, entries_after - entries))
+        _restore_blank_album_track(fixture)
+
+    print("repeated blank album save, (entries left under the album, reads of its tracks' index, entries read) "
+          "per cycle:", cycles)
+    assert len({reads for _dead, reads, _entries in cycles}) == 1, (
+        f"The save read the album's tracks a different number of times from cycle to cycle: {cycles}.")
+    for (dead, reads, entries), (later_dead, _reads, later_entries) in zip(cycles, cycles[1:]):
+        assert later_dead > dead, f"A cycle left no index entries behind, so this test measures nothing: {cycles}."
+        assert later_entries - entries <= (later_dead - dead) * reads, (
+            f"The save read more index entries than its own cycles left behind, once per read: {cycles}.")
 
 
 def _counting_adapter(fixture):
@@ -753,13 +836,15 @@ def _measure_save(fixture, title, adapter, counted, *, edit=None):
     """(statements, rows read, seconds, rows read per table) for one save (an album rename unless ``edit``
     says otherwise) and the journal owner's drain it queues, both on counted connections."""
     counted.clear()
-    before = _rows_read(fixture)
+    states = []
+    before = _rows_read(fixture, states)
     began = time.perf_counter()
     (edit or _rename)(fixture, title, adapter=adapter)
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
     ensure_pending_relation_projection_ready(fixture.config, connect=adapter._connect)
     seconds = round(time.perf_counter() - began, 3)
-    after = _rows_read(fixture)
+    after = _rows_read(fixture, states)
+    print(f"edits always save, {title!r}: table states before and after the save: {states}")
     tables = {table: after.get(table, 0) - before.get(table, 0) for table in after}
     for read, statement in sorted(counted.heavy, reverse=True):
         print(f"edits always save, {title!r}: {read} inventory rows and index entries read by: {statement}")
@@ -975,12 +1060,14 @@ def _vacuum_and_analyse(fixture):
         connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
 
 
+RECORDED_TABLES = ("library.gallery_membership_headers", "library.local_relation_dirty_albums", *INVENTORY_TABLES)
 # The inventory tables, whose size is the library's, and the albums' featured artists.
 INDEX_READ_TABLES = (*(table.removeprefix("library.") for table in INVENTORY_TABLES), "local_album_featured_artists")
 
 
-def _rows_read(fixture):
+def _rows_read(fixture, states=None):
     """Rows and index entries read per table so far, once every backend's pending statistics have flushed.
+    ``states`` also gets the _table_state of that moment, read over the same connection.
 
     An idle backend that flushed under a second ago holds its pending statistics for up to 10 s (Postgres's
     PGSTAT_IDLE_INTERVAL), longer than this poll waits. Shared-pool connections (a gallery preparation's lease)
@@ -1003,11 +1090,32 @@ def _rows_read(fixture):
                 """select relname, coalesce(sum(idx_tup_read), 0)::bigint as read
                    from pg_stat_user_indexes where schemaname = 'library' and relname = any(%s::text[])
                    group by relname""", (list(INDEX_READ_TABLES),)).fetchall()})
-        if current == previous:
-            return current
+            if current == previous:
+                if states is not None:
+                    states.append(_table_state(reader))
+                return current
         previous = current
         time.sleep(0.25)
     return previous
+
+
+def _table_state(connection):
+    """What the rows read alone don't tell, printed with a failed size test: how each table was reached so far
+    (whole, or through which index: scans, entries, rows, pages), and what the planner had to go by (pages,
+    all-visible pages, live and dead rows, vacuums, analyses). The gallery headers' reads have grown on CI by 18
+    to 35 rows between two sizes with no cause found; the index they came through is to be seen here."""
+    return {row.pop("relname"): row for row in map(dict, connection.execute("""
+        select stats.relname, stats.seq_scan, stats.seq_tup_read, stats.n_live_tup, stats.n_dead_tup,
+               stats.vacuum_count + stats.autovacuum_count as vacuums,
+               stats.analyze_count + stats.autoanalyze_count as analyses,
+               class.reltuples, class.relpages, class.relallvisible,
+               pg_relation_size(class.oid) / current_setting('block_size')::int as pages,
+               (select jsonb_object_agg(indexes.indexrelname, jsonb_build_array(indexes.idx_scan,
+                       indexes.idx_tup_read, indexes.idx_tup_fetch,
+                       pg_relation_size(indexes.indexrelid) / current_setting('block_size')::int))
+                from pg_stat_user_indexes indexes where indexes.relid = stats.relid) as indexes
+        from pg_stat_user_tables stats join pg_class class on class.oid = stats.relid
+        where stats.relid = any(%s::text[]::regclass[])""", (list(RECORDED_TABLES),)).fetchall())}
 
 
 # R3/R4 (6.5's ruling): headers at different generations. A save shows the edit in every header. A header the
@@ -1301,7 +1409,7 @@ HEADER_ROWS_PER_ALBUM = 60
 
 
 def test_live_a_save_patches_every_gallery_header_in_the_same_statements_at_two_and_eight_headers(
-        library, monkeypatch):
+        no_autovacuum, library, monkeypatch):
     fixture = library
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)

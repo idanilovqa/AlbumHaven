@@ -20,18 +20,27 @@ def store_cover_credits(repository, client, *, observed_at: datetime) -> dict[st
     batch = repository.track_recordings_batch()
     if batch["albums"]:
         return _store_track_recordings(repository, client, batch, observed_at)
+    _PROGRESS.pop(getattr(repository, "database_url", ""), None)
     return _store_work_originals(repository, client, observed_at)
 
 
-# The library databases whose first pass this process saw end: it runs once, so /status asks no more.
+# The first pass's last batch in this process, by library database; gone once a batch finds no album.
+_PROGRESS: dict[str, dict[str, int]] = {}
+# The library databases whose first pass a worker-mode web process saw end: it runs once, so /status asks no more.
 _BACKFILL_ENDED: set[str] = set()
 
 
 def backfill_progress(config) -> dict[str, int] | None:
-    """The running first pass's ``done`` and ``total`` albums, for /status (one keyed row); None when none runs."""
-    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+    """The running first pass's ``done`` and ``total`` albums, for /status; None when none runs. This process's
+    memory, as the other one-time passes report; in worker mode, where the pass runs elsewhere, its one keyed row."""
+    from music_app.worker import web_runs_background
 
     database = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    if web_runs_background(config):
+        progress = _PROGRESS.get(database)
+        return dict(progress) if progress else None
+    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+
     if not database or database in _BACKFILL_ENDED:
         return None
     row = MusicBrainzReleaseIdentityPostgresRepository(config).cover_credit_backfill()
@@ -63,6 +72,9 @@ def _store_track_recordings(repository, client, batch: dict[str, object], observ
     repository.store_track_recordings(albums=rows, releases=[release for release in releases.values() if release],
                                       observed_at=observed_at)
     waiting = max(0, int(batch["waiting"]) - len(rows))
+    total = int(batch.get("total") or 0)
+    if waiting and (database := getattr(repository, "database_url", "")):
+        _PROGRESS[database] = {"done": max(0, total - waiting), "total": total}
     _LOG.info("Cover credits: track recordings stored for %d albums, %d of the first pass left.", len(rows), waiting)
     return {"processed": True, "state": "succeeded", "cover_credits": {"stored": len(rows), "waiting": waiting}}
 

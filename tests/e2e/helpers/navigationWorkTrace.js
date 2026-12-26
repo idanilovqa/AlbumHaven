@@ -1,3 +1,5 @@
+import { noteForcedCollectionEnd } from './interactionDisturbance.js';
+
 /** Passively records the app requests and main-thread work that follow one navigation tap. */
 export async function observeNavigationWork(page) {
   const session = await page.context().newCDPSession(page);
@@ -22,6 +24,7 @@ export async function observeNavigationWork(page) {
         // Nodes and listeners left behind, not garbage Chrome has yet to collect (owner-approved
         // 2026-11-30): collected after the task time is read, so the collection is not counted.
         await session.send('HeapProfiler.collectGarbage');
+        noteForcedCollectionEnd();
         const retained = await readMetrics();
         return {
           requests: [...requests],

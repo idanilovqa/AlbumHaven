@@ -393,6 +393,21 @@
       "rollback": "Revert the once-read cover and versioned-asset index with its running byte total and the in-place fill batch; each save message then lists every kept cache entry again, sums every kept cover per kept cover, and copies the whole unseen-cover backlog. No data or API change."
     },
     {
+      "id": "js:app-copy-worker.js#answeredOrKept",
+      "action": "One 10 s no-answer wait per unversioned asset or cover request, cleared at the answer and skipped while the server is known unavailable; it sends no request",
+      "entrypoints": [
+        "js:music_app/static/js/app-copy-worker.js#answeredOrKept:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/app-copy-worker.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:app-copy-worker.js#answeredOrUnreachable",
       "action": "One 10 s no-answer wait at a time per browser navigation, versioned asset the copy lacks, or library data request; each wait sends one reachability check 2 s before it ends, and only a check that fails to connect or gets no answer either gives the request up",
       "entrypoints": [
@@ -6828,6 +6843,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/clear-applied"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#confirmEditsQueueConversion",
+      "action": "Convert on an Edits Queue album of rare lossless files: one read of that album's files for its dialog, then its one row approved",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#confirmEditsQueueConversion:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/convert-plan"
         ],
         "forbidden": []
       }
@@ -14851,7 +14888,7 @@
         "production": 1000
       },
       "budgets": {
-        "scanned_rows": 2977
+        "scanned_rows": 541
       },
       "growth": {
         "metric": "scanned_rows",
@@ -17195,6 +17232,37 @@
       "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_corrections_asgi.py#get_convert_plan",
+      "action": "Read one album's conversion: its songs' own files with their new names and lengths, read by its key",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_corrections_asgi.py#get_convert_plan:route:GET /convert-plan"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_corrections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 10
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Remove the conversion row, its plan route and its dialog; no stored data depends on them."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_edits_queue",

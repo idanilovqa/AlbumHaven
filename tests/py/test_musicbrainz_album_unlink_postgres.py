@@ -102,6 +102,30 @@ def test_unlink_removes_it_from_this_album_only(album_pair, table):
     assert _count(url, table, "ul-other") == 1
 
 
+def test_unlink_removes_its_queue_counts_but_keeps_a_finished_splits(album_pair):
+    url, library_id = album_pair
+    with isolatedPostgres._connect(url) as connection:
+        for key in ("ul-chosen", "ul-other"):
+            for section, grouping in (("applied", "case"), ("needed", ""), ("applied", "one_file_split"),
+                                      ("applied", "files_convert")):
+                connection.execute(
+                    "insert into library.local_album_musicbrainz_correction_groups (library_id, album_key, section,"
+                    " grouping, sort_title, row_count) values (%s, %s, %s, %s, 'resolvance', 1)",
+                    (library_id, key, section, grouping))
+            connection.execute(
+                "insert into library.replaced_file_changes (library_id, album_key, field, current_value,"
+                " proposed_value, kind, run_id, old_files) values (%s, %s, 'split', 'One.ape', '9',"
+                " 'one_file_split', gen_random_uuid(), '{}'::jsonb)", (library_id, key))
+        connection.commit()
+    assert _unlink(url, library_id) is True
+    with isolatedPostgres._connect(url) as connection:
+        left = connection.execute("select album_key, section, grouping from"
+                                  " library.local_album_musicbrainz_correction_groups").fetchall()
+    groups = [(row["section"], row["grouping"]) for row in left if row["album_key"] == "ul-chosen"]
+    assert groups == [("applied", "one_file_split")]
+    assert len([row for row in left if row["album_key"] == "ul-other"]) == 4
+
+
 def test_unlink_marks_the_album_as_suggestions_only(album_pair):
     url, library_id = album_pair
     _unlink(url, library_id)

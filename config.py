@@ -203,7 +203,6 @@ class DataDirectory(Enum):
     LOOP_PREVIEWS = "loop_previews"
     TLS = "tls"
     LOGS = "logs"
-    RECYCLE_BIN = "recycle-bin"
 
 
 def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
@@ -270,9 +269,8 @@ class Config:
     ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (
         os.environ.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
     )
-    # A file the app takes out of the library (a broken file, a split's original) goes to the Windows Recycle Bin
-    # once a helper in the signed-in session has moved it. Off: it stays in its folder, ignored by the library (a
-    # server whose account's Recycle Bin nobody opens).
+    # A file the app takes out of the library (a broken file, a split's original) goes to the Windows Recycle Bin.
+    # Off: it stays in its folder, ignored by the library (a server whose account's Recycle Bin nobody opens).
     ALBUM_HAVEN_RECYCLE_BIN_ENABLED = (
         os.environ.get("ALBUM_HAVEN_RECYCLE_BIN_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
     )

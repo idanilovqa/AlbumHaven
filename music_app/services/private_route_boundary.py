@@ -285,8 +285,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/playlists/{playlist_ref}/playback-settings"): "library.playlists.settings.manage",
     ("POST", "/track-preferences"): "library.track_preferences.manage",
 }
-RECYCLE_BIN_HELPER_ROUTES = frozenset({
-    ("GET", "/api/recycle-bin/files"), ("POST", "/api/recycle-bin/results")})
 # The app shell's addresses: signed out, each opens the sign-in page.
 _APP_SHELL_PATHS = frozenset({"/", "/albums", "/loose-tracks"})
 
@@ -542,9 +540,6 @@ def _is_public(method: str, path: str) -> bool:
     # names, which must still be active.
     if path.startswith("/downloads/"):
         return normalized_method in _READ_METHODS
-    # The Recycle Bin helper's two routes: each takes the helper's own key and nothing else, never a session.
-    if (normalized_method, path) in RECYCLE_BIN_HELPER_ROUTES:
-        return True
     return False
 
 

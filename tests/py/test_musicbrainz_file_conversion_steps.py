@@ -33,9 +33,9 @@ def _converting(folder: Path, changes=None):
     database, removed = _Database(), []
     steps = _split_steps(database, removed) if changes is None else None
     if steps is None:
-        from tests.py.test_musicbrainz_one_file import _steps
+        from tests.py.test_musicbrainz_one_file import _OldFiles, _steps
 
-        steps = _steps(database, file_changes=changes, hand_over=lambda _connection, **handed: removed.append(handed))[0]
+        steps = _steps(database, file_changes=changes, old_files=_OldFiles(removed))[0]
     steps._root_of = lambda _path: ("root-1", str(folder))
     return steps, database, removed
 
@@ -119,7 +119,7 @@ def test_one_file_that_cannot_be_converted_leaves_the_whole_album_as_it_was(rare
 
 
 def test_without_ffmpeg_or_outside_a_library_folder_nothing_is_converted(rare_album):
-    from tests.py.test_musicbrainz_one_file import _steps
+    from tests.py.test_musicbrainz_one_file import _OldFiles, _steps
 
     database = _Database()
     steps = _steps(database, ffmpeg=lambda: None)[0]
@@ -167,7 +167,7 @@ def test_a_published_conversion_whose_new_file_went_missing_keeps_its_original_a
     step = {"id": 1, "library_id": 4, "album_key": "tide", "kind": "split", "moves": database.steps[1]["moves"]}
     assert steps.recover(step) is None
     # The original holds the only whole copy: it stays, the step ends, and its line names the conversion.
-    assert (rare_album / "01 - Low Water.wv").exists() and removed == []
+    assert (rare_album / "01 - Low Water.wv").exists() and [stored["state"] for stored in removed] == ["kept"]
     assert database.steps[1]["state"] == "done"
     assert _messages(database) == [
         "01 - Low Water.wv was kept in its folder: 01 - Low Water.flac of its conversion is missing."]

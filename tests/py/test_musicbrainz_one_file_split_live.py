@@ -38,8 +38,9 @@ def split_inventory(watcher_repair_inventory, monkeypatch):
     fixture.config.update({
         "SUPPORTED_EXTENSIONS": set(Config.SUPPORTED_EXTENSIONS), "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": True,
         "hmac": {"secret": "live-split-playback-key-for-tests-only", "key_version": 1}})
-    # As on Windows wherever the test runs: a helper may take the originals.
-    monkeypatch.setattr("music_app.services.replaced_files_postgres.cannot_be_handed", lambda _config: None)
+    # Every original is in use here: it stays in its folder, and no Recycle Bin is asked.
+    monkeypatch.setattr("music_app.services.replaced_files_postgres.move_to_bin",
+                        lambda _config, _file: ("not_moved", "in_use"))
     return SimpleNamespace(**vars(fixture), folder=Path(fixture.roots[0]["path"]) / ARTIST / ALBUM)
 
 
@@ -218,7 +219,7 @@ def _history(fixture, library_id: int) -> list[tuple]:
 def _replaced(fixture) -> list[dict]:
     with _connect(fixture) as connection:
         return [dict(row) for row in connection.execute(
-            "select library_id, step_id, path, kind, state, track_ids, size_bytes from library.replaced_files"
+            "select library_id, step_id, path, kind, state, reason, size_bytes from library.replaced_files"
             " order by step_id").fetchall()]
 
 
@@ -268,14 +269,13 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
         lengths = [(end - start) / (SAMPLE_RATE * 4) for start, end in zip(starts, starts[1:])]
         assert [_seconds(part) for part in parts] == pytest.approx(lengths, abs=0.08)
 
-    # The original waits in its folder for the Recycle Bin, untouched; the app's own sheet for it is out.
+    # The original, in use, stays in its folder untouched; the app's own sheet for it is out.
     assert source.read_bytes() == original
-    [waiting] = _replaced(fixture)
-    assert (waiting["path"], waiting["kind"], waiting["state"], waiting["size_bytes"]) == (
-        str(source), "split", "waiting", len(original))
-    assert waiting["track_ids"] == sorted(song["id"] for song in sheet_songs)
+    [stored] = _replaced(fixture)
+    assert (stored["path"], stored["kind"], stored["state"], stored["reason"], stored["size_bytes"]) == (
+        str(source), "split", "not_moved", "in_use", len(original))
     assert sorted(path.name for path in fixture.folder.iterdir()) == sorted([source.name, *(p.name for p in parts)])
-    # A full scan reads the folder and leaves the waiting original out.
+    # A full scan reads the folder and leaves the original out.
     _scan_and_publish(fixture, monkeypatch)
     assert [track["file"] for track in _tracks(fixture, int(_album(fixture)["id"]))] == [str(part) for part in parts]
 

@@ -330,7 +330,6 @@ def _configure_asgi_app(app, runtime) -> None:
         router as musicbrainz_enrichment_asgi_router,
     )
     from music_app.routes.musicbrainz_corrections_asgi import router as musicbrainz_corrections_asgi_router
-    from music_app.routes.recycle_bin_helper_asgi import router as recycle_bin_helper_asgi_router
     from music_app.routes.musicbrainz_album_identity_asgi import router as musicbrainz_album_identity_asgi_router
     from music_app.routes.musicbrainz_album_info_asgi import router as musicbrainz_album_info_asgi_router
     from music_app.routes.musicbrainz_new_album_asgi import router as musicbrainz_new_album_asgi_router
@@ -498,7 +497,6 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(musicbrainz_enrichment_asgi_router)
     app.include_router(musicbrainz_lookup_asgi_router)
     app.include_router(musicbrainz_corrections_asgi_router)
-    app.include_router(recycle_bin_helper_asgi_router)
     app.include_router(musicbrainz_series_asgi_router)
     app.include_router(musicbrainz_album_identity_asgi_router)
     app.include_router(musicbrainz_album_info_asgi_router)

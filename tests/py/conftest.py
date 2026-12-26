@@ -50,6 +50,8 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
     "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED": "0",
     "ALBUM_HAVEN_GROUPING_PASSES_ENABLED": "0",
+    # No test puts a file in the real Recycle Bin of the computer it runs on.
+    "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -626,6 +628,17 @@ def _restore_dropped_isolated_database_after_each_test():
     isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
     if isolated_postgres is not None:
         isolated_postgres.restore_dropped_baselines()
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_recycle_bin(monkeypatch: pytest.MonkeyPatch):
+    """The one call that puts a file in the Recycle Bin of the computer the tests run on fails in every test."""
+    from music_app.services.recycle_bin import WindowsBin
+
+    def refused(_windows, _path):
+        raise AssertionError("a test reached the real Recycle Bin")
+
+    monkeypatch.setattr(WindowsBin, "move", refused)
 
 
 @pytest.fixture(autouse=True)

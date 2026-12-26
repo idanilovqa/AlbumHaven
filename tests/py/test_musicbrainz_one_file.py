@@ -505,7 +505,7 @@ class _Database:
         # A handed-off split's parts still waiting for their apply, and whether it was published (its original's
         # path handed off by the apply). Each transaction is numbered, with the one each statement ran in.
         self.waiting, self.published = False, True
-        self.transactions, self.ran_in = 0, []
+        self.transactions, self.ran_in, self.open = 0, [], 0
 
     def __call__(self, _url):
         return self
@@ -515,9 +515,11 @@ class _Database:
 
         self._before = copy.deepcopy((self.steps, self.written))
         self.transactions += 1
+        self.open += 1
         return self
 
     def __exit__(self, kind, *_exc):
+        self.open -= 1
         # A transaction that raised keeps nothing it wrote, as Postgres rolls it back.
         if kind is not None:
             self.steps, self.written = self._before
@@ -604,8 +606,24 @@ class _Changes:
         return set(originals) if self.playing else set()
 
 
+class _OldFiles:
+    """replaced_files_postgres as a split uses it: what became of the original as given (the file itself stays), and
+    each outcome recorded, in ``recorded``."""
+
+    def __init__(self, recorded, outcome=("in_bin", None), listed=False):
+        self.recorded, self.outcome, self.listed = recorded, outcome, listed
+
+    def move_to_bin(self, _config, _file):
+        return self.outcome
+
+    def record(self, _connection, **record):
+        self.recorded.append(record)
+        return self.listed
+
+
 def _steps(database, **options):
     reconciled = []
+    options.setdefault("old_files", _OldFiles([]))
     options.setdefault("file_changes", _Changes())
     options.setdefault("read_entry", lambda path, _root: {"path": str(path)})
     options.setdefault("stored_levels", _measured_six_seconds)
@@ -1133,8 +1151,8 @@ def one_file_album(tmp_path):
 
 
 def _split_steps(database, removed):
-    """Its originals are recorded for the Recycle Bin (``removed``): the app itself takes no file out of its folder."""
-    return _steps(database, hand_over=lambda _connection, **handed: removed.append(handed))[0]
+    """What became of its originals is told in ``removed``."""
+    return _steps(database, old_files=_OldFiles(removed))[0]
 
 
 def test_an_mp3_is_cut_into_its_tracks_tagged_and_only_then_its_original_removed(one_file_album):
@@ -1895,11 +1913,20 @@ def test_undo_of_corrections_keeps_a_sheet_changed_since_and_its_copy(tmp_path):
 
 # -- A split published as one file change (library_file_changes) ----------------------------------------------------
 
+class _TellsEvents(_OldFiles):
+    def move_to_bin(self, _config, file):
+        self.recorded.append(("to_bin", Path(file["source"]).name))
+        return self.outcome
+
+    def record(self, _connection, **record):
+        self.recorded.append(("recorded", record["kind"], record["state"]))
+        return False
+
+
 def _publishing_split(folder, events, **database):
     database = _Database(**database)
     steps, reconciled = _steps(database, file_changes=_Changes(events),
-                               hand_over=lambda _connection, **handed: events.append(
-                                   ("handed_over", handed["kind"], Path(handed["file"]["source"]).name)))
+                               old_files=_TellsEvents(events))
     steps._root_of = lambda _path: ("root-1", str(folder))
     return database, steps, reconciled
 
@@ -1918,7 +1945,7 @@ def test_a_split_hands_its_parts_to_their_tracks_before_writing_and_publishes_th
         ("hand_off", 1, 5, [(11, parts[0], 0.0, "Tidewater Hours.mp3", False),
                             (12, parts[1], 2.0, "Tidewater Hours.mp3", False),
                             (13, parts[2], 4.0, "Tidewater Hours.mp3", False)]),
-        ("prove", 1), ("apply", 1, parts, "Split"), ("handed_over", "split", "Tidewater Hours.mp3")]
+        ("prove", 1), ("apply", 1, parts, "Split"), ("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "in_bin")]
     assert [step["state"] for step in database.steps.values()] == ["done"]
     # The library knows the parts at once: nothing waits for a scan of them.
     assert not [item for item in reconciled if str(item.get("queued", "")).endswith(".mp3")]
@@ -1964,7 +1991,7 @@ def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it
     steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
                    "moves": step["moves"]})
     # Every part named: proven again (it is idempotent), published, and only then the original out.
-    assert [event[0] for event in events] == ["prove", "apply", "handed_over"]
+    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
     assert database.steps[step_id]["state"] == "done"
 
 
@@ -2001,44 +2028,72 @@ def test_a_split_refused_because_its_album_is_being_saved_releases_its_paths_wit
     assert steps._file_changes.released_in == failed_in
 
 
-def test_a_split_records_its_exact_original_for_the_recycle_bin_and_leaves_it_in_its_folder(one_file_album):
-    original = one_file_album / "Tidewater Hours.mp3"
-    audio, status = original.read_bytes(), original.stat()
-    database, removed = _Database(), []
-    steps = _split_steps(database, removed)
+def test_a_split_moves_its_exact_original_once_its_parts_are_published_with_no_connection_held(one_file_album):
+    status = (one_file_album / "Tidewater Hours.mp3").stat()
+    database, recorded, given = _Database(), [], []
+    row = {"field": "split", "run_id": "run"}
+
+    class Bin(_OldFiles):
+        def move_to_bin(self, config, file):
+            given.append((file, sorted(path.name for path in one_file_album.glob("0*.mp3")), database.open))
+            return super().move_to_bin(config, file)
+
+    steps = _steps(database, old_files=Bin(recorded, listed=True), recount=lambda key: recorded.append(key))[0]
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+
+    assert steps.split(_plan(one_file_album, album_id=5, queue_row=row)) is None
+
+    [(file, parts, connections)] = given
+    assert (file["root_id"], file["root_path"], file["size"], file["mtime_ns"]) == (
+        "root-1", str(one_file_album), status.st_size, status.st_mtime_ns)
+    assert parts == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
+    assert connections == 0
+    [stored, counted] = recorded
+    assert (stored["library_id"], stored["album_key"], stored["kind"], stored["step_id"], stored["file"], stored["state"],
+            stored["reason"], stored["queue_row"]) == (
+        7, "marlow kite|tidewater hours", "split", 1, file, "in_bin", None, row)
+    assert counted == "marlow kite|tidewater hours", "its finished row is counted once the step is done"
+
+
+@pytest.mark.parametrize("outcome,state", [
+    (("in_bin", None), "done"), (("not_moved", "too_large"), "done"), (("not_moved", "unsupported"), "done"),
+    (("unknown", None), "done"), (("not_moved", "in_use"), "planned"), (None, "planned")])
+def test_a_split_stands_whatever_becomes_of_its_original_and_only_one_to_try_again_keeps_its_step_open(
+        one_file_album, outcome, state):
+    database, recorded = _Database(), []
+    steps = _steps(database, old_files=_OldFiles(recorded, outcome))[0]
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
 
     assert steps.split(_plan(one_file_album, album_id=5)) is None
 
-    [handed] = removed
-    assert (handed["library_id"], handed["album_key"], handed["kind"], handed["step_id"]) == (
-        7, "marlow kite|tidewater hours", "split", 1)
-    assert (handed["file"]["root_id"], handed["file"]["size"], handed["file"]["mtime_ns"]) == (
-        "root-1", status.st_size, status.st_mtime_ns)
-    assert [Path(path).name for path in handed["new_paths"]] == [
-        "01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
-    # The app moves nothing and makes no folder of its own.
-    assert original.read_bytes() == audio and not [path for path in one_file_album.iterdir() if path.is_dir()]
+    assert len(list(one_file_album.glob("0*.mp3"))) == 3
+    assert [(stored["state"], stored["reason"]) for stored in recorded] == ([] if outcome is None else [outcome])
+    assert [step["state"] for step in database.steps.values()] == [state]
+    if state == "planned":  # The writer's next pass over the open steps tries again, and ends it.
+        [(step_id, step)] = database.steps.items()
+        steps._old_files.outcome, steps._length, database.published = ("in_bin", None), lambda _path: 2.0, True
+        steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
+                       "moves": step["moves"]})
+        assert recorded[-1]["state"] == "in_bin" and step["state"] == "done"
 
 
-@pytest.mark.parametrize("platform,enabled,cannot", [
-    ("win32", True, None), ("win32", False, "switched_off"), ("linux", True, "unsupported"),
+@pytest.mark.parametrize("platform,enabled,reason", [
+    ("win32", False, "switched_off"), ("win32", None, "switched_off"), ("linux", True, "unsupported"),
     ("darwin", True, "unsupported")])
-def test_where_no_helper_can_take_the_original_the_split_stands_and_the_reason_is_recorded(
-        one_file_album, monkeypatch, platform, enabled, cannot):
-    from music_app.services import replaced_files_postgres
+def test_where_the_app_uses_no_recycle_bin_the_old_file_stays_with_its_reason(tmp_path, platform, enabled, reason):
+    from music_app.services.musicbrainz_file_steps import plan_removal
+    from music_app.services.replaced_files_postgres import move_to_bin
 
-    real = replaced_files_postgres.cannot_be_handed
-    monkeypatch.setattr(replaced_files_postgres, "cannot_be_handed", lambda config: real(config, platform=platform))
-    database, removed = _Database(), []
-    steps = _split_steps(database, removed)
-    steps._config["ALBUM_HAVEN_RECYCLE_BIN_ENABLED"] = enabled
-    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    path = tmp_path / "Tidewater Hours.ape"
+    path.write_bytes(b"the whole album")
+    file = {**plan_removal(str(path)), "root_id": "root-1", "root_path": str(tmp_path)}
+    config = {} if enabled is None else {"ALBUM_HAVEN_RECYCLE_BIN_ENABLED": enabled}
 
-    assert steps.split(_plan(one_file_album, album_id=5)) is None
-
-    assert [handed["cannot"] for handed in removed] == [cannot]
-    assert [step["state"] for step in database.steps.values()] == ["done"]
+    assert move_to_bin(config, file, platform=platform) == ("not_moved", reason)
+    path.write_bytes(b"another album under its name")
+    assert move_to_bin(config, file, platform=platform) == ("kept", None)
+    path.unlink()
+    assert move_to_bin(config, file, platform=platform) == ("gone", None)
 
 
 def _handed_off_split(folder, *, parts_there):
@@ -2063,8 +2118,9 @@ def test_recovery_publishes_a_proven_split_whose_original_went_before_its_apply(
 
     steps.recover(step)
 
-    # Every part there: proven and published first, so the tracks play them; then finished (nothing to take out).
-    assert [event[0] for event in events] == ["prove", "apply", "release_originals"]
+    # Every part there: proven and published first, so the tracks play them; then the original, gone from its folder, is
+    # looked for in the bin, where a stopped server may have put it.
+    assert [event[0] for event in events] == ["prove", "apply", "to_bin", "recorded"]
     assert database.steps[1]["state"] == "done"
 
 
@@ -2076,7 +2132,7 @@ def test_recovery_of_a_split_applied_before_its_original_went_only_finishes_it(o
 
     steps.recover(step)
 
-    assert [event[0] for event in events] == ["release_originals"] and database.steps[1]["state"] == "done"
+    assert [event[0] for event in events] == ["to_bin", "recorded"] and database.steps[1]["state"] == "done"
 
 
 def test_recovery_of_a_split_whose_original_and_a_part_are_gone_says_so_and_releases_its_paths(one_file_album):
@@ -2172,7 +2228,7 @@ def test_recovery_keeps_the_original_of_a_published_split_while_a_part_is_missin
         assert steps.recover(step) is None
 
         # The original is the only whole copy of that song: it stays, and scans read it again.
-        assert source.exists() and events == [("release_originals", 1)]
+        assert source.exists() and events == [("recorded", "split", "kept")]
         assert database.steps[1]["state"] == "done"
         assert _messages(database) == [
             "Tidewater Hours.mp3 was kept in its folder: 02 - Low Tide Signal.mp3 of its split is missing."
@@ -2184,13 +2240,12 @@ def test_another_file_under_the_originals_name_is_never_taken_out(one_file_album
     replaced = "Tidewater Hours.mp3 has been replaced by another file, so it was left where it is."
     events = []
     database, steps, step, source = _published_split(one_file_album, events)
-    status = source.stat()
-    step["moves"][0]["removal"].update(size=status.st_size + 1, mtime_ns=status.st_mtime_ns)
+    steps._old_files.outcome = ("kept", None)
 
     assert steps.recover(step) is None
 
     # Nothing moved; the step ends with one plain line, and the file there is read by scans as any other.
-    assert source.exists() and events == [("release_originals", 1)]
+    assert source.exists() and events == [("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "kept")]
     assert database.steps[1]["state"] == "done" and _messages(database) == [replaced]
 
 
@@ -2209,9 +2264,10 @@ def test_an_original_the_user_took_away_finishes_its_split_without_a_retry_line(
     events = []
     database, steps, step, source = _published_split(one_file_album, events)
     source.unlink()
+    steps._old_files.outcome = ("gone", None)
 
     assert steps.recover(step) is None
-    assert events == [("release_originals", 1)] and database.steps[1]["state"] == "done"
+    assert events == [("to_bin", "Tidewater Hours.mp3"), ("recorded", "split", "gone")] and database.steps[1]["state"] == "done"
     assert _messages(database) == []
 
 

@@ -119,26 +119,62 @@ def _trash_steps(setup_url):
             "select state, reason from library.musicbrainz_file_steps where kind = 'trash' order by id").fetchall()]
 
 
-def test_a_removed_broken_file_is_retired_and_its_step_done(monkeypatch, tmp_path):
+def _bin(monkeypatch, *outcomes):
+    """What becomes of each old file in turn; the files as given. No Recycle Bin is asked."""
+    from music_app.services import replaced_files_postgres
+
+    given, left = [], list(outcomes)
+    monkeypatch.setattr(replaced_files_postgres, "move_to_bin", lambda _config, file: given.append(file) or left.pop(0))
+    return given
+
+
+def test_a_removed_broken_file_is_retired_then_moved_and_one_in_use_is_tried_again(monkeypatch, tmp_path):
     setup_url, *_rest = _seed(monkeypatch)
     (tmp_path / "Album").mkdir()
     path = tmp_path / "Album" / "02.flac"
     path.write_bytes(b"no audio")
     published, removed = [], []
     service = _steps_service(setup_url, tmp_path, published, removed.append)
+    given = _bin(monkeypatch, ("not_moved", "in_use"), None, ("in_bin", None))
 
     assert service.remove_broken(library_id=1, album_key="rel-cedar",
                                  track={"path": str(path), "disc_number": 1, "track_number": 2}) is None
-    assert published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
+    assert published == [("main", str(path))] and _trash_steps(setup_url) == [("planned", None)]
     [move] = removed
     assert (move["disc_number"], move["track_number"], move["root_id"]) == (1, 2, "main")
-    # The file waits in its folder for the Recycle Bin, its path left alone by scans.
-    assert path.read_bytes() == b"no audio"
+    assert (given[0]["source"], given[0]["root_id"], given[0]["root_path"], given[0]["size"]) == (
+        str(path), "main", str(tmp_path), 8)
+
+    def stored():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [tuple(row.values()) for row in connection.execute(
+                "select files.kind, files.state, files.reason, handoffs.kind as handoff from library.replaced_files files"
+                " left join library.track_file_handoffs handoffs using (library_id, path_key, step_id)").fetchall()]
+
+    # In use: it stays in its folder, its path left alone by scans, and its step stays open for the writer's retry.
+    assert stored() == [("broken", "not_moved", "in_use", "original")]
+    service.recover()  # Its drive does not answer now.
+    assert _trash_steps(setup_url) == [("planned", None)] and stored()[0][2] == "in_use"
+    service.recover()
+    assert _trash_steps(setup_url) == [("done", None)] and stored() == [("broken", "in_bin", None, None)]
+    assert len(published) == 1 and len(given) == 3, "retired once"
+
+
+def test_a_server_stopped_after_the_move_finishes_the_broken_files_step(monkeypatch, tmp_path):
+    from music_app.services import library_file_changes
+    from music_app.services.musicbrainz_file_steps import plan_removal, record_step
+
+    setup_url, *_rest = _seed(monkeypatch)
+    path = tmp_path / "02.flac"
+    path.write_bytes(b"no audio")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert [tuple(row.values()) for row in connection.execute(
-            "select files.path, files.kind, files.size_bytes, handoffs.kind as handoff from library.replaced_files files"
-            " join library.track_file_handoffs handoffs using (library_id, path_key, step_id)").fetchall()] == [
-            (str(path), "broken", 8, "original")]
+        step = record_step(connection, library_id=1, album_key="rel-cedar", kind="trash", request_id=None,
+                           moves=[{**plan_removal(str(path)), "root_id": "main", "disc_number": 1, "track_number": 2}])
+        library_file_changes.ignore_original(connection, 1, step, str(path))
+    path.unlink()  # In the bin already, nothing recorded.
+    given, published = _bin(monkeypatch, ("in_bin", None)), []
+    _steps_service(setup_url, tmp_path, published, None).recover()
+    assert given[0]["object_id"] and published == [("main", str(path))] and _trash_steps(setup_url) == [("done", None)]
 
 
 def test_a_broken_file_that_stays_keeps_its_reason_on_its_step(monkeypatch, tmp_path):

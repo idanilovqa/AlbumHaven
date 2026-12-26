@@ -3,7 +3,7 @@ of its file steps (``OneFileSteps``).
 
 Each file is recorded as a step of its own, a split of that file into one new file, so everything a split already
 guarantees holds for it unchanged: its new path is handed off before anything is written, its track keeps its
-identity, the original is recorded for the Recycle Bin (replaced_files_postgres; never deleted by the
+identity, the original is moved to the Recycle Bin (replaced_files_postgres; never deleted by the
 app) only after its new file is published, a file still playing is waited for, and a crash is recovered per file.
 All files are converted before any is published: one that cannot be converted leaves the album as it was.
 """

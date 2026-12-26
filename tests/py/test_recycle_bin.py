@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from music_app.services import recycle_bin
-from music_app.services.recycle_bin import SPARE_BYTES, Bin, NotHere, refusal, take
+from music_app.services.recycle_bin import SPARE_BYTES, Bin, refusal, take
 
 MB = 1024 * 1024
 ROOMY = Bin(False, 50_000 * MB, 100 * MB, 3)
@@ -17,15 +17,15 @@ ROOMY = Bin(False, 50_000 * MB, 100 * MB, 3)
 class _Windows:
     """``moves``: what the call does to the file ("bin", "nothing", "deletes")."""
 
-    def __init__(self, tmp_path, *, found=ROOMY, moves="bin", answer=0, signed_in=True, has_bin=True, in_use=False,
+    def __init__(self, tmp_path, *, found=ROOMY, moves="bin", answer=0, background=False, has_bin=True, in_use=False,
                  answers=True):
         self.folder = tmp_path / "bin"
         self.folder.mkdir(exist_ok=True)
-        self.found, self.moves, self.answer, self.here = found, moves, answer, signed_in
+        self.found, self.moves, self.answer, self.background = found, moves, answer, background
         self.drive_has_bin, self.held, self.answers, self.called = has_bin, in_use, answers, []
 
-    def signed_in(self):
-        return self.here
+    def in_background(self):
+        return self.background
 
     def has_bin(self, _path):
         return self.drive_has_bin
@@ -152,6 +152,18 @@ def test_a_file_someone_took_away_is_gone_and_a_silent_drive_says_nothing(tmp_pa
 
 
 @windows_paths
+def test_a_steps_old_file_is_moved_as_it_was_recorded_and_found_again_by_a_later_pass(tmp_path, file):
+    from music_app.services.musicbrainz_file_steps import plan_removal
+    from music_app.services.replaced_files_postgres import move_to_bin
+
+    windows, config = _Windows(tmp_path), {"ALBUM_HAVEN_RECYCLE_BIN_ENABLED": True}
+    planned = {**plan_removal(file["path"]), "volume_id": 1, "root_id": "main", "root_path": file["root_path"]}
+    assert move_to_bin(config, planned, windows=windows) == ("in_bin", None) and windows.called == [file["path"]]
+    # The server stopped before it stored that: the step, still open, asks again.
+    assert move_to_bin(config, planned, windows=windows) == ("in_bin", None) and len(windows.called) == 1
+
+
+@windows_paths
 def test_a_file_outside_its_library_folder_is_refused(tmp_path, file):
     windows = _Windows(tmp_path)
     assert take({**file, "root_path": str(tmp_path / "Mus")}, windows) == ("not_moved", "refused")
@@ -160,11 +172,12 @@ def test_a_file_outside_its_library_folder_is_refused(tmp_path, file):
     assert windows.called == []
 
 
-def test_nothing_is_moved_or_said_outside_the_signed_in_session(tmp_path, file):
-    windows = _Windows(tmp_path, signed_in=False)
-    with pytest.raises(NotHere):
-        take(file, windows)
+def test_a_background_server_leaves_the_file_until_its_bin_is_proven(tmp_path, file, monkeypatch):
+    windows = _Windows(tmp_path, background=True)
+    assert take(file, windows) == ("not_moved", "unsupported")
     assert windows.called == [] and Path(file["path"]).exists()
+    monkeypatch.setattr(recycle_bin, "BACKGROUND_PROVEN", True)
+    assert take(file, windows) == ("in_bin", None)
 
 
 def test_a_file_without_a_lasting_id_is_not_moved(tmp_path, file):

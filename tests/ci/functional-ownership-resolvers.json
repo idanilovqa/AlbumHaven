@@ -1367,9 +1367,6 @@
     "ops.musicbrainz_one_file_sheet_catch_up": {
       "kind": "aggregate"
     },
-    "ops.recycle_bin_helper_keys": {
-      "kind": "aggregate"
-    },
     "ops.schema_migration_attestation_retirements": {
       "kind": "global"
     },

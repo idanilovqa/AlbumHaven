@@ -8,7 +8,7 @@ A split cuts the file into the release's tracks under hidden temporary names in 
 MP3's frames copied without re-encoding; a rare lossless file, PCM or DSD, converted to FLAC or MP3: the format its
 approval kept), decodes
 each part to check its length, writes its tags through the Edit Tags tag writer, gives the parts
-their names, and only then records the original for the Recycle Bin (replaced_files_postgres). Any failure before
+their names, and only then moves the original to the Recycle Bin (replaced_files_postgres). Any failure before
 that removes the parts and leaves the original as it was. The keyed library reconcile publishes the new files.
 """
 from __future__ import annotations
@@ -33,11 +33,11 @@ from music_app.services.library_file_changes import FileChange, FileChangeConfli
 from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.library_reachability import MISSING_DELETED, missing_reason_for_path
-from music_app.services.musicbrainz_file_steps import (
-    FileStepFailed, finish_step, is_planned_file, plan_removal, record_step)
+from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, plan_removal, record_step
 from music_app.services.musicbrainz_file_conversion_steps import FileConversion
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
+from music_app.services.recycle_bin import IN_USE, KEPT
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
@@ -374,7 +374,7 @@ class OneFileSteps(FileConversion):
                  begin_change=None, publish_change=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
                  cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags,
-                 hand_over=replaced_files_postgres.hand_over, stored_levels: Callable[[Path], object | None] | None = None,
+                 old_files=replaced_files_postgres, stored_levels: Callable[[Path], object | None] | None = None,
                  file_changes=None, recount: Callable[[str], None] | None = None,
                  read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
                  ) -> None:
@@ -397,7 +397,8 @@ class OneFileSteps(FileConversion):
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
         self._convert = convert or convert_album
-        self._hand_over = hand_over
+        # The published original's way to the Recycle Bin, and what became of it.
+        self._old_files = old_files
         # The Edits Queue's counts of an album whose finished change is now listed there.
         self._recount = recount or self._recount_album
         self._stored_levels = stored_levels
@@ -732,7 +733,7 @@ class OneFileSteps(FileConversion):
 
     def _apply_split(self, step: int, move: Mapping[str, object]) -> None:
         """The proven parts published in one transaction (each its track, the original's row gone), then the original
-        recorded for the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
+        moved to the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
         finishes it. A scan that read every part first has applied it already."""
         library_id, source = int(move["library_id"]), str(move["source"])
         root = tuple(move["root"])
@@ -746,26 +747,21 @@ class OneFileSteps(FileConversion):
         self._take_out(step, move)
 
     def _take_out(self, step: int, move: Mapping[str, object]) -> None:
-        """The original of a published split recorded for the Recycle Bin (replaced_files_postgres) and the split
-        done. The original itself stays in its folder, still handed off so that no scan reads it, until a helper in
-        the signed-in session has moved it; the app never deletes it. Another file under its name is not the
-        original: the step ends, saying so."""
-        removal, source = {**move["removal"], "root_id": str(move["root"][0])}, str(move["source"])
-        if not os.path.lexists(source):
-            self._finish_split(step, move)  # Gone meanwhile.
-        elif removal.get("size") is None or not is_planned_file(removal):
-            self._finish_split(step, move, said=("warning", f"{file_name(source)} has been replaced by another file, "
-                                                            "so it was left where it is."))
-        else:
-            self._finish_split(step, move, removal=removal)
+        """The original of a published split moved to the Recycle Bin and the split done. One a stopped server had moved
+        is found there; the app never deletes it. While its drive does not answer the step stays open."""
+        outcome = self._old_files.move_to_bin(self._config, _original(move))
+        if outcome is None:
+            return
+        said = (f"{file_name(str(move['source']))} has been replaced by another file, so it was left where it is."
+                if outcome[0] == KEPT else None)
+        self._finish_split(step, move, *outcome, said=said)
 
-    def _finish_split(self, step: int, move: Mapping[str, object], *,
-                      said: tuple[str, str] | None = None, removal: Mapping[str, object] | None = None) -> None:
-        """The split done and the app's sheet for its original gone. The original waits for the Recycle Bin
-        (``removal``, recorded in the same transaction), its path still left alone by scans; or it is out already, or
-        left for good (its reason ``said``, the level and message of its Log History line), its path read again."""
+    def _finish_split(self, step: int, move: Mapping[str, object], state: str, reason: str | None = None, *,
+                      said: str | None = None) -> None:
+        """The app's sheet for the original gone, what became of the original (``state``, ``reason``) recorded and the
+        split done, but for an original in use: its step stays open and is tried again. ``said``: the warning in Log
+        History on one that was left for good."""
         library_id, album_key = int(move["library_id"]), str(move["album_key"])
-        listed = False
         cue = move.get("cue")
         if cue:
             with contextlib.suppress(CueExternalWriteConflict, OSError):
@@ -776,18 +772,15 @@ class OneFileSteps(FileConversion):
             if cue:
                 connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                      "cue_path": str(cue["path"])})
-            if removal is None:
-                self._file_changes.release_originals(connection, library_id, step)
-            else:
-                listed = self._hand_over(
-                    connection, library_id=library_id, album_key=album_key,
-                    kind="split" if _noun(move) == "split" else "convert", step_id=step, file=removal,
-                    new_paths=[str(part["target"]) for part in move["parts"]], queue_row=move.get("queue_row"),
-                    cannot=replaced_files_postgres.cannot_be_handed(self._config))
+            listed = self._old_files.record(
+                connection, library_id=library_id, album_key=album_key,
+                kind="split" if _noun(move) == "split" else "convert", step_id=step, file=_original(move), state=state,
+                reason=reason, queue_row=move.get("queue_row"))
             if said:
                 append_many(connection, library_id, [{"action": _action(move), "event_type": "file_change",
-                                                      "source": "library", "level": said[0], "message": said[1]}])
-            finish_step(connection, step, "done")
+                                                      "source": "library", "level": "warning", "message": said}])
+            if reason != IN_USE:
+                finish_step(connection, step, "done")
         if listed:
             self._recount(album_key)
         if cue:
@@ -947,14 +940,13 @@ class OneFileSteps(FileConversion):
             if not state["published"]:
                 self._finish(step_id, "cancelled")
             elif not there[source]:
-                self._finish_split(step_id, move)  # Out already: only finished.
+                self._take_out(step_id, move)  # Out already: looked for in the bin, and finished.
             else:
                 kept = (f"{file_name(missing)} of its {_noun(move)} is missing." if missing is not None
                         else self._part_not_as_cut(move))
                 if kept:
                     # The original holds the only whole copy of that song.
-                    self._finish_split(step_id, move, said=(
-                        "warning", f"{file_name(source)} was kept in its folder: {kept}"))
+                    self._finish_split(step_id, move, KEPT, said=f"{file_name(source)} was kept in its folder: {kept}")
                 else:
                     self._under_reservation(move, lambda: self._take_out(step_id, move))
             return None
@@ -982,7 +974,7 @@ class OneFileSteps(FileConversion):
             with self._connect(self._database_url) as connection:
                 self._file_changes.apply_handed_off(connection, library_id, step_id, entries,
                                                     action=_action(move), config=self._config)
-            self._finish_split(step_id, move)
+            self._take_out(step_id, move)
             return None
         reason = (f"{file_name(source)} was gone before its {_noun(move)} was published, and "
                   f"{file_name(missing)} is missing, so the {_noun(move)} was not finished.")
@@ -1112,6 +1104,12 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config, begun=True)
+
+
+def _original(move: Mapping[str, object]) -> dict[str, object]:
+    """The split's original as ``replaced_files_postgres`` takes it."""
+    root_id, root_path = move["root"]
+    return {**move["removal"], "root_id": str(root_id), "root_path": str(root_path)}
 
 
 def _action(move: Mapping[str, object]) -> str:

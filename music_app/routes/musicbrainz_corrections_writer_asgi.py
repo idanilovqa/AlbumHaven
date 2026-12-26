@@ -34,7 +34,6 @@ from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
-from music_app.services.recycle_bin_helper_key import prepare_helper_key
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
@@ -351,7 +350,6 @@ class MusicBrainzCorrectionsWriter:
         try:
             if file_writes_enabled(self._config):  # With writing off nothing is finished, moved or taken out.
                 await self._recover_file_steps()
-                await run_in_threadpool(prepare_helper_key, self._config)
                 self._steps_retry_at = self._now() + self._steps_retry_wait
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():

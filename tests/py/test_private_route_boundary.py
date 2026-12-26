@@ -10,7 +10,6 @@ from fastapi import FastAPI, Request
 from music_app.services.auth_config import build_auth_config
 from music_app.services.current_actor import CurrentActor
 from music_app.services.private_route_boundary import (
-    RECYCLE_BIN_HELPER_ROUTES,
     _redact_lifecycle_link_query,
     csrf_mode_for_route,
     install_private_route_boundary,
@@ -51,7 +50,7 @@ def test_private_routes_have_explicit_action_classification():
                 "/static",
                 "/artifacts/android/download/{token}",
                 "/downloads/{token}",
-            } or (method, path) in RECYCLE_BIN_HELPER_ROUTES:  # Its own key (test_recycle_bin_helper).
+            }:
                 continue
             action = private_action_for_route(method, path)
             csrf_mode = csrf_mode_for_route(method, path)

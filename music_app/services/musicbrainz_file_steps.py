@@ -460,10 +460,10 @@ class FileStepsPostgres:
             root_id=root_id, active_file_entries={}, deleted_paths=(path,))
 
     def remove_broken(self, *, library_id: int, album_key: str, track: Mapping[str, object]) -> str | None:
-        """Take an approved broken file out of the library: its path ignored and the file recorded for the Recycle
-        Bin (replaced_files_postgres), then its track retired; the readable reason it stayed, or None. The app itself
-        moves and deletes nothing. A failure past the record leaves the step planned: recovery retires the track."""
-        from music_app.services import library_file_changes, replaced_files_postgres
+        """Take an approved broken file out of the library: its path ignored, its track retired and the file moved to
+        the Recycle Bin (replaced_files_postgres); the readable reason it stayed in the library, or None. A failure
+        once its path is ignored leaves the step planned: recovery does the rest."""
+        from music_app.services import library_file_changes
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
             acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
@@ -489,14 +489,27 @@ class FileStepsPostgres:
                     return str(error)
                 with self._connect(self._database_url) as connection:
                     library_file_changes.ignore_original(connection, library_id, step, path)
-                    replaced_files_postgres.hand_over(
-                        connection, library_id=library_id, album_key=album_key, kind="broken", step_id=step, file=move,
-                        cannot=replaced_files_postgres.cannot_be_handed(self._config))
                 self._retire_removed(root[0], path)
-            self.finish(step, "done")
+                self._put_in_bin(step, library_id, album_key, {**move, "root_path": root[1]})
         finally:
             reservation.release()
         return None
+
+    def _put_in_bin(self, step: int, library_id: int, album_key: str, file: Mapping[str, object]) -> None:
+        """The retired broken file moved to the Recycle Bin and its step done; the step stays open while the file is
+        in use or its drive does not answer."""
+        from music_app.services import replaced_files_postgres
+        from music_app.services.recycle_bin import IN_USE
+
+        outcome = replaced_files_postgres.move_to_bin(self._config, file)
+        if outcome is None:
+            return
+        state, reason = outcome
+        with self._connect(self._database_url) as connection:
+            replaced_files_postgres.record(connection, library_id=library_id, album_key=album_key, kind="broken",
+                                           step_id=step, file=file, state=state, reason=reason)
+            if reason != IN_USE:
+                finish_step(connection, step, "done")
 
     def relocate(self, *, library_id: int, album_key: str, move: Mapping[str, object],
                  files=relocate_file, recorded: list[int] | None = None) -> str | None:
@@ -728,7 +741,7 @@ class FileStepsPostgres:
         left open (an original still to take out); (step, reason) for each one handled. Run only by the writer's
         own task, between albums; its periodic retry passes ``idle_seconds`` so a step another request is making
         right now is left to it."""
-        from music_app.services import replaced_files_postgres
+        from music_app.services import library_file_changes, replaced_files_postgres
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
@@ -755,16 +768,20 @@ class FileStepsPostgres:
             elif step["kind"] in (CUE_STEP, SPLIT_STEP):
                 resolved.append((int(step["id"]), OneFileSteps(self._config, connect=self._connect).recover(step)))
             elif step["kind"] == "trash":
-                # Recorded for the Recycle Bin (or, by an older version, moved out) but not yet retired: retired now.
-                # Still in place and not recorded: never taken out.
+                # Its path ignored (or, by an older version, the file moved out): retired, unless that is done, and
+                # moved to the Recycle Bin. Still in place and read by scans: never taken out.
                 [move] = step["moves"]
+                library_id, step_id, source = int(step["library_id"]), int(step["id"]), str(move["source"])
                 with self._connect(self._database_url) as connection:
-                    recorded = replaced_files_postgres.is_recorded(
-                        connection, int(step["library_id"]), int(step["id"]), str(move["source"]))
-                if not recorded and os.path.lexists(str(move["source"])):
-                    self.finish(int(step["id"]), "cancelled")
+                    ignored = library_file_changes.ignores_original(connection, library_id, step_id)
+                    in_use = replaced_files_postgres.is_recorded(connection, library_id, step_id, source)
+                if not ignored and os.path.lexists(source):
+                    self.finish(step_id, "cancelled")
                 else:
-                    self._retire_removed(str(move["root_id"]), str(move["source"]))
-                    self.finish(int(step["id"]), "done")
+                    if not in_use:
+                        self._retire_removed(str(move["root_id"]), source)
+                    root = self._root_of(source)
+                    self._put_in_bin(step_id, library_id, str(step["album_key"]),
+                                     {**move, "root_path": "" if root is None else root[1]})
                 resolved.append((int(step["id"]), None))
         return resolved

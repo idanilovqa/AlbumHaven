@@ -7,10 +7,6 @@ from collections.abc import Iterable, Mapping
 from music_app.services.recycle_bin import (
     IN_BIN, IN_USE, NO_BIN, NO_ROOM, NOT_MOVED, REFUSED, SWITCHED_OFF, TOO_LARGE, UNKNOWN, UNSUPPORTED)
 
-WAITING = "waiting"
-# Whether the helper starts by itself at the Windows sign-in: only then may a waiting file be promised for it.
-STARTS_AT_SIGN_IN = False
-
 # After "could not be moved to the Recycle Bin: ", for one file and for several.
 _REASONS = {
     TOO_LARGE: ("it is too large for it.", "they are too large for it."),
@@ -37,16 +33,15 @@ def old_files_text(files: Iterable[Mapping[str, object]]) -> str:
 def _sentence(state: str, reason: str | None, names: list[str]) -> str:
     several = len(names) > 1
     subject = f"The {len(names)} old files" if several else f"“{names[0]}”"
-    was, is_ = ("were", "are") if several else ("was", "is")
+    was = "were" if several else "was"
     if state == IN_BIN:
         return f"{subject} {was} moved to the Recycle Bin."
     if state == NOT_MOVED:
+        if reason == IN_USE:
+            return (f"{subject} could not be moved to the Recycle Bin yet: {_REASONS[IN_USE][several]} "
+                    "The app will try again.")
         stays = "The old files stay in their folder." if several else "The old file stays in its folder."
         return f"{subject} could not be moved to the Recycle Bin: {_REASONS[str(reason)][several]} {stays}"
     if state == UNKNOWN:
         return f"It is not known whether {subject[0].lower() + subject[1:]} {was} moved to the Recycle Bin."
-    if state == WAITING:
-        if STARTS_AT_SIGN_IN:
-            return f"{subject} {'go' if several else 'goes'} to the Recycle Bin at the next Windows sign-in."
-        return f"{subject} {is_} still in {'their' if several else 'its'} folder."
     return ""

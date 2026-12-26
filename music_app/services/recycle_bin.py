@@ -1,10 +1,10 @@
-"""One file into the Windows Recycle Bin of the signed-in account, and the proof that it is there.
+"""One file into the Windows Recycle Bin of the server's own account, and the proof that it is there.
 
 Windows' own call deletes a file for good, reporting success, when the bin is switched off or the file is larger than
 its limit, and drops the bin's oldest items for good when there is no room. So the call is made only when the bin's
 settings and contents rule all of that out (``refusal``), only for the exact file that was recorded (``take``), and
 "in the bin" is said only once the file is found there by its own file ID (``whereabouts``). Nothing here opens the
-database, lists a folder or the bin, or empties anything. Runs in the desktop session of the person whose bin it is.
+database, lists a folder or the bin, or empties anything.
 """
 from __future__ import annotations
 
@@ -24,10 +24,9 @@ IN_BIN, NOT_MOVED, KEPT, GONE, UNKNOWN = "in_bin", "not_moved", "kept", "gone", 
 SPARE_BYTES = 100 * 1024 * 1024
 _SHELL_PATH_LIMIT = 260
 _IN_USE_ERRORS = frozenset({32, 33})  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-
-
-class NotHere(RuntimeError):
-    """This process does not run in the desktop session a person is using: it moves nothing and reports nothing."""
+# Whether a server that runs as a background task (Windows' session 0) reaches the bin its account sees on the desktop.
+# Not proven yet: until it is, the file stays in its folder there.
+BACKGROUND_PROVEN = False
 
 
 @dataclass(frozen=True)
@@ -97,16 +96,12 @@ def _plain_file_under(path: str, root: str) -> bool:
 class WindowsBin:
     """The Windows calls ``take`` makes, in one place; its tests hand in their own."""
 
-    def signed_in(self) -> bool:
-        """Whether this process runs in the desktop session a person is using: another session's bin may be one
-        nobody sees."""
+    def in_background(self) -> bool:
+        """Whether this process runs outside any desktop session (session 0), or Windows does not say."""
         import ctypes
 
-        session = ctypes.c_uint32()
-        kernel = ctypes.windll.kernel32
-        if not kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), ctypes.byref(session)):
-            return False
-        return session.value != 0 and session.value == kernel.WTSGetActiveConsoleSessionId()
+        session, kernel = ctypes.c_uint32(), ctypes.windll.kernel32
+        return not kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), ctypes.byref(session)) or session.value == 0
 
     def has_bin(self, path: str) -> bool:
         """Only a fixed drive keeps one: a network share or a memory stick deletes at once."""
@@ -223,11 +218,9 @@ def whereabouts(file: Mapping[str, object], windows) -> str:
 
 def take(file: Mapping[str, object], windows=None) -> tuple[str, str | None] | None:
     """Move the recorded file ({path, root_path, volume_id, object_id, size_bytes, mtime_ns}) to the Recycle Bin and
-    look that it is there: (state, reason) to report, or None when its drive does not answer (it keeps waiting). A file
-    a stopped run already moved is found in the bin and reported; another file under its name is never touched."""
+    look that it is there: (state, reason), or None when its drive does not answer (to be tried again). A file a stopped
+    server already moved is found in the bin; another file under its name is never touched."""
     windows = windows or WindowsBin()
-    if not windows.signed_in():
-        raise NotHere("not the desktop session a person is using")
     path = str(file["path"])
     if file.get("object_id") is None or int(file["object_id"]) >= 1 << 64 or not windows.has_bin(path):
         # Without a lasting file ID nothing could prove where the file went.
@@ -241,6 +234,8 @@ def take(file: Mapping[str, object], windows=None) -> tuple[str, str | None] | N
         return (KEPT if os.path.lexists(path) else GONE), None
     if not _plain_file_under(path, str(file["root_path"])):
         return NOT_MOVED, REFUSED
+    if windows.in_background() and not BACKGROUND_PROVEN:
+        return NOT_MOVED, UNSUPPORTED
     why = refusal(int(file["size_bytes"]), windows.bin(path), path_length=len(path))
     if why is None and windows.in_use(path):
         why = IN_USE

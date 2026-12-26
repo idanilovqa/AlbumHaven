@@ -1960,7 +1960,9 @@ function createAlbumCard(viewport, options = {}) {
     'data-remote-cover-url': 'https://images.example/primary-1-thumb.jpg',
   };
   imageElement.getAttribute = (name) => imageElement.attributes[name] || '';
-  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => (
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}${preview ? '&size=480' : ''}`
+  );
   context.handleAlbumDisplayCoverImageError(imageElement);
   assert.equal(
     context.state.coverFailures.localDisplayPaths['C:/covers/local-primary-1.jpg'],
@@ -1968,12 +1970,24 @@ function createAlbumCard(viewport, options = {}) {
   );
   assert.equal(imageElement.dataset.remoteCoverTried, '1');
   // FTC-COVERS-019 (hosted 46228813754): the fallback asked the provider directly from the browser. It goes
-  // through the app's own remote-image proxy; the page never requests a third-party host.
+  // through the app's own remote-image proxy; the page never requests a third-party host. It is the small picture.
   assert.equal(
     imageElement.src,
-    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}`,
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}&size=480`,
   );
 }
+
+test('an online cover is drawn small on cards and in Album Details, and whole in the viewer', () => {
+  const { context } = loadHelper();
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => `${url}${preview ? '?size=480' : ''}`;
+  const full = 'https://images.example/full.jpg';
+  const thumbnail = 'https://images.example/thumbnail.jpg';
+  for (const remote_cover_thumbnail_url of [thumbnail, null]) {
+    const album = { name: 'Online', remote_cover_url: full, remote_cover_thumbnail_url };
+    assert.equal(context.buildAlbumDisplayCoverUrl(album), `${remote_cover_thumbnail_url || full}?size=480`);
+    assert.equal(context.buildAlbumLightboxCoverUrl(album), full);
+  }
+});
 
 {
   const { context } = loadHelper();

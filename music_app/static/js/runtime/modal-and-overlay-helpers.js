@@ -2704,7 +2704,7 @@ function handleAlbumDisplayCoverImageError(imageElement) {
   if (remoteFallbackUrl && imageElement instanceof HTMLImageElement && imageElement.dataset?.remoteCoverTried !== '1') {
     imageElement.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl);
+    imageElement.src = buildRemoteCoverLookupImageUrl(remoteFallbackUrl, '', { preview: true });
     return false;
   }
   const trackModalVisual = typeof imageElement.closest === 'function'
@@ -2821,7 +2821,9 @@ function buildAlbumRemoteCoverUrl(album, options = {}) {
   ).trim();
   if (!remoteUrl) return '';
   const signature = getAlbumPathSignature(album) || `${album?.key || ''}::${album?.name || ''}::${album?.album_artist || ''}`;
-  return buildRemoteCoverLookupImageUrl(remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`);
+  return buildRemoteCoverLookupImageUrl(
+    remoteUrl, `album:${signature}:${album?.remote_cover_source || 'remote'}`, { preview: preferThumbnail },
+  );
 }
 
 // A saved loop's full-size artwork, the scoped `/cover?loop_id=…` URL the server projects; '' for anything else.

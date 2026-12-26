@@ -68,10 +68,9 @@ function handleUtilityAlbumArtboxError(image) {
   if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
     // Through the app's remote-image proxy: the page never requests a provider's host itself.
-    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
-    image.src = fallback;
+    image.src = buildRemoteCoverLookupImageUrl(remoteUrl, '', { preview: true });
     const trigger = image.closest('[data-open-lightbox]');
-    trigger?.setAttribute('data-cover-src', fallback);
+    trigger?.setAttribute('data-cover-src', buildRemoteCoverLookupImageUrl(remoteUrl));
     return;
   }
   const artbox = image.closest('.album-artbox');

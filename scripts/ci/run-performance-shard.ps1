@@ -181,9 +181,9 @@ function Read-MachineSample {
     try { return (& $nodePath (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs') --steady | ConvertFrom-Json) } catch { return $null }
 }
 
-# The late-wake recorder of each attempt (scripts/ci/late-wakes.cjs). Not yet shown to leave the clocks alone, so only
-# a hosted repeat (REPEAT above 1, heavy-gates.yml) runs it: on, off, off, on through its repetitions, one machine
-# giving both sides of each pair. The workflow moves each ended repetition's results, passed or failed, to
+# The late-wake recorder of each attempt (scripts/ci/late-wakes.cjs), with who had the processors. Not shown to leave
+# the clocks alone, so only a hosted repeat (REPEAT above 1, heavy-gates.yml) runs it, in every repetition: such a run
+# gives shares and moments, never a timing. The workflow moves each ended repetition's results, passed or failed, to
 # test-results/repetitions/<n> before the next one starts, so this one's number is the folders there plus one.
 function Get-Repetition([string]$Root) {
     if ($env:GITHUB_ACTIONS -ne 'true' -or ($env:REPEAT -as [int]) -lt 2) { return 0 }
@@ -191,7 +191,7 @@ function Get-Repetition([string]$Root) {
     return @(Get-ChildItem -LiteralPath $ended -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' }).Count + 1
 }
 function Get-LateWakeParts([int]$Repetition) {
-    if ($Repetition -gt 0 -and ($Repetition % 4) -in 0, 1) { return 'process,app,page' }
+    if ($Repetition -gt 0) { return 'process,app,page,cpu' }
     return ''
 }
 $repetition = Get-Repetition $RepositoryRoot

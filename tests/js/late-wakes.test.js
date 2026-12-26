@@ -89,6 +89,47 @@ test('a recorder that cannot start costs the attempt nothing', () => {
   assert.deepEqual(watch.finish(), { wakes: { process: null, processRanToTheEnd: false }, steps: [] });
 });
 
+test('the processor sampler waits for the app, then says who worked; without a database it still does', { skip: process.platform !== 'win32' }, () => {
+  let sampler;
+  const watch = lateWakes.start({ ...process.env, ALBUM_HAVEN_LATE_WAKES: 'cpu', PLAYWRIGHT_PYTHON: PYTHON, DATABASE_APP_URL: 'postgresql://nobody@127.0.0.1:1/none' }, {
+    spawn: (...args) => { sampler = childProcess.spawn(...args); return sampler; },
+  });
+  const file = path.join(watch.env.ALBUM_HAVEN_LATE_WAKES_DIR, 'cpu-1.jsonl');
+  const kept = () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+  const until = (done) => { for (let waited = 0; waited < 20000 && !done(); waited += 50) pause(50); };
+  until(() => fs.existsSync(file));
+  pause(600);
+  assert.equal(kept(), '', 'nothing is sampled before the app has started');
+  fs.writeFileSync(path.join(path.dirname(file), 'app-4242.jsonl'), '{"startedAt":1}\n');
+  until(() => kept().includes('"used"'));
+  const worked = childProcess.spawn(process.execPath, ['-e', 'const end = Date.now() + 1500; while (Date.now() < end);'], { stdio: 'ignore' });
+  pause(1500);
+  until(() => kept().includes('statementsEnded'));
+  const seen = watch.finish();
+  const lines = seen.processorTime.trim().split('\n').slice(0, -1).map((line) => JSON.parse(line));
+  assert.equal(seen.wakes, null);
+  assert.equal(lines[0].app, 4242);
+  assert.equal(lines[0].sampler > 0, true);
+  const names = Object.assign({}, ...lines.map((line) => line.processes || {}));
+  assert.deepEqual(names[worked.pid], ['node.exe', process.pid]);
+  const milliseconds = lines.reduce((sum, line) => sum + (line.used?.[worked.pid]?.[1] || 0), 0);
+  assert.ok(milliseconds > 200 && milliseconds < 2500, `the busy process had ${milliseconds} ms`);
+  assert.ok(lines.some((line) => line.statementsEnded === 'OperationalError' || line.statementsEnded === 'ConnectionTimeout'));
+});
+
+test('the processor sampler ends by itself when the runner that started it is gone', { skip: process.platform !== 'win32' }, (t) => {
+  const from = folder(t);
+  const script = `const child = require('node:child_process').spawn(${JSON.stringify(PYTHON)}, ['scripts/ci/processor_time.py', ${JSON.stringify(from)}], { stdio: 'ignore', detached: true });
+    const wait = setInterval(() => { if (require('node:fs').readdirSync(${JSON.stringify(from)}).length) { console.log(child.pid); process.exit(0); } }, 50);`;
+  const pid = Number(childProcess.spawnSync(process.execPath, ['-e', script], { cwd: REPOSITORY, encoding: 'utf8', timeout: 30000 }).stdout.trim());
+  assert.ok(pid > 0);
+  for (let waited = 0; waited < 10000; waited += 50) {
+    try { process.kill(pid, 0); } catch (_error) { return; }
+    pause(50);
+  }
+  assert.fail('the sampler is still running');
+});
+
 test("the app's thread notes a wake that the interpreter held back, on the wall clock", (t) => {
   const from = folder(t);
   const script = [
@@ -230,9 +271,10 @@ test('the runner records every attempt and stops the recorder whatever happens',
   assert.match(runner, /const watch = lateWakes\.start\(attemptEnv\);\n\s+Object\.assign\(attemptEnv, watch\.env\);/u);
   assert.match(runner, /\} finally \{\n\s+seen = watch\.finish\(\);\n\s+\}/u);
   assert.match(runner, /path\.join\(artifactDir, 'attempt-record\.json'\)/u);
+  assert.match(runner, /path\.join\(artifactDir, 'processor-time\.jsonl'\)/u);
 });
 
-test('the shard names the library and the background load, and only hosted repeats switch the recorder on and off', () => {
+test('the shard names the library and the background load, and only hosted repeats switch the recorder on', () => {
   const shard = read('scripts', 'ci', 'run-performance-shard.ps1');
   assert.match(shard, /\$env:ALBUM_HAVEN_LATE_WAKES = Get-LateWakeParts/u);
   assert.match(shard, /\$env:ALBUM_HAVEN_PERFORMANCE_LIBRARY_READY_AT = /u);
@@ -268,9 +310,7 @@ test('the shard names the library and the background load, and only hosted repea
       fs.rmSync(root, { recursive: true, force: true });
     }
   };
-  const on = [1, 4, 5, 8];
-  assert.deepEqual(seen('true', '8'), [1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => (
-    on.includes(n) ? [`repetition ${n}, late wakes: on`, '[process,app,page]'] : [`repetition ${n}, late wakes: off`, '[]'])));
+  assert.deepEqual(seen('true', '8'), [1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [`repetition ${n}, late wakes: on`, '[process,app,page,cpu]']));
   for (const [github, repeat] of [['true', '1'], ['true', ''], ['', '8']]) {
     assert.deepEqual([...new Set(seen(github, repeat))], ['[]'], `${github} ${repeat}`);
   }

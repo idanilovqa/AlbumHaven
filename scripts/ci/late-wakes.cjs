@@ -2,8 +2,10 @@
 // Late wakes: up to three watchers sleep 20 ms at a time during a performance attempt and note, on the wall clock,
 // every wake that came more than 30 ms late. A stall that only the page has is the page's own, one the app has too is
 // the server's, and one this separate process has too is the machine's. A diagnosis: nothing is judged by it.
+// The part "cpu" is no watcher of wakes: processor_time.py lists who had the processors, every 100 ms, from the app's
+// start on. It needs the part "app", whose file names the app's process.
 //
-//   ALBUM_HAVEN_LATE_WAKES       the watchers that run, of process,app,page (unset: none)
+//   ALBUM_HAVEN_LATE_WAKES       the parts that run, of process,app,page,cpu (unset: none)
 //   ALBUM_HAVEN_LATE_WAKES_DIR   set for the attempt: a folder of JSON lines, {"startedAt"} and then {"at","lateMs"}
 //
 // Run as a program with a file name, this is the separate process. It ends with its parent, which holds its stdin.
@@ -14,7 +16,8 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { cpuModel } = require('./cpu-sample.cjs');
 
-const PARTS = ['process', 'app', 'page'];
+const WAKE_PARTS = ['process', 'app', 'page'];
+const PARTS = [...WAKE_PARTS, 'cpu'];
 const INTERVAL_MS = 20;
 const LATE_MS = 30;
 const KEPT_WAKES = 200;
@@ -67,27 +70,36 @@ const steps = (folder) => filesOf(folder, 'steps').flatMap(lines);
 function start(attemptEnv, { spawn = childProcess.spawn } = {}) {
   const wanted = parts(attemptEnv);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-late-wakes-'));
-  let child = null;
-  if (wanted.includes('process')) {
+  const begin = (command, args, options) => {
     try {
-      child = spawn(process.execPath, [__filename, path.join(folder, 'process-1.jsonl')], {
-        stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
-      });
+      const child = spawn(command, args, { windowsHide: true, ...options });
       child.on('error', () => {});
-      child.stdin.on('error', () => {});
+      child.stdin?.on('error', () => {});
+      return child;
     } catch (_error) {
-      child = null;
+      return null;
     }
-  }
+  };
+  const child = wanted.includes('process')
+    ? begin(process.execPath, [__filename, path.join(folder, 'process-1.jsonl')], { stdio: ['pipe', 'ignore', 'ignore'] })
+    : null;
+  // It ends by itself once this process is gone, so it needs no pipe.
+  const sampler = wanted.includes('cpu')
+    ? begin(attemptEnv.PLAYWRIGHT_PYTHON || 'python', [path.join(__dirname, 'processor_time.py'), folder], { stdio: 'ignore', env: attemptEnv })
+    : null;
   return {
     env: { ALBUM_HAVEN_LATE_WAKES_DIR: folder },
     finish() {
       const ranToTheEnd = Boolean(child?.kill());
       child?.stdin.destroy();
       child?.unref();
-      const wakes = wanted.length ? summarize(folder, wanted) : null;
+      sampler?.kill();
+      sampler?.unref();
+      const watched = wanted.filter((part) => WAKE_PARTS.includes(part));
+      const wakes = watched.length ? summarize(folder, watched) : null;
       if (wanted.includes('process')) wakes.processRanToTheEnd = ranToTheEnd;
       const seen = { wakes, steps: steps(folder) };
+      if (wanted.includes('cpu')) seen.processorTime = filesOf(folder, 'cpu').map((file) => fs.readFileSync(file, 'utf8')).join('');
       try { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch (_error) { /* temp */ }
       return seen;
     },

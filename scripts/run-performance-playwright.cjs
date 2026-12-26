@@ -2542,6 +2542,7 @@ function runPerformanceAttempt(
     fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
   }
   if (artifactDir) fs.writeFileSync(path.join(artifactDir, 'attempt-record.json'), `${JSON.stringify(attemptRecord)}\n`);
+  if (artifactDir && seen.processorTime) fs.writeFileSync(path.join(artifactDir, 'processor-time.jsonl'), seen.processorTime);
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir

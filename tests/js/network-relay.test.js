@@ -6,6 +6,8 @@ const { pathToFileURL } = require('node:url');
 
 const relayUrl = pathToFileURL(path.join(__dirname, '..', 'e2e', 'helpers', 'networkRelay.js')).href;
 
+const net = require('node:net');
+
 const PLAYBACK_BODY = 'x'.repeat(20_000);
 
 async function withApp(run, relayOptions = {}) {
@@ -98,6 +100,48 @@ test('a held request reaches the app only when released, also after its page has
   } finally {
     relay.close();
     app.closeAllConnections();
+    await new Promise((resolve) => { app.close(resolve); });
+  }
+});
+
+test('while requests are held, a playback socket open by then says nothing more to the app, its close included', async () => {
+  const connections = [];
+  const app = net.createServer((socket) => {
+    const connection = { text: '', closed: false };
+    connections.push(connection);
+    socket.on('data', (chunk) => { connection.text += chunk; });
+    socket.on('close', () => { connection.closed = true; });
+    socket.on('error', () => {});
+  });
+  await new Promise((resolve) => { app.listen(0, '127.0.0.1', resolve); });
+  const { startNetworkRelay } = await import(relayUrl);
+  const relay = await startNetworkRelay(app.address().port, { holdsRequests: true });
+  const until = async (ready) => { while (!ready()) await new Promise((resolve) => { setTimeout(resolve, 5); }); };
+  const open = async (request) => {
+    const index = connections.length;
+    const socket = net.connect(Number(new URL(relay.origin).port), '127.0.0.1');
+    socket.on('error', () => {});
+    socket.write(request);
+    await until(() => connections[index]?.text === request);
+    return { socket, app: connections[index] };
+  };
+  try {
+    const old = await open('GET /playback/pcm?old');
+    relay.holdRequests('DELETE /playback/state');
+    old.socket.end('goodbye');
+    const next = await open('GET /playback/pcm?next');
+    next.socket.write(' plays');
+    await until(() => next.app.text.endsWith(' plays'));
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.deepEqual(old.app, { text: 'GET /playback/pcm?old', closed: false });
+
+    relay.releaseRequests();
+    await until(() => old.app.closed);
+    assert.equal(old.app.text, 'GET /playback/pcm?oldgoodbye');
+    assert.equal(next.app.closed, false);
+    next.socket.destroy();
+  } finally {
+    relay.close();
     await new Promise((resolve) => { app.close(resolve); });
   }
 });

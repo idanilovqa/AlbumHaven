@@ -6,7 +6,7 @@ import threading
 import pytest
 
 import json
-from music_app.services import library_scan_job, state as state_service
+from music_app.services import library_scan_job, library_watch_worker, state as state_service
 from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY
 from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY
 
@@ -212,10 +212,9 @@ def test_web_copies_the_announced_scan_fields_and_runs_the_owners_it_keeps():
     assert elapsed["reading"] >= 1.0
 
     handlers[library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT]({"reason": "full_scan"})
-    handlers[library_scan_job.SCAN_WATCH_RECOVERY_ANNOUNCEMENT](
-        {"scan_mode": "manual_full_rescan", "scan_started_at": 5.0, "observed_root_ids": ["a", "b"]})
     assert scheduled == ["full_scan"]
-    assert recovered == [{"scan_mode": "manual_full_rescan", "scan_started_at": 5.0, "observed_root_ids": {"a", "b"}}]
+    assert recovered == [], "the watcher's recovery is the watching worker's job, never web's"
+    assert "scan_watch_recovery" not in handlers
 
     library_state["relation_projection_rebuild_reason"] = "healthy"
     library_state["relation_projection_ready"] = True
@@ -240,19 +239,22 @@ def test_the_worker_scan_announces_its_progress_and_web_owned_callbacks(monkeypa
         library_state.update({"scan_in_progress": False, "scan_outcome": "completed", "scan_phase": "idle"})
 
     monkeypatch.setattr(state_service, "_refresh_library_worker", scan)
+    queued = []
+    monkeypatch.setattr(library_watch_worker, "recover_after_scan",
+                        lambda _config, **fields: queued.append(fields))
     context = _Context({"force": True, "scan_mode": "manual_full_rescan"})
 
     library_scan_job.run_scan_job(context)
 
     announced = database.announced
     kinds = [kind for kind, _fields in announced]
-    assert kinds[:3] == [library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT,
-                         library_scan_job.SCAN_WATCH_RECOVERY_ANNOUNCEMENT,
+    assert kinds[:2] == [library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT,
                          library_scan_job.SCAN_RELATION_CATCH_UP_ANNOUNCEMENT]
+    # The watcher's recovery is queued for the worker that watches: one row, not an announcement to web.
+    assert queued == [{"scan_mode": "manual_full_rescan", "scan_started_at": 1.0, "observed_root_ids": {"root"}}]
     last = [fields["fields"] for kind, fields in announced if kind == library_scan_job.SCAN_STATE_ANNOUNCEMENT][-1]
     assert last["scan_in_progress"] is False and last["scan_outcome"] == "completed"
     assert last["scan_processed"] == 5 and "file_cache" not in last
-    assert announced[1][1]["observed_root_ids"] == ["root"]
     assert context.recorded_progress["phase"] == "idle"
 
 
@@ -345,3 +347,28 @@ class _FakeDatabase:
                 pass
 
         return Connection()
+
+
+def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(monkeypatch):
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    from music_app.worker.runner import JobStopped
+
+    database = _FakeDatabase(job_state="running")
+    monkeypatch.setattr(library_scan_job, "_connection", database.connection)
+    asked_with = []
+
+    def load(_config, _logger):
+        asked_with.append(_read_stop.get())  # the read is told whom to ask
+        raise ScanCacheReadStopped()
+
+    monkeypatch.setattr(library_scan_job, "_hydrated_library_state", load)
+    monkeypatch.setattr(state_service, "_refresh_library_worker",
+                        lambda *_a, **_k: pytest.fail("a job stopped while loading starts no scan"))
+    context = _Context({"force": True})
+
+    with pytest.raises(JobStopped):
+        library_scan_job.run_scan_job(context)
+
+    assert asked_with == [context.stop_requested]
+    assert database.announced == [], "nothing was announced for a scan that never started"
+

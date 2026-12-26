@@ -369,11 +369,9 @@ def _grow(library, albums):
             f" from library.local_albums, {numbers} where album_key = 'rel-none'")
         for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
             run(f"alter table library.{table} enable trigger user")
-    # Vacuumed too: rows an index-only read answers are not counted, and autovacuum would allow that at one size alone.
     with isolatedPostgres._connect(library.url) as connection:
-        connection.autocommit = True
         for table in READ_TABLES:
-            connection.execute(f"vacuum (analyze) library.{table}")
+            connection.execute(f"analyze library.{table}")
 
 
 def _rows_read(library, work):
@@ -381,6 +379,8 @@ def _rows_read(library, work):
     count = ("select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)::bigint as n"
              " from pg_stat_xact_user_tables where relname = any(%s)")
     with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        # A row the index alone answers is not counted, and vacuum decides when that is: here every row counts.
+        connection.execute("set local enable_indexonlyscan = off")
         work(connection)
         return connection.execute(count, (list(READ_TABLES),)).fetchone()["n"]
 

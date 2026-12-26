@@ -16,6 +16,8 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.replaced_file_texts import old_files_text
+
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
@@ -48,6 +50,14 @@ def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
         else:
             place = f"Disc {row['disc_number']}, track" if several_discs else "Track"
             row["label"] = f"{place} {row['track_number']} {_FIELD_LABELS[row['field']]}"
+    return rows
+
+
+def _with_old_file(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """A finished split's or conversion's row with what became of its old files, in words."""
+    for row in rows:
+        if old_files := row.pop("old_files", None):
+            row["old_file"] = old_files_text(old_files.values())
     return rows
 
 
@@ -141,7 +151,7 @@ class MusicBrainzCorrectionService:
         through_album = {"through": through} if through is not None else {}
         pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
                                             rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
-        return {kind: {"albums": [{**album, "rows": label_rows(album["rows"])} for album in page["albums"]],
+        return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
                        "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
                 for kind, page in pages.items()}
 

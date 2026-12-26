@@ -8,7 +8,6 @@
 -- stays in its folder, still ignored, with its reason); 'kept' (left for good and read by scans again: another file
 -- has its name, or a new file is missing); 'gone' (taken away by someone else first); 'unknown' (moved, but found
 -- neither in the bin nor in its folder). One row per library and path; a later file of that path replaces it.
--- jsonb-bound: per replaced file
 create table if not exists library.replaced_files (
   library_id bigint not null references library.libraries (id) on delete cascade,
   path_key text not null,
@@ -24,8 +23,8 @@ create table if not exists library.replaced_files (
   mtime_ns bigint not null,
   -- The songs that play its new files: the old file is given to the helper only while each still has a file.
   track_ids bigint[] not null default '{}',
-  -- The Edits Queue row whose change this was (its field, part and values), for its finished row.
-  queue_row jsonb,
+  -- The finished Edits Queue change this file belongs to (replaced_file_changes.id); null for a broken file.
+  change_id bigint,
   state text not null default 'waiting'
     check (state in ('waiting', 'in_bin', 'not_moved', 'kept', 'gone', 'unknown')),
   reason text check (reason in ('too_large', 'no_room', 'switched_off', 'no_bin', 'in_use', 'refused', 'unsupported')),
@@ -43,18 +42,64 @@ create index if not exists replaced_files_open_idx on library.replaced_files (li
 comment on table library.replaced_files is
   'Files the app replaced or took out of the library, and whether the Recycle Bin holds them.';
 
-revoke all on table library.replaced_files from public;
+-- A finished split or conversion as the Edits Queue goes on showing it: its own row leaves the comparison once the
+-- files are new, so the change is kept here with what became of each old file. It leaves the queue 7 days after the
+-- last old file was settled; one whose old file waits, or could not be moved, stays until it is cleared.
+-- jsonb-bound: per album change
+create table if not exists library.replaced_file_changes (
+  id bigint generated always as identity primary key,
+  library_id bigint not null references library.libraries (id) on delete cascade,
+  -- Null once the album is gone: the change is listed nowhere, its Log History entry is still completed.
+  album_key text,
+  field text not null,
+  disc_number integer not null default 0,
+  track_number integer not null default 0,
+  current_value text not null,
+  proposed_value text not null,
+  kind text not null check (kind in ('one_file_split', 'files_convert')),
+  -- The format a conversion made ('flac' or 'mp3').
+  made text,
+  -- One write of the change: the same change written again later starts its old files anew.
+  run_id uuid not null,
+  -- {step id: {"name", "state", "reason"}}, the old files by name only.
+  old_files jsonb not null,
+  -- The change's Log History entry without its sentence on the old files, to write it again as they are settled.
+  log_entry jsonb,
+  leaves_at timestamptz not null default 'infinity',
+  cleared_at timestamptz,
+  foreign key (library_id, album_key) references library.local_albums (library_id, album_key)
+    on update cascade on delete set null (album_key),
+  unique (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
+);
+
+comment on table library.replaced_file_changes is
+  'Finished splits and conversions in the Edits Queue, with what became of their old files.';
+
+-- The key of the Recycle Bin helper, by its hash only. The key itself is in one file on the server's own computer.
+create table if not exists ops.recycle_bin_helper_keys (
+  library_id bigint primary key references library.libraries (id) on delete cascade,
+  key_hash text not null unique check (key_hash ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz not null default now()
+);
+
+comment on table ops.recycle_bin_helper_keys is
+  'SHA-256 of the key the Recycle Bin helper signs its requests with; it opens the helper''s two routes only.';
+
+revoke all on table library.replaced_files, library.replaced_file_changes, ops.recycle_bin_helper_keys from public;
 
 do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
-    grant select, insert, update, delete on table library.replaced_files to album_haven_app;
+    grant select, insert, update, delete
+      on table library.replaced_files, library.replaced_file_changes, ops.recycle_bin_helper_keys to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then
-    grant select on table library.replaced_files to album_haven_readonly;
+    grant select on table library.replaced_files, library.replaced_file_changes to album_haven_readonly;
   end if;
   if pg_catalog.to_regrole('album_haven_migrator') is not null then
-    grant all privileges on table library.replaced_files to album_haven_migrator;
+    grant all privileges
+      on table library.replaced_files, library.replaced_file_changes, ops.recycle_bin_helper_keys
+      to album_haven_migrator;
   end if;
 end
 $privileges$;

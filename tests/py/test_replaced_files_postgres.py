@@ -3,10 +3,12 @@ answers are given by the tests: no Recycle Bin is asked."""
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from music_app.services import library_file_changes, replaced_files_postgres as replaced
+from music_app.services import (
+    library_file_changes, musicbrainz_corrections_postgres as corrections, replaced_files_postgres as replaced)
 from music_app.services.musicbrainz_file_steps import plan_removal
 from music_app.services.replaced_files_postgres import ReportRefused
 from tests.e2e.support import isolatedPostgres
@@ -54,6 +56,51 @@ def _old(songs, step=1, name="Tide Tables.ape", **options):
     replaced.hand_over(connection, library_id=LIBRARY, album_key="rel-cedar", kind="split", step_id=step,
                        file={**plan_removal(str(path)), "root_id": "main"}, new_paths=new, **options)
     return path
+
+
+ROW = {"field": "convert", "kind": "files_convert", "disc_number": 0, "track_number": 0, "current_value": "APE",
+       "proposed_value": "2", "made": "flac", "run_id": "00000000-0000-4000-8000-000000000001"}
+
+
+def _queue(connection, monkeypatch, *, after=timedelta()):
+    """The finished changes the Edits Queue lists ``after`` from now, as (state, format, old files), and its counts."""
+    now = datetime.now(timezone.utc) + after
+    repository = corrections.MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://test"}, connect=lambda _url: _Held(connection))
+    with monkeypatch.context() as patched:
+        patched.setattr(corrections, "_utc_now", lambda: now)
+        listed = repository.kind_pages(section="applied", kinds=["files_convert"], after=None, limit=50, rows=50)
+        kinds = {row["kind"]: (row["albums"], row["rows"]) for row in repository.kinds(section="applied")[0]}
+    rows = [row for album in listed["files_convert"]["albums"] for row in album["rows"]]
+    return [(row["state"], row["made"], {name["name"]: (name["state"], name["reason"])
+                                         for name in row["old_files"].values()}) for row in rows], \
+        kinds.get("files_convert", (0, 0))
+
+
+class _Held:
+    """The test's own connection, left open after each use."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def __enter__(self):
+        return self._connection
+
+    def __exit__(self, *_error):
+        return False
+
+
+def _recount(connection):
+    with connection.transaction():
+        corrections.lock_corrections(connection)
+        corrections.recount_albums(connection, ["rel-cedar"])
+
+
+def _log(connection):
+    return [(row["payload"]["action"], row["payload"].get("message"), row["payload"].get("file_names"))
+            for row in connection.execute(
+                "select distinct on (event_id) event_id, payload, revision from ops.log_history_events"
+                " order by event_id, revision desc").fetchall()]
 
 
 def _state(connection, step=1):
@@ -182,3 +229,133 @@ def test_the_table_has_its_key_and_one_index_on_the_open_files_and_both_reads_us
                                    (replaced._ONE_SQL, keyed, names[1])):
             plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute("explain " + sql, params).fetchall())
             assert index in plan
+
+
+WEEK = timedelta(days=7, hours=1)
+
+
+def test_a_finished_change_waits_in_the_queue_and_leaves_seven_days_after_its_files_were_settled(songs, monkeypatch):
+    connection, _folder, _new = songs
+    first, second = _old(songs, 1, "1.ape", queue_row=ROW), _old(songs, 2, "2.ape", queue_row=ROW)
+    _recount(connection)
+    waiting = {"1.ape": ("waiting", None), "2.ape": ("waiting", None)}
+    assert _queue(connection, monkeypatch) == ([("finished", "flac", waiting)], (1, 1))
+    assert _queue(connection, monkeypatch, after=timedelta(days=400))[1] == (1, 1), "a waiting file has no time"
+
+    os.remove(first)
+    _report(connection, 1, "in_bin")
+    assert _queue(connection, monkeypatch, after=timedelta(days=400))[1] == (1, 1), "one still waits"
+    os.remove(second)
+    _report(connection, 2, "in_bin")
+    settled = {"1.ape": ("in_bin", None), "2.ape": ("in_bin", None)}
+    assert _queue(connection, monkeypatch, after=timedelta(days=6, hours=23)) == (
+        [("finished", "flac", settled)], (1, 1))
+    assert _queue(connection, monkeypatch, after=WEEK) == ([], (0, 0))
+
+
+def _clear(connection):
+    return corrections.MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://test"}, connect=lambda _url: _Held(connection),
+        on_change=lambda _keys: None).clear_applied(actor_account_id=None, observed_at=datetime.now(timezone.utc))
+
+
+def test_a_change_whose_old_file_was_not_moved_stays_until_it_is_cleared(songs, monkeypatch):
+    connection, _folder, _new = songs
+    _old(songs, 1, "1.ape", queue_row=ROW)
+    _report(connection, 1, "not_moved", "too_large")
+    shown = [("finished", "flac", {"1.ape": ("not_moved", "too_large")})]
+    assert _queue(connection, monkeypatch, after=timedelta(days=400)) == (shown, (1, 1))
+    assert _clear(connection) >= 1
+    assert _queue(connection, monkeypatch) == ([], (0, 0))
+    assert _state(connection)[:2] == ("not_moved", "too_large"), "clearing moves and forgets no file"
+
+
+def test_a_failure_first_told_after_the_change_was_cleared_is_shown(songs, monkeypatch):
+    connection, _folder, _new = songs
+    _old(songs, 1, "1.ape", queue_row=ROW)
+    _old(songs, 2, "2.ape", queue_row=ROW)
+    _recount(connection)
+    _clear(connection)
+    assert _queue(connection, monkeypatch) == ([], (0, 0))
+    _report(connection, 1, "not_moved", "in_use")
+    assert _queue(connection, monkeypatch)[1] == (1, 1)
+    _clear(connection)
+    _report(connection, 1, "not_moved", "in_use")
+    assert _queue(connection, monkeypatch)[1] == (0, 0), "told again, it stays cleared"
+
+
+def test_the_same_change_written_again_starts_its_old_files_anew(songs, monkeypatch):
+    connection, _folder, _new = songs
+    _old(songs, 1, "1.ape", queue_row=ROW)
+    _report(connection, 1, "not_moved", "no_room")
+    _old(songs, 3, "1.ape", queue_row={**ROW, "run_id": "00000000-0000-4000-8000-000000000002"})
+    _recount(connection)
+    assert _queue(connection, monkeypatch) == ([("finished", "flac", {"1.ape": ("waiting", None)})], (1, 1))
+
+
+ENTRY = {"action": "Files converted", "event_type": "files_convert", "source": "musicbrainz", "album": "Tide Tables",
+         "message": "Tide Tables: 1 file → FLAC", "file_names": ["1.flac"], "level": "info"}
+
+
+def test_the_log_entry_says_what_became_of_the_old_file_and_a_failure_has_an_entry_of_its_own_once(songs):
+    connection, _folder, _new = songs
+    path = _old(songs, 1, "1.ape", queue_row=ROW)
+    replaced.log_change(connection, library_id=LIBRARY, album_key="rel-cedar", queue_row=ROW, entry=ENTRY)
+    made = ("Files converted", "Tide Tables: 1 file → FLAC. “1.ape” is still in its folder.", ["1.flac"])
+    assert _log(connection) == [made]
+
+    failure = "“1.ape” could not be moved to the Recycle Bin: the file is in use. The old file stays in its folder."
+    for _again in range(2):
+        _report(connection, 1, "not_moved", "in_use")
+    failed = ("Old file not moved", failure, ["1.ape"])
+    assert sorted(_log(connection)) == sorted([(made[0], f"Tide Tables: 1 file → FLAC. {failure}", made[2]), failed])
+    assert connection.execute("select count(*) as told from ops.log_history_events"
+                              " where payload ->> 'action' = 'Old file not moved'").fetchone()["told"] == 1
+
+    os.remove(path)
+    _report(connection, 1, "in_bin")
+    assert sorted(_log(connection)) == sorted([
+        (made[0], "Tide Tables: 1 file → FLAC. “1.ape” was moved to the Recycle Bin.", made[2]), failed])
+
+
+def test_a_broken_file_and_a_system_without_a_helper_are_told_too(songs, monkeypatch):
+    connection, _folder, _new = songs
+    _old(songs, 1, "1.ape")
+    _report(connection, 1, "not_moved", "refused")
+    _old(songs, 2, "2.ape", queue_row=ROW, cannot="unsupported")
+    _recount(connection)
+    assert {message for action, message, _names in _log(connection) if action == "Old file not moved"} == {
+        "“1.ape” could not be moved to the Recycle Bin: Windows refused it. The old file stays in its folder.",
+        "“2.ape” could not be moved to the Recycle Bin: this system is not supported yet. "
+        "The old file stays in its folder."}
+    assert _queue(connection, monkeypatch) == (
+        [("finished", "flac", {"2.ape": ("not_moved", "unsupported")})], (1, 1))
+
+
+def test_an_album_that_left_the_library_takes_its_row_from_the_queue_but_not_its_log_entry(songs, monkeypatch):
+    connection, _folder, _new = songs
+    path = _old(songs, 1, "1.ape", queue_row=ROW)
+    replaced.log_change(connection, library_id=LIBRARY, album_key="rel-cedar", queue_row=ROW, entry=ENTRY)
+    connection.execute("delete from library.local_albums where library_id = %s and album_key = 'rel-cedar'", (LIBRARY,))
+    os.remove(path)
+    _report(connection, 1, "in_bin")
+    assert _queue(connection, monkeypatch) == ([], (0, 0))
+    assert _log(connection)[0][1] == "Tide Tables: 1 file → FLAC. “1.ape” was moved to the Recycle Bin."
+
+
+def test_a_finished_change_is_found_by_its_key_and_is_never_written_again(songs):
+    connection, _folder, _new = songs
+    _old(songs, 1, "1.ape", queue_row=ROW)
+    written = connection.execute(corrections._ALBUM_WRITE_ROWS_SQL, {
+        "album_keys": ["rel-cedar"], "picked": True, "may_write": True}).fetchall()
+    assert "convert" not in {row["field"] for row in written}
+    with connection.transaction():
+        connection.execute("set local enable_seqscan = off")
+        for sql, params in (
+                ("select * from library.replaced_file_changes where library_id = %(library_id)s and album_key = 'rel-cedar'",
+                 {"library_id": LIBRARY}),
+                (replaced._CHANGE_TO_LOG_SQL, {**ROW, "library_id": LIBRARY, "album_key": "rel-cedar"}),
+                (replaced._SETTLE_CHANGE_SQL, {"change_id": 1, "step": "1", "now": datetime.now(timezone.utc),
+                                               "failed": False, "old_file": "{}"})):
+            plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute("explain " + sql, params).fetchall())
+            assert "Seq Scan" not in plan, plan

@@ -566,6 +566,67 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
   for (const name of ['Split', 'Undo']) await expect(failed.getByRole('button', { name, exact: true })).toBeInViewport();
 });
 
+// A finished split and conversion stay listed with what became of the old file: the sentence comes from the server.
+const OLD_FILES = {
+  split: '“Fixture Tidewater Hours.mp3” could not be moved to the Recycle Bin: there is not enough room in it. The old file stays in its folder.',
+  convert: '“Fixture Low Tide.ape” was moved to the Recycle Bin.' };
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['desktop', { width: 1440, height: 900 }]]) {
+  test(`on ${name} a finished split and conversion say what became of the old file, with no Undo`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((said) => {
+      window.AlbumHavenCapabilities = { allows: () => true };
+      window.finishedPosts = [];
+      window.fetch = (url, options = {}) => {
+        window.finishedPosts.push([url, options.method]);
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+      };
+      const make = (album, field, kind, count, extra) => {
+        const row = { section: 'applied', album_key: album.toLowerCase(), album_title: album, artist_name: 'Fixture Kite', field,
+          disc_number: 0, track_number: 0, current_value: 'APE', proposed_value: count, kind, state: 'finished',
+          release_mbid: '00000000-0000-4000-8000-0000000000c6', ...extra };
+        return { ...row, id: editsQueueRowId(row) };
+      };
+      const split = [make('Fixture Tidewater Hours', 'split', 'one_file_split', '12', { old_file: said.split })];
+      // Suggested again after its old file was restored: a row of its own beside the finished one.
+      const convert = [make('Fixture Low Tide', 'convert', 'files_convert', '1', { old_file: said.convert, made: 'mp3' })];
+      const again = { ...convert[0], section: 'review', state: 'pending', old_file: null, made: null };
+      const kinds = [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'files_convert', albums: 1, rows: 1 }];
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
+        writeCount: 0, selected: new Set(), lookups: [], sections: { review: [kinds[1]], applied: kinds },
+        kinds: [{ ...kinds[0], sections: ['applied'] }, { ...kinds[1], sections: ['review', 'applied'] }],
+        pages: { 'applied:one_file_split': { rows: split, nextAfter: null }, 'applied:files_convert': { rows: convert, nextAfter: null },
+          'review:files_convert': { rows: [{ ...again, id: editsQueueRowId(again) }], nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, OLD_FILES);
+    const detail = page.locator('#utility-problematic-detail');
+    if (viewport.phone) await insideScreen(page, detail);
+    for (const [album, change, said] of [[/Fixture Tidewater Hours/, /One file\s*→\s*12 files/, OLD_FILES.split],
+      [/Fixture Low Tide.*MP3/s, /1 file\s*→\s*MP3/, OLD_FILES.convert]]) {
+      const row = queueRow(detail, album).first();
+      await expect(row).toContainText(change);
+      await expect(row.getByText('Applied', { exact: true })).toBeVisible();
+      await expect(row.getByRole('button', { name: /^(Undo|Split|Convert|Approve)$/ })).toHaveCount(0);
+      const line = detail.getByText(said, { exact: true });
+      await expect(line).toBeInViewport({ ratio: 1 });
+      await expect(line.locator('xpath=..').getByText('Old file', { exact: true })).toBeVisible();
+      const [above, below] = await Promise.all([row, line].map((item) => item.boundingBox()));
+      expect(below.y, 'the line stands under its row').toBeGreaterThanOrEqual(above.y + above.height - 1);
+    }
+    // The change suggested again keeps its own button and the library's format.
+    const waiting = queueRow(detail, /Fixture Low Tide.*FLAC/s).first();
+    await expect(waiting.getByRole('button', { name: 'Convert', exact: true })).toBeVisible();
+
+    // Selected alone, a finished change is decided by nothing, and never stands for the whole page.
+    await page.evaluate(() => {
+      const [row] = editsQueue.pages['applied:one_file_split'].rows;
+      editsQueue.selected = new Set([row.id]);
+      return decideEditsQueueTop('undo');
+    });
+    expect(await page.evaluate(() => window.finishedPosts)).toEqual([]);
+  });
+}
+
 // An album whose songs are separate files in a rare lossless format: its row and its Convert dialog, the shared
 // form dialog (partials/app-form-modal.html) holding the shared compact table.
 const CONVERT_FILES = [['01 - Low Water at the Northern Breakwater (Early Version)', 185],

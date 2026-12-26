@@ -105,16 +105,23 @@ QUEUE_KEEPS_FINISHED_HOURS = 7 * 24
 LEFT_GROUPS_BATCH = 500
 
 
+def leaving_hour_sql(finished_at: str) -> str:
+    """When a row that finished at ``finished_at`` leaves the Edits Queue."""
+    return f"""date_trunc('hour', {finished_at} + interval '{QUEUE_KEEPS_FINISHED_HOURS + 1} hours'
+        - interval '1 microsecond', 'UTC')"""
+
+
 def _leaves_at_sql(state: str, decided_at: str) -> str:
     """When ``correction``, in ``state`` and decided at ``decided_at``, leaves the Edits Queue: 'infinity' while it
     waits, or where the time it was applied was never recorded (0768). A written sheet counts from its writing, a
     decided row from its decision, an automatic one from when it was first applied."""
-    return f"""coalesce(case when {state} in ('applied', 'written', 'undone') then date_trunc('hour', case
+    finished_at = f"""case
         when {state} = 'written' then (
           select max(written.written_at) from library.musicbrainz_written_cue_sheets written
           where written.library_id = correction.library_id and written.album_key = correction.album_key)
-        else coalesce({decided_at}, correction.applied_at)
-      end + interval '{QUEUE_KEEPS_FINISHED_HOURS + 1} hours' - interval '1 microsecond', 'UTC') end, 'infinity')"""
+        else coalesce({decided_at}, correction.applied_at) end"""
+    return f"""coalesce(case when {state} in ('applied', 'written', 'undone') then
+        {leaving_hour_sql(finished_at)} end, 'infinity')"""
 
 
 _DECISION_MATCH = """
@@ -832,7 +839,7 @@ _LISTED_SQL = _active_library_cte() + f"""
                   when decision.decision in ('undone', 'skipped') then 'undone'
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
-             end as state
+             end as state, null::text as made, null::jsonb as old_files
       from keys
       cross join lateral (
         select review_whole from library.local_album_musicbrainz_corrections
@@ -851,6 +858,18 @@ _LISTED_SQL = _active_library_cte() + f"""
              correction.*
       from rows correction
       where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone' and mode = 'auto')
+      union all
+      -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
+      -- undoes them again ('finished'). In the row's own columns, so this list follows them.
+      select 'applied', finished.kind, finished.leaves_at, correction.*, false, true,
+             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files
+      from keys
+      cross join lateral (
+        select * from library.replaced_file_changes
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) finished
+      cross join lateral jsonb_populate_record(
+        null::library.local_album_musicbrainz_correction_rows, to_jsonb(finished)) correction
     )
 """
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
@@ -1171,7 +1190,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
-                                      'state', listed.state, 'track_title', track.title, 'extra', listed.extra,
+                                      'state', listed.state, 'made', listed.made,
+                                      'old_files', listed.old_files, 'track_title', track.title, 'extra', listed.extra,
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
                                       'move_folder_custom', target.folder_name_custom)
@@ -1197,7 +1217,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
              -- A conversion's files are each recorded as a split of that file into one new file.
              or (listed.kind = '{CONVERT_KIND}' and steps.kind = '{SPLIT_STEP}'))
       order by steps.id desc limit 1
-    ) removal on true
+    ) removal on listed.state <> 'finished'
     -- The folder a user named for a found track, by its key.
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
@@ -1364,6 +1384,21 @@ _RECORD_CLEAR_SQL = """
       from chosen
       on conflict do nothing
       returning album_key
+    )
+""" + _DECIDED_SQL
+# Likewise the finished splits and conversions, of the same albums, the ones whose old file still waits included.
+_CLEAR_FINISHED_SQL = _active_library_cte() + """
+    , queued as (
+      select distinct groups.library_id, groups.album_key
+      from library.local_album_musicbrainz_correction_groups groups
+      join active_library on active_library.library_id = groups.library_id
+      where groups.section = 'applied'
+    ), decided as (
+      update library.replaced_file_changes finished set cleared_at = %(now)s
+      from queued
+      where finished.library_id = queued.library_id and finished.album_key = queued.album_key
+        and finished.cleared_at is null and finished.leaves_at > %(now)s
+      returning finished.album_key
     )
 """ + _DECIDED_SQL
 # Approval is cleared by removing the decision: the row waits again.
@@ -1745,21 +1780,9 @@ class MusicBrainzCorrectionsPostgresRepository:
     def _store_derived(self, connection: Any, album_keys: list[str]) -> tuple[str, ...]:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed."""
-        params = {"album_keys": album_keys}
-        self._compact_counts(connection, connection.execute(
-            _STORE_GROUPS_SQL, {**params, "now": _utc_now()}).fetchall())
+        recount_albums(connection, album_keys)
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
-            _SYNC_SQL, params).fetchall()))
-
-    def _compact_counts(self, connection: Any, touched: list[object]) -> None:
-        """Fold the totals of the groups a statement ``touched``."""
-        rows = [_row_mapping(row) for row in touched]
-        if rows:
-            connection.execute(_COMPACT_COUNTS_SQL, {
-                "libraries": [int(row["library_id"]) for row in rows],
-                "sections": [str(row["section"]) for row in rows],
-                "groupings": [str(row["grouping"]) for row in rows],
-                "leaves": [str(row["leaves_at"]) for row in rows]})
+            _SYNC_SQL, {"album_keys": album_keys}).fetchall()))
 
     def _remove_left_groups(self, connection: Any) -> None:
         """Remove the stored groups that have left the Edits Queue, a batch per transaction. No read waits for it."""
@@ -1769,7 +1792,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 connection.execute(_LOCK_SQL)
                 left = connection.execute(_REMOVE_LEFT_GROUPS_SQL,
                                           {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).fetchall()
-                self._compact_counts(connection, left)
+                _compact_counts(connection, left)
             if len(left) < LEFT_GROUPS_BATCH:
                 return
 
@@ -2076,9 +2099,10 @@ class MusicBrainzCorrectionsPostgresRepository:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
                 result = _row_mapping(connection.execute(_CHOSEN_SECTION_SQL + _RECORD_CLEAR_SQL, params).fetchone())
-                cleared = int(result.get("decided") or 0)
-                changed = self._store_derived(connection, sorted(str(key) for key in result["album_keys"])) \
-                    if cleared else ()
+                finished = _row_mapping(connection.execute(_CLEAR_FINISHED_SQL, {"now": params["now"]}).fetchone())
+                cleared = int(result.get("decided") or 0) + int(finished.get("decided") or 0)
+                changed = self._store_derived(connection, sorted(
+                    {str(key) for key in (*result["album_keys"], *finished["album_keys"])})) if cleared else ()
         self._changed(changed)
         return cleared
 
@@ -2216,6 +2240,28 @@ class MusicBrainzCorrectionsPostgresRepository:
             with _transaction(connection):
                 connection.execute(_SAVE_SETTINGS_SQL, params)
                 return _row_mapping(connection.execute(_SETTINGS_SQL).fetchone())
+
+
+def lock_corrections(connection: Any) -> None:
+    """The corrections' lock, until the transaction ends: taken before any row a recount or Clear applied writes."""
+    connection.execute(_LOCK_SQL)
+
+
+def recount_albums(connection: Any, album_keys: list[str]) -> None:
+    """Store the given albums' Edits Queue groups and totals again, under the corrections' lock."""
+    _compact_counts(connection, connection.execute(
+        _STORE_GROUPS_SQL, {"album_keys": album_keys, "now": _utc_now()}).fetchall())
+
+
+def _compact_counts(connection: Any, touched: list[object]) -> None:
+    """Fold the totals of the groups a statement ``touched``."""
+    rows = [_row_mapping(row) for row in touched]
+    if rows:
+        connection.execute(_COMPACT_COUNTS_SQL, {
+            "libraries": [int(row["library_id"]) for row in rows],
+            "sections": [str(row["section"]) for row in rows],
+            "groupings": [str(row["grouping"]) for row in rows],
+            "leaves": [str(row["leaves_at"]) for row in rows]})
 
 
 def _utc_now() -> datetime:

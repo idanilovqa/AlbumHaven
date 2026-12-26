@@ -34,6 +34,7 @@ from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
+from music_app.services.recycle_bin_helper_key import prepare_helper_key
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
@@ -56,6 +57,12 @@ WRITES_OFF = "Writing to files is turned off on this server."
 
 def file_writes_enabled(config: Mapping[str, object]) -> bool:
     return config.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED") is True and config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
+
+
+def _finished_row(row: Mapping[str, object]) -> dict[str, object]:
+    """A split's or a conversion's row as its finished change keeps it, under this write's own id."""
+    return {**{key: row[key] for key in ("field", "kind", "disc_number", "track_number", "current_value",
+                                         "proposed_value")}, "run_id": str(uuid4())}
 
 
 def _file_steps(config):
@@ -344,6 +351,7 @@ class MusicBrainzCorrectionsWriter:
         try:
             if file_writes_enabled(self._config):  # With writing off nothing is finished, moved or taken out.
                 await self._recover_file_steps()
+                await run_in_threadpool(prepare_helper_key, self._config)
                 self._steps_retry_at = self._now() + self._steps_retry_wait
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():
@@ -423,7 +431,7 @@ class MusicBrainzCorrectionsWriter:
         async def log(event: str, *, rows=(), **entry) -> None:
             """The write's Log History entry, and the rows it wrote under its reference (for its Undo)."""
             await run_in_threadpool(record, self._config, event, library_id=int(album["library_id"]),
-                                    account_id=actor_account_id, album=album, **entry)
+                                    account_id=actor_account_id, album=album, album_key=album_key, **entry)
             if rows and entry.get("undo_ref"):
                 await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
                                         undo_ref=entry["undo_ref"], rows=rows, album_key=album_key)
@@ -537,7 +545,9 @@ class MusicBrainzCorrectionsWriter:
             if part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows):
                 continue
             written_sheets: list[int] = []
-            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets)
+            # A split stays listed as finished, with what becomes of its old file.
+            finished = next((_finished_row(row) for row in file_rows if row["kind"] == SPLIT_KIND), None)
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets, finished)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
                 refused.append(reason)
@@ -551,19 +561,22 @@ class MusicBrainzCorrectionsWriter:
                 await log(event, files=[row["current_value"]], count=int(row["proposed_value"]),
                     message=f"{row['current_value']} → {row['proposed_value']} "
                             f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
-                    undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets))
+                    undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets),
+                    queue_row=finished)
         # An album's files in a rare lossless format: each converted to its own new file, all or none. The originals
         # are on their way to the Recycle Bin, so it has no Undo.
         if converting:
             made: dict[str, object] = {}
-            reason = await run_in_threadpool(self._convert_files, album, album_key, made)
+            finished = _finished_row(converting[0])
+            reason = await run_in_threadpool(self._convert_files, album, album_key, made, finished)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not convert an album's files: %s", reason)
                 refused.append(reason)
             else:
                 removed += len(converting)
                 await log("files_convert", files=made["files"], count=len(made["files"]),
-                          message=conversion_text(made["folder"], len(made["files"]), made["format"]))
+                          message=conversion_text(made["folder"], len(made["files"]), made["format"]),
+                          queue_row=finished)
         applied = 0
         for row in bonus_items:
             if await self._write_bonus_disc(album, album_key, row, actor_account_id):
@@ -616,7 +629,7 @@ class MusicBrainzCorrectionsWriter:
                                   "field", "disc_number", "track_number", "current_value", "proposed_value")}}
                                     for row in rows])
 
-    def _convert_files(self, album, album_key: str, made: dict[str, object]) -> str | None:
+    def _convert_files(self, album, album_key: str, made: dict[str, object], finished) -> str | None:
         """Convert the album's rare lossless files; the readable reason they were not, or None with ``made`` holding
         the new files, their folder and their format for its Log History entry."""
         from music_app.services.musicbrainz_file_conversion import format_name, new_file_name
@@ -626,15 +639,16 @@ class MusicBrainzCorrectionsWriter:
         plan = _repository(self._config).conversion_plan(library_id=int(album["library_id"]), album_key=album_key)
         if plan is None:
             return "The album is no longer in the library."
-        reason = OneFileSteps(self._config).convert_files(plan)
+        chosen = "mp3" if plan.get("format") == "mp3" else "flac"
+        reason = OneFileSteps(self._config).convert_files({**plan, "queue_row": {**finished, "made": chosen}})
         if reason is None:
             sources = [str(file["path"]) for file in plan["files"] if format_name(file_name(str(file["path"])))]
-            chosen = "mp3" if plan.get("format") == "mp3" else "flac"
             made.update(format=chosen, folder=ntpath.basename(ntpath.dirname(sources[0])),
                         files=[new_file_name(file_name(source), chosen) for source in sources])
         return reason
 
-    def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
+    def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None,
+                        finished=None) -> str | None:
         from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
@@ -646,7 +660,7 @@ class MusicBrainzCorrectionsWriter:
         steps = OneFileSteps(self._config)
         splitting = any(row["kind"] == SPLIT_KIND for row in rows)
         reason = (steps.outdated(plan, SPLIT_STEP if splitting else CUE_STEP)
-                  or (steps.split(plan) if splitting
+                  or (steps.split({**plan, "queue_row": finished}) if splitting
                       else steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows),
                                            recorded=recorded)))
         self._outdated_approval(repository, album_key, rows, reason)

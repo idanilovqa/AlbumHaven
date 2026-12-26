@@ -42,8 +42,10 @@ _UNAVAILABLE = "MusicBrainz corrections are unavailable."
 _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state", "source")
-# An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
-_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
+# An Edits Queue row also names its track; a finished split or conversion, the format it made and what became of its
+# old file; a found track's folder row, its track and the folder the user named.
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "made", "old_file", "track_title", "local_track_id", "move_parent",
+                     "move_folder", "move_folder_custom")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")

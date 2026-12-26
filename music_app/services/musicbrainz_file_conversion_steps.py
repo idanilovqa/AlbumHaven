@@ -62,7 +62,7 @@ class FileConversion:
                 "parts": [{"temp": str(temp_path(conversion, 1, Path(target))), "target": target, "start": 0.0,
                            "start_frame": 0, "end_frame": None, "end": None,
                            "length": float(file.get("duration_seconds") or 0)}],
-                "removal": plan_removal(source), "handed_off": True,
+                "removal": plan_removal(source), "handed_off": True, "queue_row": plan.get("queue_row"),
                 "album_id": plan.get("album_id"), "root": list(root),
                 "covers": [str(temp_path(conversion, 0, Path(target).with_suffix(extension)))
                            for extension in (".jpg", ".png")],

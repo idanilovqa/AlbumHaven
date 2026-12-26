@@ -203,6 +203,7 @@ class DataDirectory(Enum):
     LOOP_PREVIEWS = "loop_previews"
     TLS = "tls"
     LOGS = "logs"
+    RECYCLE_BIN = "recycle-bin"
 
 
 def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:

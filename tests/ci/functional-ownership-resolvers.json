@@ -1228,6 +1228,14 @@
     "library.remote_cover_previews": {
       "kind": "append"
     },
+    "library.replaced_file_changes": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.replaced_files": {
       "owner": [
         [
@@ -1357,6 +1365,9 @@
       "account": "requested_by_account_id"
     },
     "ops.musicbrainz_one_file_sheet_catch_up": {
+      "kind": "aggregate"
+    },
+    "ops.recycle_bin_helper_keys": {
       "kind": "aggregate"
     },
     "ops.schema_migration_attestation_retirements": {

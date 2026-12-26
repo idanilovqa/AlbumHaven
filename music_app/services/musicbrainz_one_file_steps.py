@@ -375,7 +375,8 @@ class OneFileSteps(FileConversion):
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
                  cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags,
                  hand_over=replaced_files_postgres.hand_over, stored_levels: Callable[[Path], object | None] | None = None,
-                 file_changes=None, read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
+                 file_changes=None, recount: Callable[[str], None] | None = None,
+                 read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
                  ) -> None:
         from music_app.services.postgres_connections import leased_connection
 
@@ -397,6 +398,8 @@ class OneFileSteps(FileConversion):
         self._cut, self._length, self._tag = cut, length, tag
         self._convert = convert or convert_album
         self._hand_over = hand_over
+        # The Edits Queue's counts of an album whose finished change is now listed there.
+        self._recount = recount or self._recount_album
         self._stored_levels = stored_levels
         # A split's parts handed off, proven and published as one file change (library_file_changes), each part's
         # scan entry read as the keyed reconcile reads it (read_entry: a path and its (root id, root path)).
@@ -664,7 +667,7 @@ class OneFileSteps(FileConversion):
         removal = plan_removal(source)
         move = {
             "source": source, "format": made, "parts": parts, "removal": removal, "handed_off": True,
-            "album_id": plan.get("album_id"), "root": list(root),
+            "queue_row": plan.get("queue_row"), "album_id": plan.get("album_id"), "root": list(root),
             # The converter's temporary cover file, by either picture type (``audio_conversion._cover_file``).
             "covers": [str(temp_path(conversion, 0, Path(targets[0]).with_suffix(extension)))
                        for extension in (".jpg", ".png")] if how != "copy" else [],
@@ -762,6 +765,7 @@ class OneFileSteps(FileConversion):
         (``removal``, recorded in the same transaction), its path still left alone by scans; or it is out already, or
         left for good (its reason ``said``, the level and message of its Log History line), its path read again."""
         library_id, album_key = int(move["library_id"]), str(move["album_key"])
+        listed = False
         cue = move.get("cue")
         if cue:
             with contextlib.suppress(CueExternalWriteConflict, OSError):
@@ -775,17 +779,31 @@ class OneFileSteps(FileConversion):
             if removal is None:
                 self._file_changes.release_originals(connection, library_id, step)
             else:
-                self._hand_over(connection, library_id=library_id, album_key=album_key,
-                                kind="split" if _noun(move) == "split" else "convert", step_id=step, file=removal,
-                                new_paths=[str(part["target"]) for part in move["parts"]],
-                                queue_row=move.get("queue_row"),
-                                cannot=replaced_files_postgres.cannot_be_handed(self._config))
+                listed = self._hand_over(
+                    connection, library_id=library_id, album_key=album_key,
+                    kind="split" if _noun(move) == "split" else "convert", step_id=step, file=removal,
+                    new_paths=[str(part["target"]) for part in move["parts"]], queue_row=move.get("queue_row"),
+                    cannot=replaced_files_postgres.cannot_be_handed(self._config))
             if said:
                 append_many(connection, library_id, [{"action": _action(move), "event_type": "file_change",
                                                       "source": "library", "level": said[0], "message": said[1]}])
             finish_step(connection, step, "done")
+        if listed:
+            self._recount(album_key)
         if cue:
             self._queue(str(cue["path"]))
+
+    def _recount_album(self, album_key: str) -> None:
+        """In a transaction of its own: the corrections' lock is never awaited while a step's rows are held. The step
+        is done by now, so counts that could not be stored fail nothing; the album's next change stores them."""
+        from music_app.services.musicbrainz_corrections_postgres import lock_corrections, recount_albums
+
+        try:
+            with self._connect(self._database_url) as connection:
+                lock_corrections(connection)
+                recount_albums(connection, [album_key])
+        except Exception as error:
+            logging.getLogger(__name__).warning("The Edits Queue's counts were not stored (%s).", type(error).__name__)
 
     def _library_entry(self, path: Path, root: tuple[str, str]) -> Mapping[str, object]:
         """A written part's scan entry, read as the keyed reconcile reads a changed file (its tags, then its root,

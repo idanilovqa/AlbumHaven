@@ -594,8 +594,8 @@
       await written(url.href, exclusive(async () => {
         if (fetchedIn !== generation) return;
         await cache.put(request, kept);
-        if (url.pathname === CLIENT_PATH) await settlePages(cache, url.searchParams.get('v'));
         if (url.pathname.startsWith('/static/') && url.searchParams.has('v')) (await listedIndex())?.assets.add(url.href);
+        if (url.pathname === CLIENT_PATH) await settlePages(cache, url.searchParams.get('v'));
       }));
     }
 

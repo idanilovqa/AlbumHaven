@@ -163,18 +163,27 @@ export async function slowConnection(page, latency, { replyMs = WORKER_REPLY_MS 
 }
 
 // The /static/ paths the copy keeps, read from the browser's own storage.
-export async function keptStaticPaths(page) {
-  // parity-check: allow-read-only-measurement-evaluate: lists the copy's static files without changing the storage.
-  return page.evaluate(async () => {
+export const keptStaticPaths = page => keptPathsUnder(page, '/static/');
+
+const KEPT_COVERS = '/__album-haven-cover/';
+
+// The covers the copy keeps, by the reference in their address (/cover/<reference>).
+export async function keptCoverReferences(page) {
+  return (await keptPathsUnder(page, KEPT_COVERS)).map(path => path.slice(KEPT_COVERS.length).split('/')[0]);
+}
+
+async function keptPathsUnder(page, prefix) {
+  // parity-check: allow-read-only-measurement-evaluate: lists the copy's files without changing the storage.
+  return page.evaluate(async (start) => {
     const paths = [];
     for (const name of (await caches.keys()).filter(key => key.startsWith('album-haven-app-copy-'))) {
       for (const request of await (await caches.open(name)).keys()) {
         const url = new URL(request.url);
-        if (url.pathname.startsWith('/static/')) paths.push(url.pathname);
+        if (url.pathname.startsWith(start)) paths.push(url.pathname);
       }
     }
     return paths;
-  });
+  }, prefix);
 }
 
 // Same-origin /static/ requests of [page] that fail from now on, by path.

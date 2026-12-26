@@ -456,7 +456,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
              -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
-             case when {filed_sql("albums.id")} then 'artist-chosen' end,
+             case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold.
@@ -472,9 +472,11 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                    and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))
                        = lower({_RELEASE_GROUP_TITLE_SQL})
                   then 'group-title:' || {_RELEASE_GROUP_TITLE_SQL} end)) as signature,
-           stored.signature as stored_signature
+           stored.signature as stored_signature, filing.chosen as artist_chosen
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
+    -- Read once: for the signature here and for the comparison after it.
+    cross join lateral (select {filed_sql("albums.id")} as chosen offset 0) filing
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
     {_RICHER_DISCOGS}
@@ -504,7 +506,7 @@ _COMPARE_SQL = f"""
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
-           {_OTHER_DISCS_LOCAL_SQL} as other_discs_local, {filed_sql("albums.id")} as artist_chosen,
+           {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
            {_EDITION_TITLES_SQL} as edition_titles,
            {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
            {_SEVERAL_FILES_INPUT_SQL} as file_runs,
@@ -2052,6 +2054,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
+            compared["artist_chosen"] = signed.get("artist_chosen")
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), approved.get(signed["album_key"], set()))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],

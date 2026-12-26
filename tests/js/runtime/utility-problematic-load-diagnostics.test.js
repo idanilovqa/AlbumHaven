@@ -698,6 +698,41 @@ test('a filter answer keeps an open detail with the same problems and the album 
   assert.deepEqual(shown(), [['open', 'Album not found', true]]);
 });
 
+test('a filter answer asked before the list was refreshed never replaces the refreshed rows', async () => {
+  const row = (reason) => ({ key: 'album', name: 'Album', problem_reasons: [reason], detail_loaded: false });
+  for (const olderAnswerFirst of [false, true]) {
+    const { context, runTimers } = loadFilterHelper([]);
+    const { utility } = context.state;
+    utility.problematicFiles = [row('Missing cover art')];
+    const asked = [];
+    const answers = [];
+    context.fetch = (url) => {
+      asked.push(String(url));
+      answers.push(createDeferred());
+      return answers.at(-1).promise;
+    };
+    const reply = async (index, item) => {
+      answers[index].resolve({ ok: true, status: 200, async json() {
+        return { ok: true, complete: true, has_more: false, items: [item], operational_items: [] };
+      } });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    utility.selectedProblemFilters = ['Missing cover art'];
+    context.scheduleProblematicServerSearch();
+    await runTimers();
+    const refresh = context.loadProblematicFiles(true, { render: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, ['/utilities/problematic-files?limit=50&reason=Missing+cover+art', '/utilities/problematic-files?limit=50']);
+
+    if (olderAnswerFirst) await reply(0, row('Missing cover art'));
+    await reply(1, row('Album not found'));
+    await refresh;
+    if (!olderAnswerFirst) await reply(0, row('Missing cover art'));
+    assert.deepEqual(Array.from(utility.problematicFiles, (item) => Array.from(item.problem_reasons).join()), ['Album not found']);
+    assert.notEqual(utility.problematicServerSearchPendingQuery, '', 'the filter is asked again after the refresh');
+  }
+});
+
 test('a later page of a filter answer replaces older loaded rows too', async () => {
   const { context, filterBy, shown } = loadFilterHelper([]);
   const { utility } = context.state;

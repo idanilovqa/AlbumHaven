@@ -1257,7 +1257,7 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
     preparer = partial(_prepare_compatibility_in_transaction, cancel_requested=cancel_requested, progress=step)
     connector = connect or relations._connect
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_upgrade"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if not context or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -1459,7 +1459,7 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
     # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         while True:
-            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             # The journal's size rides on the context read: one statement per batch.
             context = _first_row(connection.execute(

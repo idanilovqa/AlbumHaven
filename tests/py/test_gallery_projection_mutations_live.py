@@ -603,7 +603,7 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
     fixture.seed(fixture.first, fixture.second, added, startup_baseline=False)
     concurrent = fixture.entry("Concurrent/Fourth/four.flac", artist="Concurrent", album="Fourth")
     refresh_locked, target_attempted = Event(), Event()
-    inventory_lock = relations.inventory_publication_advisory_lock_sql()
+    inventory_lock = relations.inventory_publication_advisory_lock_sql().split(" /*")[0]
     relation_lock = relations.relation_projection_advisory_lock_sql()
     lock_order = {False: [], True: []}
 
@@ -623,7 +623,7 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
             return getattr(self.connection, name)
 
         def execute(self, query, params=None):
-            statement = str(query)
+            statement = str(query).split(" /*")[0]  # without the caller's name
             if statement in (inventory_lock, relation_lock):
                 lock_order[self.targeted].append(statement)
             if self.targeted and statement == inventory_lock:
@@ -704,7 +704,7 @@ def test_targeted_publication_coexists_with_legacy_relation_only_publisher(galle
 
         def execute(self, query, params=None):
             statement = str(query)
-            if not self.targeted and statement == relations.inventory_publication_advisory_lock_sql():
+            if not self.targeted and statement == relations.inventory_publication_advisory_lock_sql(caller="relation_rebuild"):
                 # Emulate the old publisher protocol using real SQL everywhere else.
                 return self.connection.execute("select 1")
             if self.targeted and statement == relations.relation_projection_advisory_lock_sql():

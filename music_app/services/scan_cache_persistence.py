@@ -199,11 +199,11 @@ def edit_save_lock_wait(seconds: float | None):
 def _take_inventory_lock_for_a_save(connection: Any) -> None:
     seconds = _edit_save_lock_wait.get()
     if seconds is None:
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
         return
     set_local_lock_wait(connection, seconds)
     try:
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
     except Exception as error:
         if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available
             raise EditSaveLockBusy("The library is publishing a scan; the save finishes when it ends.") from error
@@ -424,6 +424,7 @@ class ScanCacheAdapter(Protocol):
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        caller: str = "unnamed",
     ) -> dict[str, object]:
         ...
 
@@ -845,7 +846,7 @@ class PostgresScanCacheAdapter:
         (normalized_root_id, program, source_kind, source_identity, source_bytes, revision,
          media_paths, track_rows, track_keys) = prepared
         # CUE tracks are inventory rows: written under the inventory publication lock like every other writer.
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="cue"))
         context = _row_mapping(_first_row(connection.execute("""
             /* cue_persistence_context */
             select lib.id as library_id, root.id as library_root_id,
@@ -1296,6 +1297,7 @@ class PostgresScanCacheAdapter:
             root_id=root_id,
             active_file_entries=active_file_entries,
             moves=moves,
+            caller="album_move",
         )
 
     def persist_targeted_inventory_mutation(
@@ -1312,6 +1314,7 @@ class PostgresScanCacheAdapter:
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        caller: str = "unnamed",
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
 
@@ -1373,7 +1376,7 @@ class PostgresScanCacheAdapter:
         lap = persistence_lap()
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller=caller))
             connection.execute(relation_projection_advisory_lock_sql())
             lap("targeted.locks")
             from music_app.services.gallery_projection_postgres import gallery_projection_context
@@ -2249,7 +2252,7 @@ class PostgresScanCacheAdapter:
         )
         with open_transaction() as connection:
             if not caller_transaction:
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="cover_write"))
                 _ensure_bootstrap_context(connection)
 
             def settle() -> None:
@@ -2475,7 +2478,7 @@ class PostgresScanCacheAdapter:
             for path in normalized_paths
         ]
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             _assert_ordered_cover_structural_identity_preserved(
@@ -2612,7 +2615,7 @@ class PostgresScanCacheAdapter:
 
         committed_relation_state: dict[str, object] | None = None
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             _assert_ordered_cover_structural_identity_preserved(
@@ -2918,7 +2921,7 @@ class PostgresScanCacheAdapter:
                 for path in normalized_paths
             ]
             with self._connect_to_database() as connection:
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
                 _ensure_bootstrap_context(connection)
                 if rebuild_relation_projection:
                     connection.execute(relation_projection_advisory_lock_sql())
@@ -3070,7 +3073,7 @@ class PostgresScanCacheAdapter:
         ]
         with self._connect_to_database() as connection:
             with persistence_stage("inventory_lock_wait"):
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
                 connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
@@ -3692,7 +3695,7 @@ class PostgresScanCacheAdapter:
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             cancellation.check()
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
             connection.execute(relation_projection_advisory_lock_sql())
             cancellation.check()
             _ensure_bootstrap_context(connection)
@@ -4039,7 +4042,7 @@ class PostgresScanCacheAdapter:
         unreachable_paths = sorted(str(value) for value in unreachable_scope.get("paths") or ())
         deferred_missing_job = None
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="quick_scan"))
             _ensure_bootstrap_context(connection)
             missing_candidates = connection.execute(_quick_scan_missing_candidates_sql(), {
                 "paths": sorted(set(missing_paths)), "source": _SOURCE,
@@ -4102,7 +4105,7 @@ class PostgresScanCacheAdapter:
         def after(marks: deferred_missing_marks.MissingMarks) -> object:
             if marks.track_paths and announce is not None:
                 with self._connect_to_database() as connection:
-                    connection.execute(_inventory_publication_advisory_lock_sql())
+                    connection.execute(_inventory_publication_advisory_lock_sql(caller="missing_marks"))
                     revision = int(_row_mapping(_first_row(connection.execute(
                         _increment_inventory_mutation_revision_sql(),
                     ))).get("inventory_mutation_revision") or 0)
@@ -4283,7 +4286,7 @@ COVER_MUTATION_LOCK_WAIT_MS = 10000
 
 def _bounded_cover_mutation_inventory_lock_sql() -> str:
     """The shared inventory lock, with lock waits bounded for the rest of the transaction."""
-    lock = _inventory_publication_advisory_lock_sql(shared=True).strip().rstrip(";")
+    lock = _inventory_publication_advisory_lock_sql(shared=True, caller="cover_write").strip().rstrip(";")
     return (
         f"{lock} from (select set_config('lock_timeout', "
         f"'{int(COVER_MUTATION_LOCK_WAIT_MS)}ms', true)) as bounded_lock_wait;"
@@ -12177,7 +12180,7 @@ def mark_deferred_missing_batch(
     them: under the inventory publication lock, then the auto-removal of files deleted and never touched. Returns
     the albums it marked or removed (empty for loose tracks only), or None when it changed nothing."""
     rows = list(batch)
-    connection.execute(_inventory_publication_advisory_lock_sql())
+    connection.execute(_inventory_publication_advisory_lock_sql(caller="missing_marks"))
     marked = _mark_missing_track_files(
         connection, rows,
         unreachable_root_ids=job.unreachable_root_ids, unreachable_paths=job.unreachable_paths,

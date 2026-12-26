@@ -2592,7 +2592,7 @@ def test_postgres_cover_selection_rejects_stale_inventory_revision_after_lock_be
 
     events: list[str] = []
     publication_lock_sql = _normalized_sql(
-        scan_cache_persistence._inventory_publication_advisory_lock_sql()
+        scan_cache_persistence._inventory_publication_advisory_lock_sql(caller="cover_write")
     )
     inventory_revision_sql = _normalized_sql(
         scan_cache_persistence._load_inventory_mutation_revision_sql()

@@ -115,6 +115,39 @@ def test_rate_limit_result_stops_the_batch_and_applies_shared_cooldown():
     assert delays == [120]
 
 
+def test_the_loop_claims_nothing_while_a_request_is_in_flight_and_claims_once_it_is_answered(monkeypatch):
+    """A start's worker claimed and worked its first batch beside the start's first pages."""
+    import threading
+
+    api = worker_api()
+    processor = Processor([{"processed": True, "state": "succeeded"}])
+    answered, waiting = threading.Event(), threading.Event()
+
+    def wait_between_requests(stop=None):
+        waiting.set()
+        while not answered.wait(0.01):
+            if stop is not None and stop.is_set():
+                return
+
+    monkeypatch.setattr(api.foreground_requests, "wait_between_requests", wait_between_requests)
+
+    async def scenario():
+        worker = api.MusicBrainzEnrichmentWorker(processor=processor, worker_id="worker-a", batch_size=1, poll_seconds=60)
+        worker.start()
+        assert await asyncio.to_thread(waiting.wait, 5)
+        await asyncio.sleep(0.05)
+        assert processor.calls == [], "nothing is claimed while a request is in flight"
+        answered.set()
+        for _ in range(100):
+            if processor.calls:
+                break
+            await asyncio.sleep(0.02)
+        assert processor.calls[:1] == ["worker-a"], "the batch is still claimed"
+        await worker.stop()
+
+    asyncio.run(scenario())
+
+
 def test_worker_start_is_idempotent_and_stop_owns_the_loop_until_exit():
     api = worker_api()
     processor = Processor([])

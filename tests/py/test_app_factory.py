@@ -1136,6 +1136,8 @@ def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "start", lambda _self: None)
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "stop", lambda _self: None)
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
+    import music_app
+
     waits = []
     monkeypatch.setattr(corrections, "sleep", waits.append)
 

@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
+from music_app.services import foreground_requests
 from music_app.services.enrichment_job_leases import RENEW_SECONDS, EnrichmentLeaseRepository, lane_at_work
 from music_app.services.gallery_projection_postgres import (
     queue_journaled_relation_drain,
@@ -139,6 +140,10 @@ class MusicBrainzEnrichmentWorker:
     async def _run(self) -> None:
         while not self._stopping.is_set():
             busy = False
+            # A pass never starts beside a request in flight, a start's first pages included.
+            await asyncio.to_thread(foreground_requests.wait_between_requests, self._stopping)
+            if self._stopping.is_set():
+                return
             try:
                 summary = await self.run_once()
                 # Work was found and nothing asked to back off: claim the next batch at once.

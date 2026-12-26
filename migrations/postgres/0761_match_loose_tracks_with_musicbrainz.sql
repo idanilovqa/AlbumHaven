@@ -6,13 +6,20 @@
 -- local_track_musicbrainz_matches: what was found for one track and for which tag values (compared_*), so the same
 -- values are not asked again. proposed_title and proposed_album are null where the tag stays. Nothing here writes a
 -- tag.
+-- A proposed title is an Edits Queue row of the track (queue_section: 'applied' for a certain one, a written one and
+-- an undone one, 'review' for one that waits for a person): its decision, when it was written, when an undone one
+-- was put back, and when it leaves the queue. pending_write names what the writer still owes the file: 'auto' (a
+-- certain title, written only where the library writes automatic changes), 'approved', or 'put_back' (an undone
+-- title that was written). Both are worked out from the row itself, so the queue's page and the writer's list each
+-- read an index and nothing else.
 -- local_track_file_kept_loose_albums: the album the app wrote into a loose track's empty album tag, stored BEFORE the
 -- tag is written. While the file's album tag equals it, the file is grouped like an untagged one
 -- (album_local_membership.keeps_loose_album); a tag a person changes differs, and the ordinary rules apply.
 --
 -- One job a track in the shared enrichment queue, keyed by its file (0466's track_file target), queued when its Loose
 -- Tracks row is stored or its shown values change; the existing rows are queued once here, insert-only and by key.
--- Rollback: drop the two triggers, the function and the two tables, and delete the jobs of the kind.
+-- Rollback: drop the two triggers, the function and the two tables (their indexes go with them), and delete the jobs
+-- of the kind.
 
 create table if not exists library.local_track_musicbrainz_matches (
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -27,9 +34,34 @@ create table if not exists library.local_track_musicbrainz_matches (
   proposed_album text check (proposed_album is null or char_length(proposed_album) between 1 and 1024),
   matcher_version integer not null,
   observed_at timestamptz not null,
+  decision text check (decision in ('approved', 'undone')),
+  decided_at timestamptz,
+  decided_by_account_id bigint,
+  written_at timestamptz,
+  put_back_at timestamptz,
+  leaves_at timestamptz not null default 'infinity',
+  sort_title text generated always as (lower(compared_artist || ' ' || compared_title)) stored,
+  queue_section text generated always as (
+    case when proposed_title is null then null
+         when decision = 'undone' or written_at is not null or state = 'certain' then 'applied'
+         else 'review' end) stored,
+  pending_write text generated always as (
+    case when proposed_title is null then null
+         when decision = 'undone' then case when written_at is not null and put_back_at is null then 'put_back' end
+         when written_at is not null then null
+         when decision = 'approved' then 'approved'
+         when state = 'certain' then 'auto' end) stored,
   primary key (library_id, track_id),
   check (state <> 'none' or (proposed_title is null and proposed_album is null))
 );
+
+-- The queue's page of one section, in artist and title order; the writer's list, by track.
+create index if not exists local_track_musicbrainz_matches_queue_idx
+  on library.local_track_musicbrainz_matches (library_id, queue_section, sort_title, track_id)
+  where queue_section is not null;
+create index if not exists local_track_musicbrainz_matches_pending_write_idx
+  on library.local_track_musicbrainz_matches (library_id, track_id)
+  where pending_write is not null;
 
 create table if not exists library.local_track_file_kept_loose_albums (
   track_file_id bigint primary key references library.local_track_files(id) on delete cascade,

@@ -186,3 +186,15 @@ def test_a_whole_section_is_decided_on_both_sides():
 
     assert albums.decided[0]["section"] == "review"
     assert loose.calls[0][1]["section"] == "review" and loose.calls[0][1]["picked"] is None
+
+
+def test_clear_applied_clears_the_loose_tracks_too():
+    class Cleared(_Albums):
+        def clear_applied(self, **_call):
+            return 2
+
+    class Loose(_Loose):
+        def clear_applied(self, *, now):
+            return 3
+
+    assert _service(Loose(), Cleared()).clear_applied(actor_account_id=3) == 5

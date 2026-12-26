@@ -6,6 +6,7 @@ from datetime import datetime
 
 from music_app.services.album_local_membership import KEPT_LOOSE_LABEL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
+from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
 from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
@@ -52,18 +53,30 @@ _LOAD_SQL = _active_library_cte() + f"""
       on stored.library_id = tracks.library_id and stored.track_id = tracks.id
 """
 
-_STORE_SQL = """
-    insert into library.local_track_musicbrainz_matches (
+# A certain title is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
+# (0768); one that waits for a person stays until it is decided.
+_STORE_SQL = f"""
+    insert into library.local_track_musicbrainz_matches as matches (
       library_id, track_id, state, reason, compared_title, compared_artist, compared_album, compared_seconds,
-      proposed_title, proposed_album, matcher_version, observed_at)
+      proposed_title, proposed_album, matcher_version, observed_at, leaves_at)
     values (%(library_id)s, %(track_id)s, %(state)s, %(reason)s, %(title)s, %(artist)s, %(album)s, %(seconds)s,
-            %(proposed_title)s, %(proposed_album)s, %(matcher_version)s, %(observed_at)s)
+            %(proposed_title)s, %(proposed_album)s, %(matcher_version)s, %(observed_at)s,
+            case when %(state)s = 'certain' then {leaving_hour_sql("%(observed_at)s::timestamptz")}
+                 else 'infinity' end)
     on conflict (library_id, track_id) do update
       set state = excluded.state, reason = excluded.reason, compared_title = excluded.compared_title,
           compared_artist = excluded.compared_artist, compared_album = excluded.compared_album,
           compared_seconds = excluded.compared_seconds, proposed_title = excluded.proposed_title,
           proposed_album = excluded.proposed_album, matcher_version = excluded.matcher_version,
-          observed_at = excluded.observed_at
+          observed_at = excluded.observed_at, decision = null, decided_at = null, decided_by_account_id = null,
+          written_at = null, put_back_at = null, leaves_at = excluded.leaves_at
+      -- A written title the file now shows stays as it is, for its Undo and its days in the Edits Queue; an undone
+      -- one is not proposed again for the same title.
+      where not (
+        (matches.written_at is not null and matches.decision is distinct from 'undone'
+         and matches.proposed_title = excluded.compared_title)
+        or (matches.decision = 'undone' and matches.compared_title = excluded.compared_title
+            and matches.proposed_title is not distinct from excluded.proposed_title))
 """
 
 

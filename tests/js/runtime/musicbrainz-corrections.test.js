@@ -2152,3 +2152,24 @@ test('no stylesheet reaches every element after a sibling', () => {
   });
   assert.deepEqual(broad, []);
 });
+
+test('a loose track\'s title is listed under Loose Tracks by its track, counted in tracks, with Applied and Undo', async () => {
+  const row = { field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: 'Harbuor Glass',
+    proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'auto', state: 'applied', source: 'musicbrainz',
+    track_title: 'Harbuor Glass', local_track_id: 7 };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: {
+    ...APPLIED, kinds: [...APPLIED.kinds, { kind: 'loose_track', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.applied, loose_track: { albums: [{ album_key: 'loose-track:7', album_title: '',
+      artist_name: 'Copper Tide', source: 'musicbrainz', track_count: 1, rows: [row] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  assert.match(text(html), /Loose Tracks 1 track, 1 change/);
+  const shown = shownRow(html, 'Harbuor Glass');
+  assert.match(shown, /data-cdt-column="artist"[^>]*>Copper Tide</);
+  assert.match(shown, /data-cdt-column="album"[^>]*></, 'a file that names no album shows none');
+  assert.match(shown, /data-cdt-column="track"[^>]*>Harbuor Glass</);
+  assert.match(shown, /data-cdt-column="field"[^>]*>Title</);
+  assert.match(text(shown), /Harbuor Glass → Harbour Glass/);
+  assert.match(text(shown), /Applied Undo/);
+});

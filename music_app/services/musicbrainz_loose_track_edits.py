@@ -15,19 +15,19 @@ from collections.abc import Iterable, Mapping
 from music_app.services.musicbrainz_history import change_text, entry
 
 KIND = "loose_track"
-_KEY_PREFIX = "loose-track:"
+KEY_PREFIX = "loose-track:"
 FIELD = "title"
 
 
 def loose_key(track_id: object) -> str:
-    return f"{_KEY_PREFIX}{int(track_id)}"
+    return f"{KEY_PREFIX}{int(track_id)}"
 
 
 def track_id_of(key: object) -> int | None:
     """The track a queue item's key names, None for an album's key."""
     text = str(key or "")
-    number = text[len(_KEY_PREFIX):]
-    if not text.startswith(_KEY_PREFIX) or not number.isascii() or not number.isdigit() or int(number) < 1:
+    number = text[len(KEY_PREFIX):]
+    if not text.startswith(KEY_PREFIX) or not number.isascii() or not number.isdigit() or int(number) < 1:
         return None
     return int(number)
 

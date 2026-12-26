@@ -248,7 +248,8 @@ class MusicBrainzCorrectionService:
 
     def clear_applied(self, *, actor_account_id: int | None) -> int:
         """Clear applied: how many applied, written or undone rows left the Edits Queue."""
-        return self._repository.clear_applied(actor_account_id=actor_account_id, observed_at=self._now())
+        cleared = self._repository.clear_applied(actor_account_id=actor_account_id, observed_at=self._now())
+        return cleared + (self._loose_tracks.clear_applied(now=self._now()) if self._loose_tracks is not None else 0)
 
     def save_move_target(self, *, album_key: str, local_track_id: int, parent_path: str, folder_name: str,
                          folder_name_custom: bool, actor_account_id: int | None) -> bool:
@@ -359,10 +360,12 @@ def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
     return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
-                                        song_starts=OneFileSteps(config).song_starts)
+                                        song_starts=OneFileSteps(config).song_starts,
+                                        loose_tracks=LooseTrackEdits(config))
 
 
 def _section(section: str) -> None:

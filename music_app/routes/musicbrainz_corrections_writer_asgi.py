@@ -34,7 +34,9 @@ from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity, with_edition_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
-from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record
+from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
+from music_app.services.musicbrainz_loose_track_edits import history_entry, part_picked, tag_updates
+from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
 
@@ -99,6 +101,10 @@ def _write_cue_tracks(config, *, library_id: int, album_key: str, account_id: in
     return None
 
 
+def _loose_edits(config):
+    return LooseTrackEdits(config)
+
+
 def _repository(config):
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
@@ -122,6 +128,8 @@ class MusicBrainzCorrectionsWriter:
         # each), and whether the start's catch-up still has rows to walk.
         self._sheets: dict[str, None] = {}
         self._sheets_lock = threading.Lock()
+        # An Undo of a loose track's written title: the account its put-back is made as.
+        self._loose_put_backs: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._catching_up = True
         self._catch_up_retry_at: datetime | None = None
@@ -191,6 +199,12 @@ class MusicBrainzCorrectionsWriter:
         self._wake.set()
         return dict(self._tag_job)
 
+    def request_loose_put_backs(self, *, actor_account_id: int) -> None:
+        """Ask the writer's own task to put back the written titles of undone loose tracks: nothing is written
+        here."""
+        self._loose_put_backs = int(actor_account_id)
+        self._wake.set()
+
     def request_sheets(self, album_keys: list[str]) -> None:
         """Hand one-file albums to the writer's task (from any thread): each is written once, in order."""
         with self._sheets_lock:
@@ -215,6 +229,9 @@ class MusicBrainzCorrectionsWriter:
         tag_requested, self._tag_requested = self._tag_requested, None
         if tag_requested is not None:
             await self._write_tag_job(*tag_requested)
+        actor, self._loose_put_backs = self._loose_put_backs, None
+        if actor is not None and file_writes_enabled(self._config):
+            await self._write_loose_tracks(None, actor, None, put_backs_only=True)
         await self._write_sheets()
         await self._retry_file_steps_if_due()
 
@@ -351,6 +368,9 @@ class MusicBrainzCorrectionsWriter:
             if file_writes_enabled(self._config):  # With writing off nothing is finished, moved or taken out.
                 await self._recover_file_steps()
                 self._steps_retry_at = self._now() + self._steps_retry_wait
+            loose = None
+            if picked is not None:
+                picked, loose = part_picked(picked)
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)  # Resume after the scan publishes.
@@ -363,6 +383,9 @@ class MusicBrainzCorrectionsWriter:
                 else:
                     run["written"] += written
                     run["albums"] += 1
+            if file_writes_enabled(self._config) and (loose is None or loose):
+                await self._write_loose_tracks(
+                    run, actor_account_id, None if loose is None else [row["track_id"] for row in loose])
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -370,6 +393,34 @@ class MusicBrainzCorrectionsWriter:
         finally:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
+
+    async def _write_loose_tracks(self, run, actor_account_id: int, track_ids: list[int] | None, *,
+                                  put_backs_only: bool = False) -> None:
+        """Save the title each loose track's file is owed (musicbrainz_loose_track_edits): of ``track_ids`` alone
+        when given, else of every due track, a page at a time by track. One Edit Tags save a file, as its own
+        album of one; its Log History entry follows, then the stored row says it is written. A file that cannot
+        be saved stays owed, for the next run."""
+        from music_app.services.log_history import append_log_history
+
+        edits, after = _loose_edits(self._config), 0
+        while True:
+            page = await run_in_threadpool(edits.due, after=after, limit=_PAGE, track_ids=track_ids,
+                                           put_backs_only=put_backs_only)
+            for due in page:
+                after = int(due["track_id"])
+                while self._scan_in_progress():
+                    await asyncio.sleep(_SCAN_WAIT_SECONDS)
+                if not file_writes_enabled(self._config):
+                    return
+                saved = bool(due["path"]) and await self._write_tags(due, "", tag_updates(due), [], actor_account_id)
+                if saved:
+                    await run_in_threadpool(append_log_history, self._config, history_entry(due), scope=scope(
+                        library_id=int(due["library_id"]), account_id=actor_account_id))
+                    await run_in_threadpool(edits.written, due, now=self._now())
+                if run is not None:
+                    run["written" if saved else "failed"] += 1
+            if len(page) < _PAGE:
+                return
 
     async def _recover_file_steps(self, **options) -> int:
         """A crash may have left an album's renames half done: its tag save's outcome finishes or cancels them. A

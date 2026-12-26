@@ -84795,6 +84795,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/galleryCardEditionLine.spec.js",
+    "case": "a phone card with its edition on a third line still fills both lines of its cut title",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-card-third-line-edition-keeps-the-cut-title-filled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/looseTracksPerformance.spec.js",
     "case": "large loose-track sections stay responsive and stable at 390px",
     "profile": null,

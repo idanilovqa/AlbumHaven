@@ -91,3 +91,53 @@ test('a card whose width changes places its edition again', async ({ page }) => 
   }, ALBUMS.length);
   expect((await readCards(page)).third).toMatchObject({ nameLines: 2, editionLine: 3, editionWhole: true });
 });
+
+test('a phone card with its edition on a third line still fills both lines of its cut title', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.setContent('<!doctype html><html><body><main class="fixture"></main></body></html>');
+  for (const file of ['runtime/base-layout.css', 'runtime/running-line.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'mobile-layout.css']) {
+    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
+  }
+  await page.addStyleTag({ content: '.fixture { margin: 16px; display: grid; grid-template-columns: repeat(3, 110px); gap: 12px; }' });
+  for (const file of ['markup-format-helpers.js', 'gallery-main-components.js', 'running-line.js', 'compact-player-helpers.js', 'mobile-navigation.js', 'gallery-card-component.js']) {
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
+  }
+  await page.evaluate((title) => {
+    const root = document.querySelector('.fixture');
+    root.innerHTML = [{ edition: 'Mono' }, {}].map((extra, index) => buildGalleryCardHtml({
+      identity: `phone-${index}`, albumKey: `phone-${index}`, displayMode: 'cards',
+      title, artist: 'Example Band', year: '1994', trackCount: 9, lengthDisplay: '36m 12s', ...extra,
+    })).join('');
+    // The order the gallery runs them in as it renders.
+    fitGalleryCardEditions(root);
+    syncGalleryCardMetadataMotion(root);
+  }, LONG);
+  const read = (index) => page.locator('.fixture .album-card').nth(index).locator('.album-title-button').evaluate((button) => {
+    const name = button.querySelector('.gallery-card__title-name') || button.querySelector('[data-gallery-metadata-text]');
+    const edition = button.querySelector('.gallery-card__edition');
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    const cut = Math.min(name.getBoundingClientRect().bottom, button.getBoundingClientRect().bottom);
+    const rows = [];
+    for (const rect of range.getClientRects()) {
+      if (rect.top >= cut - 2) continue;
+      const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+      if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right });
+    }
+    const box = edition?.getBoundingClientRect();
+    return {
+      width: button.clientWidth, rows: rows.map((row) => row.right - row.left), clamped: button.classList.contains('gallery-card__title--clamped'),
+      editionBelowTitle: box ? box.top >= rows.at(-1).bottom - 2 : null,
+      editionWhole: box ? box.bottom <= button.getBoundingClientRect().bottom + 1 && edition.scrollWidth <= edition.clientWidth + 1 : null,
+    };
+  });
+  await expect.poll(async () => (await read(0)).clamped).toBe(true);
+  await expect.poll(async () => (await read(1)).clamped).toBe(true);
+  const [withEdition, plain] = [await read(0), await read(1)];
+  // The same two filled lines with and without the edition; the edition whole on the line below them.
+  expect(withEdition.rows).toHaveLength(2);
+  expect(withEdition.rows[0]).toBeGreaterThan(withEdition.width * 0.85);
+  expect(withEdition.rows[1]).toBeGreaterThan(withEdition.width * 0.85);
+  expect(withEdition.rows.map(Math.round)).toEqual(plain.rows.map(Math.round));
+  expect(withEdition).toMatchObject({ editionBelowTitle: true, editionWhole: true });
+});

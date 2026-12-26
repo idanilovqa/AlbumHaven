@@ -48342,7 +48342,8 @@ function prefetchProblematicFilesForSettingsIntent() {
   void loadProblematicFiles(true, { render: 'when-open' });
 }
 
-function loadActiveUtilityTab(force = false) {
+// `render: false`: the caller renders the tab itself (the Edits Queue, whose every render is a full one).
+function loadActiveUtilityTab(force = false, options = {}) {
   if (typeof window !== 'undefined' && window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsUtilityTab(state.utility.activeTab)) return null;
   if (state.utility.activeTab === 'rules') {
     return loadUtilityRules(force);
@@ -48364,7 +48365,7 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
-  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force);
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force, options);
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);
@@ -48491,7 +48492,7 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
     if (generation !== utilityOpenGeneration || !els.overlay || els.overlay.hidden) return;
     renderUtilityModalContent();
     if (!forceLoad) return;
-    loadActiveUtilityTab(true);
+    loadActiveUtilityTab(true, { render: false });
   };
   if (typeof scheduleBrowserAnimationFrame !== 'function') {
     run();
@@ -60518,16 +60519,17 @@ function editsQueueSectionUrl(collapsedKinds) {
 }
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
-// own service: the page shows without them when it fails).
-async function loadUtilityEditsQueue(force = false) {
+// own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
+// the rows of the last read; every render builds and measures every open kind.
+async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
   if (!force && !editsQueue.failed && editsQueue.kinds) {
     applyEditsQueueUnsavedKind();
-    renderUtilityEditsQueue();
+    if (options.render !== false) renderUtilityEditsQueue();
     return null;
   }
-  renderUtilityEditsQueue();
+  if (options.render !== false) renderUtilityEditsQueue();
   const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueue.collapsed])).then((payload) => {
     editsQueue.failed = false;
     applyEditsQueueCounts(payload);
@@ -75780,7 +75782,7 @@ async function handleUtilityBootstrapClick(event) {
         loadUtilityLibrarySettings(!state.utility.librarySettings?.loaded);
       }
     } else if (state.utility.activeTab === 'edits-queue') {
-      loadUtilityEditsQueue(true);
+      loadUtilityEditsQueue(true, { render: false });
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;
@@ -81716,7 +81718,7 @@ function handleMobileSettingsClick(event) {
       closeGalleryMainSurface(false);
       // The original tab's action owns data loading, draft guards, and selection.
       const selected = setUtilityActiveTab(key);
-      if (selected === key) { void loadActiveUtilityTab(); renderUtilityModalContent(); }
+      if (selected === key) { void loadActiveUtilityTab(false, { render: false }); renderUtilityModalContent(); }
     }
     return true;
   }

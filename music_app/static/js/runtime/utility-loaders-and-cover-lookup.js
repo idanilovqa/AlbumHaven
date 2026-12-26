@@ -2096,7 +2096,8 @@ function prefetchProblematicFilesForSettingsIntent() {
   void loadProblematicFiles(true, { render: 'when-open' });
 }
 
-function loadActiveUtilityTab(force = false) {
+// `render: false`: the caller renders the tab itself (the Edits Queue, whose every render is a full one).
+function loadActiveUtilityTab(force = false, options = {}) {
   if (typeof window !== 'undefined' && window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsUtilityTab(state.utility.activeTab)) return null;
   if (state.utility.activeTab === 'rules') {
     return loadUtilityRules(force);
@@ -2118,7 +2119,7 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
-  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force);
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force, options);
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);
@@ -2245,7 +2246,7 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
     if (generation !== utilityOpenGeneration || !els.overlay || els.overlay.hidden) return;
     renderUtilityModalContent();
     if (!forceLoad) return;
-    loadActiveUtilityTab(true);
+    loadActiveUtilityTab(true, { render: false });
   };
   if (typeof scheduleBrowserAnimationFrame !== 'function') {
     run();

@@ -232,7 +232,7 @@ async function handleUtilityBootstrapClick(event) {
         loadUtilityLibrarySettings(!state.utility.librarySettings?.loaded);
       }
     } else if (state.utility.activeTab === 'edits-queue') {
-      loadUtilityEditsQueue(true);
+      loadUtilityEditsQueue(true, { render: false });
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;

@@ -473,6 +473,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 "MusicBrainz data corrections could not be refreshed: %s.", type(exc).__name__)
         return int(_row_mapping(row).get("stored") or 0)
 
+    @property
+    def database_url(self) -> str:
+        """The library database this repository reads: the key a pass reports its progress under."""
+        return self._database_url
+
     def track_recordings_batch(self, *, limit: int = TRACK_RECORDINGS_BATCH) -> dict[str, object]:
         """The next certainly matched albums waiting for their track recordings (0762), each with its release,
         pairing and local tracks, and how many the first pass still has to do (0 once it ended)."""
@@ -488,7 +493,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if isinstance(album.get(key), str):
                     album[key] = json.loads(album[key])
         waiting = 0 if not progress or progress["completed"] else max(0, progress["total"] - progress["done"])
-        return {"albums": albums, "waiting": waiting}
+        return {"albums": albums, "waiting": waiting, "total": progress["total"] if waiting else 0}
 
     def cover_credit_backfill(self) -> dict[str, object] | None:
         """The first pass's ``done``, ``total`` and ``completed`` (one keyed row); None before it starts."""

@@ -8,7 +8,9 @@ import { SHOWN_ALBUMS } from '../helpers/musicbrainzIdentityFixture.js';
 import { ShownAlbums } from '../poms/shownAlbums.js';
 
 const { band, songs, discs, placeholder, guests, titles, editions } = SHOWN_ALBUMS;
-const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(band.name)}`;
+// The band is reached by searching its name: the seeds rename an artist in its rows, which a search finds, while
+// the artist's own address answers with no albums for a name the seeds gave.
+const BAND_URL = `/?surface=albums&q=${encodeURIComponent(band.name)}`;
 const PHONE = { width: 390, height: 844 };
 const SHOWN_WITHIN = { timeout: 180000, intervals: [2000, 5000] };
 const numbers = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
@@ -28,7 +30,7 @@ async function atBothSizes({ page, stepLogger }, check) {
 }
 
 async function openBand({ galleryActions }, album) {
-  await galleryActions.goto(ARTIST_URL);
+  await galleryActions.goto(BAND_URL);
   await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
 }
 

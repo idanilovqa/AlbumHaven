@@ -14,7 +14,9 @@ from pathlib import Path
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
 PINNED_VERSION = 14
-PINNED_FINGERPRINT = "73065edb18944432ab219d062392b0c2e69ec1d891919af6a4f10e226a84223a"
+# Same version: the cover credits (0762) moved the track pairing into paired_release_tracks and added a
+# display-only read beside it; no decision changes.
+PINNED_FINGERPRINT = "5a3052b8b4300f6163b721f04abc46d6a9416ef79dceac75c7015e46bb8841ec"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

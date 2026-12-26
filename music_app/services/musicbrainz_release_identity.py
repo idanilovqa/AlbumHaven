@@ -2527,24 +2527,18 @@ def release_type_label(primary_type: object, secondary_types: object) -> str | N
     return " • ".join(part for part in parts if part) or None
 
 
-def display_track_artists(local_tracks: list[dict[str, object]], release: dict[str, object], *,
-                          pairing: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
-    """Track artists to show instead of unreadable tags, from the certainly matched release.
-
-    A reordered album's local track takes the release track its stored ``pairing`` names;
-    without a pairing, the release track at its own disc and position,
-    only when the titles agree. Readable local artists are never replaced. Display only:
-    tags change through an approved correction."""
+def paired_release_tracks(local_tracks: list[dict[str, object]], release: dict[str, object], *,
+                          pairing: list[dict[str, object]] | None = None):
+    """Each local track with the certainly matched release's track it is: a reordered album's local track takes
+    the release track its stored ``pairing`` names; without a pairing, the release track at its own disc and
+    position, only when the titles agree. Yields ``(track, (disc_number, track_number), release_track)``."""
     by_position = {(int(medium.get("position") or 1), int(track.get("position") or 0)): track
                    for medium in release.get("media") or [] for track in medium.get("tracks") or []}
     paired = {(int(item["disc_number"]), int(item["track_number"])): (item["release_disc"], item["release_position"])
               for item in pairing or []}
-    shown = []
     disc_numbers = [track.get("disc_number") for track in local_tracks]
     untagged = untagged_disc(disc_numbers)
     for track in local_tracks:
-        if not _LOST_TEXT.match(str(track.get("artist") or "")):
-            continue
         local = (local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0))
         if paired:
             remote = by_position.get(paired.get(local))
@@ -2552,7 +2546,18 @@ def display_track_artists(local_tracks: list[dict[str, object]], release: dict[s
             remote = by_position.get((local_medium(local[0], disc_numbers) + 1, local[1]))
             if remote and not same_track_title(track.get("title"), remote.get("title")):
                 continue
-        if not remote:
+        if remote:
+            yield track, local, remote
+
+
+def display_track_artists(local_tracks: list[dict[str, object]], release: dict[str, object], *,
+                          pairing: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
+    """Track artists to show instead of unreadable tags, from the certainly matched release
+    (paired_release_tracks). Readable local artists are never replaced. Display only:
+    tags change through an approved correction."""
+    shown = []
+    for track, local, remote in paired_release_tracks(local_tracks, release, pairing=pairing):
+        if not _LOST_TEXT.match(str(track.get("artist") or "")):
             continue
         text = credit_text(remote.get("artist_credit") or [])
         if text:
@@ -2560,6 +2565,16 @@ def display_track_artists(local_tracks: list[dict[str, object]], release: dict[s
                           "track_number": int(track.get("track_number") or 0), "artist": text,
                           "artist_mbids": [part["artist_mbid"] for part in remote.get("artist_credit") or []]})
     return shown
+
+
+def display_track_recordings(local_tracks: list[dict[str, object]], release: dict[str, object], *,
+                             pairing: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
+    """The recording of each local track the certainly matched release pairs (paired_release_tracks), by disc
+    and track number: the key Album Details reads a track's cover credit by."""
+    return [{"disc_number": local[0], "track_number": int(track.get("track_number") or 0),
+             "recording_mbid": remote["recording_id"]}
+            for track, local, remote in paired_release_tracks(local_tracks, release, pairing=pairing)
+            if remote.get("recording_id")]
 
 
 # How long after a job left albums waiting the artist's next job starts.
@@ -2612,6 +2627,12 @@ class MusicBrainzAlbumReleaseProcessor:
             stored = self._store_transliteration(observed_at)
             if stored["processed"]:
                 return stored
+            # Cover credits (0762): track recordings, then covered works' original bands.
+            from music_app.services.musicbrainz_cover_credits import store_cover_credits
+
+            covers = store_cover_credits(self._repository, self._client, observed_at=observed_at)
+            if covers["processed"]:
+                return covers
             # Network-free: the Latin titles search finds tracks by (0255).
             refreshed = self._repository.refresh_latin_titles()
             return {"processed": True, "state": "succeeded"} if refreshed else stored

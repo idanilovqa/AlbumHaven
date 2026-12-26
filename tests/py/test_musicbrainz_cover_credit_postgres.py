@@ -1,0 +1,185 @@
+"""Cover credits on real isolated PostgreSQL (0762): track recordings filled a keyed batch at a time, the works
+they cover waiting for their original band, and Album Details reading the band by key.
+
+Each test owns a freshly migrated isolated database (schemas dropped and re-applied).
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from music_app.services.musicbrainz_cover_credits import store_cover_credits
+from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
+from tests.py.test_musicbrainz_series_postgres import NOW, _database
+
+pytestmark = pytest.mark.usefixtures("leave_setup_database_migrated")
+
+GROUP = "00000000-0000-4000-8000-000000000441"
+RELEASE = "00000000-0000-4000-8000-000000000442"
+OTHER_RELEASE = "00000000-0000-4000-8000-000000000443"
+COVER = "00000000-0000-4000-8000-000000000444"
+OWN = "00000000-0000-4000-8000-000000000445"
+WORK = "00000000-0000-4000-8000-000000000446"
+ORIGINAL = "00000000-0000-4000-8000-000000000447"
+BAND = "00000000-0000-4000-8000-000000000448"
+
+
+def _seed(monkeypatch, albums=1):
+    """Albums of two tracks, "Steel Gate" and "Own Song", each certainly matched to RELEASE."""
+    setup_url, library_id = _database(monkeypatch)
+    ids = []
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name, sort_name, metadata)"
+            " values (%s, 'harrow', 'Harrow Lane', 'Harrow Lane', '{}'::jsonb) returning id",
+            (library_id,)).fetchone()["id"]
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Night Roads', %s)", (GROUP, NOW))
+        for release in (RELEASE, OTHER_RELEASE):
+            connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title,"
+                               " refreshed_at) values (%s, %s, 'Night Roads', %s)", (release, GROUP, NOW))
+        for index in range(albums):
+            key = f"night-roads-{index}"
+            album = connection.execute(
+                "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb) returning id",
+                (library_id, artist, key, f"Night Roads {index}")).fetchone()["id"]
+            for number, title in enumerate(("Steel Gate", "Own Song"), 1):
+                connection.execute(
+                    "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                    " track_number, duration_seconds, metadata) values (%s, %s, %s, %s, %s, 1, %s, 200, '{}'::jsonb)",
+                    (library_id, album, artist, f"{key}-{number}", title, number))
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                " release_group_mbid, release_mbid, match_quality, decision_source, matcher_version, observed_at)"
+                " values (%s, %s, 'release', %s, %s, 'order_exact', 'automatic', 9, %s)",
+                (library_id, key, GROUP, RELEASE, NOW))
+            ids.append(album)
+    repository = MusicBrainzReleaseIdentityPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    return setup_url, repository, library_id, ids
+
+
+RELEASE_WORKS = {"classification": "complete", "release": {"id": RELEASE, "media": [{"position": 1, "tracks": [
+    {"position": 1, "title": "Steel Gate", "recording_id": COVER, "cover_of_work": WORK},
+    {"position": 2, "title": "Own Song", "recording_id": OWN, "cover_of_work": None}]}]}}
+
+
+class Mirror:
+    def __init__(self):
+        self.asked = []
+
+    def lookup_release_recording_works(self, mbid):
+        self.asked.append(mbid)
+        return RELEASE_WORKS
+
+    def work_original_artist(self, mbid):
+        self.asked.append(mbid)
+        return {"classification": "complete", "state": "found", "original_recording_mbid": ORIGINAL,
+                "original_artist_credit": [{"name": "Ironvale", "artist_mbid": BAND, "artist_name": "Ironvale",
+                                            "join_phrase": ""}]}
+
+
+def _decision(setup_url, key="night-roads-0"):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return connection.execute("select track_recordings from library.local_album_musicbrainz_releases"
+                                  " where album_key = %s", (key,)).fetchone()["track_recordings"]
+
+
+def test_the_waiting_albums_are_filled_a_batch_at_a_time_with_one_read_per_release(monkeypatch):
+    setup_url, repository, _library, _ids = _seed(monkeypatch, albums=3)
+
+    batch = repository.track_recordings_batch(limit=2)
+    assert (len(batch["albums"]), batch["waiting"]) == (2, 3)
+    assert batch["albums"][0]["tracks"] == [{"title": "Steel Gate", "disc_number": 1, "track_number": 1},
+                                            {"title": "Own Song", "disc_number": 1, "track_number": 2}]
+
+    mirror = Mirror()
+    result = store_cover_credits(repository, mirror, observed_at=NOW)
+
+    assert mirror.asked == [RELEASE], "one read for every album of the release"
+    assert result["cover_credits"] == {"stored": 3, "waiting": 0}
+    assert _decision(setup_url) == [{"disc_number": 1, "track_number": 1, "recording_mbid": COVER},
+                                    {"disc_number": 1, "track_number": 2, "recording_mbid": OWN}]
+    assert repository.cover_credit_backfill() == {"done": 3, "total": 3, "completed": False}
+    assert repository.track_recordings_batch() == {"albums": [], "waiting": 0}
+    assert repository.cover_credit_backfill()["completed"] is True, "the first batch that finds no album ends the pass"
+    with isolatedPostgres._connect(setup_url) as connection:
+        works = connection.execute("select recording_mbid::text, cover_of_work_mbid::text"
+                                   " from integration.musicbrainz_recording_covers order by 1").fetchall()
+        waiting = connection.execute("select work_mbid::text, state from integration.musicbrainz_work_originals"
+                                     ).fetchall()
+    assert [tuple(row.values()) for row in works] == [(COVER, WORK), (OWN, None)]
+    assert [tuple(row.values()) for row in waiting] == [(WORK, None)], "the covered work waits for its band"
+
+
+def test_another_release_or_pairing_makes_the_album_wait_again(monkeypatch):
+    setup_url, repository, _library, _ids = _seed(monkeypatch)
+    store_cover_credits(repository, Mirror(), observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The worker rewrites the same decision: nothing changes, nothing waits.
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = release_mbid,"
+                           " track_pairing = track_pairing")
+    assert _decision(setup_url) is not None
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set release_mbid = %s",
+                           (OTHER_RELEASE,))
+    assert _decision(setup_url) is None
+    assert [album["release_mbid"] for album in repository.track_recordings_batch()["albums"]] == [OTHER_RELEASE]
+
+
+def test_storing_track_recordings_marks_no_album_for_any_other_index(monkeypatch):
+    """The first pass writes every decided album's row: nothing else may be computed again for it."""
+    setup_url, repository, _library, _ids = _seed(monkeypatch, albums=3)
+
+    def marked():
+        with isolatedPostgres._connect(setup_url) as connection:
+            tables = [row["name"] for row in connection.execute(
+                "select format('%I.%I', schemaname, relname) as name from pg_stat_user_tables"
+                " where schemaname = 'library' order by 1").fetchall()]
+            return {name: connection.execute(f"select count(*) as n from {name}").fetchone()["n"] for name in tables}
+
+    before = marked()
+    store_cover_credits(repository, Mirror(), observed_at=NOW)
+    changed = {name: count - before[name] for name, count in marked().items() if count != before[name]}
+    assert changed == {"library.musicbrainz_cover_credit_backfills": 1}
+
+
+def test_recordings_stored_for_a_release_the_album_no_longer_names_are_dropped(monkeypatch):
+    setup_url, repository, library_id, _ids = _seed(monkeypatch)
+    repository.store_track_recordings(
+        albums=[{"library_id": library_id, "album_key": "night-roads-0", "release_mbid": OTHER_RELEASE,
+                 "track_recordings": [{"disc_number": 1, "track_number": 1, "recording_mbid": COVER}]}],
+        releases=[], observed_at=NOW)
+    assert _decision(setup_url) is None
+
+
+def test_a_covered_work_is_claimed_once_rests_a_day_after_a_failure_and_its_band_shows_on_the_track(monkeypatch):
+    setup_url, repository, _library, ids = _seed(monkeypatch)
+    store_cover_credits(repository, Mirror(), observed_at=NOW)
+
+    assert repository.claim_work_originals(now=NOW) == [WORK]
+    assert repository.claim_work_originals(now=NOW) == [], "held: another lane finds nothing"
+    assert repository.claim_work_originals(now=NOW + timedelta(hours=23)) == []
+    mirror = Mirror()
+    result = store_cover_credits(repository, mirror, observed_at=NOW + timedelta(hours=25))
+    assert (mirror.asked, result["cover_credits"]) == ([WORK], {"works": 1})
+    assert repository.claim_work_originals(now=NOW + timedelta(days=30)) == [], "a found band is never asked again"
+
+    from music_app.services.library_browse_postgres import (
+        _album_musicbrainz_detail,
+        _album_musicbrainz_release,
+        _apply_musicbrainz_track_covers,
+    )
+
+    tracks = [{"disc_number": 1, "track_number": 1, "title": "Steel Gate"},
+              {"disc_number": 1, "track_number": 2, "title": "Own Song"}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        detail = _album_musicbrainz_detail(connection, ids[0], credit_keys=[])
+        release = _album_musicbrainz_release(connection, ids[0], tracks, detail=detail)
+    rows = _apply_musicbrainz_track_covers({"musicbrainz_release": release,
+                                            "track_rows": [dict(track) for track in tracks]})["track_rows"]
+    assert [row.get("cover_of_artist") for row in rows] == ["Ironvale", None]

@@ -192,6 +192,20 @@ test('a title in another script shows its Latin form after a dot, dimmed; a titl
   assert.match(css, /\.album-track-table__transliteration\s*\{\s*color:\s*var\(--appearance-muted, var\(--muted\)\);\s*\}/);
 });
 
+test('a covered track names the original band right after its title, dimmed, before its Latin form', () => {
+  const context = loadTrackTable();
+  const title = (track) => context.buildAlbumTrackTableRow(track).cells.title.content;
+
+  assert.equal(title({ path: 'a.flac', title: 'Steel Gate', coverOfArtist: 'Ironvale', titleTransliteration: 'Yoake' }),
+    '<span class="album-track-table__title">Steel Gate<span class="album-track-table__cover-of">(Ironvale cover)</span>'
+    + '<span class="album-track-table__transliteration" data-latin-language=""><span aria-hidden="true">•</span>Yoake</span></span>');
+  assert.equal(title({ path: 'b.flac', title: 'Own Song', coverOfArtist: '  ' }),
+    '<span class="album-track-table__title">Own Song</span>');
+  assert.match(title({ path: 'c.flac', title: 'x', coverOfArtist: '<b>' }), /\(&lt;b&gt; cover\)/);
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  assert.match(css, /\.album-track-table__cover-of\s*\{[^}]*color:\s*var\(--appearance-muted, var\(--muted\)\);/);
+});
+
 test('AlbumTrackTable renders shared loading rows with the real table geometry', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({

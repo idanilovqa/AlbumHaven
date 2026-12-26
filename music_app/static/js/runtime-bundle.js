@@ -34899,6 +34899,12 @@ function albumTrackTitleText(title) {
   return text?.nodeType === 3 ? text : null;
 }
 
+// A covered track's original band after its title, dimmed: "(Ironvale cover)" (MusicBrainz Delivery 2).
+function buildAlbumTrackCoverHtml(band) {
+  const name = String(band || '').trim();
+  return name ? `<span class="album-track-table__cover-of">(${escapeHtml(name)} cover)</span>` : '';
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
 // credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
@@ -34912,6 +34918,14 @@ function applyAlbumTrackRows(root, trackRows) {
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
     const titleText = albumTrackTitleText(title);
     if (trackRow.title != null && titleText) titleText.nodeValue = albumTrackDisplayTitle(trackRow.title);
+    // Right after the title text, before its Latin form.
+    if (trackRow.cover_of_artist && !title.querySelector('.album-track-table__cover-of')) {
+      const coverHtml = buildAlbumTrackCoverHtml(trackRow.cover_of_artist);
+      const line = title.querySelector('.album-track-table__title-line');
+      const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
+      if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
+      else title.insertAdjacentHTML('beforeend', coverHtml);
+    }
     const credit = String(trackRow.secondary_artist || '').trim();
     if (!credit) continue;
     title.insertAdjacentHTML('beforeend', buildAlbumTrackCreditHtml(credit, trackRow.secondary_credit));
@@ -34972,7 +34986,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${buildAlbumTrackCoverHtml(track.coverOfArtist)}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -65202,6 +65216,8 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         editionReleaseMbid: String(trackRow?.edition_release_mbid || ''),
         // A set on the album's Discogs release (EXTRA - Discogs): that release's id.
         editionDiscogsReleaseId: String(trackRow?.edition_discogs_release_id || ''),
+        // A covered track's original band, "(Ironvale cover)" after the title; never a tag.
+        coverOfArtist: String(trackRow?.cover_of_artist || '').trim(),
         isCurrent: Boolean(isCurrentTrack),
         isPlaying: Boolean(isActivelyPlaying),
         isProblematic: Boolean(track.is_problematic),

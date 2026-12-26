@@ -76,6 +76,13 @@ def _seed(monkeypatch):
 class FakeResolverClient:
     """Stands in for resolve_album_releases' mirror: the module function is patched."""
 
+    # The cover-credit idle step (0762) finds the mirror unanswering, so the worker goes idle.
+    def lookup_release_recording_works(self, _release_mbid):
+        return {"classification": "rate_limited"}
+
+    def work_original_artist(self, _work_mbid):
+        return {"classification": "rate_limited"}
+
 
 def _outcome(context):
     by_title = {album["title"]: album for album in context["albums"]}

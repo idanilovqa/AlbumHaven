@@ -1,0 +1,85 @@
+"""Cover credits (MusicBrainz Delivery 2): a track whose recording is a cover of a work shows the band of the
+work's original recording after its title, "(Ironvale cover)".
+
+As an idle step of the album-release worker: a keyed batch of decisions waiting for their track recordings
+(decisions made before 0762, or whose release or pairing changed since), one read per release of its recordings
+and the works they cover, logging how many still wait; then a batch of covered works whose original band is
+unknown, one bounded browse per work. Nothing here reads the whole library."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+from music_app.services.musicbrainz_release_identity import credit_text, display_track_recordings
+
+_LOG = logging.getLogger(__name__)
+
+
+def store_cover_credits(repository, client, *, observed_at: datetime) -> dict[str, object]:
+    """One idle pass; ``processed`` is false when there was nothing to do or MusicBrainz did not answer."""
+    batch = repository.track_recordings_batch()
+    if batch["albums"]:
+        return _store_track_recordings(repository, client, batch, observed_at)
+    return _store_work_originals(repository, client, observed_at)
+
+
+# The library databases whose first pass this process saw end: it runs once, so /status asks no more.
+_BACKFILL_ENDED: set[str] = set()
+
+
+def backfill_progress(config) -> dict[str, int] | None:
+    """The running first pass's ``done`` and ``total`` albums, for /status (one keyed row); None when none runs."""
+    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
+
+    database = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    if not database or database in _BACKFILL_ENDED:
+        return None
+    row = MusicBrainzReleaseIdentityPostgresRepository(config).cover_credit_backfill()
+    if row and row["completed"]:
+        _BACKFILL_ENDED.add(database)
+        return None
+    return {"done": int(row["done"]), "total": int(row["total"])} if row else None
+
+
+def _store_track_recordings(repository, client, batch: dict[str, object], observed_at: datetime) -> dict[str, object]:
+    releases: dict[str, dict[str, object] | None] = {}
+    rows = []
+    for album in batch["albums"]:
+        mbid = album["release_mbid"]
+        if mbid not in releases:
+            found = client.lookup_release_recording_works(mbid)
+            classification = found.get("classification")
+            if classification not in {"complete", "not_found"}:
+                break
+            # A release MusicBrainz no longer has pairs no recording; the album waits no more.
+            releases[mbid] = found.get("release") if classification == "complete" else None
+        release = releases[mbid]
+        rows.append({"library_id": album["library_id"], "album_key": album["album_key"], "release_mbid": mbid,
+                     "track_recordings": display_track_recordings(album.get("tracks") or [], release,
+                                                                  pairing=album.get("track_pairing") or [])
+                     if release else []})
+    if not rows:
+        return {"processed": False, "state": "idle"}
+    repository.store_track_recordings(albums=rows, releases=[release for release in releases.values() if release],
+                                      observed_at=observed_at)
+    waiting = max(0, int(batch["waiting"]) - len(rows))
+    _LOG.info("Cover credits: track recordings stored for %d albums, %d of the first pass left.", len(rows), waiting)
+    return {"processed": True, "state": "succeeded", "cover_credits": {"stored": len(rows), "waiting": waiting}}
+
+
+def _store_work_originals(repository, client, observed_at: datetime) -> dict[str, object]:
+    works = []
+    for work in repository.claim_work_originals(now=observed_at):
+        found = client.work_original_artist(work)
+        if found.get("classification") != "complete":
+            # The claimed works left rest a day; this pass ends.
+            break
+        credit = credit_text(found.get("original_artist_credit") or []) if found["state"] == "found" else ""
+        works.append({"work_mbid": work, "state": "found" if credit else "undetermined",
+                      "original_recording_mbid": found.get("original_recording_mbid") if credit else None,
+                      "original_artist_credit": credit[:1024] or None})
+    if not works:
+        return {"processed": False, "state": "idle"}
+    repository.store_work_originals(works=works, observed_at=observed_at)
+    _LOG.info("Cover credits: original bands looked up for %d covered works.", len(works))
+    return {"processed": True, "state": "succeeded", "cover_credits": {"works": len(works)}}

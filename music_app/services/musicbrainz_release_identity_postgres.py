@@ -32,6 +32,19 @@ from music_app.services.album_local_membership import album_tracks_sql
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
+from music_app.services.musicbrainz_cover_credits_postgres import (
+    ADVANCE_BACKFILL,
+    CLAIM_WORK_ORIGINALS,
+    END_BACKFILL,
+    READ_BACKFILL,
+    START_BACKFILL,
+    STORE_TRACK_RECORDINGS,
+    STORE_WORK_ORIGINALS,
+    TRACK_RECORDINGS_BATCH,
+    TRACK_RECORDINGS_DUE,
+    WORK_ORIGINALS_BATCH,
+    store_recording_works,
+)
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_original_year import album_years
@@ -432,6 +445,55 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 "MusicBrainz data corrections could not be refreshed: %s.", type(exc).__name__)
         return int(_row_mapping(row).get("stored") or 0)
 
+    def track_recordings_batch(self, *, limit: int = TRACK_RECORDINGS_BATCH) -> dict[str, object]:
+        """The next certainly matched albums waiting for their track recordings (0762), each with its release,
+        pairing and local tracks, and how many the first pass still has to do (0 once it ended)."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                albums = [_row_mapping(row) for row in connection.execute(
+                    _active_library_cte() + TRACK_RECORDINGS_DUE, {"limit": max(1, min(int(limit), 100))}).fetchall()]
+                connection.execute(_active_library_cte() + (START_BACKFILL if albums else END_BACKFILL))
+                progress = _row_mapping(connection.execute(_active_library_cte() + READ_BACKFILL).fetchone()) \
+                    if albums else {}
+        for album in albums:
+            for key in ("track_pairing", "tracks"):
+                if isinstance(album.get(key), str):
+                    album[key] = json.loads(album[key])
+        waiting = 0 if not progress or progress["completed"] else max(0, progress["total"] - progress["done"])
+        return {"albums": albums, "waiting": waiting}
+
+    def cover_credit_backfill(self) -> dict[str, object] | None:
+        """The first pass's ``done``, ``total`` and ``completed`` (one keyed row); None before it starts."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_active_library_cte() + READ_BACKFILL).fetchone()
+        return _row_mapping(row) or None
+
+    def store_track_recordings(self, *, albums: list[dict[str, object]], releases: list[dict[str, object]],
+                               observed_at: datetime) -> None:
+        """Each album's track recordings, kept only while its decision still names the release they were paired
+        with, and the works its releases' recordings cover."""
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                store_recording_works(connection, releases, observed)
+                if albums:
+                    connection.execute(STORE_TRACK_RECORDINGS, {"rows": json.dumps(albums)})
+                    connection.execute(ADVANCE_BACKFILL, {"rows": json.dumps(albums), "observed_at": observed})
+
+    def claim_work_originals(self, *, now: datetime, limit: int = WORK_ORIGINALS_BATCH) -> list[str]:
+        """Covered works whose original band is due, claimed for a day (0762)."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                rows = connection.execute(CLAIM_WORK_ORIGINALS, {"now": _aware_utc(now),
+                                                                 "limit": max(1, min(int(limit), 100))}).fetchall()
+        return [str(_row_mapping(row)["work_mbid"]) for row in rows]
+
+    def store_work_originals(self, *, works: list[dict[str, object]], observed_at: datetime) -> None:
+        """The looked-up works' original bands (found or undetermined), in one statement."""
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                connection.execute(STORE_WORK_ORIGINALS, {"rows": json.dumps(works),
+                                                          "observed_at": _aware_utc(observed_at)})
 
     def claim_section_retry(self, *, now: datetime) -> dict[str, object] | None:
         """The " / " album whose Discogs check is most overdue, held for 15 minutes so another

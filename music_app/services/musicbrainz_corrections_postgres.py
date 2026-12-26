@@ -27,6 +27,7 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
+from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -475,6 +476,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
+             -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
+             case when filing.chosen then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold.
@@ -490,9 +493,11 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
                    and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))
                        = lower({_RELEASE_GROUP_TITLE_SQL})
                   then 'group-title:' || {_RELEASE_GROUP_TITLE_SQL} end)) as signature,
-           stored.signature as stored_signature
+           stored.signature as stored_signature, filing.chosen as artist_chosen
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
+    -- Read once: for the signature here and for the comparison after it.
+    cross join lateral (select {filed_sql("albums.id")} as chosen offset 0) filing
     {_MUSICBRAINZ_DECISION}
     {_DISCOGS_RELEASE}
     {_RICHER_DISCOGS}
@@ -1659,7 +1664,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
-        local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
+        local = {"artist_chosen": bool(row.get("artist_chosen")),
+                 "disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
@@ -2166,6 +2172,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         albums, rows = [], []
         for compared in map(_row_mapping, compared_albums):
             signed = changed[compared["album_id"]]
+            compared["artist_chosen"] = signed.get("artist_chosen")
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), approved.get(signed["album_key"], set()))
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")
             albums.append({"library_id": signed["library_id"], "album_key": signed["album_key"],

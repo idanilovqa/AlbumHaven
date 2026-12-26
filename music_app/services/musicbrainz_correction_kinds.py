@@ -1138,8 +1138,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
             # The original year is the release group's: known, it needs no certain release.
-            row["mode"] = "auto" if (certain or row["field"] == "year" and album.get("group_known")) \
-                and not review_whole and not kept else "review"
+            # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
+            chosen = row["field"] == "album_artist" and album.get("artist_chosen")
+            row["mode"] = "auto" if not kept and (chosen or not review_whole and (
+                certain or row["field"] == "year" and album.get("group_known"))) else "review"
         elif marker and certain and not review_whole and not kept:
             row.update(kind="edition_suffix", mode="auto")
         else:

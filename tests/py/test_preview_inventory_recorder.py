@@ -297,11 +297,11 @@ def preview_database():
     reset()
 
 
-def _inventory_rows_read(connection) -> int:
-    """The inventory rows this connection's open transaction has read."""
+def _rows_read(connection, table: str) -> int:
+    """The rows of one generated preview table this connection's open transaction has read."""
     row = connection.execute(
         "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows_read"
-        " from pg_stat_xact_user_tables where relid = 'app.generated_preview_inventory'::regclass"
+        " from pg_stat_xact_user_tables where relid = %s::regclass", (f"app.generated_preview_{table}",)
     ).fetchone()
     return int(row["rows_read"])
 
@@ -433,7 +433,7 @@ def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_p
                     return connection.execute(sql, params)
 
             yield Counted()
-            rows_read = _inventory_rows_read(connection)
+            rows_read = _rows_read(connection, "inventory")
             reads.extend((sql, rows_read if index == 0 else 0) for index, sql in enumerate(seen))
 
     def work(inventory_size: int) -> dict[str, tuple[int, int, int]]:
@@ -501,11 +501,43 @@ def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_p
     assert production["batch"][2] <= 2 * batch
 
 
-def test_a_move_after_an_earlier_smaller_one_reads_no_more_inventory_rows_late_in_the_move(preview_database):
-    # Real Postgres. With the items' statistics left from a move of 20, each completion of the next move read the
-    # inventory from its first row up to its own preview.
-    from contextlib import contextmanager
+def _begin_move(connection, previews: int, *, still_to_move: int) -> str:
+    """A running move of the first `previews` previews, with only the last `still_to_move` still to be done."""
     from uuid import uuid4
+
+    operation_id = str(uuid4())
+    connection.execute(
+        "update app.generated_preview_storage set requested_mode = 'custom', requested_root = '/to',"
+        " operation_id = %s, operation_state = 'running', total_count = %s, total_bytes = %s,"
+        " completed_count = %s, completed_bytes = %s, failed_count = 0",
+        (operation_id, previews, previews * 7, previews - still_to_move, (previews - still_to_move) * 7))
+    connection.execute(
+        "insert into app.generated_preview_relocation_items"
+        " (operation_id, inventory_id, source_path, target_path, expected_bytes, expected_sha256, status)"
+        " select %s, id, current_path, '/to/' || %s || '/' || managed_relative_path, byte_count, sha256,"
+        " case when row_number() over (order by id) > %s then 'pending' else 'completed' end"
+        " from app.generated_preview_inventory order by id limit %s",
+        (operation_id, operation_id, previews - still_to_move, previews))
+    return operation_id
+
+
+def _fill_inventory(connection, previews: int) -> None:
+    connection.execute(
+        "insert into app.generated_preview_inventory"
+        " (current_path, album_preview_path, managed_relative_path, byte_count, sha256)"
+        " select path, path, 'v1/cover_variants/ab/' || lpad(to_hex(n), 8, '0') || '.jpg', 7, repeat('a', 64)"
+        " from (select n, '/from/' || n || '.jpg' as path from generate_series(1, %s) n) rows", (previews,))
+
+
+@pytest.mark.parametrize(("earlier", "moved", "still_to_move"), [
+    pytest.param(20, 20_000, 20, id="late-after-a-smaller-move"),
+    pytest.param(20_000, 2_000, 2_000, id="first-batch-after-a-larger-move"),
+    pytest.param(None, 2_000, 2_000, id="first-batch-fresh-statistics"),
+])
+def test_a_batch_of_a_move_reads_its_own_rows_whatever_the_statistics_say(preview_database, earlier, moved, still_to_move):
+    # Real Postgres. A claim or a completion could read every item of the move, and a completion the inventory from its
+    # first row up to its own preview.
+    from contextlib import contextmanager
 
     import psycopg
     from psycopg.rows import dict_row
@@ -513,65 +545,100 @@ def test_a_move_after_an_earlier_smaller_one_reads_no_more_inventory_rows_late_i
     from music_app.services.generated_preview_storage_postgres import PostgresGeneratedPreviewStorageRepository
 
     setup_url, runtime_url = preview_database
-    inventory_size, earlier, moved, batch = 20_000, 20, 2_000, 20
-    sha256 = "a" * 64
-    reads: list[int] = []
+    batch = 20
+    reads: list[tuple[int, int]] = []  # the inventory rows and the items each call read
 
     @contextmanager
     def counted_connection(url):
         with psycopg.connect(url, row_factory=dict_row) as connection:
             connection.execute("select 1")  # one transaction, so its own statistics cover the whole lease
             yield connection
-            reads.append(_inventory_rows_read(connection))
-
-    def begin_move(connection, previews: int, *, still_to_move: int) -> str:
-        operation_id = str(uuid4())
-        connection.execute(
-            "update app.generated_preview_storage set requested_mode = 'custom', requested_root = '/to',"
-            " operation_id = %s, operation_state = 'running', total_count = %s, total_bytes = %s,"
-            " completed_count = %s, completed_bytes = %s, failed_count = 0",
-            (operation_id, previews, previews * 7, previews - still_to_move, (previews - still_to_move) * 7))
-        connection.execute(
-            "insert into app.generated_preview_relocation_items"
-            " (operation_id, inventory_id, source_path, target_path, expected_bytes, expected_sha256, status)"
-            " select %s, id, current_path, '/to/' || %s || '/' || managed_relative_path, byte_count, sha256,"
-            " case when row_number() over (order by id) > %s then 'pending' else 'completed' end"
-            " from app.generated_preview_inventory order by id limit %s",
-            (operation_id, operation_id, previews - still_to_move, previews))
-        return operation_id
+            reads.append((_rows_read(connection, "inventory"), _rows_read(connection, "relocation_items")))
 
     with psycopg.connect(setup_url, autocommit=True) as connection:
-        # The statistics stay those of the earlier move: no automatic analyze in between.
+        # The statistics stay as they are set here: no automatic analyze in between.
         connection.execute("alter table app.generated_preview_relocation_items set (autovacuum_enabled = false)")
         try:
-            connection.execute(
-                "insert into app.generated_preview_inventory"
-                " (current_path, album_preview_path, managed_relative_path, byte_count, sha256)"
-                " select path, path, 'v1/cover_variants/ab/' || lpad(to_hex(n), 8, '0') || '.jpg', 7, %s"
-                " from (select n, '/from/' || n || '.jpg' as path from generate_series(1, %s) n) rows",
-                (sha256, inventory_size))
+            _fill_inventory(connection, 20_000)
             connection.execute("vacuum (analyze) app.generated_preview_inventory")
-            begin_move(connection, earlier, still_to_move=0)
-            connection.execute("analyze app.generated_preview_relocation_items")
-            operation_id = begin_move(connection, moved, still_to_move=batch)
+            if earlier:
+                _begin_move(connection, earlier, still_to_move=0)
+                connection.execute("analyze app.generated_preview_relocation_items")
+            operation_id = _begin_move(connection, moved, still_to_move=still_to_move)
+            if not earlier:
+                connection.execute("analyze app.generated_preview_relocation_items")
 
             repository = PostgresGeneratedPreviewStorageRepository(
                 {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=counted_connection)
             items = repository.claim_batch(operation_id=operation_id, limit=batch)
+            [claim] = reads
             reads.clear()
             for item in items:
                 repository.complete_item(
-                    operation_id=operation_id, item_id=item["id"], status="completed", byte_count=7, sha256=sha256)
+                    operation_id=operation_id, item_id=item["id"], status="completed", byte_count=7, sha256="a" * 64)
 
-            print("inventory rows read by each of the last completions:", reads)
-            assert len(reads) == batch
-            assert sum(reads) <= 2 * batch
-            # Each completion moved its own preview and no other.
+            print("items read by the claim:", claim[1], "inventory rows and items read by each completion:", reads)
+            assert len(items) == len(reads) == batch
+            assert claim[1] <= 4 * batch
+            assert sum(inventory for inventory, _items in reads) <= 2 * batch
+            assert sum(items_read for _inventory, items_read in reads) <= 2 * batch
+            # The first ones still to be moved were claimed, and each completion moved its own preview and no other.
+            assert [item["inventory_id"] for item in items] == [row[0] for row in connection.execute(
+                "select id from app.generated_preview_inventory order by id offset %s limit %s",
+                (moved - still_to_move, batch)).fetchall()]
             at_target = connection.execute(
                 "select id from app.generated_preview_inventory where current_path like '/to/%' order by id").fetchall()
-            assert at_target == sorted((item["inventory_id"],) for item in items)
+            assert at_target == [(item["inventory_id"],) for item in items]
         finally:
             connection.execute("alter table app.generated_preview_relocation_items reset (autovacuum_enabled)")
+
+
+def test_two_claims_at_once_share_no_item_and_two_completions_of_one_count_once(preview_database):
+    # Real Postgres, two connections, the second one's work done while the first one's is not committed yet.
+    from concurrent.futures import ThreadPoolExecutor
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from music_app.services import generated_preview_storage_postgres as storage
+
+    setup_url, runtime_url = preview_database
+    with psycopg.connect(setup_url) as connection:
+        _fill_inventory(connection, 60)
+        operation_id = _begin_move(connection, 60, still_to_move=60)
+        wanted = [row[0] for row in connection.execute(
+            "select id from app.generated_preview_relocation_items order by id limit 50").fetchall()]
+
+    def complete(connection, item_id, operation=operation_id):
+        return connection.execute(storage._complete_item_sql(), {
+            "operation_id": operation, "item_id": item_id, "status": "completed", "byte_count": 7, "sha256": "a" * 64,
+            "last_error": None}).fetchall()
+
+    with psycopg.connect(runtime_url, row_factory=dict_row) as one, psycopg.connect(
+            runtime_url, row_factory=dict_row) as two, psycopg.connect(setup_url, autocommit=True) as watcher:
+        two.execute("set lock_timeout = '20s'")
+        two.commit()
+        claimed = [sorted(row["id"] for row in connection.execute(
+            storage._claim_batch_sql(), {"operation_id": operation_id, "limit": 25}).fetchall()) for connection in (one, two)]
+        one.commit()
+        two.commit()
+        assert claimed == [wanted[:25], wanted[25:]]
+
+        item_id = wanted[0]
+        assert complete(two, item_id, operation="10e2fc89-439a-4f74-a508-97596cf20771") == [], "another move's item"
+        two.commit()
+        assert [row["id"] for row in complete(one, item_id)] == [item_id]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            second = pool.submit(complete, two, item_id)
+            while not second.done() and not watcher.execute(
+                    "select cardinality(pg_blocking_pids(%s))", (two.info.backend_pid,)).fetchone()[0]:
+                pass
+            assert not second.done(), "the second completion waits for the first"
+            one.commit()
+            assert second.result(timeout=30) == []
+        two.commit()
+        assert watcher.execute(
+            "select completed_count, completed_bytes from app.generated_preview_storage").fetchone() == (1, 7)
 
 
 def test_a_recording_reports_a_move_only_while_one_is_requested_or_running(tmp_path, preview_database):

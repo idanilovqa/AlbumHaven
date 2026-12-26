@@ -62,6 +62,16 @@ function plainLook(locator, name, values, options, expected) {
   return async () => await LOOKS[name](locator, values) === expected;
 }
 
+// A verdict that fails right after its look held is a page that changed again, not a slow one, and says so first.
+function sayBothTimes(error, startedAt, heldAt) {
+  const since = (time) => Math.round(time - startedAt);
+  const said = `The look held at ${since(heldAt)} ms, Playwright's verdict failed at ${since(performance.now())} ms: the page changed again in between.\n`;
+  const { message, stack } = error;
+  error.message = `${said}${message}`;
+  error.stack = String(stack).replace(message, () => error.message);
+  throw error;
+}
+
 // When the look never holds, Playwright asks a last time and words the failure, or passes what the look misread.
 function framed(locator, name, assertion, expected) {
   return async (...args) => {
@@ -72,6 +82,7 @@ function framed(locator, name, assertion, expected) {
     const verdict = () => assertion(...values, once);
     const plain = plainLook(locator, name, values, options, expected);
     const asked = expected ? playwrightExpect(locator) : playwrightExpect(locator).not;
+    const startedAt = performance.now();
     const look = plain || (() => asked[name](...values, once).then(() => true, () => false));
     try {
       await waitAtEachFrame(locator.page(), look, {
@@ -82,7 +93,8 @@ function framed(locator, name, assertion, expected) {
       await verdict();
       return;
     }
-    if (plain) askAfterClock(verdict());
+    const heldAt = performance.now();
+    if (plain) askAfterClock(verdict().catch((error) => sayBothTimes(error, startedAt, heldAt)));
   };
 }
 

@@ -20,6 +20,7 @@ import os
 import threading
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services.empty_local_album_retirement import RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL
 from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, pooled_connection
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
@@ -256,13 +257,23 @@ class EmptyAlbumRetirementBackfill:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def start(self) -> None:
+    def start(self, *, after_seconds: float = 0) -> None:
+        """The pass begins ``after_seconds`` from now and between requests, so an app start's first pages never
+        compete with it."""
         enabled = str(self._config.get(ENABLED_KEY, os.environ.get(ENABLED_KEY, "1"))).strip()
         if (enabled == "0" or self._thread is not None or self._config.get("SHARED_LIBRARY_BROWSE_ONLY")
                 or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
             return
-        self._thread = threading.Thread(target=self.run, name="albumhaven-empty-album-retirement", daemon=True)
+        self._thread = threading.Thread(target=self._run_when_quiet, args=(after_seconds,),
+                                        name="albumhaven-empty-album-retirement", daemon=True)
         self._thread.start()
+
+    def _run_when_quiet(self, after_seconds: float) -> None:
+        if self._stop.wait(after_seconds):
+            return
+        foreground_requests.wait_between_requests(self._stop)
+        if not self._stop.is_set():
+            self.run()
 
     def stop(self) -> None:
         self._stop.set()
@@ -281,6 +292,8 @@ class EmptyAlbumRetirementBackfill:
                 step = None
                 while not self._stop.is_set() and (batch := retire_batch(connection)) is not None:
                     step = batch
+                    # Between batches, each its own transaction: the next never starts beside a request in flight.
+                    foreground_requests.step_aside()
                     with _PROGRESS_LOCK:
                         _PROGRESS[identity] = step
                     if step["completed"]:

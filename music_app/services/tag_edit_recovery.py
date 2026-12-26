@@ -297,9 +297,14 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         changes = _normalized_changes(claimed_intent.get("changes"))
     except Exception:
         changes = []
+    # Where the file's library folder is not there (an unplugged drive), a missing file says nothing.
+    written = any(change["file_before"] or change["left_alone"] for change in changes)
+    away_roots = [root for root in root_paths if not root.is_dir()] if written else []
     for change in changes:
         raw_path = str(change["path"])
-        if (change["file_before"] or change["left_alone"]) and _library_root_is_away(raw_path, root_paths):
+        if (change["file_before"] or change["left_alone"]) and any(
+            Path(raw_path).is_relative_to(root) for root in away_roots
+        ):
             continue
         if (
             resolve_media_path_within_roots(raw_path, root_paths, require_file=False, require_exists=False)
@@ -454,12 +459,6 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         summary.get("left_alone", 0),
     )
     return summary
-
-
-def _library_root_is_away(raw_path: str, root_paths: list[Path]) -> bool:
-    """The file's library folder is not there (an unplugged drive), so a missing file says nothing."""
-    path = Path(raw_path)
-    return any(path.is_relative_to(root) and not root.is_dir() for root in root_paths)
 
 
 def _name_files_left_alone(config: object, reasons: Mapping[str, str], entry: Mapping[str, object]) -> None:

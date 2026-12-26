@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.12.222 - 2026-12-25
+
+- Saved library: when the server takes connections but answers none, a page opened from the saved copy finishes loading, its images and covers answered by the copy. Before, it stayed loading until the browser gave up after minutes.
+- Slow database statements that reserve files for writing now say in the server's log who asked (a tag save, the folder watcher or the removal of duplicate copies) and whether for more files than one reservation locks.
+- Tests: a measured wait ends in the frame in which its condition holds, not at Playwright's next look up to a second later. Conditions, places and limits are unchanged.
+- Tests: the selected start-up's artist tree is recorded in the frame in which its gallery first shows, so a slow look no longer meets the complete tree that the page rightly asks for later.
+- CI: the heavy gates find the right one of two full checks started in the same second, so they take over what it proved. The printed Postgres log names every slow plan and prints a file reservation's plan whole.
+
+## 0.12.221 - 2026-12-25
+
+- Artist Info: when the gallery draws its rows again while an artist's panel is open (an album was added, or the window got narrower), the panel stays joined to its "i" button. Before, the button looked closed until the next scroll or resize.
+- CI: the full check, the heavy gates and the coverage run use PostgreSQL 18, started beside the installation of the dependencies.
+- CI: a heavy gates run takes over ordinary functional cases and Python contracts that passed on their first attempt in the full check of exactly the same code, and names each one. Measured targets and everything that checks a time always run.
+- Tests: the bounded-interaction guard for changed paths says which contracts each path selected or why none, refuses a file that is not a list of paths, and follows changed SQL text to the modules that run it.
+
 ## 0.12.220 - 2026-12-25
 
 - Artist tree: a rebuild of the tree waits while a row is pressed, so the press still opens its artist.

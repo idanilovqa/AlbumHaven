@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function loadActions(filename, name, supplied = {}) {
-  const context = { assert, ...supplied };
+  const context = { assert, waitForState: (locator, options) => locator.waitFor(options), ...supplied };
   vm.createContext(context);
   const source = fs.readFileSync(path.resolve(__dirname, '../e2e/actions', filename), 'utf8')
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace('export class ', 'class ');

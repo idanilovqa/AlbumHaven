@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { pageHoldsPlaybackClaim } from '../helpers/gaplessPlaybackHelpers.js';
 
 function parseDisplayedPlayerTime(label) {

@@ -5524,7 +5524,8 @@ def test_non_album_media_edit_reserves_source_album_and_track_path(
         def release(self):
             releases.append("released")
 
-    async def acquire(resource_keys):
+    async def acquire(resource_keys, *, caller):
+        assert caller == "tag_edit"
         acquired.append(set(resource_keys))
         return Lease()
 
@@ -5590,7 +5591,7 @@ def test_postgres_media_edit_reads_the_tags_it_compares_only_once_it_holds_its_a
         def release(self):
             events.append("released")
 
-    async def acquire(_resource_keys):
+    async def acquire(_resource_keys, **_options):
         events.append("reserved")
         return Lease()
 
@@ -5718,7 +5719,7 @@ def test_many_waiting_media_edits_do_not_starve_disjoint_edit(
         def release(self):
             return None
 
-    async def acquire(resource_keys):
+    async def acquire(resource_keys, **_options):
         nonlocal shared_waiters
         if any("shared" in key.casefold() for key in resource_keys):
             shared_waiters += 1

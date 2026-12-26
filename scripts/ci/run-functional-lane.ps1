@@ -79,7 +79,7 @@ $env:ALBUM_HAVEN_MEDIA_ROOT = Join-Path $sharedRoot 'media'
 $env:PLAYWRIGHT_PROVIDER_PORT = [string]($portBase + 2)
 
 $bootstrapCommon = @{
-    ExpectedMajorVersion = '17'
+    ExpectedMajorVersion = '18'
     Pgbin = $Pgbin
     HostName = '127.0.0.1'
     Port = $Port

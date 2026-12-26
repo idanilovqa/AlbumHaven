@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
+import { clockIsRunning, waitAtEachFrame, waitForState } from '../helpers/clockScope.js';
 import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
 import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
@@ -193,7 +194,7 @@ export class TrackModalActions {
   // one opens.
   async chooseRegroupedAlbum({ count, album, timeout = 120000 }) {
     const chooser = this.trackModal.splitChooser;
-    await chooser.waitFor({ state: 'visible', timeout });
+    await waitForState(chooser, { timeout });
     await expect(this.trackModal.dialog).toBeHidden();
     await expect(chooser).toContainText(
       `This album was regrouped and is now split into ${count} albums. Choose the one you want to open.`,
@@ -381,13 +382,19 @@ export class TrackModalActions {
 
   async waitForInteractiveSummary(options = {}) {
     let summary;
-    await expect.poll(async () => {
+    const timeout = options.timeout || 60000;
+    const isInteractive = async () => {
       const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
       summary = snapshot.summary;
       return snapshot.visible && !snapshot.loading
         && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
         && (!options.expectedTitle || summary.title === options.expectedTitle);
-    }, { timeout: options.timeout || 60000 }).toBe(true);
+    };
+    if (clockIsRunning()) {
+      await waitAtEachFrame(this.trackModal.page, isInteractive, { timeout, message: 'Expected an interactive Album Details' });
+    } else {
+      await expect.poll(isInteractive, { timeout }).toBe(true);
+    }
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');

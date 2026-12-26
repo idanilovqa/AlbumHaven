@@ -10558,6 +10558,25 @@ function resolveVisibleGalleryArtistInfoAnchor(active, scroll) {
     || null;
 }
 
+// The open panel belongs to the "i" now on the page: the one before it closes its state, the next one takes it.
+function moveGalleryArtistInfoAnchor(active, anchor) {
+  if (!anchor || anchor === active.anchor) return false;
+  active.anchor?.setAttribute?.('aria-expanded', 'false');
+  anchor.setAttribute?.('aria-expanded', 'true');
+  active.anchor = anchor;
+  return true;
+}
+
+// Called by the grid after it has drawn its rows. A row drawn again brings a new "i", closed, and the open panel
+// would be joined to none until the next scroll or resize. With no panel open, or its "i" still on the page,
+// nothing is read. A panel whose artist has no "i" left on screen stays with the scroll and resize handlers.
+function keepGalleryArtistInfoAnchorAfterRedraw() {
+  const active = galleryMainSurfaceController?.current?.();
+  if (!active?.key?.startsWith?.('artist:') || active.anchor?.isConnected !== false) return;
+  const anchor = resolveVisibleGalleryArtistInfoAnchor(active, document.getElementById('albums-scroll'));
+  if (moveGalleryArtistInfoAnchor(active, anchor)) positionGalleryAnchoredSurface(active.surface, anchor, 'left');
+}
+
 function isGalleryAnchorVisible(anchor, scroll) {
   if (!anchor || anchor.isConnected === false) return false;
   const bounds = anchor?.getBoundingClientRect?.();
@@ -12184,9 +12203,7 @@ function initGalleryMain() {
         const nextAnchor = resolveVisibleGalleryArtistInfoAnchor(settled, scroll);
         if (nextAnchor !== previousAnchor && String(nextAnchor?.dataset?.artist || '') === artist
             && isGalleryArtistInfoAnchorVisible(nextAnchor, scroll)) {
-          previousAnchor?.setAttribute?.('aria-expanded', 'false');
-          nextAnchor.setAttribute?.('aria-expanded', 'true');
-          settled.anchor = nextAnchor;
+          moveGalleryArtistInfoAnchor(settled, nextAnchor);
         }
         if (String(settled.anchor?.dataset?.artist || '') === artist
             && isGalleryArtistInfoAnchorVisible(settled.anchor, scroll)) {
@@ -12220,11 +12237,7 @@ function initGalleryMain() {
         closeGalleryMainSurface(false);
         return;
       }
-      if (anchor !== active.anchor) {
-        active.anchor?.setAttribute?.('aria-expanded', 'false');
-        anchor.setAttribute?.('aria-expanded', 'true');
-        active.anchor = anchor;
-      }
+      moveGalleryArtistInfoAnchor(active, anchor);
     }
     if (active?.surface?.matches?.('.gallery-anchored-menu, .artist-info-overlay')) positionGalleryAnchoredSurface(active.surface, active.anchor, active.key.startsWith('artist:') ? 'left' : 'right');
     if (active?.surface?.matches?.('.artist-info-overlay')) revealGalleryArtistInfoSurface(active.surface, active.anchor);
@@ -72010,6 +72023,7 @@ class VirtualArtistGrid {
     }), {
       preserveExistingChildren: Boolean(options.preserveExistingChildren),
     });
+    if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'

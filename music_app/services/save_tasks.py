@@ -103,15 +103,18 @@ def structural_tag_edit_resource_keys(
 def acquire_structural_tag_edit_reservation(
     resource_keys: set[str],
     *,
+    caller: str = "unnamed",
     cancel_event: Event | None = None,
 ) -> MediaWriteReservation | None:
-    return _media_writes().acquire(resource_keys, cancel_event=cancel_event)
+    return _media_writes().acquire(resource_keys, caller=caller, cancel_event=cancel_event)
 
 
 async def acquire_structural_tag_edit_reservation_async(
     resource_keys: set[str],
+    *,
+    caller: str = "unnamed",
 ) -> MediaWriteReservation:
-    return await _media_writes().acquire_async(resource_keys)
+    return await _media_writes().acquire_async(resource_keys, caller=caller)
 
 
 def _rebase_committed_structural_entry_changes(

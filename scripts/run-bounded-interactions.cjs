@@ -3,9 +3,10 @@
 
 // The local bounded-interaction gate: validate the full inventory, then run
 // the deterministic contracts of the selected interactions, serially, one
-// stage at a time. With --changed-paths <file> only contracts whose owners or
-// reachable hazards changed are run (the validator still checks every
-// entrypoint). No browser suites and no complete pytest run.
+// stage at a time. With --changed-paths <file listing the changed paths, one
+// per line> only contracts whose owners or reachable hazards changed are run
+// (the validator still checks every entrypoint). No browser suites and no
+// complete pytest run.
 //
 // A contract that did not run is not evidence: Python contracts run by the
 // exact node ids their commands name, and a stage fails when any selected test
@@ -24,11 +25,19 @@
 // checks to the reports `run-node-tests.cjs --reports=<directory>` wrote, so
 // the complete Node suite need not run its contracts a second time.
 
+// The hosted gate names, in BOUNDED_INTERACTION_TAKEN_OVER, the file of the Python contract tests a PR Gates run
+// already proved on the same commit (scripts/ci/heavy-gate-proof.cjs accept). Those are left out of pytest, and the
+// final check reads their recorded measurements beside the ones made here. The static validation, the guard's own
+// tests and the JavaScript contracts always run. A run without that file takes nothing over.
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { discoverRepository, interactionsForPaths, loadRegistry } = require('./ci/validate-bounded-interactions.cjs');
+const {
+  describeSelection, discoverRepository, interactionsForPaths, loadRegistry, readChangedPaths,
+} = require('./ci/validate-bounded-interactions.cjs');
+const { evidenceLines, fileOf, isPython, junitTestcases, measurementErrors, pytestIdentity, testSelections } = require('./ci/bounded-interaction-evidence.cjs');
 const { EVIDENCE_FILE } = require('./ci/run-node-tests.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -36,6 +45,7 @@ const EVIDENCE_ENV = 'BOUNDED_INTERACTION_EVIDENCE';
 // A folder that keeps the stages' JUnit files after the run. The hosted gate names one its results artifact
 // uploads, so each contract test's time in the gate can be read from that artifact.
 const REPORTS_ENV = 'BOUNDED_INTERACTION_REPORTS';
+const TAKEN_OVER_ENV = 'BOUNDED_INTERACTION_TAKEN_OVER';
 const EVIDENCE_PRELOAD = 'tests/js/helpers/bounded-interaction-evidence.js';
 const GUARD_SELF_TESTS = [
   'tests/js/bounded-interaction-discovery.test.js',
@@ -47,16 +57,6 @@ const GUARD_SELF_TESTS = [
   'tests/py/test_bounded_interaction_counter.py',
 ];
 const GUARD_OWNERS = /^(scripts\/ci\/(bounded[-_]interaction|validate-bounded-interactions)|scripts\/run-bounded-interactions\.cjs|tests\/ci\/bounded-interactions\.json|tests\/(js|py)\/(helpers\/)?(test_|run-)?bounded[-_]interaction)/;
-const TEST_SELECTION = /^tests\/.+\.(js|cjs|py)(::.+)?$/;
-
-// Test files and pytest node ids (`file::test`) a contract command names.
-function testSelections(command) {
-  return String(command || '').split(/\s+/)
-    .map(token => token.replaceAll('\\', '/'))
-    .filter(token => TEST_SELECTION.test(token));
-}
-
-const fileOf = selection => selection.split('::')[0];
 
 function selectedEntries(registry, changedPaths, discovery) {
   const ids = changedPaths
@@ -73,51 +73,44 @@ function selectedTests(entries, changedPaths) {
   return [...all].filter(selection => !selection.includes('::') || !all.has(fileOf(selection))).sort();
 }
 
-const evidencePath = reportDir => path.join(reportDir, EVIDENCE_FILE);
-
-// The first budgeted operation of an entry that a line gives no count for, as "<operation> at <cardinality>".
-function missingCount(entry, counts) {
-  for (const cardinality of [entry.cardinalities?.small, entry.cardinalities?.production]) {
-    for (const operation of Object.keys(entry.budgets || {})) {
-      if (typeof counts?.[cardinality]?.[operation] !== 'number') return `${operation} at ${cardinality}`;
-    }
-  }
-  return null;
+// The Python selections still to run: a taken-over test is left out, and a whole file becomes its other tests.
+function remainingPython(selections, { tests, files }) {
+  const taken = new Set(tests.map(({ test }) => test));
+  return selections.flatMap(selection => (GUARD_SELF_TESTS.includes(selection)
+    ? [selection] : (files[selection] || [selection]).filter(test => !taken.has(test))));
 }
 
-// Each selected entry's own test must have measured the entry's id, or every id
-// in its explicit `measures` list. A line that measured the entry's own id also
-// carries the count of every budgeted operation at both cardinalities.
-// A `focused` line was measured against the test's own registry: it is there
-// for its counts and proves no entry.
-function evidenceErrors(entries, file) {
+// The taken-over test that measures an entry, if there is one.
+const provenBy = (entry, { tests }) => tests.find(({ test }) => pytestIdentity(test).name === entry.testIdentity
+  && testSelections(entry.command).some(selection => selection === test || selection === fileOf(test)));
+
+// The measurements a taken-over test made of these entries; a line of any other test proves nothing here.
+function takenOverEvidence(entries, takenOver) {
+  const names = new Set(entries.filter(entry => provenBy(entry, takenOver)).map(entry => entry.testIdentity));
+  return takenOver.evidence.filter(line => names.has(line.test));
+}
+
+// Where the gate's evidence comes from: how many contracts each side measured, and each taken-over one by name.
+function provenanceLines(entries, takenOver) {
+  const proven = entries.map(entry => [entry, provenBy(entry, takenOver)]).filter(([, owner]) => owner);
+  return [
+    `${entries.length - proven.length} of ${entries.length} contracts measured here; ${proven.length} proven only by PR Gates run ${takenOver.run}, `
+      + 'in its layout of three test workers a job:',
+    ...proven.map(([entry, owner]) => `  taken over from run ${takenOver.run}, ${owner.jobs.join(' and ')}: ${entry.id} (${owner.test})`),
+  ];
+}
+
+const evidencePath = reportDir => path.join(reportDir, EVIDENCE_FILE);
+
+// The measurements this run recorded, and those a PR Gates run recorded for the tests it took over, read the same way.
+function evidenceErrors(entries, file, takenOver = []) {
   let lines = [];
   try {
-    lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).filter(line => !line.focused);
+    lines = evidenceLines(fs.readFileSync(file, 'utf8'));
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  return entries.flatMap(entry => (entry.measures || [entry.id]).flatMap((id) => {
-    const measured = lines.filter(line => line.id === id && line.test === entry.testIdentity);
-    if (!measured.length) return [`${entry.id}: its test "${entry.testIdentity}" did not measure ${id}`];
-    if (id !== entry.id) return [];
-    const missing = measured.map(line => missingCount(entry, line.counts));
-    return missing.includes(null) ? [] : [`${entry.id}: its test "${entry.testIdentity}" recorded no count of ${missing[0]}`];
-  }));
-}
-
-const XML_ENTITIES ={ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
-function junitTestcases(xml) {
-  const cases = [];
-  const pattern = /<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g;
-  for (const [, attributes, , body = ''] of xml.matchAll(pattern)) {
-    const attribute = name => (new RegExp(`\\b${name}="([^"]*)"`).exec(attributes)?.[1] ?? '')
-      .replace(/&(amp|lt|gt|quot|apos);/g, (_, entity) => XML_ENTITIES[entity]);
-    const skipped = /<skipped\b[^>]*\btype="([^"]*)"/.exec(body);
-    cases.push({ classname: attribute('classname'), name: attribute('name'), skipped: skipped ? skipped[1] : null });
-  }
-  return cases;
+  return measurementErrors(entries, [...lines, ...takenOver]);
 }
 
 function readReport(report) {
@@ -161,10 +154,7 @@ function pytestReportErrors(report, selections) {
   if (!cases) return [`pytest report ${report} was not written`];
   const errors = cases.filter(test => test.skipped).map(test => `pytest ${test.classname}::${test.name} was skipped`);
   for (const selection of selections) {
-    const [file, ...parts] = selection.split('::');
-    const module = file.replace(/\.py$/, '').replaceAll('/', '.');
-    const classname = [module, ...parts.slice(0, -1)].join('.');
-    const name = parts.at(-1);
+    const { module, classname, name } = pytestIdentity(selection);
     const collected = cases.some(test => (name === undefined
       ? test.classname === module || test.classname.startsWith(`${module}.`)
       : test.classname === classname && (test.name === name || test.name.startsWith(`${name}[`))));
@@ -173,11 +163,9 @@ function pytestReportErrors(report, selections) {
   return errors;
 }
 
-const isPython = selection => fileOf(selection).endsWith('.py');
-
 function buildCommands({
   registry, changedPaths = null, discovery, python = process.env.PYTHON || 'python', reportDir = os.tmpdir(), nodeOnly = false,
-  pythonEvidence = null, nodeEvidence = null,
+  pythonEvidence = null, nodeEvidence = null, takenOver = { tests: [], files: {}, evidence: [] },
 }) {
   const entries = selectedEntries(registry, changedPaths, discovery);
   if (pythonEvidence) {
@@ -186,7 +174,7 @@ function buildCommands({
   }
   const selections = selectedTests(entries, changedPaths);
   const nodeFiles = [...new Set(selections.filter(selection => !isPython(selection)).map(fileOf))];
-  const pythonSelections = selections.filter(isPython);
+  const pythonSelections = remainingPython(selections.filter(isPython), takenOver);
   const measuredInNode = entries.filter(entry => testSelections(entry.command).every(selection => !isPython(selection)));
   if (nodeEvidence) {
     return [[null, [], () => [
@@ -211,7 +199,7 @@ function buildCommands({
   }
   // A check-only final stage: every selected contract measured its entry.
   const measured = nodeOnly ? measuredInNode : entries;
-  if (measured.length) commands.push([null, [], () => evidenceErrors(measured, evidencePath(reportDir))]);
+  if (measured.length) commands.push([null, [], () => evidenceErrors(measured, evidencePath(reportDir), takenOverEvidence(measured, takenOver))]);
   return commands;
 }
 
@@ -244,20 +232,21 @@ function runCommands(commands, spawn = spawnSync) {
 
 async function main(argv = process.argv.slice(2)) {
   const changedIndex = argv.indexOf('--changed-paths');
-  const changedPaths = changedIndex >= 0
-    ? fs.readFileSync(argv[changedIndex + 1], 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-    : null;
+  const changedPaths = changedIndex >= 0 ? readChangedPaths(argv[changedIndex + 1]) : null;
   const evidenceIndex = argv.indexOf('--python-evidence');
   const pythonEvidence = evidenceIndex >= 0 ? path.resolve(argv[evidenceIndex + 1]) : null;
   const nodeEvidenceIndex = argv.indexOf('--node-evidence');
   const nodeEvidence = nodeEvidenceIndex >= 0 ? path.resolve(argv[nodeEvidenceIndex + 1]) : null;
   const registry = loadRegistry(REPO_ROOT);
   const discovery = changedPaths ? await discoverRepository({ registry }) : undefined;
+  if (changedPaths) process.stdout.write(describeSelection(registry, changedPaths, discovery));
+  const takenOver = process.env[TAKEN_OVER_ENV] ? JSON.parse(fs.readFileSync(process.env[TAKEN_OVER_ENV], 'utf8')) : undefined;
+  if (takenOver) process.stdout.write(`${provenanceLines(selectedEntries(registry, changedPaths, discovery), takenOver).join('\n')}\n`);
   const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-interactions-'));
   process.env[EVIDENCE_ENV] = evidencePath(reportDir);
   try {
     return runCommands(buildCommands({
-      registry, changedPaths, discovery, reportDir, nodeOnly: argv.includes('--node-only'), pythonEvidence, nodeEvidence,
+      registry, changedPaths, discovery, reportDir, nodeOnly: argv.includes('--node-only'), pythonEvidence, nodeEvidence, takenOver,
     }));
   } finally {
     keepReports(reportDir, process.env[REPORTS_ENV]);
@@ -272,4 +261,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildCommands, evidenceErrors, keepReports, nodeReportErrors, pytestReportErrors, runCommands };
+module.exports = { buildCommands, evidenceErrors, keepReports, nodeReportErrors, provenanceLines, pytestReportErrors, runCommands };

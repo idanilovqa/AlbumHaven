@@ -428,9 +428,9 @@ test('the production-calibration shards restore the cached library image on a hi
   const performanceJob = validator.performanceJobSource(workflow);
   assert.deepEqual(validator.validateLibraryImage(workflow, performanceJob), []);
   const imageJob = workflow.slice(workflow.indexOf('\n  e2e_performance_library_image:'), workflow.indexOf('\n  test_android:'));
-  // The cache key is the fixture release and manifest, the migration set and the preparation code, nothing else.
+  // The cache key is the PostgreSQL major, the fixture release and manifest, the migration set and the preparation code, nothing else.
   const key = imageJob.match(/\n\s+key: (performance-library-image-.+)/)[1];
-  assert.equal(key.replace(/\r$/, ''), "performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}");
+  assert.equal(key.replace(/\r$/, ''), "performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}");
   const lf = workflow.replace(/\r\n/g, '\n');
   const broken = (from, to) => {
     assert.ok(lf.includes(from), from);
@@ -440,6 +440,7 @@ test('the production-calibration shards restore the cached library image on a hi
   for (const [from, to, message] of [
     ["-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}", '', 'cache key'],
     ['-migrations-${{', '-migrations-${{ github.sha }}-${{', 'cache key'],
+    ['key: performance-library-image-postgres-18-', 'key: performance-library-image-postgres-17-', 'PostgreSQL major'],
     ['          lookup-only: true\n', '', 'lookup-only'],
     ['  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n',
       '  e2e_performance_ci:\n    name: "E2E Performance: ${{ matrix.shard }}"\n    needs:\n      - e2e_performance_library_image\n',
@@ -478,11 +479,12 @@ test('an app change still finds the raw library image, which only the image job 
   };
   const imageJob = lf.slice(lf.indexOf('\n  e2e_performance_library_image:'), lf.indexOf('\n  test_android:'));
   const rawKey = validator.namedWorkflowStep(imageJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1];
-  assert.ok(rawKey.startsWith('performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
+  assert.ok(rawKey.startsWith('performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-'));
   assert.doesNotMatch(rawKey, /music_app/);
   const shardJob = lf.slice(lf.indexOf('\n  e2e_performance_ci:'));
   assert.equal(validator.namedWorkflowStep(shardJob, 'Restore the cached raw library image').match(/\n\s+key: (.+)/)[1], rawKey);
   for (const [from, to, message] of [
+    ['key: performance-library-raw-image-postgres-18-', 'key: performance-library-raw-image-', 'PostgreSQL major'],
     // The app code in the raw key would make every app change a raw miss too.
     ["'album-haven-app/scripts/postgres/**') }}", "'album-haven-app/scripts/postgres/**', 'album-haven-app/music_app/**') }}", 'never the app code'],
     // Every input of the load must be in the key, or a changed load restores a stale raw image.

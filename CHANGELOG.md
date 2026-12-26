@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.224 - 2026-12-26
+
+- Players: the player bar and the compact player load the small cover instead of the original, so a song with a very large cover no longer costs a big download and a big picture in a small box.
+- Offline: where the saved library holds only the original of a cover, it is shown in place of the small one. Saving a cover in the app drops the older pictures kept of it, so a slow server cannot bring the old cover back.
+- Covers that exist only online are drawn from a small picture on the gallery's cards, once the gallery has loaded, and in Album Details; the full-size viewer still opens the whole one.
+- The cover for a phone's media card: when the server takes longer than a second for it, one log line says where the time went. It names no file and no title.
+- Tests: the Problematic Files tests wait until the list holds a change just saved, not only until it can be read.
+
 ## 0.12.223 - 2026-12-25
 
 - Server: an error logged while requests are being answered no longer holds them. Its log lines name each file, line and function, without the source text; reading that text from a cold disk had held every request for over two seconds. The harmless Windows error of a connection the browser closed is left out of the log however the server is started.

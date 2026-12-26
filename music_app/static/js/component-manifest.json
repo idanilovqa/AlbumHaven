@@ -1695,6 +1695,7 @@
         "js/runtime/loop-edit-session-expiry.js",
         "js/runtime/loop-range-controls.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/playback-engine.js",
         "js/runtime/playback-ownership-helpers.js",
@@ -1716,6 +1717,7 @@
       "requires": [
         "js/runtime/compact-player-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/playback-control-cluster.js",
         "js/runtime/playback-ownership-helpers.js",
         "js/runtime/player-and-waveform.js",

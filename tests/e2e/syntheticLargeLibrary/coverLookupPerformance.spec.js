@@ -176,7 +176,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
     expect(saved?.remoteSource).toBe('spotify');
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
 
-    // Owner 2026-11-21: "After album cover save Cover Look Up loads tremendously slow".
+    // Cover Look Up opens as fast after a cover was saved as before it.
     await trackModalActions.prepareCoverLookup();
     const reopenAfterSave = await stepLogger.step('Measure Cover Lookup reopening with its gallery after the save', async () => (
       measureInteractionToPaint(

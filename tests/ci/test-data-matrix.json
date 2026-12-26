@@ -42531,6 +42531,33 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/coverLookup.spec.js",
+    "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "cover-lookup:saved-cover-second-tab"
+    ],
+    "filesystemScenarios": [
+      "covers:approved-existing-pool",
+      "media-copy:saved-cover-second-tab"
+    ],
+    "expectedContracts": [
+      "saved-cover-shows-in-second-tab",
+      "saved-cover-loads-no-whole-view",
+      "saved-cover-costs-one-album-read-per-tab"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:saved-cover-second-tab",
+      "filesystemCopy": "media/cases/saved-cover-second-tab"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/coverLookup.spec.js",
     "case": "FTC-COVERS-063 one Other art cover saves at once and reopens selected and stable, from Album Details and its notification",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -118736,6 +118763,34 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:restored-cue-track-play",
+      "filesystemCopy": "media/cases/cue-structure-boundary"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+    "case": "FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "cue:four-track-image-boundary"
+    ],
+    "filesystemScenarios": [
+      "media-copy:cue-structure-boundary"
+    ],
+    "expectedContracts": [
+      "reloaded-paused-track-offers-play",
+      "reloaded-paused-track-plays-from-its-place",
+      "late-give-back-does-not-end-the-new-claim"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:reload-after-pause-play",
       "filesystemCopy": "media/cases/cue-structure-boundary"
     },
     "ownerApproval": "approved"

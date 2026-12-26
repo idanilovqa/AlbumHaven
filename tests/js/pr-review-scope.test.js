@@ -749,7 +749,7 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(ciOnly.functionalCases.length, 426, 'every functional case');
+  assert.equal(ciOnly.functionalCases.length, 428, 'every functional case');
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
@@ -878,8 +878,8 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
     assert.deepEqual(JSON.parse(output.performance_selection_json), ALL_PERFORMANCE);
-    assert.equal(output.functionalCases.length, 426, 'every functional case');
-    assert.equal(output.functional_case_count, '426');
+    assert.equal(output.functionalCases.length, 428, 'every functional case');
+    assert.equal(output.functional_case_count, '428');
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');

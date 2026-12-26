@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31"
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075"
   },
   "units": {
     "performance:album-title-search": [
@@ -1028,6 +1028,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared": [
       15.1
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view": [
+      20.9
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended": [
       13.2
     ],
@@ -1623,6 +1626,9 @@
       49.3
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place": [
+      59.2
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place": [
       59.2
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling": [

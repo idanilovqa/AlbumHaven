@@ -10588,3 +10588,48 @@ require('node:test')('an ordered save hands the gallery cache the decoded front 
   context.rememberSavedOrderedFrontCover(album, [{ selection_id: 'c', image_url: '/cover?selection_id=c' }]);
   assert.deepEqual(shown, [decoded]);
 });
+
+require('node:test')('a saved cover read back is on every copy of its album the page holds, and draws nothing that shows it already', () => {
+  const { context } = coverSaveContext({ ok: true });
+  const copy = (extra) => ({ key: 'saved', cover_ref: 'before', remote_cover_url: 'https://images.example/old.jpg', ...extra });
+  const other = { key: 'other', cover_ref: 'other' };
+  const held = Object.fromEntries(['card', 'base', 'root', 'artist', 'family', 'unmounted', 'open', 'secondTab']
+    .map((name) => [name, copy({ name })]));
+  const groupOf = (...albums) => [{ artist: 'One', albums }];
+  context.state.view = { artist_groups: groupOf(held.card, other), related_filter_base_primary_groups: groupOf(held.base) };
+  context.state.gallery = {
+    reusableRootBrowseView: { artist_groups: groupOf(held.root) },
+    reusableSelectedArtistBrowseViews: { one: { primary_artist_groups: groupOf(held.artist) } },
+    relatedFilterDefaultFamilyGroups: groupOf(held.family),
+  };
+  context.state.modalReleases = [held.open, held.secondTab];
+  context.state.modalReleaseIndex = 0;
+  const drawn = [];
+  const modal = [];
+  Object.assign(context, {
+    virtualGrid: { sections: [{ kind: 'label' }, { kind: 'artist', group: groupOf(held.unmounted)[0] }] },
+    preserveDocumentScrollPosition: (callback) => callback(),
+    getTrackModalElements: () => ({ overlay: { hidden: false } }),
+    albumDetailsShowsCovers: () => false,
+    refreshRenderedAlbumCoverOnly: (album) => drawn.push(album.cover_ref),
+    renderTrackModalRelease: (album) => modal.push(album),
+  });
+  const helpers = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/response-state-helpers.js'), 'utf8');
+  for (const name of ['getRelatedFilterCacheState', 'listHeldAlbums']) {
+    const start = helpers.indexOf(`function ${name}(`);
+    vm.runInContext(helpers.slice(start, helpers.indexOf('\n}', start) + 2), context);
+  }
+  const saved = { key: 'saved', cover_ref: 'after', cover_revision: 'r2', tracks: [{ path: 'one' }] };
+
+  context.showSavedAlbumCover('saved', saved);
+
+  for (const [name, album] of Object.entries(held)) {
+    assert.deepEqual({ ...album }, { key: 'saved', name, cover_ref: 'after', cover_revision: 'r2', remote_cover_url: null }, name);
+  }
+  assert.deepEqual(other, { key: 'other', cover_ref: 'other' });
+  assert.deepEqual(drawn, ['after']);
+  assert.deepEqual(modal, [held.open]);
+
+  context.showSavedAlbumCover('saved', saved);
+  assert.deepEqual([drawn.length, modal.length], [1, 1], 'the same cover again draws nothing');
+});

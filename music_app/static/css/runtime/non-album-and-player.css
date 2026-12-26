@@ -378,15 +378,76 @@ font-size: calc(100cqi / var(--rating-star-interval-count));
 .star:first-child { text-align: left; }
 .star:last-child { text-align: right; }
 .star.filled { color: var(--star-on); }
-.star-button {
+.rating-row.is-interactive .stars { cursor: pointer; border-radius: 4px; }
+/* No box around the stars: from the keyboard the stars themselves glow. */
+.rating-row .stars:focus { outline: none; }
+.rating-row .stars:focus-visible .star { text-shadow: 0 0 6px var(--star-on); }
+@media (hover: hover) {
+.rating-row.is-interactive .stars:hover .star { color: var(--star-on); }
+.rating-row.is-interactive .star:hover ~ .star { color: var(--star-off); }
+}
+.rating-sheet-open {
+display: none;
 appearance: none;
+min-width: 32px;
+min-height: 28px;
+padding: 0 4px;
 border: 0;
-padding: 0;
 background: transparent;
-font-family: inherit;
+color: inherit;
+font: inherit;
+font-variant-numeric: tabular-nums;
 cursor: pointer;
 }
-.star-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rating-sheet-open::before { content: attr(data-rating-short); }
+.rating-sheet-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rating-sheet {
+outline: none;
+width: 100%;
+max-width: 480px;
+box-sizing: border-box;
+margin: auto auto 0;
+padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+border: 0;
+border-radius: 16px 16px 0 0;
+background: var(--appearance-card, var(--panel));
+color: var(--appearance-ink, var(--text));
+}
+.rating-sheet::backdrop { background: rgb(0 0 0 / 56%); }
+.rating-sheet__title { margin: 0 0 8px; font-size: 1rem; overflow-wrap: anywhere; }
+.rating-sheet .rating-row { display: block; }
+.rating-sheet .rating-row::after, .rating-sheet .rating-text { display: none; }
+.rating-sheet .star { line-height: 56px; font-size: min(40px, 11cqi); text-align: center; }
+.rating-sheet__actions { display: flex; justify-content: center; gap: 12px; min-height: 44px; margin-top: 8px; }
+.love-button {
+position: relative;
+display: grid;
+place-items: center;
+width: 28px;
+height: 28px;
+margin: 0 auto;
+padding: 0;
+border: 0;
+border-radius: 999px;
+background: transparent;
+color: var(--appearance-muted, var(--muted));
+}
+.love-button[hidden] { display: none; }
+button.love-button { cursor: pointer; }
+/* A finger gets more than the drawn heart. */
+button.love-button::after { content: ""; position: absolute; inset: -6px -8px; }
+.love-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.love-icon { width: 17px; height: 17px; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
+.love-icon__flame { display: none; fill: #fb8c24; stroke: #a9470a; stroke-width: .7; }
+.love-icon__flame-core { fill: #ffdc69; stroke: none; }
+.love-button[data-love-tier="loved"] .love-icon__heart { fill: #f15d75; stroke: #f15d75; }
+.love-button[data-love-tier="obsessed"] .love-icon__heart { fill: #ef405b; stroke: #98213c; stroke-width: 1.2; }
+.love-button[data-love-tier="obsessed"] .love-icon__flame { display: block; }
+/* The flame rises above the heart: together they sit in the middle of the row. */
+.love-button[data-love-tier="obsessed"] .love-icon { transform: translateY(2px); }
+@media (hover: hover) { button.love-button[data-love-tier="off"]:hover { color: #f15d75; } }
+.player-love { flex: 0 0 auto; color: var(--appearance-player-ink, var(--text)); }
+.player-love .love-icon { width: 21px; height: 21px; }
 .rating-text {
 grid-column: 2;
 grid-row: 1;

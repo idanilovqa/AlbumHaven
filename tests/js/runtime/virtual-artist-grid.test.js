@@ -213,7 +213,8 @@ const alertComponentSource = fs.readFileSync(alertComponentPath, 'utf8');
 const albumArtboxPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'album-artbox.js');
 const albumArtboxSource = fs.readFileSync(albumArtboxPath, 'utf8');
 const galleryMainComponentsPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-components.js');
-const galleryMainComponentsSource = fs.readFileSync(galleryMainComponentsPath, 'utf8');
+const galleryMainComponentsSource = fs.readFileSync(galleryMainComponentsPath, 'utf8')
+  + '\n' + fs.readFileSync(path.join(path.dirname(galleryMainComponentsPath), 'ratings-and-love.js'), 'utf8');
 const galleryCardPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-card-component.js');
 const galleryCardSource = fs.readFileSync(galleryCardPath, 'utf8');
 const galleryMainStatePath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');

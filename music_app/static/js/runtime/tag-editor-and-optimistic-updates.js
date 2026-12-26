@@ -2821,6 +2821,8 @@ function renderTrackModalRelease(album) {
       els = getTrackModalElements();
     }
   }
+  // A phone's cover can be a small one beside the album's name, so there the rating has its own full-width row.
+  if (!coverOnly && els.rating) els.rating.innerHTML = buildAlbumRatingHtml(album);
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';
     els.folder.dataset.albumKey = resolvedAlbumKey;
@@ -3053,6 +3055,13 @@ function renderTrackModalRelease(album) {
   }
   // The art quality alert sits in the album cover's artbox on a desktop, so it is drawn with it.
   if (typeof renderAlbumArtQualityAlert === 'function') renderAlbumArtQualityAlert(els.cover, albumMissing ? null : album);
+  // The rating sits under the album cover, above a second artbox and the release links.
+  if (!albumCoverStepOnly) {
+    const ratingHtml = buildAlbumRatingHtml(album, { className: 'track-modal-cover-rating' });
+    const secondArtbox = els.cover.querySelector?.('.track-modal-additional-artbox');
+    if (secondArtbox) secondArtbox.insertAdjacentHTML('beforebegin', ratingHtml);
+    else els.cover.insertAdjacentHTML?.('beforeend', ratingHtml);
+  }
   const serviceLinksHtml = albumCoverStepOnly || albumMissing || typeof buildAlbumServiceLinksHtml !== 'function'
     ? '' : buildAlbumServiceLinksHtml(album.external_links);
   if (serviceLinksHtml) els.cover.insertAdjacentHTML('beforeend', serviceLinksHtml);
@@ -3344,7 +3353,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const isCurrentTrack = currentTrackPath && currentTrackPath === trackPath;
       const isActivelyPlaying = isCurrentTrack && !playback.paused && !playback.ended;
       const currentTimeDisplay = isCurrentTrack
-        ? `${formatLoopTime(playback.currentTime || 0)} / ${duration || formatTrackDuration(playback.duration) || '0:00'}`
+        ? formatTrackTimeLeft(playback.currentTime, Number(track.duration_seconds) || playback.duration)
         : duration;
       const trackValue = getAlbumTrackDisplayNumber(track, index);
       const trackRow = trackRowByPath.get(trackPath) || null;
@@ -3380,6 +3389,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // A track whose title or shown artist the search matched is marked as a whole row, never its letters;
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
+        trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -3414,7 +3424,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
-
+    preferences: true,
     multiDisc: grouped.multiDisc,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),
@@ -3614,6 +3624,16 @@ function getNextQueuedTrack() {
   return nextTrack;
 }
 
+// The current song counts down to its end; every other row shows its full length.
+// A song whose length is not known yet counts up instead.
+function formatTrackTimeLeft(currentTime, duration) {
+  const elapsed = Math.floor(Number(currentTime) || 0);
+  const total = Math.round(Number(duration) || 0);
+  if (total <= 0) return formatTrackDuration(elapsed) || '0:00';
+  const left = Math.max(0, total - elapsed);
+  return `-${formatTrackDuration(left) || '0:00'}`;
+}
+
 // Album Details and Loose Tracks show playback through the same AlbumTrackTable rows.
 function refreshTrackTablePlaybackState(pageId) {
   const page = document.getElementById(pageId);
@@ -3621,12 +3641,12 @@ function refreshTrackTablePlaybackState(pageId) {
   const playback = getPlayerPlaybackSnapshot();
   const selected = state.player.selectedTrack;
   const selectedTrackPath = String(selected?.path || '');
-  const elapsed = selectedTrackPath ? '0:00' : formatTrackDuration(Math.floor(playback.currentTime || 0)) || '0:00';
-  const total = formatTrackDuration(selectedTrackPath ? selected.durationSeconds : playback.duration) || '0:00';
   syncAlbumTrackTablePlayback(page, {
     trackPath: selectedTrackPath || String(state.player.current?.path || ''),
     playing: Boolean(selectedTrackPath) || (!playback.paused && !playback.ended),
-    currentTime: `${elapsed} / ${total}`,
+    currentTime: selectedTrackPath
+      ? formatTrackTimeLeft(0, selected.durationSeconds)
+      : formatTrackTimeLeft(playback.currentTime, playback.duration || state.player.current?.durationSeconds),
     animated: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   });
 }

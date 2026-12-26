@@ -43,7 +43,10 @@ async function mountPageRuntime(page, answer) {
   });
   await page.clock.install({ time: new Date('2026-01-05T10:00:00Z') });
   await page.goto(`${ORIGIN}/`);
-  for (const file of styles) await page.addStyleTag({ path: path.join(staticRoot, file) });
+  for (const file of styles) {
+    // Inlined, a stylesheet's byte order mark would become part of its first selector and drop that rule.
+    await page.addStyleTag({ content: fs.readFileSync(path.join(staticRoot, file), 'utf8').replace(/^\uFEFF/, '') });
+  }
   for (const file of ['js/button-component.js', 'js/navigation-tree.js', 'js/path-input.js']) await page.addScriptTag({ path: path.join(staticRoot, file) });
   for (const file of modules) await page.addScriptTag({ path: path.join(staticRoot, file) });
   await page.clock.pauseAt(new Date('2026-01-05T11:00:00Z'));

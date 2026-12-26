@@ -25,6 +25,33 @@
   .album-track-table[data-track-path-column][data-track-problem-column] .album-track-table__frame { --album-track-table-columns: 36px minmax(0, 1fr) 20px minmax(54px, auto); }
   .album-track-table [data-cdt-column="path"] { display: none; }
 }
+/* Tables with stars and Love. Love and Length always fit; a narrow table shows the stars as one number, and the
+   narrowest drops them. The pieces are resolved on each disc, so each query below changes only its piece. */
+.album-track-table[data-track-preference-columns] .album-track-table__disc {
+  --album-track-title-column: minmax(0, 1fr);
+  --album-track-preference-pair: 78px 30px;
+  --album-track-path-column: ;
+  --album-track-problem-column: ;
+  --album-track-preference-columns: 36px var(--album-track-title-column) var(--album-track-preference-pair) var(--album-track-path-column) var(--album-track-problem-column) minmax(54px, auto);
+}
+.album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(140px, 1fr); --album-track-path-column: minmax(160px, .9fr); }
+.album-track-table[data-track-preference-columns][data-track-problem-column] .album-track-table__disc { --album-track-problem-column: 20px; }
+@media (max-width: 720px) {
+  .album-track-table[data-track-preference-columns][data-track-path-column][data-track-mobile="grouped"] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }
+}
+@container (max-width: 639px) {
+  .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }
+  .album-track-table[data-track-preference-columns] [data-cdt-column="path"] { display: none; }
+}
+@container (max-width: 479px) {
+  .album-track-table[data-track-preference-columns] .album-track-table__disc { --album-track-preference-pair: 40px 30px; }
+  .album-track-table__track-rating .stars { display: none; }
+  .album-track-table__track-rating .rating-sheet-open { display: block; margin: 0 auto; }
+}
+@container (max-width: 319px) {
+  .album-track-table[data-track-preference-columns] .album-track-table__disc { --album-track-preference-pair: 30px; }
+  .album-track-table[data-track-preference-columns] [data-cdt-column="rating"] { display: none; }
+}
 .album-track-table__disc { min-width: 0; }
 .album-track-table__disc + .album-track-table__disc { margin-top: 14px; }
 .album-track-table__disc-heading { display: block; margin: 0 0 7px; color: var(--album-track-accent); font-size: 0.86rem; font-weight: 750; }
@@ -62,12 +89,19 @@
 .album-track-table__skeleton--duration { width: 34px; margin-left: auto; }
 .album-track-table__skeleton--heading { width: 150px; height: 11px; }
 @media (prefers-reduced-motion: reduce) { .album-track-table__skeleton { animation: none; } }
+/* Appearance, Album page: the table without its outer edge. Rows, the play button and the playing row are the same. */
+:root[data-album-track-table-edge="disabled"] .album-track-table {
+  --album-track-table-edge: transparent;
+  --album-track-table-surface: transparent;
+  --album-track-table-header-surface: transparent;
+  --album-track-table-total-edge: none;
+}
 .album-track-table .compact-data-table,
 :root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) .compact-data-table {
-  border-color: color-mix(in srgb, var(--appearance-line, var(--border)) 72%, transparent);
+  border-color: var(--album-track-table-edge, color-mix(in srgb, var(--appearance-line, var(--border)) 72%, transparent));
   border-radius: 9px;
   overflow: visible;
-  background: var(--appearance-table-surface, color-mix(in srgb, var(--appearance-card, var(--panel, #101a29)) 94%, var(--appearance-ink, var(--text, #f3f6fa))));
+  background: var(--album-track-table-surface, var(--appearance-table-surface, color-mix(in srgb, var(--appearance-card, var(--panel, #101a29)) 94%, var(--appearance-ink, var(--text, #f3f6fa)))));
   color: var(--appearance-ink, var(--text));
 }
 /* Each summary (main-album total and final total) receives the table edge handoff. */
@@ -78,6 +112,7 @@
 .album-track-table__frame:has(.album-track-table__total) .album-track-table__disc:is(:last-of-type, :has(> .album-track-table__total)) .compact-data-table::after {
   content: '';
   pointer-events: none;
+  display: var(--album-track-table-total-edge, block);
   position: absolute;
   z-index: 4;
   right: -1px;
@@ -87,7 +122,7 @@
   background: linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--album-track-accent) 10%, transparent) 36%, color-mix(in srgb, var(--album-track-accent) 38%, transparent) 70%, color-mix(in srgb, var(--album-track-accent) 75%, transparent) 100%);
 }
 .album-track-table .compact-data-table-header,
-:root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) .compact-data-table-header { border-radius: 8px 8px 0 0; background: color-mix(in srgb, var(--appearance-table-surface), var(--appearance-ink, var(--text)) var(--appearance-table-header-tint, 8%)); }
+:root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) .compact-data-table-header { border-radius: 8px 8px 0 0; background: var(--album-track-table-header-surface, color-mix(in srgb, var(--appearance-table-surface), var(--appearance-ink, var(--text)) var(--appearance-table-header-tint, 8%))); }
 .album-track-table [role="columnheader"],
 :root[data-appearance-mode='light'] :is(.utility-detected-table, .utility-track-problem-table) [role="columnheader"] { color: var(--appearance-muted, var(--muted)); }
 .album-track-table .compact-data-table-row { position: relative; isolation: isolate; }
@@ -235,10 +270,9 @@
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
-.album-track-table__love { display: block; color: var(--appearance-muted, var(--muted)); font-size: 1rem; line-height: 1; text-align: center; }
-.album-track-table__love.is-active { color: var(--appearance-player-accent, var(--accent)); }
-.album-track-table__track-rating { min-width: 0; }
-.album-track-table__track-rating .stars { letter-spacing: -1px; }
+.album-track-table__track-rating { display: block; min-width: 0; }
+.album-track-table__track-rating::after, .album-track-table__track-rating .rating-text { display: none; }
+.album-track-table [data-cdt-column="rating"],
 .album-track-table [data-cdt-column="love"],
 .album-track-table [data-cdt-column="plays"],
 .album-track-table [data-cdt-column="year"],
@@ -289,6 +323,7 @@
 .album-track-table__total > div { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .album-track-table__total::before {
   content: '';
+  display: var(--album-track-table-total-edge, block);
   position: absolute;
   inset: 0 -1px -1px 0;
   z-index: -1;
@@ -342,7 +377,6 @@
     font-size: 0.68rem;
     font-variant-numeric: tabular-nums;
   }
-  .album-track-table__track-rating .rating-text { display: none; }
 }
 
 .album-track-table [role="columnheader"][data-cdt-column="number"] { width: 28px; text-align: center; }

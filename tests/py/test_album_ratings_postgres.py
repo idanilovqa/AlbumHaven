@@ -526,3 +526,48 @@ def test_disc_rating_load_is_scoped_to_the_bootstrap_owner_and_groups_by_album(r
     ]
     assert params == (["all the wars"],)
     assert "app.album_disc_ratings.account_id = bootstrap_context.account_id" in sql
+
+
+@pytest.mark.parametrize("rating", [7, None])
+def test_save_album_rating_upserts_only_the_named_members_row(ratings_module, rating):
+    connection = FakeConnection(write_results=[[(1,)]])
+
+    saved = _service(ratings_module, connection).save_album_rating(
+        " album::one ", rating, account_id=31, library_id=22,
+    )
+
+    assert saved is True
+    [(sql, params)] = _write_operations(connection)
+    assert params == (31, rating, 22, "album::one")
+    assert "from library.local_albums" in sql
+    assert "on conflict (account_id, library_id, album_key) do update" in sql
+    assert connection.transaction_entries == connection.transaction_exits == 1
+
+
+def test_save_album_rating_reports_an_album_the_library_does_not_have(ratings_module):
+    connection = FakeConnection(write_results=[[]])
+
+    assert _service(ratings_module, connection).save_album_rating(
+        "album::gone", 7, account_id=31, library_id=22,
+    ) is False
+
+
+def test_load_account_album_ratings_reads_one_member_by_key(ratings_module):
+    connection = FakeConnection(load_rows=[("album::one", 9, "user")])
+
+    ratings = _service(ratings_module, connection).load_account_album_ratings(
+        ["album::one", "", "album::one"], account_id=31, library_id=22,
+    )
+
+    assert ratings == {"album::one": {"rating": 9, "provenance": "user"}}
+    [(_sql, params)] = _normalized_operations(connection)
+    assert params == (31, 22, ["album::one"])
+
+
+def test_load_account_album_ratings_without_keys_does_not_connect(ratings_module):
+    service = ratings_module.PostgresAlbumRatingsService(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL},
+        connect=lambda _url: pytest.fail("no key needs no read"),
+    )
+
+    assert service.load_account_album_ratings([], account_id=31, library_id=22) == {}

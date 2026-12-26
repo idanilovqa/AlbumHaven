@@ -1690,7 +1690,7 @@ test('bootstrap attach cannot restore denied media before the later engine prepa
   f.context.setCurrentPlayerTrack = value => { assert.equal(value, null); };
   f.context.updatePlayerUi = () => {};
   for (const name of ['restorePlayerAppearance', 'attachModalEvents', 'attachAccountMenu', 'attachCoverLookupModalEvents',
-    'attachCoverLookupDeleteConfirmEvents', 'attachUtilityModalEvents', 'attachRepairConfirmEvents']) f.context[name] = () => {};
+    'attachCoverLookupDeleteConfirmEvents', 'attachUtilityModalEvents', 'attachRepairConfirmEvents', 'initRatingsAndLove']) f.context[name] = () => {};
   const attach = f.context.attachPlayerEvents;
   const order = [];
   f.context.attachPlayerEvents = () => { order.push('attach'); attach(); };

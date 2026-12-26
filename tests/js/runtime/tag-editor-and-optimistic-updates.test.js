@@ -32,6 +32,8 @@ const helperSource = fs.readFileSync(path.join(path.dirname(helperPath), 'in-pag
     fs.readFileSync(path.join(path.dirname(helperPath), 'album-track-table.js'), 'utf8')
       + '\nmatchesAlbumTrackSearch',
   ).toString()
+  // Stars and Love have their own suite; here they only need to be callable.
+  + '\nfunction noteTrackPreference() {} function buildAlbumRatingHtml() { return ""; } function showAlbumRating() {}'
   + '\n' + fs.readFileSync(helperPath, 'utf8');
 const utilityLoaderSource = fs.readFileSync(
   path.join(path.dirname(helperPath), 'utility-loaders-and-cover-lookup.js'),
@@ -265,7 +267,7 @@ const albumUiComponentSources = [
   'album-artbox.js',
   'album-details-components.js',
   'compact-data-table.js',
-  'player-track-source.js', 'album-track-table.js',
+  'player-track-source.js', 'album-track-table.js', 'ratings-and-love.js',
 ].map((filename) => ({
   filename,
   source: fs.readFileSync(path.join(
@@ -640,7 +642,7 @@ test('track modal playback refresh preserves generic Play track and Pause track 
     document: {
       getElementById(id) { return id === 'track-modal' ? { hidden: false, querySelectorAll: () => [row] } : null; },
     },
-    formatTrackDuration: () => '0:00',
+    formatTrackDuration: (value) => (Number(value) === 180 ? '3:00' : '2:59'),
     getPlayerPlaybackSnapshot: () => playback,
     escapeHtml: (value) => String(value ?? ''),
     syncAlbumTrackTablePlayback: loadAlbumTrackTableContext().syncAlbumTrackTablePlayback,
@@ -650,7 +652,7 @@ test('track modal playback refresh preserves generic Play track and Pause track 
   assert.equal(attributes.get('aria-label'), 'Pause track');
   assert.match(button.innerHTML, /^<svg class="ui-icon album-track-table__play-icon ui-icon--pause"/);
   assert.doesNotMatch(button.innerHTML, /&#x23F8;|⏸/);
-  assert.equal(durationEl.textContent, '0:00 / 0:00');
+  assert.equal(durationEl.textContent, '-3:00');
   assert.doesNotMatch(durationEl.textContent, /sep|8226|•/);
 
   let iconWrites = 0;
@@ -669,6 +671,17 @@ test('track modal playback refresh preserves generic Play track and Pause track 
   assert.equal(attributes.get('aria-label'), 'Play track');
   assert.match(button.innerHTML, /^<svg class="ui-icon album-track-table__play-icon ui-icon--play"/);
   assert.doesNotMatch(button.innerHTML, /&#x25B6;|▶/);
+});
+
+test('the current song shows the time left, and a song of unknown length counts up', () => {
+  const context = loadHelper([], {
+    formatTrackDuration: (value) => (value ? `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}` : ''),
+  });
+
+  assert.deepEqual(
+    [[0, 283], [98.7, 283.4], [300, 283], [65, 0], [0, 0]].map((times) => context.formatTrackTimeLeft(...times)),
+    ['-4:43', '-3:05', '-0:00', '1:05', '0:00'],
+  );
 });
 
 test('Loose Tracks playback refresh applies the AlbumTrackTable current and animation contract', () => {
@@ -699,7 +712,7 @@ test('Loose Tracks playback refresh applies the AlbumTrackTable current and anim
       documentElement: { getAttribute(name) { return rootAttributes.get(name) || ''; } },
       getElementById(id) { return id === 'non-album-modal' ? { hidden: false, querySelectorAll: () => [row] } : null; },
     },
-    formatTrackDuration(value) { return Number(value) === 42 ? '0:42' : '3:00'; },
+    formatTrackDuration(value) { return Number(value) === 138 ? '2:18' : '3:00'; },
     getPlayerPlaybackSnapshot: () => ({ currentTime: 42, duration: 180, ended: false, paused: false }),
     escapeHtml: (value) => String(value ?? ''),
     syncAlbumTrackTablePlayback: loadAlbumTrackTableContext().syncAlbumTrackTablePlayback,
@@ -713,7 +726,7 @@ test('Loose Tracks playback refresh applies the AlbumTrackTable current and anim
   assert.equal(buttonAttributes.get('aria-label'), 'Pause track');
   assert.match(button.innerHTML, /^<svg class="ui-icon album-track-table__play-icon ui-icon--pause"/);
   assert.doesNotMatch(button.innerHTML, /&#x23F8;|⏸/);
-  assert.equal(durationEl.textContent, '0:42 / 3:00');
+  assert.equal(durationEl.textContent, '-2:18');
   assert.doesNotMatch(durationEl.textContent, /sep|8226|•/);
 
   rootAttributes.set('data-album-playing-row-animation', 'disabled');
@@ -802,9 +815,9 @@ function loadLooseTracksPage(rowCount) {
 }
 
 function loadAlbumTrackTableContext() {
-  const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent };
+  const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent, window: {} };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'gallery-main-components.js', 'ratings-and-love.js', 'album-track-table.js']) {
     vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), filename), 'utf8'), context);
   }
   return context;
@@ -815,11 +828,11 @@ test('a Loose Tracks playback tick touches only the playing row, at 10 or 1,000 
   for (const rowCount of [10, 1000]) {
     const { context, rows, work, playback } = loadLooseTracksPage(rowCount);
     context.refreshNonAlbumModalPlaybackState();
-    assert.equal(rows[0].durationEl.textContent, '0:42 / 3:00');
+    assert.equal(rows[0].durationEl.textContent, '-2:18');
     Object.assign(work, { rowsVisited: 0, durationWrites: 0, classWrites: 0 });
     playback.currentTime = 43;
     context.refreshNonAlbumModalPlaybackState();
-    assert.equal(rows[0].durationEl.textContent, '0:43 / 3:00', 'the playing row shows the elapsed time');
+    assert.equal(rows[0].durationEl.textContent, '-2:17', 'the playing row shows the time left');
     assert.equal(rows[1].durationEl.textContent, '3:00', 'other rows keep their own length');
     perTick[rowCount] = { ...work };
 
@@ -6169,6 +6182,7 @@ test('Album Details labels duplicate sources as copies while preserving active s
     ],
   };
   const context = {
+    window: {},
     ButtonComponent,
     console,
     document: {
@@ -6317,6 +6331,7 @@ test('Album Details opens on the duplicate copy of the card it was opened from',
     editTags: { dataset: {} },
   };
   const context = {
+    window: {},
     ButtonComponent,
     console,
     document: { getElementById() { return null; }, querySelectorAll() { return []; } },

@@ -413,16 +413,19 @@ function buildGalleryRatingHtml(config = {}) {
   const points = Array.from({ length: maximum }, (_unused, index) => {
     const rating = index + 1;
     const filled = index < value;
-    if (config.interactive) {
-      return `<button class="star-button star${filled ? ' filled' : ''}" type="button" data-rating-choice="${rating}" aria-label="Rate ${rating} out of ${maximum}" aria-pressed="${filled ? 'true' : 'false'}"${dataAttributes}>${filled ? '&#9733;' : '&#9734;'}</button>`;
-    }
+    const choice = config.interactive ? ` data-rating-choice="${rating}"` : '';
     return filled
-      ? '<span class="star filled">&#9733;</span>'
-      : '<span class="star">&#9734;</span>';
+      ? `<span class="star filled"${choice}>&#9733;</span>`
+      : `<span class="star"${choice}>&#9734;</span>`;
   }).join('');
-  const className = ['rating-row', config.className].filter(Boolean).join(' ');
-  const ratingRole = config.interactive ? 'group' : 'img';
-  return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
+  const className = ['rating-row', config.interactive ? 'is-interactive' : '', config.className].filter(Boolean).join(' ');
+  const label = escapeHtml(config.label || `Rated ${value} out of ${maximum}`);
+  const text = value || config.interactive ? `<div class="rating-text">${value ? `${value}/${maximum}` : ''}</div>` : '';
+  const opening = `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"${dataAttributes}>`;
+  if (!config.interactive) return `${opening}<div class="stars" role="img" aria-label="${label}">${points}</div>${text}</div>`;
+  // One keyboard stop for the whole rating. The button takes the stars' place where they are too small to hit.
+  const valueText = value ? `${value} out of ${maximum}` : 'Not rated';
+  return `${opening}<div class="stars" role="slider" tabindex="0" aria-label="${label}" aria-valuemin="0" aria-valuemax="${maximum}" aria-valuenow="${value}" aria-valuetext="${valueText}">${points}</div>${text}<button class="rating-sheet-open" type="button" data-open-rating-sheet="1" data-rating-short="${value ? `${value}/${maximum}` : '&#9734;'}" aria-label="Change rating. ${valueText}"></button></div>`;
 }
 
 function buildGalleryCardInfoHtml(config = {}) {

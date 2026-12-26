@@ -382,6 +382,14 @@ test('Album page preview follows the draft animation and art-quality alert switc
   assert.equal(preview.getAttribute('data-album-art-quality-alert'), 'enabled');
 });
 
+test('Album page preview follows the draft track table outline live', async () => {
+  const { instance, editor } = await mounted('mountAlbumPage');
+  const preview = editor.querySelector('[data-album-page-live-preview]');
+  assert.equal(preview.getAttribute('data-album-track-table-edge'), 'enabled');
+  instance.controller.setAlbumTrackTableEdge('disabled');
+  assert.equal(preview.getAttribute('data-album-track-table-edge'), 'disabled');
+});
+
 test('restoring the saved recent player set leaves a clean draft with Cancel still enabled', async () => {
   const style = api.playerThemes[1].style;
   const initial = preference({ revision: 2, player_style_override: style,

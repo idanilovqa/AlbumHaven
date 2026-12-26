@@ -61,6 +61,7 @@ const expectedRuntimeOrder = [
   'album-artbox.js',
   'album-additional-artbox.js',
   'gallery-main-components.js',
+  'ratings-and-love.js',
   'gallery-main-state.js',
   'gallery-card-component.js',
   'album-details-components.js',

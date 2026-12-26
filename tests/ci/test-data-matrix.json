@@ -119676,5 +119676,185 @@
       "keyboard-selection-clicks-the-focused-artist-row"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Love and Length always fit beside the title at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "love-and-length-always-fit-beside-the-title-at-1280px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Love and Length always fit beside the title at 820px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "love-and-length-always-fit-beside-the-title-at-820px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Love and Length always fit beside the title at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "love-and-length-always-fit-beside-the-title-at-390px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Love and Length always fit beside the title at 320px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "love-and-length-always-fit-beside-the-title-at-320px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a click rates the album and the song, and the same click again clears",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-rates-the-album-and-the-song-and-the-same-click-again-clears"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the heart and the stars work from the keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-heart-and-the-stars-work-from-the-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a refused save returns the old stars and says why",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-refused-save-returns-the-old-stars-and-says-why"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a phone rates an album on ten stars a finger can hit",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-phone-rates-an-album-on-ten-stars-a-finger-can-hit"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a viewer who may not rate sees the values and no controls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-viewer-who-may-not-rate-sees-the-values-and-no-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the dark table without its outer edge keeps its rows, Play button and playing row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-dark-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the light table without its outer edge keeps its rows, Play button and playing row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-light-table-without-its-outer-edge-keeps-its-rows-play-button-and-playing-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Back closes the phone rating panel and keeps the album open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "back-closes-the-phone-rating-panel-and-keeps-the-album-open"
+    ],
+    "ownerApproval": "approved"
   }
 ]

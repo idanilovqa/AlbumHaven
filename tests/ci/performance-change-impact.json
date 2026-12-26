@@ -61,6 +61,7 @@
     "music_app/static/js/runtime/core-state-and-helpers.js",
     "music_app/static/js/runtime/discovery-center-navigation.js",
     "music_app/static/js/runtime/gallery-main-components.js",
+    "music_app/static/js/runtime/ratings-and-love.js",
     "music_app/static/js/runtime/gallery-main-state.js",
     "music_app/static/js/runtime/gallery-main-interactions.js",
     "music_app/static/js/runtime/gallery-card-component.js",
@@ -307,6 +308,7 @@
     {
       "paths": [
         "music_app/static/js/runtime/gallery-main-components.js",
+        "music_app/static/js/runtime/ratings-and-love.js",
         "music_app/static/js/runtime/render-markup-helpers.js",
         "music_app/static/js/runtime/virtual-artist-grid.js"
       ],
@@ -491,6 +493,7 @@
     {
       "paths": [
         "music_app/static/js/runtime/gallery-main-components.js",
+        "music_app/static/js/runtime/ratings-and-love.js",
         "music_app/static/js/runtime/gallery-main-state.js",
         "music_app/static/js/runtime/gallery-main-interactions.js",
         "music_app/static/js/runtime/gallery-card-component.js",

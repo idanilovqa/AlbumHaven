@@ -5742,6 +5742,7 @@ def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
         },
     )
     # The route's other actor projections (ordered covers, missing-album actions) are covered elsewhere.
+    monkeypatch.setattr(routes, "_project_member_preferences_for_request", lambda _request, payload: payload)
     monkeypatch.setattr(routes, "project_ordered_covers_for_request", lambda _request, payload: payload)
     monkeypatch.setattr(routes, "_project_missing_album_actions_for_request", lambda _request, payload, **_kw: payload)
 
@@ -6069,3 +6070,93 @@ def test_problematic_detail_folders_name_no_duplicate_folder_without_a_duplicate
     detail = {"problem_reasons": ["Missing year"], "track_problem_rows": [],
               "tracks": [{"path": "D:/Music/A/1.mp3"}, {"path": "D:/Music/B/1.mp3"}, {"path": "D:/Music/a/2.mp3"}]}
     assert problematic_detail_folders(detail) == {"album_folders": [str(Path("D:/Music/A")), str(Path("D:/Music/B"))]}
+
+
+def _member_preference_request(*, owner=False):
+    actor = SimpleNamespace(
+        account_id=8, current_library_id=23,
+        library_relationships=(SimpleNamespace(library_id=23, is_primary_owner=owner),),
+    )
+    app_state = SimpleNamespace(config={"database": "app"}, auth_policy_config={})
+    return SimpleNamespace(state=SimpleNamespace(current_actor=actor), app=SimpleNamespace(state=app_state))
+
+
+def _patch_member_preferences(monkeypatch, *, can_manage=True):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    calls = []
+
+    class FakeRatings:
+        def __init__(self, _config):
+            pass
+
+        def load_account_album_ratings(self, keys, *, account_id, library_id):
+            calls.append(("ratings", keys, account_id, library_id))
+            return {"album::one": {"rating": 3, "provenance": "user"}}
+
+    class FakeReferences:
+        def __init__(self, _config):
+            pass
+
+        def issue_for_listing(self, _actor, paths):
+            calls.append(("references", paths))
+            return "later", {path: {"resumeToken": f"ref-{index}"} for index, path in enumerate(paths)}
+
+    def preferences(_config, *, actor_id, account_id, library_id, track_refs):
+        calls.append(("preferences", track_refs, account_id, library_id))
+        return {"a.flac": {"rating": 5, "love_tier": "obsessed"}}
+
+    monkeypatch.setattr(routes, "PostgresAlbumRatingsService", FakeRatings)
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakeReferences)
+    monkeypatch.setattr(routes, "build_track_preference_overlay_lookup", preferences)
+    monkeypatch.setattr(routes, "allowed_actions_for_request", lambda _request, _actions: SimpleNamespace(
+        as_payload=lambda: {"library.track_preferences.manage": can_manage},
+    ))
+    return routes, calls
+
+
+def test_a_member_sees_their_own_ratings_and_the_shared_payload_keeps_the_owners(monkeypatch):
+    routes, calls = _patch_member_preferences(monkeypatch)
+    owner_rating = {"rating": 10, "provenance": "user"}
+    owner_love = {"rating": 1, "love_tier": "loved"}
+    payload = {"artist_groups": [{"albums": [
+        {"key": "album::one", "album_preference": dict(owner_rating),
+         "gallery_list_block": {"summary": {"album_preference": dict(owner_rating)}},
+         "tracks": [{"path": "a.flac", "track_preference_overlay": dict(owner_love)},
+                    {"path": "b.flac", "track_preference_overlay": dict(owner_love)}]},
+        {"key": "album::two", "album_preference": dict(owner_rating)},
+    ]}]}
+    before = json.dumps(payload)
+
+    projected = routes._project_member_preferences_for_request(_member_preference_request(), payload)
+
+    assert json.dumps(payload) == before
+    first, second = projected["artist_groups"][0]["albums"]
+    assert first["album_preference"]["rating"] == 3
+    assert first["gallery_list_block"]["summary"]["album_preference"]["rating"] == 3
+    assert second["album_preference"]["rating"] is None
+    assert [track["track_preference_overlay"]["love_tier"] for track in first["tracks"]] == ["obsessed", "off"]
+    assert calls == [
+        ("ratings", ["album::one", "album::two"], 8, 23),
+        ("preferences", ["a.flac", "b.flac"], 8, 23),
+    ]
+
+
+@pytest.mark.parametrize("can_manage", [True, False])
+def test_an_open_albums_songs_carry_a_reference_only_for_a_member_who_may_rate_them(monkeypatch, can_manage):
+    routes, _calls = _patch_member_preferences(monkeypatch, can_manage=can_manage)
+    payload = {"key": "album::one", "album_preference": {"rating": 10},
+               "track_rows": [{"path": "a.flac", "track_preference": {"rating": 1, "love_tier": "off"}}]}
+
+    [row] = routes._project_member_preferences_for_request(_member_preference_request(), payload)["track_rows"]
+
+    assert row["track_preference"]["rating"] == 5
+    assert row.get("preference_ref") == ("ref-0" if can_manage else None)
+
+
+def test_the_owners_payload_is_returned_without_a_read(monkeypatch):
+    routes, calls = _patch_member_preferences(monkeypatch)
+    payload = {"key": "album::one", "album_preference": {"rating": 10}}
+
+    assert routes._project_member_preferences_for_request(_member_preference_request(owner=True), payload) is payload
+    assert calls == []

@@ -28,17 +28,30 @@ class PostgresAlbumRatingsService:
         *,
         connection: Any | None = None,
     ) -> dict[str, dict[str, object]]:
-        ratings: dict[str, dict[str, object]] = {}
-        for row in self._load_owner_rows(_load_album_ratings_sql(), album_keys, connection):
-            payload = _row_mapping(row, ("album_key", "rating", "provenance"))
-            album_key = _album_key(payload.get("album_key"))
-            if not album_key:
-                continue
-            ratings[album_key] = {
-                "rating": payload.get("rating"),
-                "provenance": payload.get("provenance"),
-            }
-        return ratings
+        return _ratings_by_key(self._load_owner_rows(_load_album_ratings_sql(), album_keys, connection))
+
+    def load_account_album_ratings(
+        self, album_keys: Iterable[object], *, account_id: int, library_id: int,
+    ) -> dict[str, dict[str, object]]:
+        """One member's own ratings; load_album_ratings reads the library owner's."""
+        keys = _normalized_album_keys(album_keys)
+        if not keys:
+            return {}
+        with self._connect_to_database() as connection:
+            return _ratings_by_key(connection.execute(
+                _load_account_album_ratings_sql(), (account_id, library_id, keys),
+            ).fetchall())
+
+    def save_album_rating(
+        self, album_key: object, rating: int | None, *, account_id: int, library_id: int,
+    ) -> bool:
+        """Stores one member's choice. A cleared rating keeps its row, so a scan never fills it
+        from file tags again. False when the library has no such album."""
+        with self._connect_to_database() as connection, _transaction(connection):
+            row = _first_row(connection.execute(
+                _save_album_rating_sql(), (account_id, rating, library_id, _album_key(album_key)),
+            ))
+        return row is not None
 
     def load_album_disc_ratings(
         self,
@@ -161,6 +174,19 @@ def _transaction(connection: Any) -> Any:
 
 def _album_key(value: object) -> str:
     return str(value or "").strip()
+
+
+def _ratings_by_key(rows: Iterable[object]) -> dict[str, dict[str, object]]:
+    ratings: dict[str, dict[str, object]] = {}
+    for row in rows:
+        payload = _row_mapping(row, ("album_key", "rating", "provenance"))
+        album_key = _album_key(payload.get("album_key"))
+        if album_key:
+            ratings[album_key] = {
+                "rating": payload.get("rating"),
+                "provenance": payload.get("provenance"),
+            }
+    return ratings
 
 
 def _normalized_album_keys(values: Iterable[object]) -> list[str]:
@@ -300,6 +326,26 @@ def _load_album_ratings_sql() -> str:
         where app.album_ratings.album_key = any(%s::text[]);
     """
     )
+
+
+def _load_account_album_ratings_sql() -> str:
+    return """
+        select album_key, rating, provenance
+        from app.album_ratings
+        where account_id = %s and library_id = %s and album_key = any(%s::text[]);
+    """
+
+
+def _save_album_rating_sql() -> str:
+    return """
+        insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+        select %s, album.library_id, album.album_key, %s::smallint, 'user'
+        from library.local_albums album
+        where album.library_id = %s and album.album_key = %s
+        on conflict (account_id, library_id, album_key) do update
+          set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()
+        returning 1;
+    """
 
 
 def _load_album_disc_ratings_sql() -> str:

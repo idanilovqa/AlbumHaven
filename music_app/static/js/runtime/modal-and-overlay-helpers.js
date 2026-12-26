@@ -1432,7 +1432,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
       trackNumber: rowIndex,
       secondaryArtist: [knownArtist, yearLabel && yearLabel !== 'Unknown' ? yearLabel : ''].filter(Boolean).join(' • '),
       year: item.year || '',
-      trackPreference: item.track_preference || item.track_preference_overlay || {},
+      trackPreference: noteTrackPreference(trackPath || mediaRef, item, mediaRef),
       trackStats: item.track_stats || (
         item.track_scrobble_count === null || item.track_scrobble_count === undefined
           ? {}
@@ -1469,6 +1469,7 @@ function buildNonAlbumTrackLoadingMarkup() {
     showPath: canReadLibraryPaths(),
     collapsibleGroups: true,
     ariaLabel: 'Loading loose tracks',
+    preferences: true,
     idPrefix: 'loose-track-loading',
     density: 'default',
   });
@@ -1597,7 +1598,8 @@ function planNonAlbumTrackSections(items, { firstRows = Infinity, collectionName
     idPrefix: 'loose-track-table',
     density: 'default',
     mobile: 'grouped',
-    mobileColumns: `36px minmax(0, 1fr)${problemColumn ? ' 20px' : ''} minmax(54px, auto)`,
+    mobileColumns: 'var(--album-track-preference-columns)',
+    preferences: true,
     totalLength: formatAlbumDuration(totalSeconds),
     playingAnimation: document.documentElement?.getAttribute('data-album-playing-row-animation') !== 'disabled',
   };
@@ -2473,6 +2475,7 @@ function getTrackModalElements() {
     missingWarning: document.getElementById('track-modal-missing-warning'),
     duplicateWarning: document.getElementById('track-modal-duplicate-warning'),
     duplicateTabs: document.getElementById('track-modal-duplicate-tabs'),
+    rating: document.getElementById('track-modal-rating'),
     list: document.getElementById('track-modal-list'),
     footer: document.getElementById('track-modal-footer'),
     tabs: document.getElementById('track-modal-tabs'),

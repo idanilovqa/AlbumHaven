@@ -368,9 +368,9 @@ test('an advance the player did not move to still shows the next song, and its t
 
   assert.deepEqual(player.tracks.map(([trackPath]) => trackPath).slice(-1), [tracks[1].path]);
   assert.deepEqual([first.row, first.mini], [tracks[1].path, tracks[1].path]);
-  assert.deepEqual([first.rowTime, first.miniTime], ['0:01 / 3:00', '0:01 / 3:00']);
+  assert.deepEqual([first.rowTime, first.miniTime], ['-2:59', '0:01 / 3:00']);
   assert.deepEqual([later.row, later.mini], [tracks[1].path, tracks[1].path]);
-  assert.deepEqual([later.rowTime, later.miniTime], ['0:06 / 3:00', '0:06 / 3:00']);
+  assert.deepEqual([later.rowTime, later.miniTime], ['-2:54', '0:06 / 3:00']);
 });
 
 // An advance the page never heard, with no state change after it: the next position follows it.
@@ -386,7 +386,7 @@ test('a missed advance is followed from the next position, not only from a state
   bridge.event('playback.position', state(1, 'playing', 3000, 1));
 
   assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
-  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:03 / 3:00', mini: tracks[1].path, miniTime: '0:03 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '-2:57', mini: tracks[1].path, miniTime: '0:03 / 3:00' });
   // A pressed song still starting stays shown: the page selected it itself.
   context.state.player.current = tracks[0];
   context.isPlayerStartPending = trackPath => trackPath === tracks[0].path;
@@ -415,14 +415,14 @@ test('a page opened on a stale song follows a pressed song and then the advance 
   bridge.event('playback.position', state(revision, 'playing', 1000, 1));
   const started = rendered();
   bridge.event('playback.position', state(revision, 'playing', 6000, 1));
-  assert.deepEqual(started, { row: tracks[1].path, rowTime: '0:01 / 3:00', mini: tracks[1].path, miniTime: '0:01 / 3:00' });
-  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '0:06 / 3:00', mini: tracks[1].path, miniTime: '0:06 / 3:00' });
+  assert.deepEqual(started, { row: tracks[1].path, rowTime: '-2:59', mini: tracks[1].path, miniTime: '0:01 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[1].path, rowTime: '-2:54', mini: tracks[1].path, miniTime: '0:06 / 3:00' });
 
   bridge.event('playback.currentItem', { ...state(revision, 'playing', 0, 2), reason: 'advance' });
   bridge.event('playback.position', state(revision, 'playing', 2000, 2));
-  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:02 / 3:00', mini: tracks[2].path, miniTime: '0:02 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-2:58', mini: tracks[2].path, miniTime: '0:02 / 3:00' });
   bridge.event('playback.position', state(revision, 'playing', 5000, 2));
-  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:05 / 3:00', mini: tracks[2].path, miniTime: '0:05 / 3:00' });
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-2:55', mini: tracks[2].path, miniTime: '0:05 / 3:00' });
 });
 
 test('transport commands name the applied revision and continuity reuses the native queue', async () => {

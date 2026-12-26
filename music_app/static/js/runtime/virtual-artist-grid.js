@@ -18,12 +18,7 @@ function albumCardHtml(album, options = {}) {
   const displayYear = album?.display_year || album?.year || '';
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   const summary = getAlbumCardSummary(album);
-  const rating = getAlbumCardRating(album);
-  const ratingMarkup = buildGalleryRatingHtml({
-    value: rating || 0,
-    maximum: 10,
-    label: rating === null ? 'Album unrated' : `Album rating ${rating}/10`,
-  });
+  const ratingMarkup = buildAlbumRatingHtml(album);
   const albumKey = getAlbumRequestKey(album);
   const albumVersionKey = getAlbumCardVersionKey(album);
   const albumFallback = JSON.stringify({
@@ -98,11 +93,6 @@ function albumCardHtml(album, options = {}) {
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
-}
-
-function getAlbumCardRating(album) {
-  const rating = album?.album_preference?.rating;
-  return Number.isInteger(rating) && rating >= 1 && rating <= 10 ? rating : null;
 }
 
 function getAlbumCardSourceCategories(album) {

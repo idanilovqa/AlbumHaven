@@ -1,0 +1,198 @@
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { mountPageRuntime } = require('./helpers/pageRuntime.js');
+
+// Stars, Love and the table outline on the real album page: its own markup, styles, modules and click handlers.
+const TITLES = ['Opening Theme', 'A Very Long Song Title That Has To Give Way Before The Controls Do', 'Short One'];
+
+function albumFixture() {
+  return {
+    album_id: 41, key: 'artist::album', name: 'Test Album', album_artist: 'Test Artist', year: '1999',
+    album_preference: { rating: 7, disc_ratings: [] }, total_duration_display: '14:09',
+    tracks: TITLES.map((title, index) => ({
+      path: `Artist/Album/0${index + 1}.flac`, title, track_number: index + 1, duration_seconds: 283,
+      track_preference: { rating: index ? null : 4, love_tier: index ? 'off' : 'loved' },
+    })),
+  };
+}
+
+async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', mode = 'dark', refuse = false, owner = true } = {}) {
+  const saves = [];
+  const errors = await mountPageRuntime(page, ({ path, method, body }) => {
+    if (method === 'POST' && ['/album-ratings', '/track-preferences'].includes(path)) {
+      saves.push([path, body]);
+      return refuse ? { ok: false, error: 'The library is read-only right now.' } : { ok: true };
+    }
+    return null;
+  });
+  await page.setViewportSize({ width, height });
+  await page.evaluate(([album, tableEdge, appearanceMode, mayRate]) => {
+    document.documentElement.setAttribute('data-album-track-table-edge', tableEdge);
+    document.documentElement.setAttribute('data-appearance-mode', appearanceMode);
+    window.AlbumHavenCapabilities = { allows: () => mayRate, isCurrentLibraryOwner: () => mayRate };
+    if (usesMobilePageLayout()) document.getElementById('track-modal').classList.add('is-mobile-page');
+    initRatingsAndLove();
+    openTrackModal(album);
+  }, [albumFixture(), edge, mode, owner]);
+  await expect(page.locator('#track-modal-list [data-track-row-path]')).toHaveCount(3);
+  return { errors, saves };
+}
+
+const rowOf = (page, index) => page.locator('#track-modal-list [data-track-row-path]').nth(index);
+
+for (const { width, stars, number } of [
+  { width: 1280, stars: true, number: false },
+  { width: 820, stars: true, number: false },
+  { width: 390, stars: false, number: true },
+  { width: 320, stars: false, number: false },
+]) {
+  test(`Love and Length always fit beside the title at ${width}px`, async ({ page }) => {
+    const { errors } = await openAlbum(page, { width });
+    for (const index of [0, 1]) {
+      const row = rowOf(page, index);
+      await expect(row.locator('.love-button')).toBeVisible();
+      await expect(row.locator('.track-duration')).toHaveText('4:43');
+      await expect(row.locator('.stars')).toBeVisible({ visible: stars });
+      await expect(row.locator('.rating-sheet-open')).toBeVisible({ visible: number });
+      const boxes = await row.evaluate((node) => ['.album-track-table__title', '.love-button', '.track-duration'].map((selector) => {
+        const { left, right } = node.querySelector(selector).getBoundingClientRect();
+        return { left, right };
+      }).concat([{ left: node.getBoundingClientRect().left, right: node.getBoundingClientRect().right }]));
+      expect(boxes[0].right - boxes[0].left).toBeGreaterThan(80);
+      expect(boxes[0].right).toBeLessThanOrEqual(boxes[1].left);
+      expect(boxes[1].right).toBeLessThanOrEqual(boxes[2].left);
+      expect(boxes[2].right).toBeLessThanOrEqual(boxes[3].right);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('a click rates the album and the song, and the same click again clears', async ({ page }) => {
+  const { errors, saves } = await openAlbum(page);
+  const album = page.locator('.track-modal-cover-rating');
+  await expect(album.locator('.star.filled')).toHaveCount(7);
+
+  const [cover, stars] = await Promise.all([page.locator('.track-modal-cover-shell').boundingBox(), album.boundingBox()]);
+  expect(stars.y).toBeGreaterThanOrEqual(cover.y + cover.height);
+  expect(stars.x).toBeGreaterThanOrEqual(cover.x);
+  expect(stars.x + stars.width).toBeLessThanOrEqual(cover.x + cover.width + 1);
+
+  await album.locator('[data-rating-choice="9"]').click();
+  await expect(album.locator('.star.filled')).toHaveCount(9);
+  await expect(album.getByRole('slider', { name: 'Album rating' })).toHaveAttribute('aria-valuetext', '9 out of 10');
+  await album.locator('[data-rating-choice="9"]').click();
+  await expect(album.locator('.star.filled')).toHaveCount(0);
+  await rowOf(page, 1).locator('[data-rating-choice="3"]').click();
+  await expect(rowOf(page, 1).locator('.star.filled')).toHaveCount(3);
+
+  await expect.poll(() => saves.length).toBe(3);
+  expect(saves).toEqual([
+    ['/album-ratings', { album_key: 'artist::album', rating: 9 }],
+    ['/album-ratings', { album_key: 'artist::album', rating: null }],
+    ['/track-preferences', { track_ref: 'Artist/Album/02.flac', track_preference: { rating: 3, love_tier: 'off' } }],
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test('the heart and the stars work from the keyboard', async ({ page }) => {
+  const { saves } = await openAlbum(page);
+  const heart = rowOf(page, 0).locator('.love-button');
+
+  await heart.focus();
+  await page.keyboard.press('Enter');
+  await expect(heart).toHaveAttribute('data-love-tier', 'obsessed');
+  await expect(heart.locator('.love-icon__flame')).toBeVisible();
+  await rowOf(page, 0).getByRole('slider').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(rowOf(page, 0).locator('.star.filled')).toHaveCount(5);
+
+  await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual({ rating: 5, love_tier: 'obsessed' });
+});
+
+test('a refused save returns the old stars and says why', async ({ page }) => {
+  await openAlbum(page, { refuse: true });
+
+  await page.locator('.track-modal-cover-rating [data-rating-choice="2"]').click();
+
+  await expect(page.locator('#toast-layer')).toContainText('The library is read-only right now.');
+  await expect(page.locator('.track-modal-cover-rating .star.filled')).toHaveCount(7);
+});
+
+test('a phone rates an album on ten stars a finger can hit', async ({ page }) => {
+  const { errors, saves } = await openAlbum(page, { width: 320, height: 640 });
+
+  await page.evaluate(() => openRatingSheet(document.querySelector('[data-rating-album]')));
+  const sheet = page.getByRole('dialog', { name: 'Test Album', exact: true });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('.stars')).toHaveCSS('outline-style', 'none');
+  const stars = await sheet.locator('.star').evaluateAll((nodes) => nodes.map((node) => {
+    const { width, height, right } = node.getBoundingClientRect();
+    return { width, height, right };
+  }));
+  expect(stars).toHaveLength(10);
+  expect(Math.min(...stars.map((star) => star.width))).toBeGreaterThanOrEqual(24);
+  expect(Math.min(...stars.map((star) => star.height))).toBeGreaterThanOrEqual(44);
+  expect(Math.max(...stars.map((star) => star.right))).toBeLessThanOrEqual(320);
+
+  await sheet.locator('[data-rating-choice="10"]').click();
+  await expect(sheet).toBeHidden();
+  await expect.poll(() => saves).toEqual([['/album-ratings', { album_key: 'artist::album', rating: 10 }]]);
+  expect(errors).toEqual([]);
+});
+
+test('Back closes the phone rating panel and keeps the album open', async ({ page }) => {
+  const { errors, saves } = await openAlbum(page, { width: 390, height: 700 });
+  await page.evaluate(() => window.addEventListener('popstate', () => handleRatingSheetPopState()));
+  const sheet = page.getByRole('dialog', { name: 'Test Album', exact: true });
+  const entries = await page.evaluate(() => history.length);
+  for (const leave of [() => page.evaluate(() => history.back()), () => sheet.getByRole('button', { name: 'Close' }).click(), () => page.keyboard.press('Escape')]) {
+    await page.evaluate(() => openRatingSheet(document.querySelector('[data-rating-album]')));
+    await expect(sheet).toBeVisible();
+    await leave();
+    await expect(sheet).toBeHidden();
+    await expect.poll(() => page.evaluate(() => history.state?.ratingSheet ?? null)).toBe(null);
+  }
+  expect(await page.evaluate(() => history.length)).toBe(entries + 1);
+  await expect(page.locator('#track-modal')).toBeVisible();
+  expect(saves).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a viewer who may not rate sees the values and no controls', async ({ page }) => {
+  await openAlbum(page, { owner: false });
+
+  await expect(page.locator('.track-modal-cover-rating .star.filled')).toHaveCount(7);
+  await expect(rowOf(page, 0).getByRole('img', { name: 'Loved' })).toBeVisible();
+  await expect(rowOf(page, 1).locator('.love-button')).toHaveCount(0);
+  await expect(page.locator('#track-modal :is([role="slider"], button.love-button, .rating-sheet-open)')).toHaveCount(0);
+});
+
+for (const mode of ['dark', 'light']) {
+  test(`the ${mode} table without its outer edge keeps its rows, Play button and playing row`, async ({ page }) => {
+    await openAlbum(page, { mode });
+    const read = () => page.evaluate(() => {
+      const table = document.querySelector('#track-modal-list .compact-data-table');
+      const row = table.querySelector('[data-track-row-path]');
+      const style = (node, names, pseudo) => { const s = getComputedStyle(node, pseudo); return names.map((name) => s[name]); };
+      return {
+        edge: style(table, ['borderTopColor', 'borderLeftColor', 'backgroundColor']),
+        kept: [style(row, ['height', 'borderBottomColor']), style(row.querySelector('.album-track-table__spectrum'), ['animationName', 'display', 'content'], '::before'),
+          style(row.querySelector('.play-track-button'), ['width', 'height', 'borderTopWidth', 'borderTopColor', 'backgroundColor', 'color'])],
+      };
+    });
+    await page.evaluate(() => {
+      const list = document.getElementById('track-modal-list');
+      syncAlbumTrackTablePlayback(list, {
+        trackPath: list.querySelector('[data-track-row-path]').dataset.trackRowPath, playing: true,
+      });
+    });
+    const outlined = await read();
+    await page.evaluate(() => document.documentElement.setAttribute('data-album-track-table-edge', 'disabled'));
+    const open = await read();
+
+    expect(open.edge).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+    expect(outlined.edge).not.toContain('rgba(0, 0, 0, 0)');
+    expect(open.kept).toEqual(outlined.kept);
+    expect(outlined.kept[1][0]).not.toBe('none');
+  });
+}

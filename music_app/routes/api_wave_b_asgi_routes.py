@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.log_history import HistoryScope, history_scope_for_request
 
@@ -97,7 +98,11 @@ from music_app.services.loops import (
 )
 from music_app.services.playback_session_payloads import normalize_playback_track_payload
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
-from music_app.services.track_preferences import save_track_preference
+from music_app.services.track_preferences import (
+    build_track_preference_overlay_lookup,
+    default_track_preference_overlay,
+    save_track_preference,
+)
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 
 
@@ -1209,6 +1214,50 @@ async def playlist_default_sort_reserved(request: Request, playlist_ref: str) ->
 @router.post("/playlists/{playlist_ref}/playback-settings")
 async def playlist_playback_settings_reserved(request: Request, playlist_ref: str) -> JSONResponse:
     return await _reserved_playlist_response(request)
+
+
+@router.post("/album-ratings")
+async def album_rating_write(request: Request) -> JSONResponse:
+    payload = await _json_payload(request)
+    if payload is None:
+        return _json_response(_invalid_payload_response())
+    return await run_in_threadpool(_album_rating_write_response, request, payload)
+
+
+def _album_rating_write_response(request: Request, payload: JsonDict) -> JSONResponse:
+    album_key = payload.get("album_key")
+    if not isinstance(album_key, str) or not album_key.strip():
+        return _json_response(({"ok": False, "error": "Album rating payload must include an album_key."}, 400))
+    rating = payload.get("rating")
+    if "rating" not in payload or (rating is not None and (type(rating) is not int or not 1 <= rating <= 10)):
+        return _json_response(({"ok": False, "error": "Album rating must be null or an integer between 1 and 10."}, 400))
+    actor = request.state.current_actor
+    saved = PostgresAlbumRatingsService(_app_config(request)).save_album_rating(
+        album_key, rating, account_id=actor.account_id, library_id=actor.current_library_id,
+    )
+    if not saved:
+        return _json_response(({"ok": False, "error": "This album is no longer in the library."}, 404))
+    return JSONResponse({"ok": True, "album_key": album_key.strip(), "rating": rating})
+
+
+@router.get("/track-preferences")
+def track_preference_read(request: Request) -> JSONResponse:
+    """The signed-in person's stars and love for one song: the player asks for a song no table listed."""
+    try:
+        track_ref = _resolve_track_preference_ref(request, dict(request.query_params))
+    except PlaybackContractError as exc:
+        return _json_response(({"ok": False, "error": str(exc)}, exc.status_code))
+    if not track_ref:
+        return _json_response(({"ok": False, "error": "Name the song by track_ref or media_ref."}, 400))
+    actor = request.state.current_actor
+    preferences = build_track_preference_overlay_lookup(
+        _app_config(request), actor_id=str(actor.account_id), account_id=actor.account_id,
+        library_id=actor.current_library_id, track_refs=[track_ref],
+    )
+    return JSONResponse({
+        "ok": True,
+        "track_preference": next(iter(preferences.values()), None) or default_track_preference_overlay(),
+    })
 
 
 @router.post("/track-preferences")

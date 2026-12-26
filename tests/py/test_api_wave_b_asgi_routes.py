@@ -2580,3 +2580,86 @@ def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or
     failed = progress()
     assert failed["submission"] == {"state": "failed", "error": "Some pending scrobbles could not be submitted to Last.fm."}
     assert (failed["scrobbled"], failed["pending"]) == (17, 120)
+
+
+def _post_album_rating(app, monkeypatch, body, *, saved=True):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    writes = []
+
+    class FakeRatings:
+        def __init__(self, config):
+            assert config is app.config
+
+        def save_album_rating(self, album_key, rating, *, account_id, library_id):
+            writes.append((album_key, rating, account_id, library_id))
+            return saved
+
+    monkeypatch.setattr(routes, "PostgresAlbumRatingsService", FakeRatings)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    status, _headers, response = _run_asgi_request(asgi_app, "POST", "/album-ratings", json_body=body)
+    return status, _decode_json(response), writes
+
+
+@pytest.mark.parametrize("rating", [1, 10, None])
+def test_album_rating_write_saves_the_current_members_choice(app, monkeypatch, rating):
+    status, payload, writes = _post_album_rating(app, monkeypatch, {"album_key": "album::one", "rating": rating})
+
+    assert (status, payload) == (200, {"ok": True, "album_key": "album::one", "rating": rating})
+    assert writes == [("album::one", rating, 1, 1)]
+
+
+@pytest.mark.parametrize("body", [
+    {"rating": 5}, {"album_key": " ", "rating": 5}, {"album_key": "album::one"},
+    {"album_key": "album::one", "rating": 0}, {"album_key": "album::one", "rating": 11},
+    {"album_key": "album::one", "rating": "5"}, {"album_key": "album::one", "rating": True},
+])
+def test_album_rating_write_rejects_an_unusable_choice(app, monkeypatch, body):
+    status, payload, writes = _post_album_rating(app, monkeypatch, body)
+
+    assert status == 400
+    assert payload["ok"] is False
+    assert writes == []
+
+
+def test_album_rating_write_names_an_album_that_left_the_library(app, monkeypatch):
+    status, payload, _writes = _post_album_rating(
+        app, monkeypatch, {"album_key": "album::gone", "rating": 5}, saved=False,
+    )
+
+    assert status == 404
+    assert payload["error"] == "This album is no longer in the library."
+
+
+@pytest.mark.parametrize("query, stored, status, expected", [
+    ({"track_ref": "song.flac"}, {"song.flac": {"rating": 4, "love_tier": "loved"}}, 200, {"rating": 4, "love_tier": "loved"}),
+    ({"track_ref": "song.flac"}, {}, 200, None),
+    ({}, {}, 400, None),
+])
+def test_track_preference_read_answers_one_song_for_the_signed_in_person(app, monkeypatch, query, stored, status, expected):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    reads = []
+
+    def lookup(config, *, actor_id, account_id, library_id, track_refs):
+        reads.append((actor_id, account_id, library_id, track_refs))
+        return stored
+
+    monkeypatch.setattr(routes, "build_track_preference_overlay_lookup", lookup)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    answered, _headers, response = _run_asgi_request(asgi_app, "GET", "/track-preferences", query=query)
+
+    payload = _decode_json(response)
+    assert answered == status
+    if status == 200:
+        assert payload["track_preference"] == (expected or routes.default_track_preference_overlay())
+        assert reads == [("1", 1, 1, ["song.flac"])]
+    else:
+        assert payload["ok"] is False
+        assert reads == []

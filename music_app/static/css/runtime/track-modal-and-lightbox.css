@@ -791,18 +791,18 @@
   .track-modal-cover {
     align-self: stretch;
     container-type: size;
-    contain-intrinsic-size: 334px 334px;
+    contain-intrinsic-size: 334px 370px;
   }
-  /* Keep the action overlay on the square artwork, including short windows. */
+  /* Keep the action overlay on the square artwork, including short windows. The album rating takes 36px below it. */
   .track-modal-cover-shell {
     width: auto;
-    height: min(100%, 100cqw);
+    height: min(calc(100% - 36px), 100cqw);
     max-width: 100%;
     aspect-ratio: 1;
     justify-self: start;
   }
   .track-modal-cover:has(> .album-details-cover-source-markers) .track-modal-cover-shell {
-    height: min(calc(100% - 32px), 100cqw);
+    height: min(calc(100% - 68px), 100cqw);
   }
   /* UI-14 (owner): adding a second artbox never resizes the first, not even by a pixel. Each artbox keeps the
      single-cover size; the second stacks below and the cover column scrolls to it. */
@@ -811,8 +811,9 @@
     overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
   }
   .track-modal-cover:has(> .track-modal-additional-artbox) > * { flex: 0 0 auto; }
-  .track-modal-cover:has(> .album-details-service-links) .track-modal-cover-shell { height: min(calc(100% - 30px), 100cqw); }
+  .track-modal-cover:has(> .album-details-service-links) .track-modal-cover-shell { height: min(calc(100% - 66px), 100cqw); }
   .track-modal-cover:has(> .track-modal-additional-artbox) > .album-details-service-links { margin-top: 0; }
+  .track-modal-cover:has(> .track-modal-additional-artbox) > .track-modal-cover-rating { margin-top: -2px; }
 }
 .track-modal-additional-artbox { margin-top: 12px; }
 @media (min-width: 721px) { .track-modal-additional-artbox { margin-top: 0; } }

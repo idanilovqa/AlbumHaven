@@ -1,0 +1,114 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SOURCE = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/ratings-and-love.js'), 'utf8');
+
+function load({ owner = true, allowed = true, respond = async () => ({ ok: true, payload: { ok: true } }) } = {}) {
+  const requests = [];
+  const toasts = [];
+  const context = {
+    console,
+    URLSearchParams,
+    escapeHtml: String,
+    window: { AlbumHavenCapabilities: { allows: () => allowed, isCurrentLibraryOwner: () => owner } },
+    document: { querySelectorAll: () => [] },
+    state: { modalReleases: [] },
+    trackModalHydratedAlbumDetails: new Map(),
+    flattenVisibleAlbums: () => [],
+    getIndexedAlbum: () => null,
+    showToast: (message, tone) => toasts.push([message, tone]),
+    fetch: async (url, init) => {
+      requests.push([url, init?.body ? JSON.parse(init.body) : null]);
+      const { ok, payload } = await respond(requests.length);
+      return { ok, json: async () => payload };
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE, context);
+  return { context, requests, toasts, plain: (value) => JSON.parse(JSON.stringify(value)) };
+}
+
+test('love goes Off, Loved, Obsessed, Off and keeps the stars', async () => {
+  const { context, requests, plain } = load();
+  const track = { track_preference: { rating: 4, love_tier: 'off' } };
+  context.noteTrackPreference('a.flac', track);
+
+  for (const [shown, next] of [['off', 'loved'], ['loved', 'obsessed'], ['obsessed', 'off']]) {
+    await context.cycleTrackLove({ dataset: { loveTrack: 'a.flac', loveTier: shown } });
+    assert.equal(track.track_preference.love_tier, next);
+  }
+
+  assert.deepEqual(plain(requests), [
+    ['/track-preferences', { track_ref: 'a.flac', track_preference: { rating: 4, love_tier: 'loved' } }],
+    ['/track-preferences', { track_ref: 'a.flac', track_preference: { rating: 4, love_tier: 'obsessed' } }],
+    ['/track-preferences', { track_ref: 'a.flac', track_preference: { rating: 4, love_tier: 'off' } }],
+  ]);
+});
+
+test('picks made during a save send only the last one, with both the stars and love', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { context, requests, plain } = load({
+    respond: async (count) => { if (count === 1) await gate; return { ok: true, payload: { ok: true } }; },
+  });
+  context.noteTrackPreference('a.flac', { track_preference: { rating: null, love_tier: 'off' } });
+
+  const first = context.saveTrackPreference('a.flac', { rating: 1 });
+  context.saveTrackPreference('a.flac', { rating: 2 });
+  context.saveTrackPreference('a.flac', { love_tier: 'loved' });
+  // A list read before the save finished still holds the old values.
+  const stale = { track_preference: { rating: null, love_tier: 'off' } };
+  context.noteTrackPreference('a.flac', stale);
+  release();
+  await first;
+
+  assert.deepEqual(plain(stale.track_preference), { rating: 2, love_tier: 'loved' });
+  assert.deepEqual(plain(requests.map(([, body]) => body.track_preference)), [
+    { rating: 1, love_tier: 'off' }, { rating: 2, love_tier: 'loved' },
+  ]);
+});
+
+test('a refused save puts the saved values back and says why', async () => {
+  const { context, toasts, plain } = load({
+    respond: async () => ({ ok: false, payload: { ok: false, error: 'This album is no longer in the library.' } }),
+  });
+  const album = { key: 'album::one', album_preference: { rating: 6, disc_ratings: [] } };
+  context.flattenVisibleAlbums = () => [album];
+
+  await context.setRating({ dataset: { ratingAlbum: 'album::one', ratingValue: '6' } }, 9);
+
+  assert.deepEqual(plain(album.album_preference), { rating: 6, disc_ratings: [] });
+  assert.deepEqual(toasts, [['This album is no longer in the library.', 'error']]);
+});
+
+test('clearing an album rating saves an empty rating', async () => {
+  const { context, requests, plain } = load();
+
+  await context.setRating({ dataset: { ratingAlbum: 'album::one', ratingValue: '6' } }, 0);
+
+  assert.deepEqual(plain(requests), [['/album-ratings', { album_key: 'album::one', rating: null }]]);
+});
+
+test('a member saves by reference, and a song without one cannot be changed', () => {
+  const { context, plain } = load({ owner: false });
+  context.noteTrackPreference('a.flac', {}, 'ref-1');
+
+  assert.deepEqual(plain(context.trackPreferenceTarget('a.flac')), { media_ref: 'ref-1' });
+  assert.equal(context.canChangeTrackPreference('a.flac'), true);
+  assert.equal(context.canChangeTrackPreference('b.flac'), false);
+  assert.equal(context.buildLoveButtonHtml({ identity: 'b.flac' }), '');
+  assert.match(context.buildLoveButtonHtml({ identity: 'b.flac', tier: 'loved' }), /^<span [^>]*role="img" aria-label="Loved"/);
+});
+
+test('arrow, digit and delete keys choose a rating and other keys do not', () => {
+  const { context } = load();
+  const pick = (key, value = 3) => context.ratingFromKey(key, value, 5);
+
+  assert.deepEqual(['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'Home', 'End', 'Delete', '4'].map((key) => pick(key)), [4, 4, 2, 2, 0, 5, 0, 4]);
+  assert.equal(pick('ArrowRight', 5), 5);
+  assert.equal(pick('ArrowLeft', 0), 0);
+  assert.deepEqual([' ', '7', 'Enter', 'a'].map((key) => pick(key)), [null, null, null, null]);
+});

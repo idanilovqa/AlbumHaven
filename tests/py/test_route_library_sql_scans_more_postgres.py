@@ -227,6 +227,19 @@ def _save_selected_covers(library) -> None:
         ]})
 
 
+# Song ratings -----------------------------------------------------------------------------------------------------
+
+def _media_ref(library) -> str:
+    """The player names its song by a playback reference, which the route resolves to the song's file."""
+    from music_app.services.playback_references import PlaybackReferenceService
+
+    path = library.track_paths[0]
+    _expires_at, issued = PlaybackReferenceService({
+        **library.app.state.config, **library.app.state.auth_policy_config,
+    }).issue_for_listing(library.actor, [path])
+    return issued[path]["resumeToken"]
+
+
 # Custom Collections -----------------------------------------------------------------------------------------------
 
 def _collections(library) -> None:
@@ -240,6 +253,10 @@ REQUESTS = {
     "py:routes/api_read_asgi_routes.py#library_custom_collections": _collections,
     "py:routes/api_read_asgi_routes.py#utilities_duplicate_copy_preview": _preview,
     "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy": _remove_copy,
+    "py:routes/api_wave_b_asgi_routes.py#album_rating_write": lambda library: library.request(
+        "POST", "/album-ratings", json_body={"album_key": library.album_key, "rating": 8}),
+    "py:routes/api_wave_b_asgi_routes.py#track_preference_read": lambda library: library.request(
+        "GET", "/track-preferences", query={"media_ref": library.state["media_ref"]}),
     "py:routes/api_wave_b_asgi_routes.py#track_preferences_write": lambda library: library.request(
         "POST", "/track-preferences", json_body={
             "track_ref": library.track_paths[0], "track_preference": {"rating": 4, "love_tier": "Loved"}}),
@@ -260,6 +277,8 @@ SETUPS = {
     "py:routes/api_read_asgi_routes.py#dismiss_library_warning": lambda library: library.state.update(
         warning_token=_warned(library)),
     "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy": _confirm_removal,
+    "py:routes/api_wave_b_asgi_routes.py#track_preference_read": lambda library: library.state.update(
+        media_ref=_media_ref(library)),
 }
 
 

@@ -250,6 +250,8 @@ function renderPlayerTimelinePosition(els, playback, { hasTrack, lockedByAnother
       ? blockedLabel
       : state.player.loopActive
       ? `${formatLoopTime(state.player.loopStart, true)} - ${formatLoopTime(state.player.loopEnd, true)}`
+      : typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()
+      ? formatTrackTimeLeft(current, duration)
       : `${formatLoopTime(current)} / ${formatLoopTime(duration)}`;
   }
   return { duration, current };
@@ -293,6 +295,7 @@ function updatePlayerUi() {
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
     els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
+  if (els.love) syncPlayerLove(els.love, hasTrack && !playingElsewhere ? displayTrack : null);
   if (typeof syncCompactPlayerUi === 'function') {
     syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
   }

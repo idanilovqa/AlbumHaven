@@ -10,7 +10,7 @@ from music_app.services.track_rows import (
 )
 from music_app.services.source_helpers import field_from_source
 from music_app.services.track_stats import (
-    build_scrobbled_play_count_lookup,
+    build_track_play_numbers,
     normalize_track_ref,
 )
 
@@ -22,17 +22,22 @@ def _track_ref(source: object) -> str:
     return normalize_track_ref(_field(source, "path", ""))
 
 
-def _build_scrobble_count_resolver(
+def _with_play_numbers(
     config: dict[str, object] | None,
-    sources: Iterable[object],
+    sources: list[object],
 ):
+    """A resolver of the sources' plays here, and the sources carrying their Last.fm numbers (one read)."""
     if config is None:
-        return None
+        return None, sources
     track_refs = [_track_ref(source) for source in sources if _track_ref(source)]
     if not track_refs:
-        return None
-    scrobble_count_lookup = build_scrobbled_play_count_lookup(config, track_refs)
-    return lambda track: scrobble_count_lookup.get(_track_ref(track), 0)
+        return None, sources
+    scrobble_count_lookup, lastfm_lookup = build_track_play_numbers(config, track_refs)
+    return (lambda track: scrobble_count_lookup.get(_track_ref(track), 0)), [
+        {**source, "track_lastfm": lastfm_lookup[_track_ref(source)]}
+        if isinstance(source, dict) and _track_ref(source) in lastfm_lookup else source
+        for source in sources
+    ]
 
 
 def build_private_track_row_read(
@@ -51,7 +56,7 @@ def build_private_track_row_read(
         authorized_private=authorized_private,
     )
     matched_sources = list(filtered["matched_sources"])
-    scrobble_count_resolver = _build_scrobble_count_resolver(config, matched_sources)
+    scrobble_count_resolver, matched_sources = _with_play_numbers(config, matched_sources)
     result_kind = str(filtered["result_kind"])
     if result_kind == "favorite_song_rows":
         track_rows = build_favorite_song_track_rows(

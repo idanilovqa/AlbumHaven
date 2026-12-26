@@ -124,3 +124,36 @@ def test_playlist_detail_reads_scrobble_counts_by_key_at_production_track_count(
         interaction_id=INTERACTION, small=20, large=160_000, run=run,
         budgets={"scanned_rows": PLAYLIST_SCANNED_ROWS}, growth=("scanned_rows", 0),
     )
+
+
+def test_playlist_rows_carry_the_owners_imported_lastfm_plays_from_the_same_read(playlist_library, monkeypatch):
+    with isolatedPostgres._connect(playlist_library.fixture.setup_url) as connection:
+        owner = connection.execute(
+            "select b.account_id, l.id as library_id from app.bootstrap_owners b join library.libraries l "
+            "on l.owner_account_id = b.account_id and l.name = 'Local Library' and l.library_kind = 'local' "
+            "where b.owner_key = 'local-bootstrap-owner'").fetchone()
+        track_id = connection.execute(
+            "select t.id from library.local_track_files f join library.local_tracks t on t.id = f.track_id "
+            "where replace(f.private_path, chr(92), '/') like %s", ("%Owner/Album/01.flac",)).fetchone()["id"]
+        connection.execute(
+            "insert into integration.lastfm_import_state (account_id, library_id, provider_username, "
+            "plays_counted_at) values (%s, %s, 'listener', now())", (owner["account_id"], owner["library_id"]))
+        connection.execute(
+            "insert into integration.lastfm_track_plays (account_id, track_id, plays, estimated) "
+            "values (%s, %s, 40, 2)", (owner["account_id"], track_id))
+
+    def open_rows() -> dict[str, tuple]:
+        status, _headers, body = run_asgi_request(
+            playlist_library.app, "GET", "/view-data", query={"surface": "playlists", "playlist_id": "h10"})
+        assert status == 200, body
+        return {row["title"]: (row["track_stats"]["scrobble_count"], row["track_stats"].get("estimated"),
+                               row.get("lastfm_love_removed_on"))
+                for row in decode_json(body)["playlist_detail"]["track_rows"]}
+
+    counts = OperationCounts()
+    with counting_postgres(monkeypatch, counts):
+        rows = open_rows()
+    # Last.fm's count replaces Album Haven's own once the history is imported; a song Last.fm never heard has 0.
+    assert rows == {"Listened by id": (42, True, None), "Listened by key": (0, False, None),
+                    "Listened by path": (0, False, None), "Measured elsewhere": (0, False, None)}
+    assert counts.scanned_rows <= PLAYLIST_SCANNED_ROWS

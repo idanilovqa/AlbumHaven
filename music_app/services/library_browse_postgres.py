@@ -49,6 +49,7 @@ from music_app.services.gallery_scope import (
     normalize_visible_categories,
 )
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
+from music_app.services.lastfm_track_numbers import track_numbers_sql
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -10989,6 +10990,7 @@ def _selected_artist_album_payloads(
                 "sample_rate": _nullable_int(file_entry.get("sample_rate")),
                 "path": row_payload.get("file_private_path"),
                 "track_scrobble_count": int(row_payload.get("track_scrobble_count") or 0),
+                **({"track_lastfm": row_payload["track_lastfm"]} if row_payload.get("track_lastfm") else {}),
                 "track_preference_overlay": {
                     "rating": row_payload.get("track_preference_rating"),
                     "love_tier": row_payload.get("track_preference_love_tier"),
@@ -12688,6 +12690,7 @@ def _album_detail_sql() -> str:
             array[]::text[]
           ) as ignored_repair_keys,
           coalesce(scrobble_counts.scrobble_count, 0) as track_scrobble_count,
+          __TRACK_LASTFM__ as track_lastfm,
           track_preferences.rating as track_preference_rating,
           track_preferences.love_tier as track_preference_love_tier
         from library.local_albums
@@ -12771,6 +12774,8 @@ def _album_detail_sql() -> str:
           library.local_tracks.track_key;
     """
     return query.replace(
+        "__TRACK_LASTFM__", track_numbers_sql("library.local_tracks.id", "bootstrap_context.account_id"),
+    ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),
     ).replace(

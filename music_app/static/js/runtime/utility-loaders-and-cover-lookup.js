@@ -1706,12 +1706,49 @@ function showListenStatistics(utility, owner, data) {
   if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
 
+// The import's section, read from its state row. A first import runs for minutes, so the section follows it
+// while it is on screen; `start` begins the import, or from a finished one has every play matched again.
+// `start` begins the import or matches again; `unloveRemoved` saves that choice instead.
+async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
+  const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
+  const section = () => document.querySelector('#utility-modal [data-lastfm-history]');
+  const show = () => {
+    if (section()) section().outerHTML = buildLastfmHistoryImportSection();
+  };
+  clearTimeout(owner.timer);
+  if (start) {
+    owner.starting = true;
+    show();
+  }
+  try {
+    const saving = typeof unloveRemoved === 'boolean';
+    const response = await fetch('/utilities/integrations/lastfm/history-import', start || saving ? {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: saving ? JSON.stringify({ unlove_removed: unloveRemoved }) : JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
+    } : { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the Last.fm import.');
+    owner.status = data;
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to read the Last.fm import.', error);
+    owner.status = { ...(owner.status || { phase: 'not_started', can_import: true }), error: String(error.message || error) };
+  }
+  owner.starting = false;
+  show();
+  // A failed run is tried again by the server some minutes later, so its section is asked less often.
+  if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
+    owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
+  }
+}
+
 async function loadUtilityIntegrations(force = false) {
   if (state.utility.integrationsLoading) return state.utility.integrationsLoadPromise;
   if (state.utility.integrationsLoaded && !force) {
     renderUtilityModalContent();
     const lastfm = state.utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
     void loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
+    if (lastfm?.connected) void loadLastfmHistoryImport();
     return;
   }
   state.utility.integrationsLoading = true;
@@ -1730,6 +1767,7 @@ async function loadUtilityIntegrations(force = false) {
       state.utility.integrationsLoading = false;
       renderUtilityModalContent();
       void loadLastfmScrobbleSummary(lastfm);
+      if (lastfm?.connected) void loadLastfmHistoryImport();
     } catch (error) {
       console.error('[AlbumHaven][Integrations] Failed to load integrations.', error);
       state.utility.integrations = [];
@@ -2195,6 +2233,7 @@ async function saveLastfmIntegration() {
     };
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
     await loadLastfmScrobbleSummary(data.integration, { replace: true });
+    if (data.integration?.connected) void loadLastfmHistoryImport();
     showToast('Last.fm connected.', 'success', 2600);
   } catch (error) {
     console.error('[AlbumHaven][Integrations] Failed to connect Last.fm.', error);
@@ -2262,6 +2301,8 @@ async function disconnectLastfmIntegration() {
       timezone: String(data.integration?.user_timezone || state.utility.integrationDrafts?.lastfm?.timezone || getDetectedBrowserTimeZone() || 'UTC'),
     };
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
+    clearTimeout(state.utility.lastfmHistory?.timer);
+    state.utility.lastfmHistory = {};
     invalidateLastfmScrobbleSummary();
     renderUtilityModalContent();
     showToast('Last.fm disconnected.', 'success', 2600);

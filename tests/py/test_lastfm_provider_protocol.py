@@ -392,7 +392,7 @@ def test_recent_scrobbles_read_one_signed_page_of_a_window_and_skip_the_track_pl
     fixture_owned_lastfm_provider["responses"].append((200, """<lfm status="ok">
         <recenttracks user="listener" page="2" perPage="200" totalPages="3" total="401">
             <track nowplaying="true"><artist mbid="">ДДТ</artist><name>Playing now</name></track>
-            <track><artist mbid="">ДДТ</artist><name>Осень</name><date uts="1700000002">14 Nov 2023, 22:13</date></track>
+            <track><artist mbid="">ДДТ</artist><name>Осень</name><mbid>ab-1</mbid><album mbid="">Актриса</album><date uts="1700000002">14 Nov 2023, 22:13</date></track>
             <track><artist mbid="">Artist</artist><name>Song 0</name><date uts="1700000000">14 Nov 2023, 22:13</date></track>
         </recenttracks></lfm>""".encode("utf-8")))
 
@@ -402,7 +402,7 @@ def test_recent_scrobbles_read_one_signed_page_of_a_window_and_skip_the_track_pl
     )
 
     assert pages == 3
-    assert scrobbles == [lastfm.LastfmScrobble(1_700_000_002, "ДДТ", "Осень"),
+    assert scrobbles == [lastfm.LastfmScrobble(1_700_000_002, "ДДТ", "Осень", "Актриса", "ab-1"),
                          lastfm.LastfmScrobble(1_700_000_000, "Artist", "Song 0")]
     [request] = fixture_owned_lastfm_provider["requests"]
     params = {key: values[-1] for key, values in request.items()}
@@ -411,6 +411,37 @@ def test_recent_scrobbles_read_one_signed_page_of_a_window_and_skip_the_track_pl
         "from": "1699999999", "to": "1700000003", "limit": "200", "page": "2",
     }
     assert "api_sig" in params
+
+
+@pytest.mark.lastfm_loopback_transport(provider_fixture="fixture_owned_lastfm_provider")
+def test_loved_tracks_read_one_page_with_the_time_each_was_loved(
+    fixture_owned_lastfm_provider, allow_lastfm_loopback_transport,
+):
+    fixture_owned_lastfm_provider["responses"].append((200, """<lfm status="ok">
+        <lovedtracks user="listener" page="2" perPage="200" totalPages="2" total="201">
+            <track><name>Осень</name><mbid>ab-1</mbid><date uts="1700000002">14 Nov 2023, 22:13</date>
+                <artist><name>ДДТ</name><mbid></mbid></artist></track>
+        </lovedtracks></lfm>""".encode("utf-8")))
+
+    loved, pages = lastfm.get_lastfm_loved_tracks(
+        _config(allow_lastfm_loopback_transport), username="listener", page=2)
+
+    assert (loved, pages) == ([lastfm.LastfmScrobble(1_700_000_002, "ДДТ", "Осень", "", "ab-1")], 2)
+    [request] = fixture_owned_lastfm_provider["requests"]
+    params = {key: values[-1] for key, values in request.items()}
+    assert {key: params.get(key) for key in ("method", "user", "sk", "limit", "page")} == {
+        "method": "user.getLovedTracks", "user": "listener", "sk": None, "limit": "200", "page": "2",
+    }
+
+
+@pytest.mark.lastfm_loopback_transport(provider_fixture="fixture_owned_lastfm_provider")
+def test_loved_tracks_without_a_page_count_are_a_malformed_response(
+    fixture_owned_lastfm_provider, allow_lastfm_loopback_transport,
+):
+    fixture_owned_lastfm_provider["responses"].append((200, b'<lfm status="ok"><lovedtracks/></lfm>'))
+    with pytest.raises(LastfmError) as caught:
+        lastfm.get_lastfm_loved_tracks(_config(allow_lastfm_loopback_transport), username="listener")
+    assert (caught.value.error_kind, caught.value.retryable) == ("malformed_response", True)
 
 
 @pytest.mark.parametrize("body", [

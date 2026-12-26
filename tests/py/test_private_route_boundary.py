@@ -97,6 +97,8 @@ def test_private_routes_have_explicit_action_classification():
             "/utilities/integrations/lastfm/scrobbles/submit",
             "integration.lastfm.scrobbles.submit",
         ),
+        ("GET", "/utilities/integrations/lastfm/history-import", "integration.settings.read"),
+        ("POST", "/utilities/integrations/lastfm/history-import", "integration.lastfm.history.import"),
         ("POST", "/loops/delete", "library.loops.delete"),
         ("POST", "/playlists/{playlist_ref}/items", "library.playlists.items.manage"),
         ("POST", "/logout", "auth.session.logout"),

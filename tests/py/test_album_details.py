@@ -82,10 +82,10 @@ def test_build_album_detail_payload_accepts_explicit_config_and_client_surface_c
         "scan_in_progress": False,
     }
 
-    def build_scrobbled_play_count_lookup(received_config, track_refs):
+    def build_track_play_numbers(received_config, track_refs):
         assert received_config is config
         assert list(track_refs) == [track_path]
-        return {}
+        return {}, {}
 
     def build_track_preference_overlay_lookup(received_config, *, client_surface_class=None, track_refs=None):
         assert received_config is config
@@ -95,8 +95,8 @@ def test_build_album_detail_payload_accepts_explicit_config_and_client_surface_c
 
     monkeypatch.setattr(
         album_details_module,
-        "build_scrobbled_play_count_lookup",
-        build_scrobbled_play_count_lookup,
+        "build_track_play_numbers",
+        build_track_play_numbers,
     )
     monkeypatch.setattr(
         album_details_module,
@@ -153,7 +153,7 @@ def test_build_album_detail_payload_without_config_does_not_consult_flask_global
 
     monkeypatch.setattr(album_details_module, "has_app_context", fail_has_app_context, raising=False)
     monkeypatch.setattr(album_details_module, "album_detail_to_dict", lambda *_args, **_kwargs: dict(album_payload))
-    monkeypatch.setattr(album_details_module, "build_scrobbled_play_count_lookup", fail_scrobble_lookup)
+    monkeypatch.setattr(album_details_module, "build_track_play_numbers", fail_scrobble_lookup)
     monkeypatch.setattr(album_details_module, "build_track_preference_overlay_lookup", fail_track_preference_lookup)
 
     payload = album_details_module.build_album_detail_payload(

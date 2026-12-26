@@ -12,10 +12,15 @@ function albumFixture() {
       path: `Artist/Album/0${index + 1}.flac`, title, track_number: index + 1, duration_seconds: 283,
       track_preference: { rating: index ? null : 4, love_tier: index ? 'off' : 'loved' },
     })),
+    track_rows: TITLES.map((title, index) => ({
+      path: `Artist/Album/0${index + 1}.flac`, title,
+      track_preference: { rating: index ? null : 4, love_tier: index ? 'off' : 'loved' },
+      track_stats: [{ scrobble_count: 1234, estimated: true }, { scrobble_count: 12 }, { scrobble_count: 0 }][index],
+    })),
   };
 }
 
-async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', mode = 'dark', refuse = false, owner = true } = {}) {
+async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', mode = 'dark', refuse = false, owner = true, differs = false } = {}) {
   const saves = [];
   const errors = await mountPageRuntime(page, ({ path, method, body }) => {
     if (method === 'POST' && ['/album-ratings', '/track-preferences'].includes(path)) {
@@ -32,18 +37,19 @@ async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', m
     if (usesMobilePageLayout()) document.getElementById('track-modal').classList.add('is-mobile-page');
     initRatingsAndLove();
     openTrackModal(album);
-  }, [albumFixture(), edge, mode, owner]);
+  }, [differs ? { ...albumFixture(), track_rows: albumFixture().track_rows.map((row, index) => (index ? row : { ...row, lastfm_love_removed_on: '2026-12-20' })) } : albumFixture(), edge, mode, owner]);
   await expect(page.locator('#track-modal-list [data-track-row-path]')).toHaveCount(3);
   return { errors, saves };
 }
 
 const rowOf = (page, index) => page.locator('#track-modal-list [data-track-row-path]').nth(index);
 
-for (const { width, stars, number } of [
-  { width: 1280, stars: true, number: false },
-  { width: 820, stars: true, number: false },
-  { width: 390, stars: false, number: true },
-  { width: 320, stars: false, number: false },
+// A desktop album keeps its stars and a phone shows plays until their reader picks; a wide table shows both.
+for (const { width, stars, number, plays } of [
+  { width: 1280, stars: true, number: false, plays: false },
+  { width: 820, stars: true, number: false, plays: true },
+  { width: 390, stars: false, number: false, plays: true },
+  { width: 320, stars: false, number: false, plays: false },
 ]) {
   test(`Love and Length always fit beside the title at ${width}px`, async ({ page }) => {
     const { errors } = await openAlbum(page, { width });
@@ -53,6 +59,7 @@ for (const { width, stars, number } of [
       await expect(row.locator('.track-duration')).toHaveText('4:43');
       await expect(row.locator('.stars')).toBeVisible({ visible: stars });
       await expect(row.locator('.rating-sheet-open')).toBeVisible({ visible: number });
+      await expect(row.locator('.album-track-table__plays')).toBeVisible({ visible: plays });
       const boxes = await row.evaluate((node) => ['.album-track-table__title', '.love-button', '.track-duration'].map((selector) => {
         const { left, right } = node.querySelector(selector).getBoundingClientRect();
         return { left, right };
@@ -62,6 +69,41 @@ for (const { width, stars, number } of [
       expect(boxes[1].right).toBeLessThanOrEqual(boxes[2].left);
       expect(boxes[2].right).toBeLessThanOrEqual(boxes[3].right);
     }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, first: 'My plays' }]) {
+  test(`the field shown beside the title is picked above the ${width}px table and remembered`, async ({ page }) => {
+    const { errors } = await openAlbum(page, { width });
+    const show = page.locator('#track-modal-list [data-open-track-field-sheet]');
+    const sheet = page.getByRole('dialog', { name: 'Show in the track list', exact: true });
+    const plays = (index) => rowOf(page, index).locator('.album-track-table__plays');
+    const rating = rowOf(page, 0).locator(width > 480 ? '.stars' : '.rating-sheet-open');
+    await expect(show).toHaveText(`Show: ${first}`);
+
+    for (const [field, stored] of [['My plays', 'plays'], ['Rating', 'rating'], ['Nothing extra', 'none'], ['My plays', 'plays']]) {
+      await show.click();
+      await expect(sheet.getByRole('button', { name: 'Clear rating' })).toHaveCount(0);
+      await sheet.locator(`[data-track-field-choice="${stored}"]`).click();
+      await expect(sheet).toBeHidden();
+      await expect(show).toHaveText(`Show: ${field}`);
+      await expect(plays(0)).toBeVisible({ visible: stored === 'plays' });
+      await expect(rating).toBeVisible({ visible: stored === 'rating' });
+      await expect(rowOf(page, 0).locator('.love-button')).toBeVisible();
+      await expect(rowOf(page, 0).locator('.track-duration')).toHaveText('4:43');
+      expect(await page.evaluate(() => localStorage.getItem('albumhaven.trackTableField.v1'))).toBe(stored);
+    }
+    // Divided plays carry a tilde and say why; counted ones carry neither; a song never played shows nothing.
+    await expect(plays(0)).toHaveText('~1,234');
+    await expect(plays(0)).toHaveAttribute('title', /^Estimated\. Last\.fm counts every song with this title as one/);
+    await expect(plays(1)).toHaveText('12');
+    await expect(plays(1)).not.toHaveAttribute('title');
+    await expect(plays(2)).toHaveCount(0);
+    await show.click();
+    await expect(sheet.locator('[aria-pressed="true"]')).toHaveText('\u2713 My plays');
+    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Rating', 'Nothing extra']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });
@@ -107,6 +149,79 @@ test('the heart and the stars work from the keyboard', async ({ page }) => {
   await expect(rowOf(page, 0).locator('.star.filled')).toHaveCount(5);
 
   await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual({ rating: 5, love_tier: 'obsessed' });
+});
+
+// The first song is Loved here and its love was removed on Last.fm.
+async function openAlbumWithDifferingLove(page, options) {
+  const opened = await openAlbum(page, { ...options, differs: true });
+  const heart = rowOf(page, 0).locator('.love-button');
+  await expect(heart).toHaveAttribute('data-love-differs', '2026-12-20');
+  return { ...opened, heart };
+}
+
+test('a love removed on Last.fm shows a half heart whose clicks cycle and whose love is sent again when whole', async ({ page }) => {
+  const { saves, heart } = await openAlbumWithDifferingLove(page);
+  const half = heart.locator('.love-icon__half');
+  await expect(half).toBeVisible();
+  expect(await heart.locator('.love-icon__heart').evaluate((path) => getComputedStyle(path).fill)).toBe('none');
+  expect((await half.boundingBox()).width).toBeLessThan((await heart.locator('.love-icon__heart').boundingBox()).width * 0.6);
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'obsessed');
+  await expect(half).toBeVisible();
+  await expect(heart.locator('.love-icon__flame')).toBeVisible();
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'off');
+  await expect(heart).not.toHaveAttribute('data-love-differs');
+  await expect(half).toBeHidden();
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'loved');
+  await expect(half).toBeHidden();
+  await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual({ rating: 4, love_tier: 'loved' });
+});
+
+for (const { choice, sent, tier } of [
+  { choice: 'Love back on Last.fm', sent: { rating: 4, love_tier: 'loved', love_on_lastfm: true }, tier: 'loved' },
+  { choice: 'Unlove here', sent: { rating: 4, love_tier: 'off' }, tier: 'off' },
+]) {
+  test(`hovering the half heart explains it and "${choice}" settles it`, async ({ page }) => {
+    const { saves, heart } = await openAlbumWithDifferingLove(page);
+    const popup = page.locator('#love-difference');
+
+    await heart.hover();
+    await expect(popup).toBeVisible();
+    await expect(popup.locator('.love-difference__note'))
+      .toHaveText('Love differs from Last.fm. You removed it there by December 20. It is still Loved here.');
+    const box = await popup.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize().width);
+
+    await popup.getByRole('button', { name: choice }).click();
+
+    await expect(popup).toBeHidden();
+    await expect(heart).toHaveAttribute('data-love-tier', tier);
+    await expect(heart).not.toHaveAttribute('data-love-differs');
+    await expect(heart.locator('.love-icon__half')).toBeHidden();
+    await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual(sent);
+  });
+}
+
+test('the half heart\'s choices are reached and left with the keyboard', async ({ page }) => {
+  const { saves, heart } = await openAlbumWithDifferingLove(page);
+  const popup = page.locator('#love-difference');
+
+  await heart.focus();
+  await expect(popup).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(popup.getByRole('button', { name: 'Love back on Last.fm' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(popup.getByRole('button', { name: 'Unlove here' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await expect(heart).toBeFocused();
+  expect(saves).toEqual([]);
 });
 
 test('a refused save returns the old stars and says why', async ({ page }) => {

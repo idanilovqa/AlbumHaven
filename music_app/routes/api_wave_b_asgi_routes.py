@@ -58,6 +58,10 @@ from music_app.services.lastfm import (
     scrobble_track,
     update_now_playing,
 )
+from music_app.services.lastfm_history_import import (
+    history_import_status, request_history_import, resume_after_connecting, set_unlove_removed,
+)
+from music_app.services.lastfm_love_sync import forget_love_changes
 from music_app.services.lastfm_listen_sync import has_heard_scrobble_threshold
 from music_app.services.lastfm_retry import (
     lastfm_submission_status,
@@ -561,6 +565,39 @@ async def utilities_lastfm_scrobbles(request: Request) -> JSONResponse:
     })
 
 
+@router.get("/utilities/integrations/lastfm/history-import")
+async def utilities_lastfm_history_import_status(request: Request) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    status = await run_in_threadpool(history_import_status, _app_config(request), scope.account_id)
+    can_import = allowed_actions_for_request(
+        request, ("integration.lastfm.history.import",),
+    ).allows("integration.lastfm.history.import")
+    return JSONResponse({"ok": True, **status, "can_import": can_import})
+
+
+@router.post("/utilities/integrations/lastfm/history-import")
+async def utilities_lastfm_history_import(request: Request) -> JSONResponse:
+    """Starts the import of the signed-in person's Last.fm history and loved songs, with `rematch` has every
+    stored play matched to the library again, or with `unlove_removed` only saves that choice."""
+    config = _app_config(request)
+    scope = await history_scope_for_request(request)
+    payload = await _json_payload(request) or {}
+    if not lastfm_api_enabled(config):
+        return _json_response(({"ok": False, "error": "Last.fm API credentials are not configured on the server."}, 503))
+    session = await run_in_threadpool(get_saved_lastfm_session, config, account_id=scope.account_id)
+    if session is None:
+        return _json_response(({"ok": False, "error": "Last.fm account is not connected."}, 409))
+    if isinstance(payload.get("unlove_removed"), bool):
+        await run_in_threadpool(set_unlove_removed, config, scope.account_id, payload["unlove_removed"])
+    else:
+        await run_in_threadpool(
+            request_history_import, config, scope.account_id, scope.library_id, session.username,
+            rematch=payload.get("rematch") is True,
+        )
+    status = await run_in_threadpool(history_import_status, config, scope.account_id)
+    return JSONResponse({"ok": True, **status, "can_import": True})
+
+
 @router.post("/utilities/integrations/lastfm/scrobbles/submit")
 async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
     config = _app_config(request)
@@ -715,6 +752,7 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
 
     if payload.get("disconnect"):
         await run_in_threadpool(clear_lastfm_settings, config, account_id=history_scope.account_id)
+        await run_in_threadpool(forget_love_changes, config, history_scope.account_id)
         return JSONResponse(
             {"ok": True, "integration": await run_in_threadpool(_enrich_lastfm_status, config, await run_in_threadpool(build_lastfm_status, config, account_id=history_scope.account_id), **owner)}
         )
@@ -801,6 +839,7 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
         raise
 
     await run_in_threadpool(request_lastfm_reconnect_retry, history_scope.account_id, config=config)
+    await run_in_threadpool(resume_after_connecting, config, history_scope.account_id)
     return JSONResponse({"ok": True, "integration": await run_in_threadpool(_enrich_lastfm_status, config, integration, **owner)})
 
 

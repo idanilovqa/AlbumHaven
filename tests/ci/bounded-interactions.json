@@ -8380,8 +8380,14 @@
       "action": "One delegated click, double-click and arrow-key listener for every star and heart; each acts on the one control it hit",
       "entrypoints": [
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:click",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:contextmenu",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:dblclick",
-        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown"
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:focusin",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:focusout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseover",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:scroll"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"
@@ -8414,22 +8420,6 @@
         ],
         "forbidden": []
       }
-    },
-    {
-      "id": "js:runtime/ratings-and-love.js#openRatingSheet",
-      "action": "Closing the phone rating panel steps back over its one history entry",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/ratings-and-love.js#openRatingSheet:event:close"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/ratings-and-love.js"
-      ],
-      "rules": [
-        "BI-01",
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "js:runtime/ratings-and-love.js#saveTrackPreference",
@@ -8474,6 +8464,22 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#showRatingSheet",
+      "action": "Closing the phone's bottom panel (rating, or the track table's field) steps back over its one history entry",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#showRatingSheet:event:close"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/save-fold-decisions.js#<top-level>",
@@ -10012,6 +10018,29 @@
       "testIdentity": "bounded interaction: following a background Last.fm submission does constant work per poll at 5,000 pending scrobbles",
       "performanceTargets": [],
       "rollback": "Revert the queued Submit and its progress poller; Submit then waits for the request that sends every pending scrobble."
+    },
+    {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport",
+      "action": "Read or start the Last.fm history import and follow a running one every few seconds while the Integrations page is open",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport:request:fetch",
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/lastfm/history-import"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmScrobbleSummary",
@@ -14355,6 +14384,38 @@
       "action": "Serve GET /utilities/integrations",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_integrations:route:GET /utilities/integrations"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_history_import",
+      "action": "Serve POST /utilities/integrations/lastfm/history-import",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_history_import:route:POST /utilities/integrations/lastfm/history-import"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_lastfm_history_import_status",
+      "action": "Serve GET /utilities/integrations/lastfm/history-import",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_lastfm_history_import_status:route:GET /utilities/integrations/lastfm/history-import"
       ],
       "owners": [
         "music_app/routes/api_wave_b_asgi_routes.py"
@@ -19076,6 +19137,38 @@
       "command": "python -m pytest tests/py/test_ignored_repair_intents_bounded_postgres.py::test_live_drain_applies_only_the_kept_intents",
       "testIdentity": "test_live_drain_applies_only_the_kept_intents",
       "rollback": "The drain reads and writes only the kept intents, plus one stuck check (6.5, 11-24: due since the lock was free, a partial index on due_since); reading or rewriting every ignored repair makes sql_statements grow."
+    },
+    {
+      "id": "py:services/lastfm_history_import.py#run_import_job",
+      "action": "Import an account's Last.fm history and loved songs in the worker: page by page from its state row, the first run matching every play once (a backfill with progress on the job row), later runs matching only the artists newly played or gained",
+      "entrypoints": [
+        "py:music_app/services/lastfm_history_import.py#run_import_job:worker:job:job lastfm.history_import"
+      ],
+      "owners": [
+        "music_app/services/lastfm_history_import.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/lastfm_love_sync.py#run_love_send_job",
+      "action": "Send one account's waiting love changes to Last.fm in the worker: one request per changed artist and title, the last state of each; a failure stays on its row and the job is tried again",
+      "entrypoints": [
+        "py:music_app/services/lastfm_love_sync.py#run_love_send_job:worker:job:job lastfm.love_send"
+      ],
+      "owners": [
+        "music_app/services/lastfm_love_sync.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/lastfm_retry.py#run_check_job",

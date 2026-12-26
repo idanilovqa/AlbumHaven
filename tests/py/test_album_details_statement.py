@@ -21,7 +21,10 @@ def test_album_details_read_the_release_decision_and_the_loose_tracks_rule_once(
     connection = _Recording()
     assert browse._album_musicbrainz_detail(connection, 1, credit_keys=["amberline"]) == {}
     [statement] = connection.statements
-    decisions = statement.count("library.local_album_musicbrainz_releases")
+    # A waiting song value asks by key whether its album's match is certain: the corrections' own rule, not a column's
+    # read of the decision.
+    decisions = (statement.count("library.local_album_musicbrainz_releases")
+                 - statement.count("library.local_album_musicbrainz_releases certain"))
     # The other read is the album this one is a bonus disc of, by its release group.
     assert (decisions, statement.count("library.local_album_musicbrainz_releases main_decision")) == (2, 1)
     # The rule for an album of loose tracks alone asks for one such file and for no other file.

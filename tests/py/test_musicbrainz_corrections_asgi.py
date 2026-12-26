@@ -640,6 +640,24 @@ def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_al
     assert album["rows"] == [{key: value for key, value in folder_row.items() if key != "private"}]
 
 
+def test_only_a_finished_split_or_conversion_says_what_it_made_and_what_became_of_its_old_file():
+    finished = {"field": "convert", "label": "Files", "disc_number": 0, "track_number": 0, "current_value": "APE",
+                "proposed_value": "1", "kind": "files_convert", "state": "finished", "made": "flac",
+                "old_file": "“Low Tide.ape” was moved to the Recycle Bin."}
+
+    class Finished(Corrections):
+        @staticmethod
+        def _page(after, limit):
+            return {"albums": [{**ALBUM, "sort_title": "tide", "rows": [
+                finished, {**finished, "state": "pending", "made": None, "old_file": None}]}], "more": False}
+
+    _status, payload = request(app(corrections=Finished()), "GET",
+                               "/api/musicbrainz/corrections/edits/files_convert?section=applied")
+    first, second = payload["albums"][0]["rows"]
+    assert (first["made"], first["old_file"]) == ("flac", finished["old_file"])
+    assert not {"made", "old_file"} & set(second)
+
+
 def test_saving_a_found_tracks_folder_resolves_only_the_named_folder_at_production_album_count(tmp_path, monkeypatch):
     # One realpath of the named folder and of each root, one isdir: never a listing, whatever the library holds.
     from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair

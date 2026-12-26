@@ -32,6 +32,14 @@ def test_every_field_a_stored_row_may_hold_has_a_label():
     assert (labels["cue"], labels["cue_replace"], labels["bonus_disc"]) == ("CUE sheet", "Replace CUE sheet", "Bonus disc")
 
 
+def test_a_finished_changes_old_files_reach_the_page_as_words_only():
+    from music_app.services.musicbrainz_corrections import _with_old_file
+
+    finished = {"old_files": {"4": {"name": "Low Tide.ape", "state": "in_bin", "reason": None}}}
+    assert _with_old_file([finished, {"old_files": None}, {}]) == [
+        {"old_file": "“Low Tide.ape” was moved to the Recycle Bin."}, {}, {}]
+
+
 def test_rows_are_labelled_by_tag_and_name_their_disc_only_when_there_are_several():
     one_disc = label_rows([{"field": "album", "disc_number": 0, "track_number": 0},
                            {"field": "title", "disc_number": 1, "track_number": 3}])

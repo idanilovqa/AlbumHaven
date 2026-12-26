@@ -42,10 +42,10 @@ _UNAVAILABLE = "MusicBrainz corrections are unavailable."
 _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state", "source")
-# An Edits Queue row also names its track; a finished split or conversion, the format it made and what became of its
-# old file; a found track's folder row, its track and the folder the user named.
-_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "made", "old_file", "track_title", "local_track_id", "move_parent",
-                     "move_folder", "move_folder_custom")
+# An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
+# Only on a finished split or conversion: the format it made and what became of its old files.
+_FINISHED_ROW_FIELDS = ("made", "old_file")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -212,7 +212,7 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
                                                                   "cover_path", "source", "release_mbid",
                                                                   "discogs_release_id", "track_count",
                                                                   "folder_name")},
-                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
+                        "rows": _queue_rows(album.get("rows"))} for album in albums],
             "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}
 
@@ -529,6 +529,11 @@ def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, objec
 def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str, object]]:
     return [{field: item.get(field) for field in fields}
             for item in value or () if isinstance(item, Mapping)] if isinstance(value, (list, tuple)) else []
+
+
+def _queue_rows(value: object) -> list[dict[str, object]]:
+    return [{**kept, **{field: row[field] for field in _FINISHED_ROW_FIELDS if row.get(field)}}
+            for row, kept in zip(value or (), _rows(value, _QUEUE_ROW_FIELDS))]
 
 
 def _service(request: Request):

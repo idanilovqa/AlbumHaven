@@ -10,13 +10,15 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from music_app.routes import recycle_bin_helper_asgi as routes
 from music_app.services import private_route_boundary, recycle_bin_helper_key as helper_key, replaced_files_postgres
+from music_app.services.current_actor import CurrentActor
+from tests.py.asgi_testing import run_asgi_request
 
 _SPEC = importlib.util.spec_from_file_location(
     "recycle_bin_helper", Path(__file__).resolve().parents[2] / "scripts" / "recycle_bin_helper.py")
@@ -93,15 +95,22 @@ def app(monkeypatch):
     return app
 
 
+def _ask(app, method, path, *, key=KEY, headers=None, **options):
+    """(status, headers, text) of one request with the helper's ``key``."""
+    headers = {**({} if key is None else {helper_key.HEADER: key}), **(headers or {})}
+    status, answered, body = run_asgi_request(app, method, path, headers=headers, **options)
+    return status, answered, body.decode("utf-8")
+
+
 RESULT = {"step_id": 4, "path": FILE["path"], "state": "not_moved", "reason": "too_large"}
 
 
 def test_the_key_opens_the_two_routes(app):
-    client, headers = TestClient(app), {helper_key.HEADER: KEY}
-    answer = client.get("/api/recycle-bin/files?after=3&again=true", headers=headers)
-    assert (answer.status_code, answer.json()) == (200, {"files": [FILE], "next_after": None})
-    assert answer.headers["cache-control"] == "no-store"
-    assert client.post("/api/recycle-bin/results", headers=headers, json=RESULT).json() == {"recorded": True}
+    status, headers, text = _ask(app, "GET", "/api/recycle-bin/files", query={"after": 3, "again": "true"})
+    assert (status, json.loads(text)) == (200, {"files": [FILE], "next_after": None})
+    assert "no-store" in headers["cache-control"]
+    status, _headers, text = _ask(app, "POST", "/api/recycle-bin/results", json_body=RESULT)
+    assert (status, json.loads(text)) == (200, {"recorded": True})
     assert app.state.asked == [(7, 3, True), (7, 4, FILE["path"], "not_moved", "too_large")]
 
 
@@ -111,21 +120,21 @@ def test_no_other_key_and_no_signed_in_session_opens_them(app, monkeypatch, key)
         raise AssertionError("the helper's routes ask for no session")
 
     monkeypatch.setattr(private_route_boundary, "current_actor_from_request", signed_in)
-    client = TestClient(app, cookies={"__Host-album_haven_session": "signed-in"})
-    headers = {} if key is None else {helper_key.HEADER.encode(): key.encode("utf-8")}
-    for answer in (client.get("/api/recycle-bin/files", headers=headers),
-                   client.post("/api/recycle-bin/results", headers=headers, json=RESULT)):
-        assert answer.status_code == 401
-        assert FILE["path"] not in answer.text
+    session = {"cookie": "__Host-album_haven_session=" + "s" * 43}
+    for method, path, options in (("GET", "/api/recycle-bin/files", {}),
+                                  ("POST", "/api/recycle-bin/results", {"json_body": RESULT})):
+        status, _headers, text = _ask(app, method, path, key=key, headers=session, **options)
+        assert status == 401 and "Tide Tables" not in text
     assert app.state.asked == []
 
 
 def test_the_key_opens_no_other_route(app):
-    client = TestClient(app, raise_server_exceptions=False)
-    for headers in ({helper_key.HEADER: KEY}, {"authorization": f"Bearer {KEY}"}):
-        assert client.get("/library-settings", headers=headers).status_code == 401
-        assert client.post("/api/recycle-bin/files", headers=headers).status_code == 401
-        assert client.get("/api/recycle-bin/results", headers=headers).status_code == 401
+    app.state.current_actor_resolver = SimpleNamespace(resolve=lambda _token: CurrentActor.anonymous())
+    app.state.auth_policy_config = {"hmac": {"secret": "0123456789abcdef0123456789abcdef", "key_version": 7}}
+    for headers in ({}, {"authorization": f"Bearer {KEY}"}):
+        for method, path in (("GET", "/library-settings"), ("POST", "/api/recycle-bin/files"),
+                             ("GET", "/api/recycle-bin/results")):
+            assert _ask(app, method, path, headers=headers)[0] == 401
     assert private_route_boundary.RECYCLE_BIN_HELPER_ROUTES == {
         (method, route.path) for route in routes.router.routes for method in route.methods}
 
@@ -133,17 +142,16 @@ def test_the_key_opens_no_other_route(app):
 @pytest.mark.parametrize("switch", ["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "ALBUM_HAVEN_RECYCLE_BIN_ENABLED"])
 def test_a_server_that_may_not_change_files_names_none(app, switch):
     app.state.config[switch] = False
-    answer = TestClient(app).get("/api/recycle-bin/files", headers={helper_key.HEADER: KEY})
-    assert answer.json() == {"files": [], "next_after": None} and app.state.asked == []
+    _status, _headers, text = _ask(app, "GET", "/api/recycle-bin/files")
+    assert json.loads(text) == {"files": [], "next_after": None} and app.state.asked == []
 
 
 @pytest.mark.parametrize("change,status", [
     ({"state": "in_bin", "reason": None}, 409), ({"step_id": "4"}, 400), ({"step_id": 0}, 400), ({"path": ""}, 400),
     ({"path": "a\x00b"}, 400), ({"state": None}, 400), ({"reason": 3}, 400), ({"more": 1}, 400)])
 def test_a_result_that_does_not_fit_is_refused_without_naming_the_file(app, change, status):
-    answer = TestClient(app).post("/api/recycle-bin/results", headers={helper_key.HEADER: KEY},
-                                  json={**RESULT, **change})
-    assert answer.status_code == status and "Tide Tables" not in answer.text
+    answered, _headers, text = _ask(app, "POST", "/api/recycle-bin/results", json_body={**RESULT, **change})
+    assert answered == status and "Tide Tables" not in text
 
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the key file is made on Windows")

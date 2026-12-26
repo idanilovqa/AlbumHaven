@@ -59593,7 +59593,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
+  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
 function musicBrainzCorrectionSource(rows) {
@@ -59719,7 +59719,9 @@ function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attribut
 // row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
 // Write to files writes it.
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
-const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]));
+// A finished split or conversion may stand beside the same change suggested again (its old file was restored).
+const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}${
+  JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]))}`;
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
@@ -59841,6 +59843,10 @@ function buildEditsQueueTopActionsHtml() {
 // automatically says so; both can be undone.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
+  // A finished split or conversion has no Undo: its old file has left the library.
+  if (row.state === 'finished') {
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
+  }
   // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
   // files, a CUE sheet writes one.
   // A conversion replaces files with new ones, as a split does.
@@ -59922,7 +59928,7 @@ function editsQueueConvertedFormat(format = editsQueue.settings?.rare_lossless_f
 function buildConvertChangeHtml(row) {
   const count = Number(row.proposed_value);
   return window.AlertComponent.buildAlertLabelChangeHtml({ from: `${count} ${count === 1 ? 'file' : 'files'}`,
-    to: editsQueueConvertedFormat() });
+    to: editsQueueConvertedFormat(row.made || undefined) });
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
@@ -59946,8 +59952,16 @@ function editsQueueMoveLine(row) {
     fullSpanContent: `<div class="edits-queue-move"><span class="edits-queue-move__label">Move to</span><span class="edits-queue-move__field">${input}</span></div>` };
 }
 
-// A row, and a found track's "Move to" line under it.
+// What became of a finished split's or conversion's old file, attached under its row like the "Move to" line.
+function editsQueueOldFileLine(row) {
+  return row.old_file ? { key: `${row.id}:old`, attached: true, fullSpanContent: '<div class="edits-queue-move">'
+    + `<span class="edits-queue-move__label">Old file</span><span>${escapeHtml(row.old_file)}</span></div>` } : null;
+}
+
+// A row, and under it a found track's "Move to" line or a finished change's "Old file" line.
 function editsQueueTableRows(row) {
+  const oldFile = editsQueueOldFileLine(row);
+  if (oldFile) return [editsQueueTableRow(row), oldFile];
   const line = editsQueueMoveLine(row);
   return line ? [editsQueueTableRow(row, { moves: true }), line] : [editsQueueTableRow(row)];
 }
@@ -61035,7 +61049,10 @@ async function undoEditsQueueWrittenCue(row) {
 
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
 function decideEditsQueueTop(action) {
-  const chosen = editsQueueSelectedRows();
+  // A finished split or conversion can be selected with other rows, but nothing decides it again.
+  const selected = editsQueueSelectedRows();
+  const chosen = selected.filter((row) => row.state !== 'finished');
+  if (selected.length && !chosen.length) return Promise.resolve();
   // Only changes waiting for approval are approved: a selection of none never stands for all of the page.
   const picked = chosen.filter((row) => action !== 'approve' || row.section === 'review');
   if (chosen.length && !picked.length) return Promise.resolve();

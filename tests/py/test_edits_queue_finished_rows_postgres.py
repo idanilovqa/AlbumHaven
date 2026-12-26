@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from music_app.services import musicbrainz_corrections_postgres as corrections
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
@@ -82,6 +84,70 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
                                     " where section = 'applied'").fetchone()
     assert (left["groups"], totals["rows"]) == (0, 0) and kept["rows"] == 3
     assert (_listed(service, "applied"), _listed(service, "review")) == ({}, waiting)
+
+
+def _counts(setup_url, album_key):
+    """The album's stored groups. The stored totals are always the sum of every album's groups."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        totals, summed = ([tuple(row.values()) for row in connection.execute(
+            f"select section, grouping, sum(album_count)::integer as albums, sum(row_count)::integer as rows from {table}"
+            " group by section, grouping having sum(row_count) <> 0 order by section, grouping").fetchall()]
+            for table in ("library.musicbrainz_correction_group_counts",
+                          "library.local_album_musicbrainz_correction_groups"))
+        groups = connection.execute(
+            "select section, grouping, row_count from library.local_album_musicbrainz_correction_groups"
+            " where album_key = %s", (album_key,)).fetchall()
+    assert totals == summed
+    return {(row["section"], row["grouping"]): row["row_count"] for row in groups}
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_an_album_no_longer_compared_leaves_the_queue_but_for_its_finished_split(monkeypatch, finished):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    clock = _Clock(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=clock)
+    split = {"one_file_split": (1, 1)} if finished else {}
+    if finished:
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(
+                "insert into library.replaced_file_changes (library_id, album_key, field, current_value, proposed_value,"
+                " kind, run_id, old_files, leaves_at) select library_id, album_key, 'split', 'One.ape', '2',"
+                " 'one_file_split', gen_random_uuid(),"
+                " '{\"1\": {\"name\": \"One.ape\", \"state\": \"in_bin\", \"reason\": null}}'::jsonb, %s"
+                " from library.local_albums where album_key = 'rel-cedar'", (NOW + WEEK,))
+    repository.refresh(observed_at=NOW)
+    before = _counts(setup_url, "rel-cedar")
+    assert {"applied", "review", "needed"} <= {section for section, _grouping in before}
+    assert _listed(service, "review") == {"album_title": (1, 1), "track_artist_joined": (1, 1)}
+    assert repository.list_summaries()["total"] == 2
+
+    # Its release goes; the album is marked by that change alone.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
+    repository.refresh(observed_at=NOW)
+    assert _counts(setup_url, "rel-cedar") == ({("applied", "one_file_split"): 1} if finished else {})
+    assert _listed(service, "review") == {"album_title": (1, 1)}, "the other album's row still waits"
+    assert repository.list_summaries()["total"] == 1
+    applied = _listed(service, "applied")
+    assert "case" not in applied and applied.items() >= split.items()
+
+    clock.now = NOW + WEEK - MINUTE
+    assert _listed(service, "applied").items() >= split.items()
+    clock.now = NOW + WEEK + MINUTE
+    assert _listed(service, "applied") == {}
+    repository.refresh(observed_at=clock.now)
+    assert _counts(setup_url, "rel-cedar") == {}
+
+
+def test_the_queues_counts_belong_to_the_album_alone(monkeypatch):
+    setup_url, _repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        keys = connection.execute(
+            "select pg_get_constraintdef(oid) as key from pg_constraint where contype = 'f'"
+            " and conrelid = 'library.local_album_musicbrainz_correction_groups'::regclass").fetchall()
+    assert [row["key"] for row in keys] == [
+        "FOREIGN KEY (library_id, album_key) REFERENCES library.local_albums(library_id, album_key)"
+        " ON UPDATE CASCADE ON DELETE CASCADE NOT VALID"]
 
 
 def test_an_undone_row_counts_from_its_undo(monkeypatch):

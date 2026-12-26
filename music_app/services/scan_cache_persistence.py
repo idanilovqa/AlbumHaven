@@ -9756,6 +9756,7 @@ def _persist_structural_album_tag_edit_sql(
         updated_renamed_album_owner as (
           update library.local_album_featured_artists
           set artist_id = (select id from inserted_destination_artist),
+              metadata = library.local_album_featured_artists.metadata - 'filed_by_choice',
               last_seen_at = now()
           from renamed_source_album
           join validated_source_album
@@ -9763,8 +9764,10 @@ def _persist_structural_album_tag_edit_sql(
           where library.local_album_featured_artists.album_id =
                 renamed_source_album.id
             and library.local_album_featured_artists.featured_kind = 'owner'
-            and library.local_album_featured_artists.artist_id =
-                validated_source_album.artist_id
+            -- An edit of the album's artist wins over the artist a saved release filed it under.
+            and case when library.local_album_featured_artists.metadata ? 'filed_by_choice'
+                  then validated_source_album.artist_id is distinct from (select id from inserted_destination_artist)
+                  else library.local_album_featured_artists.artist_id = validated_source_album.artist_id end
             and exists (select 1 from inserted_destination_artist)
           returning library.local_album_featured_artists.id
         ),

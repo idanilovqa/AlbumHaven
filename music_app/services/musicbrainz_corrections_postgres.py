@@ -26,6 +26,7 @@ from music_app.services import foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
+from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -454,6 +455,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              case when {_BONUS_DISC_WAITING_SQL} then 'bonus-disc-waiting' end,
              -- Null without a rename, so other signatures hold.
              'rename:' || artist_rename.local_name, artist_rename.credit_name,
+             -- Null unless a person's choice files the album (its decision, saved with it, marks the album).
+             case when {filed_sql("albums.id")} then 'artist-chosen' end,
              -- Null unless a file sits in another album's folder, so other signatures hold.
              {_FOREIGN_FOLDERS_SQL},
              -- Null unless the album's files are in more than one folder, so other signatures hold.
@@ -501,7 +504,7 @@ _COMPARE_SQL = f"""
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
-           {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
+           {_OTHER_DISCS_LOCAL_SQL} as other_discs_local, {filed_sql("albums.id")} as artist_chosen,
            {_EDITION_TITLES_SQL} as edition_titles,
            {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
            {_SEVERAL_FILES_INPUT_SQL} as file_runs,
@@ -1561,7 +1564,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
                   "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
-        local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
+        local = {"artist_chosen": bool(row.get("artist_chosen")),
+                 "disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.

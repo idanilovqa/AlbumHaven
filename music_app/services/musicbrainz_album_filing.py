@@ -3,7 +3,7 @@
 The gallery lists an album under the artist its owner credit names. A saved release of another band replaces the
 owner credits the tags gave the album with one naming that band, marked ``filed_by_choice``; its value keeps the
 tags' owners, for the way back. A publication writes no owner credit from the tags beside a marked one
-(``not_filed_sql``) and keeps the marked one. Tags, files, the album key and ``local_albums.artist_id`` stay.
+(``not_filed_sql``) and keeps the marked one, until a tag save renames the album's artist. Tags, files, the album key and ``local_albums.artist_id`` stay.
 """
 from __future__ import annotations
 
@@ -20,6 +20,11 @@ def not_filed_sql(album_id: str) -> str:
     return f"""not exists (
             select 1 from library.local_album_featured_artists filed
             where filed.album_id = {album_id} and filed.featured_kind = 'owner' and filed.metadata ? '{FILED}')"""
+
+
+def filed_sql(album_id: str) -> str:
+    """A condition: a saved choice files this album."""
+    return f"not ({not_filed_sql(album_id)})"
 
 
 def album_artist_sql(albums: str) -> str:

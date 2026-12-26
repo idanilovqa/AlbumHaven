@@ -57,6 +57,15 @@ def test_an_uncertain_match_applies_no_album_field(uncertain):
     assert "year" in own, "the original year waits with the album's other fields"
 
 
+def test_the_artist_a_person_chose_with_the_release_never_waits():
+    doubtful = _perfect({**_lantern(), "pairing": {"match_quality": "ambiguous"}, "certain_match": False})
+    modes = _modes({**doubtful, "artist_chosen": True})
+    assert modes[("album_artist", 0)] == "auto"
+    assert modes[("album", 0)] == modes[("year", 0)] == "review", "the other fields keep their own rule"
+    kept = {("album_artist", 0, 0, "Robin Example", "Robin Example & Sam Fixture"): "removed_correction"}
+    assert _modes({**doubtful, "artist_chosen": True, "exceptions": kept})[("album_artist", 0)] == "review"
+
+
 def test_an_album_title_spelled_differently_waits_on_an_uncertain_match():
     album = _uncertain_lengths(_album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT,
                                       title="harbour lantern", release_title="Harbour Lantern"))

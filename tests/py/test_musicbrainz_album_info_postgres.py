@@ -46,7 +46,7 @@ def album(monkeypatch):
                                observed_at=at, request_ref="test")
 
     return {"repository": repository, "account": account, "rows": rows, "save": save, "library_id": library_id,
-            "artist_id": artist_id, "album_id": album_id}
+            "artist_id": artist_id, "album_id": album_id, "setup_url": setup_url}
 
 
 def _verified(client=None, reference=RELEASE):
@@ -245,6 +245,36 @@ def test_a_release_that_differs_takes_back_an_earlier_move(owned):
         RELEASE: _release(credit=credit, titles=[*TITLES, "Bonus Swell", "Second Swell"])}))
     assert owned["save"](other, at=NOW + timedelta(hours=1)) == "saved"
     assert _filed_under(owned) == ["Rowan Vale"]
+
+
+def test_a_move_made_by_hand_never_waits_in_the_edits_queue(owned):
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+
+    corrections = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=lambda _url: isolatedPostgres._connect(
+            isolatedPostgres_url(owned)))
+
+    def artist_rows():
+        corrections.refresh(observed_at=NOW)
+        return [(row["proposed_value"], row["state"]) for row in corrections.album_rows(album_key="info-album")
+                if row["field"] == "album_artist"]
+
+    assert owned["save"](_verified()) == "saved"
+    # The matcher itself was unsure of this very release before: its correction waits.
+    owned["rows"]("delete from library.local_album_featured_artists where metadata ? 'filed_by_choice' returning id")
+    owned["rows"]("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious', uncertain_evidence ="
+                  " array['bonus_extras'], decision_source = 'automatic', decided_by_account_id = null, decided_at = null"
+                  " where album_key = 'info-album' returning album_key")
+    owned["rows"]("delete from library.local_album_artist_identities where album_key = 'info-album' returning album_key")
+    _credit(owned, "Rowan Vale")
+    assert artist_rows() == [("Harbourline", "pending")]
+
+    assert owned["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Harbourline"]
+    assert artist_rows() == [("Harbourline", "applied")], "nothing about the band waits"
+    (stored,) = owned["rows"]("select certainty_tier, uncertain_evidence from library.local_album_musicbrainz_releases"
+                              " where album_key = 'info-album'")
+    assert (stored["certainty_tier"], stored["uncertain_evidence"]) == (None, None)
 
 
 def test_an_unknown_actor_writes_nothing(album):

@@ -130,8 +130,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         if decision["state"] == "release" else None
     original_year, edition_year, edition_kind = album_years(
         group_row, release, album_title=album["title"])
+    matches = verified["check"]["outcome"] == "match"
     write = {
-        **params, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
+        **params, "matches": matches, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
         "release_group_mbid": group_mbid, "release_mbid": decision.get("release_mbid"),
         "match_quality": quality,
         "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality == "reordered" else []),
@@ -148,7 +149,7 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     connection.execute(_UPSERT_IDENTITY_SQL, write)
     # Only a release that is these files' album moves it; one that differs is stored and leaves it where its tags say.
     file_album(connection, album, first["artist_mbid"], first.get("artist_name") or first.get("name") or "",
-               another_band=write["tag_differs"] and verified["check"]["outcome"] == "match")
+               another_band=write["tag_differs"] and matches)
     end_suggestions_only(connection, album["library_id"], params["album_key"])
     connection.execute(_DELETE_SUGGESTIONS_SQL, write)
     connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_saved", "metadata": json.dumps({
@@ -338,6 +339,10 @@ _UPSERT_RELEASE_DECISION_SQL = """
         track_order_cause = excluded.track_order_cause, file_runs = '[]'::jsonb, no_matching_edition = false,
         track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
         edition_year = excluded.edition_year, edition_kind = excluded.edition_kind, decision_source = 'manual',
+        -- A saved release that is the album leaves no doubt of the matcher's about an earlier one.
+        certainty_tier = case when not %(matches)s then library.local_album_musicbrainz_releases.certainty_tier end,
+        uncertain_evidence = case when not %(matches)s
+                                  then library.local_album_musicbrainz_releases.uncertain_evidence end,
         decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
         matcher_version = excluded.matcher_version, observed_at = excluded.observed_at,
         updated_at = excluded.updated_at;

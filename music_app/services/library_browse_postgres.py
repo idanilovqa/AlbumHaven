@@ -90,6 +90,7 @@ from music_app.services.metadata import (
 from music_app.services.multi_album_folders import strict_multi_album_folders_sql
 from music_app.services.relation_projection_builder import COMPATIBILITY_SEMANTICS_SQL
 from music_app.services.album_local_membership import (
+    KEPT_LOOSE_LABEL,
     current_membership_label,
     local_album_membership_ctes_sql,
     physical_album_folder_sql,
@@ -8769,7 +8770,8 @@ def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]
         yield "Mixed album metadata in one folder"
     if entry.get("_file_identity_alias") is True:
         yield FILE_IDENTITY_ALIAS_REASON
-    if label := current_membership_label(entry.get("local_album_membership_problem")):
+    label = current_membership_label(entry.get("local_album_membership_problem"))
+    if label and label != KEPT_LOOSE_LABEL:
         yield label
     if reviewable_edition_title(entry.get("album"), entry.get("edition")):
         yield "Edition descriptor in album name"

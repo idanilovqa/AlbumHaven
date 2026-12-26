@@ -125,3 +125,98 @@ def test_a_recording_search_keeps_lengths_and_what_its_releases_are(monkeypatch)
     assert found.get("length") == 200000
     assert found.get("releases") == [{"title": "Salt Roads", "status": "Official", "release_group": {
         "id": group, "title": "Salt Roads", "type": "Album", "secondary_types": ["Live"]}}]
+
+
+# -- the lane -----------------------------------------------------------------------------------------------------------
+class _Jobs:
+    def __init__(self, track):
+        self.track, self.stored, self.finished = track, [], []
+
+    def claim_due_job(self, **_claim):
+        return {"id": 7, "attempt_count": 1}
+
+    def load(self, **_job):
+        return self.track
+
+    def store(self, track, decision, *, reason, observed_at):
+        self.stored.append((decision["state"], decision["title"], decision["album"], reason))
+
+    def finish(self, **finished):
+        self.finished.append((finished["state"], finished["classification"]))
+
+
+class _Client:
+    def __init__(self, **answers):
+        self.answers, self.asked = answers, []
+
+    def __getattr__(self, method):
+        def call(*args, **_options):
+            self.asked.append(method)
+            return self.answers[method]
+        return call
+
+
+def _process(track, **answers):
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    jobs, client = _Jobs(track), _Client(**answers)
+    LooseTrackProcessor(jobs=jobs, client=client, now=lambda: datetime(2026, 12, 26, tzinfo=timezone.utc)
+                        ).process_next(worker_id="w")
+    return jobs.stored, jobs.finished, client.asked
+
+
+ARTIST = "33333333-3333-4333-8333-333333333333"
+
+
+def _stored_track(**changes):
+    return {"library_id": 1, "track_id": 5, "loose": True, "compared": False, "known_copy": False, "set_apart": False,
+            "artist_mbid": ARTIST, **_track("Harbuor Glass"), **changes}
+
+
+def test_a_track_without_an_album_is_asked_by_its_artists_recordings_and_its_match_stored():
+    stored, finished, asked = _process(_stored_track(), search_recordings={
+        "classification": "complete", "recordings": [_recording()]})
+    assert stored == [("certain", "Harbour Glass", "Salt Roads", "matched")]
+    assert finished == [("succeeded", "certain")] and asked == ["search_recordings"]
+
+
+def test_a_track_naming_its_album_is_asked_by_that_albums_one_release_group():
+    group = {"id": "group", "title": "Salt roads", "credits": [{"artist_mbid": ARTIST}]}
+    other = {"id": "other", "title": "Salt Roads Live", "credits": [{"artist_mbid": ARTIST}]}
+    stored, _finished, asked = _process(
+        _stored_track(album="Salt Roads"),
+        search_release_groups={"classification": "complete", "release_groups": [group, other]},
+        release_group_editions={"classification": "complete", "releases": [{"title": "Salt Roads", "media": [
+            {"tracks": [{"title": "First Light", "length": 180000}]},
+            {"tracks": [{"title": "Harbour Glass", "length": 200000}]}]}]})
+    assert stored == [("certain", "Harbour Glass", None, "matched")]
+    assert asked == ["search_release_groups", "release_group_editions"]
+
+
+def test_two_release_groups_of_the_named_title_decide_nothing_and_read_no_editions():
+    groups = [{"id": name, "title": "Salt Roads", "credits": [{"artist_mbid": ARTIST}]} for name in ("one", "two")]
+    stored, _finished, asked = _process(_stored_track(album="Salt Roads"), search_release_groups={
+        "classification": "complete", "release_groups": groups})
+    assert stored == [("none", None, None, "no_certain_song")] and asked == ["search_release_groups"]
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"known_copy": True}, "known_copy"), ({"set_apart": True}, "set_apart"), ({"artist": ""}, "missing_tags"),
+    ({"artist_mbid": None}, "artist_not_matched")])
+def test_a_track_that_is_not_asked_about_keeps_its_reason_and_costs_no_request(changes, reason):
+    stored, finished, asked = _process(_stored_track(**changes))
+    assert stored == [("none", None, None, reason)] and finished == [("succeeded", reason)] and asked == []
+
+
+@pytest.mark.parametrize(("changes", "classification"), [({"compared": True}, "unchanged"), ({"loose": False}, "not_loose")])
+def test_a_track_asked_before_with_these_values_or_no_longer_loose_is_left_alone(changes, classification):
+    stored, finished, asked = _process(_stored_track(**changes))
+    assert stored == [] and finished == [("succeeded", classification)] and asked == []
+
+
+def test_an_unanswered_search_is_asked_again_later_and_stores_nothing():
+    stored, finished, _asked = _process(_stored_track(), search_recordings={
+        "classification": "rate_limited", "recordings": []})
+    assert stored == [] and finished == [("retry_wait", "rate_limited")]

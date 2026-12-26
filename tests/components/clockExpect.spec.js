@@ -11,7 +11,7 @@ const load = (file) => import(pathToFileURL(path.join(__dirname, '..', 'e2e', 'h
 
 test('each watched assertion ends its clock no later after the page changed than it says it can be', async ({ page }) => {
   const { expect } = await load('clockExpect.js');
-  const { whileClockRuns } = await load('clockScope.js');
+  const { takeEndedClocks, whileClockRuns } = await load('clockScope.js');
   const cases = [
     ['toHaveAttribute', ['data-state', 'open'], '<p id=a>x</p>', (element) => { element.dataset.state = 'open'; }],
     ['toBeInViewport', [], '<div style="height:3000px"></div><p id=a>x</p>', (element) => { element.scrollIntoView(); }],
@@ -34,11 +34,14 @@ test('each watched assertion ends its clock no later after the page changed than
       window.changedAt = 0;
       setTimeout(() => { (0, eval)(`(${source})`)(element); window.changedAt = Date.now(); }, 230);
     }, change.toString());
+    takeEndedClocks();
     const { end, waits } = await whileClockRuns(() => name.split('.').reduce((at, key) => at[key], expect(page.locator('#a')))(...args, { timeout: 5000 }), Date.now);
     const lateMs = end - await page.evaluate(() => window.changedAt);
     assert.equal(waits.length, 1, name);
     assert.ok(waits[0].looks > 1, name);
-    assert.ok(lateMs <= Math.ceil(waits[0].latestMs) + 1, `${name} ended ${lateMs} ms after the change, at most ${waits[0].latestMs} by its own bound`);
+    const [{ latestMs }] = takeEndedClocks();
+    // Both times are whole milliseconds, cut off, so their difference is under the bound rounded up.
+    assert.ok(lateMs <= Math.ceil(latestMs), `${name} ended ${lateMs} ms after the change, at most ${latestMs} by its own bound`);
   }
 });
 

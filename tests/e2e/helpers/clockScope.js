@@ -6,7 +6,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // the same place, only noticed sooner. Outside a clock they wait as they always did.
 const clocks = new AsyncLocalStorage();
 
-const newClock = () => ({ at: callerOfClock(), running: true, verdicts: [], waits: [] });
+// `missedAt` is the start of the last look that failed, in any of the clock's waits.
+const newClock = () => ({ at: callerOfClock(), running: true, verdicts: [], waits: [], missedAt: null });
 
 // The spec line that started a clock, as `file:line`.
 function callerOfClock() {
@@ -15,8 +16,14 @@ function callerOfClock() {
   return /([^\\/]+\.[cm]?js:\d+):\d+\)?$/u.exec(frame || '')?.[1] ?? null;
 }
 
-// The clocks ended since the last call, for the test's report.
+// The clocks ended since the last call, for the test's report. `latestMs` is how late the end that was read can be at
+// most: the page can have been ready since the last look that failed. Whatever else the clock did after that look is in
+// it too, the start of Playwright's verdict among it. It is null when no look failed: the looks then say nothing.
 let endedClocks = [];
+function noteEnd({ at, waits, missedAt }) {
+  endedClocks.push({ at, latestMs: missedAt === null ? null : performance.now() - missedAt, waits });
+}
+
 export function takeEndedClocks() {
   const taken = endedClocks;
   endedClocks = [];
@@ -24,9 +31,8 @@ export function takeEndedClocks() {
 }
 
 // Ends a clock: what it still awaits waits as it always did, and every verdict asked for while it ran must agree.
-// Gives its waits: what each waited for, how many looks it took, and how late its end can be at most.
+// Gives its waits: what each waited for, how many looks it took, and how late it can have noticed.
 async function endClock(clock) {
-  endedClocks.push({ at: clock.at, waits: clock.waits });
   const failed = (await Promise.all(clock.verdicts)).find(Boolean);
   if (failed) throw failed;
   return clock.waits;
@@ -41,10 +47,11 @@ export async function whileClockRuns(run, readEnd = () => undefined) {
   await clocks.run(clock, run);
   clock.running = false;
   const end = await readEnd();
+  noteEnd(clock);
   if (!outer?.running) return { end, waits: await endClock(clock) };
   outer.verdicts.push(...clock.verdicts);
   outer.waits.push(...clock.waits);
-  endedClocks.push({ at: clock.at, waits: clock.waits });
+  outer.missedAt = clock.missedAt ?? outer.missedAt;
   return { end, waits: clock.waits };
 }
 
@@ -59,6 +66,7 @@ export async function stopClock() {
   const clock = clocks.getStore();
   if (!clock?.running) throw new Error('No clock is running here.');
   clock.running = false;
+  noteEnd(clock);
   return endClock(clock);
 }
 
@@ -92,8 +100,8 @@ async function nextFrame(page) {
   }
 }
 
-// The looks of one wait. `latestMs` is the time from the start of the last look that failed to the end, which is the most
-// the end can be late; it is 0 when the first look held. A wait on the server alone has no `page`.
+// The looks of one wait. `latestMs` is the time from the start of the last look that failed to the one that held, which is
+// the most this wait can have noticed late; it is 0 when the first look held. A wait on the server alone has no `page`.
 const FRAME_MS = 16;
 
 export function startLooks(page, what) {
@@ -104,15 +112,19 @@ export function startLooks(page, what) {
     looks += 1;
     lookedAt = performance.now();
   };
+  const missed = () => {
+    missedAt = lookedAt;
+    if (clockIsRunning()) clocks.getStore().missedAt = lookedAt;
+  };
   return {
     // For a wait that times its looks itself.
     began,
-    missed: () => { missedAt = lookedAt; },
+    missed,
     // After a look that failed: until the next one. While a clock runs that is the page's next frame, or `timeout` if
     // the page never paints, or one frame's time when there is no page; outside a clock it is `pauseMs`.
     async next(pauseMs, timeout) {
       if (looks === 0) looks = 1;
-      missedAt = lookedAt;
+      missed();
       let timer;
       const pause = (ms) => new Promise((resolve) => { timer = setTimeout(resolve, ms); });
       if (!clockIsRunning()) await pause(pauseMs);

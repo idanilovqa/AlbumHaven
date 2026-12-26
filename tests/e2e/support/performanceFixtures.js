@@ -862,8 +862,8 @@ export const test = base.extend({
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');
     await use(quarantined);
   }, { auto: true }],
-  // Per measured time: each wait it held, how many looks that took, and how late its end can be at most (`latestMs`).
-  // The time read is the page's own time plus no more than its last wait's `latestMs`.
+  // Per measured time: how late its end can be at most (`latestMs`), each wait it held and how many looks that took. The
+  // time read is the page's own time plus no more than `latestMs`.
   clockEnds: [async ({}, use, testInfo) => {
     takeEndedClocks();
     await use();
@@ -871,8 +871,8 @@ export const test = base.extend({
     if (clocks.length) {
       await testInfo.attach('clock-ends', { body: JSON.stringify(clocks, null, 1), contentType: 'application/json' });
       // A passing run keeps no attachment, only its log.
-      console.log(`[clock-ends] at most this late, ms: ${clocks
-        .map(({ at, waits }) => `${at} ${Math.ceil(waits.at(-1)?.latestMs ?? 0)}`).join(', ')}`);
+      console.log(`[clock-ends] at most this late, ms (-: no look failed): ${clocks
+        .map(({ at, latestMs }) => `${at} ${latestMs === null ? '-' : Math.ceil(latestMs)}`).join(', ')}`);
     }
   }, { auto: true }],
   syntheticSearchInventory: [async ({}, use) => {

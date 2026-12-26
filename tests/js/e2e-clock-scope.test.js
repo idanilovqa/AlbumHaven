@@ -179,3 +179,46 @@ test('the report gets every ended clock once, with the line that started it and 
   assert.notEqual(clocks[0].at, clocks[1].at);
   assert.deepEqual(takeEndedClocks(), []);
 });
+
+test('an ended clock says how late its end can be at most: from the last look that failed to the end that was read', async (t) => {
+  const { startClock, stopClock, takeEndedClocks, waitAtEachFrame, whileClockRuns } = await load('helpers/clockScope.js');
+  let at = 1000;
+  t.mock.method(performance, 'now', () => at);
+  const { page } = paintedPage({ onFrame: () => { at += 16; } });
+  // The last look that fails starts at `missedAt`, so the page can be ready from then on.
+  let missedAt;
+  const heldAtLook = (last) => {
+    let looks = 0;
+    return () => { looks += 1; if (looks < last) missedAt = at; return looks >= last; };
+  };
+  const lateness = () => takeEndedClocks().map((clock) => clock.latestMs);
+  takeEndedClocks();
+
+  // Work between the look that held and the end belongs to the time that is read.
+  const { end } = await whileClockRuns(async () => {
+    await waitAtEachFrame(page, heldAtLook(3));
+    at += 40;
+  }, () => performance.now());
+  assert.equal(end - missedAt, 56);
+  assert.deepEqual(lateness(), [56]);
+
+  // A later wait that holds at its first look does not take the earlier one's lateness away.
+  startClock();
+  await waitAtEachFrame(page, heldAtLook(2));
+  at += 5;
+  await waitAtEachFrame(page, () => true);
+  at += 7;
+  await stopClock();
+  assert.deepEqual(lateness(), [28]);
+
+  // A timed action inside a clock: its looks are the outer clock's too.
+  startClock();
+  await whileClockRuns(() => waitAtEachFrame(page, heldAtLook(2)));
+  at += 9;
+  await stopClock();
+  assert.deepEqual(lateness(), [16, 25]);
+
+  // No look failed: the looks say nothing about when the page was ready.
+  await whileClockRuns(() => waitAtEachFrame(page, () => true));
+  assert.deepEqual(lateness(), [null]);
+});

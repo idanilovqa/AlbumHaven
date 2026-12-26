@@ -1,13 +1,14 @@
-"""One-time passes over the stored MusicBrainz album decisions, as an idle step of the worker.
+"""Passes over the stored MusicBrainz album decisions, as an idle step of the worker.
 
 First the original-year repair (0289): original years stored before the compilation and 2-in-1
 rule are recomputed from stored rows. Then the track-order backfill (0396): decisions stored
 before the matcher proposed track orders get their proposals. Then the release-group editions
 pass (0408): each group decided before it is browsed once (one MusicBrainz request), only with a
 client. Then the release-group tags pass (0411): each decided group stored without tags is
-looked up once, only with a client. Then the edition placement pass (0765): each album matched before
-it learns where its edition's own songs stand, only with a client. Each runs one keyed batch per idle pass until its
-completion marker is set; then the step does nothing.
+looked up once, only with a client. Each runs one keyed batch per idle pass until its completion marker is set.
+
+After them, and only with a client, the albums that show an edition and wait to learn where its own songs
+stand (0765) are read as they come, by their mark; without one the step does nothing.
 """
 from __future__ import annotations
 
@@ -17,9 +18,9 @@ from datetime import datetime, timezone
 
 from music_app.services.musicbrainz_release_identity import (
     GROUP_EDITIONS_BATCH,
-    backfill_edition_placement,
     backfill_release_group_editions,
     backfill_release_group_tags,
+    read_due_editions,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -34,8 +35,6 @@ _PASSES = (
      "Release-group editions: {checked} of {total} groups checked, {requeued} artists requeued"),
     ("backfill_release_group_tags", "release_group_tags_backfill",
      "Release-group tags: {checked} of {total} groups checked"),
-    ("backfill_edition_placement", "edition_placement_backfill",
-     "Edition placement: {checked} of {total} groups checked"),
 )
 
 
@@ -59,7 +58,11 @@ class OneTimeDecisionPasses:
                 continue
             _LOG.info(line.format(**progress))
             return {"processed": True, "state": "succeeded", key: progress}
-        return {"processed": False}
+        read = read_due_editions(self._repository, self._client) if self._client is not None else None
+        if read is None:
+            return {"processed": False}
+        _LOG.info("Edition placement: {groups} groups read, {left} albums left".format(**read))
+        return {"processed": True, "state": "succeeded", "edition_placement": read}
 
     def _backfill_release_group_editions(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
         if self._client is None:
@@ -72,9 +75,3 @@ class OneTimeDecisionPasses:
             return None
         return backfill_release_group_tags(self._repository, self._client, observed_at=observed_at,
                                            limit=min(limit, GROUP_EDITIONS_BATCH))
-
-    def _backfill_edition_placement(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
-        if self._client is None:
-            return None
-        return backfill_edition_placement(self._repository, self._client, observed_at=observed_at,
-                                          limit=min(limit, GROUP_EDITIONS_BATCH))

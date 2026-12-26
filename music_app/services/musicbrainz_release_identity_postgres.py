@@ -754,36 +754,20 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
                 "completed": progress["completed_at"] is not None}
 
-    def edition_placement_batch(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
-        """The next keyed batch of the one-time edition placement pass (0765): decided groups after the cursor with
-        their stored releases (0408) and their albums that have no placement. Starts the pass's row once; None once
-        its completion marker is set."""
-        params = {"limit": max(1, min(int(limit), 100)), "observed_at": _aware_utc(observed_at)}
+    def due_editions(self, *, limit: int) -> list[dict[str, object]]:
+        """Up to ``limit`` release groups with an album whose edition waits to be placed (0765), each with its stored
+        releases (0408) and those albums."""
         with self._connect(self._database_url) as connection:
-            with _transaction(connection):
-                connection.execute(_START_PLACEMENT_BACKFILL, params)
-                state = _row_mapping(connection.execute(_CLAIM_PLACEMENT_BACKFILL).fetchone())
-                if not state or state.get("completed_at") is not None:
-                    return None
-                groups = [_row_mapping(row) for row in connection.execute(
-                    _PLACEMENT_BATCH, {**params, "library_id": state["library_id"],
-                                       "after": state.get("after_release_group_mbid")}).fetchall()]
-        return {"library_id": state["library_id"], "groups": [
-            {**group, **{key: _pairing_list(group[key]) for key in ("releases", "albums")}} for group in groups]}
+            groups = [_row_mapping(row) for row in connection.execute(
+                _DUE_EDITIONS, {"limit": max(1, min(int(limit), 100))}).fetchall()]
+        return [{**group, **{key: _pairing_list(group[key]) for key in ("releases", "albums")}} for group in groups]
 
-    def finish_edition_placement_batch(self, *, library_id: int, placements: list[dict[str, object]], checked: int,
-                                       after: str | None, completed: bool, observed_at: datetime) -> dict[str, object]:
-        """Store the batch's placements, each only on the release it was made for, and move the cursor, in one
-        transaction. The pass's progress."""
+    def store_read_editions(self, placements: list[dict[str, object]]) -> int:
+        """Store what was read, a placement or that none is known, each only on the release it was read for. How many
+        albums still wait."""
         with self._connect(self._database_url) as connection:
-            with _transaction(connection):
-                if placements:
-                    connection.execute(_STORE_PLACEMENTS, {"library_id": library_id, "rows": json.dumps(placements)})
-                progress = _row_mapping(connection.execute(_ADVANCE_PLACEMENT_BACKFILL, {
-                    "library_id": library_id, "checked": checked, "after": after,
-                    "completed": completed, "observed_at": _aware_utc(observed_at)}).fetchone())
-        return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
-                "completed": progress["completed_at"] is not None}
+            connection.execute(_STORE_READ_EDITIONS, {"rows": json.dumps(placements)})
+            return int(_row_mapping(connection.execute(_EDITIONS_LEFT).fetchone())["left"])
 
     def unsized_series(self, *, limit: int, now: datetime) -> list[str]:
         """Series whose size can still decide their kind, never counted or last counted more
@@ -1157,43 +1141,19 @@ _ADVANCE_GROUP_TAGS_BACKFILL = """
 """
 
 
-# The one-time edition placement pass (0765), on the tags pass's pattern: its row is started once, counting the
-# library's decided groups with an album it can place.
-_UNPLACED = """decision.library_id = {library_id} and decision.release_group_mbid is not null
-              and decision.state = 'release' and decision.edition_placement is null
-              and decision.match_quality <> 'ambiguous'"""
+# The albums whose edition waits to be placed (0765), by its partial index.
+_DUE = """decision.library_id = active_library.library_id and decision.edition_read_due
+             and decision.state = 'release' and decision.release_group_mbid is not null"""
 
-_START_PLACEMENT_BACKFILL = _active_library_cte() + f"""
-    insert into library.musicbrainz_edition_placement_backfill (library_id, total_groups, started_at)
-    select active_library.library_id,
-           (select count(distinct decision.release_group_mbid)
-            from library.local_album_musicbrainz_releases decision
-            where {_UNPLACED.format(library_id="active_library.library_id")}),
-           %(observed_at)s
-    from active_library
-    where not exists (select 1 from library.musicbrainz_edition_placement_backfill backfill
-                      where backfill.library_id = active_library.library_id)
-    on conflict (library_id) do nothing
-"""
-
-_CLAIM_PLACEMENT_BACKFILL = _active_library_cte() + """
-    select backfill.library_id, backfill.after_release_group_mbid::text, backfill.completed_at
-    from library.musicbrainz_edition_placement_backfill backfill
-    join active_library on active_library.library_id = backfill.library_id
-    for update of backfill
-"""
-
-# The next such groups after the cursor, walked in index order (0411), each with its releases by key.
-_PLACEMENT_BATCH = f"""
-    with batch as (
+_DUE_EDITIONS = _active_library_cte() + f"""
+    , batch as (
       select decision.release_group_mbid,
              jsonb_agg(jsonb_build_object(
                'album_key', decision.album_key, 'release_mbid', decision.release_mbid,
                'disc_position', decision.disc_position, 'track_pairing', decision.track_pairing)
                order by decision.album_key) as albums
-      from library.local_album_musicbrainz_releases decision
-      where {_UNPLACED.format(library_id="%(library_id)s")}
-        and (%(after)s::uuid is null or decision.release_group_mbid > %(after)s::uuid)
+      from active_library
+      join library.local_album_musicbrainz_releases decision on {_DUE}
       group by decision.release_group_mbid
       order by decision.release_group_mbid
       limit %(limit)s
@@ -1205,22 +1165,18 @@ _PLACEMENT_BATCH = f"""
     order by batch.release_group_mbid
 """
 
-_STORE_PLACEMENTS = """
+_STORE_READ_EDITIONS = _active_library_cte() + """
     update library.local_album_musicbrainz_releases decision
-    set edition_placement = rows.placement, edition_own_tracks = rows.own_tracks
-    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+    set edition_placement = rows.placement, edition_own_tracks = rows.own_tracks, edition_read_due = false,
+        edition_unplaced_release_mbid = case when rows.placement is null then rows.release_mbid end
+    from active_library, jsonb_to_recordset(%(rows)s::jsonb) as rows(
       album_key text, release_mbid uuid, placement text, own_tracks jsonb)
-    where decision.library_id = %(library_id)s and decision.album_key = rows.album_key
+    where decision.library_id = active_library.library_id and decision.album_key = rows.album_key
       and decision.release_mbid = rows.release_mbid and decision.edition_placement is null
 """
 
-_ADVANCE_PLACEMENT_BACKFILL = """
-    update library.musicbrainz_edition_placement_backfill
-    set checked_groups = checked_groups + %(checked)s,
-        after_release_group_mbid = coalesce(%(after)s::uuid, after_release_group_mbid),
-        completed_at = case when %(completed)s then %(observed_at)s end
-    where library_id = %(library_id)s
-    returning total_groups, checked_groups, completed_at
+_EDITIONS_LEFT = _active_library_cte() + f"""
+    select count(*) as left from active_library join library.local_album_musicbrainz_releases decision on {_DUE}
 """
 
 

@@ -1402,8 +1402,8 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
 # (local_track_id) shows on that track alone, one naming none on every track at its place. An artist rename shows
-# on each track whose artist is still the old name, in any case, as approving it writes them. Returns the albums
-# whose values changed.
+# on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
+# edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
     , {_KEYS_CTE}, scope as (
       select albums.id, keys.library_id, keys.album_key
@@ -1444,6 +1444,25 @@ _SYNC_SQL = _active_library_cte() + f"""
              or albums.corrected_release_year is distinct from album_values.release_year
              or albums.corrected_edition is distinct from album_values.edition)
       returning albums.album_key
+    ), editions_to_read as (
+      update library.local_album_musicbrainz_releases decision
+      set edition_read_due = wanted.due
+      from (
+        select releases.library_id, releases.album_key,
+               releases.state = 'release' and releases.edition_placement is null
+               and coalesce(releases.match_quality, 'ambiguous') <> 'ambiguous'
+               and releases.edition_unplaced_release_mbid is distinct from releases.release_mbid
+               and btrim(coalesce(album_values.edition, albums.metadata ->> 'edition', '')) <> '' as due
+        from scope
+        join album_values on album_values.id = scope.id
+        cross join lateral (select metadata from library.local_albums where id = scope.id offset 0) albums
+        cross join lateral (
+          select * from library.local_album_musicbrainz_releases
+          where library_id = scope.library_id and album_key = scope.album_key offset 0
+        ) releases
+      ) wanted
+      where decision.library_id = wanted.library_id and decision.album_key = wanted.album_key
+        and decision.edition_read_due <> wanted.due
     ), scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
       select tracks.id, tracks.track_number, scope.album_key, track_artist.name as artist_name,

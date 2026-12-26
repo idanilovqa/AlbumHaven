@@ -1081,6 +1081,23 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
+function listHeldAlbums() {
+  const kept = getRelatedFilterCacheState() || {};
+  const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
+  const groups = [
+    ...views.flatMap((view) => [
+      view?.artist_groups, view?.primary_artist_groups, view?.family_artist_groups,
+      view?.related_filter_base_primary_groups, view?.related_filter_base_family_groups,
+    ]),
+    kept.relatedFilterBasePrimaryGroups, kept.relatedFilterBaseFamilyGroups,
+    kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
+    typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
+  ].flatMap((list) => list || []);
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
+}
+
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
 
 function isReusableRootBrowseViewCandidate(view) {
@@ -20760,9 +20777,9 @@ function takeSameTabPlaybackClaim() {
   const raw = getSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   try {
-    const { clientId, claimToken } = JSON.parse(raw || 'null') || {};
+    const { clientId, claimToken, givenBack } = JSON.parse(raw || 'null') || {};
     if (/^[0-9a-f-]{36}$/i.test(String(clientId || '')) && /^[A-Za-z0-9_-]{43}$/.test(String(claimToken || ''))) {
-      return { clientId: String(clientId), claimToken: String(claimToken) };
+      return { clientId: String(clientId), claimToken: String(claimToken), givenBack: givenBack === true };
     }
   } catch (_error) {
     // A damaged record is no identity.
@@ -20770,13 +20787,19 @@ function takeSameTabPlaybackClaim() {
   return null;
 }
 
-/** At unload: the claim this page holds goes to the next page of the same tab. */
+/**
+ * At unload: the claim this page holds, or whose give-back is still unanswered, goes to the next page of the
+ * same tab. A claim given back is marked: that page is the same client, so the server's row reads as its own
+ * and not as another tab's, but its Play is a new claim, which the late give-back cannot end.
+ */
 function keepPlaybackClaimForThisTab() {
   const ownership = getPlaybackOwnershipState();
-  const claim = ownership.activeClaim || ownership.unreleasedClaim || ownership.handedOver?.claim;
+  const releasing = ownership.releasingClaim;
+  const claim = ownership.activeClaim || releasing || ownership.unreleasedClaim || ownership.handedOver?.claim;
   const claimToken = claim?.claimToken;
+  const givenBack = claim === releasing || claim === ownership.unreleasedClaim || !isPlaybackClaimRenewable();
   // Playing, the leaving beacon says it; not playing, the page says now that it is silent.
-  if (claimToken && !isPlaybackClaimRenewable()) {
+  if (claimToken && claim !== releasing && !isPlaybackClaimRenewable()) {
     ownership.activeClaim = null;
     ownership.unreleasedClaim = claim;
     updatePlaybackSoundPermission();
@@ -20784,7 +20807,7 @@ function keepPlaybackClaimForThisTab() {
   }
   if (!claimToken || !ownership.tabId || typeof setSessionStorageItem !== 'function') return false;
   return setSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY,
-    JSON.stringify({ clientId: ownership.tabId, claimToken }));
+    JSON.stringify({ clientId: ownership.tabId, claimToken, ...(givenBack ? { givenBack } : {}) }));
 }
 
 function createPlaybackOwnershipHandoff() {
@@ -21001,7 +21024,7 @@ function endClaimWait() {
 
 // Sent until answered, as nothing else frees the claim: a give-back nobody answered, or the claim this
 // tab's previous page left while this page is not playing. A press never waits for it: a new claim is a new
-// token, which a late give-back cannot delete. Only the inherited token, which a press may renew, is in turn.
+// token, which a late give-back cannot delete. Only an inherited token a press may renew is in turn.
 function retryPlaybackRelease() {
   const ownership = getPlaybackOwnershipState();
   if (ownership.activeClaim || ownership.releasing) return;
@@ -21027,7 +21050,7 @@ function retryPlaybackRelease() {
     announcePlaybackOwnership();
     return true;
   })().finally(() => { ownership.releasing = false; });
-  if (claim === sameTabPlaybackClaim) ownership.pendingOperation = operation;
+  if (claim === sameTabPlaybackClaim && !claim.givenBack) ownership.pendingOperation = operation;
 }
 
 // The pause ends any start still waiting on the browser, and is what makes this tab silent.
@@ -21474,7 +21497,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
         const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
-        const inherited = !claim && !options.takeover && sameTabPlaybackClaim
+        const inherited = !claim && !options.takeover && sameTabPlaybackClaim && !sameTabPlaybackClaim.givenBack
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
         const result = inherited || (handoff
@@ -21521,11 +21544,14 @@ async function claimPlaybackOwnership(track, options = {}) {
   return operation;
 }
 
-/** A grant this tab will not use: given back, and again until the server answers. */
-async function discardPlaybackClaim(result) {
-  await deletePlaybackClaim(result).catch((error) => {
-    if (error?.unanswered) getPlaybackOwnershipState().unreleasedClaim = result;
+/** A claim this tab will not use: given back, and again until the server answers. */
+async function discardPlaybackClaim(claim) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.releasingClaim = claim;
+  await deletePlaybackClaim(claim).catch((error) => {
+    if (error?.unanswered) ownership.unreleasedClaim = claim;
   });
+  if (ownership.releasingClaim === claim) ownership.releasingClaim = null;
 }
 
 /**
@@ -29696,6 +29722,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -29704,6 +29735,66 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
+  pollStatusForLiveChange();
+  if (!held.size) return;
+  // Two reads can answer in either order.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
+  try {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })]));
+    if (read !== oneAlbumCoverReads
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
+      return;
+    }
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -32394,6 +32485,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // Albums whose cover was saved: with nothing else pending, only these are read again.
+  pendingCoverAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -32421,6 +32514,9 @@ function noteLibraryLiveChange(message) {
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else if (String(kind) === 'covers' && !bulk.has('covers')
+        && Array.isArray(refs.cover_album_keys) && refs.cover_album_keys.length) {
+        refs.cover_album_keys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(String(key)));
       } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
@@ -32493,13 +32589,19 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
-    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
+  if (viewKinds.length) {
+    // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
+    const onlyNamedCovers = viewKinds.length === 1 && coverAlbumKeys.size > 0 && inventoryRevision === 0;
+    if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
+    else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
@@ -32528,6 +32630,18 @@ function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
   requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
+}
+
+function refreshLibraryLiveCovers(albumKeys) {
+  const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
+  if (wait > 0) {
+    libraryLiveEvents.pendingKinds.add('covers');
+    albumKeys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(key));
+    scheduleLibraryLiveEventsFlush(wait);
+    return;
+  }
+  libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
+  void refreshAlbumsAfterCoverSave([...albumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {
@@ -44394,6 +44508,25 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   return `/utilities/problematic-files?${params}`;
 }
 
+// A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
+function replaceOlderProblematicRows(items) {
+  const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
+    .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
+  const newer = new Map(items.filter((item) => item?.key && !saving.has(String(item.key)))
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  for (const owner of ['problematicFiles', 'problematicArtistItems']) {
+    const loaded = state.utility[owner] || [];
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
+    if (loaded.some(isOlder)) {
+      state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
+    }
+  }
+}
+
 function scheduleProblematicServerSearch() {
   if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
   problematicServerSearchTimer = 0;
@@ -44455,6 +44588,7 @@ async function searchProblematicFilesOnServer(query) {
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -44483,6 +44617,7 @@ async function loadNextProblematicServerSearchPage() {
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
       const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
       const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      replaceOlderProblematicRows(pageItems);
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
         ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
@@ -49797,6 +49932,32 @@ function orderedCoverAlbumId(album) {
 function savedAlbumCoverFields(savedAlbum) {
   return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => field === 'poor_art_quality'
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
+}
+
+// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
+// it is not drawn again.
+function showSavedAlbumCover(albumKey, savedAlbum) {
+  const savedFields = savedAlbumCoverFields(savedAlbum);
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
+  let changedAlbum = null;
+  listHeldAlbums().forEach((album) => {
+    if (getAlbumRequestKey(album) !== albumKey) return;
+    // A field the server no longer sends belongs to the replaced cover.
+    const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
+    if (Object.keys(fields).every((field) => (
+      JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+    ))) return;
+    Object.assign(album, fields);
+    changedAlbum = album;
+  });
+  if (!changedAlbum) return;
+  preserveDocumentScrollPosition(() => {
+    refreshRenderedAlbumCoverOnly(changedAlbum);
+    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+      && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
+      renderTrackModalRelease(openAlbum);
+    }
+  });
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {

@@ -61,7 +61,7 @@ def test_an_albums_waiting_title_and_year_are_shown_nowhere_until_approved(monke
         for shown in (card, details):
             assert not {"display_title", "display_year"} & set(shown)
         assert heard["album"] == "Harbor Field"
-        assert not _search(setup_url, "Harbor Field Box"), "nor does search find the title that waits"
+        assert not _search(setup_url, "Harbour Field"), "nor does search find the title that waits"
 
     assert_own_values()
     assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending"), "year": ("review", "pending")}, \
@@ -69,9 +69,9 @@ def test_an_albums_waiting_title_and_year_are_shown_nowhere_until_approved(monke
 
     assert decide_album(service, "approve", "rel-harbor", "review") == 2
     card, details, heard = _shown(setup_url, "rel-harbor")
-    assert (card["display_title"], card["display_year"]) == ("Harbor Field Box", "1977")
-    assert (details["display_title"], details["display_year"]) == ("Harbor Field Box", "1977")
-    assert heard["album"] == "Harbor Field Box"
+    assert (card["display_title"], card["display_year"]) == ("Harbour Field", "1977")
+    assert (details["display_title"], details["display_year"]) == ("Harbour Field", "1977")
+    assert heard["album"] == "Harbour Field"
 
     assert decide_album(service, "undo", "rel-harbor", "review") == 2
     assert_own_values()
@@ -163,7 +163,7 @@ def test_0764_marks_only_the_albums_that_show_a_waiting_value_and_the_refresh_cl
     repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         # As stored before: rel-harbor shows the title that waits; rel-cedar's certain match keeps its songs.
-        connection.execute("update library.local_albums set corrected_title = 'Harbor Field Box'"
+        connection.execute("update library.local_albums set corrected_title = 'Harbour Field'"
                            " where album_key = 'rel-harbor'")
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(MIGRATION.read_text(encoding="utf-8"))

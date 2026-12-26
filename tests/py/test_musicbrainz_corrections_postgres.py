@@ -93,7 +93,7 @@ def _corrections(monkeypatch, *, harbor_tier="cautious"):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline", "Guest Singer"))])
         _decide(connection, "rel-cedar")
         # One disc of a box set: local disc 1 is the release's second medium.
-        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier=harbor_tier)
         # A release group alone proposes nothing.
@@ -457,7 +457,7 @@ def test_refresh_stores_each_difference_with_its_kind_and_mode(monkeypatch):
         ("artist", "Amberline", "Amberline & Guest Singer", "track_artist_joined", "review", "pending")]
     # Disc 2 of the box set takes its disc number on each track.
     assert _rows(repository, "rel-harbor") == [
-        ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending"),
+        ("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending"),
         ("disc_number", "1", "2", "disc_split", "auto", "applied"), ("disc_number", "1", "2", "disc_split", "auto", "applied")]
     summaries = {row["album_key"]: row for row in repository.list_summaries()["items"]}
     assert (summaries["rel-cedar"]["auto_count"], summaries["rel-cedar"]["review_count"]) == (1, 1)
@@ -478,7 +478,7 @@ def _waiting_and_automatic(monkeypatch):
                        [_medium(1, ("Don’t Wander", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-cedar")
         # The box set's album title waits for approval beside its automatic disc numbers: the matcher holds back.
-        _store_release(connection, BOX, "Harbor Field Box", _credit("Amberline"),
+        _store_release(connection, BOX, "Harbour Field", _credit("Amberline"),
                        [_medium(1, ("Wrong", "Amberline")), _medium(2, ("Song 1", "Amberline"), ("Song 2", "Amberline"))])
         _decide(connection, "rel-harbor", release=BOX, disc_position=2, tier="cautious")
         _decide(connection, "rel-else", state="release_group")
@@ -659,7 +659,7 @@ def test_clear_applied_hides_applied_and_undone_rows_keeps_waiting_ones_and_stil
     assert service.edits_queue(section="applied")["kinds"] == [], "the applied section is empty"
     assert all(_queue(service, "applied", kind) == {} for kind in applied)
     waiting = {group["kind"]: group["rows"] for group in service.edits_queue(section="review")["kinds"]}
-    assert waiting == {"album_title": 1, "track_artist_joined": 1}, "rows waiting for approval are untouched"
+    assert waiting == {"small_edit": 1, "track_artist_joined": 1}, "rows waiting for approval are untouched"
     assert service.edits_queue(section="review")["write_count"] == 3, "Write to files still writes them"
     with isolatedPostgres._connect(setup_url) as connection:
         kept = connection.execute(
@@ -695,7 +695,7 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     repository.refresh(observed_at=NOW)
     queue = service.edits_queue(section="review")
     waiting = {group["kind"]: group["rows"] for group in queue["kinds"]}
-    assert waiting == {"album_title": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
+    assert waiting == {"small_edit": 1, "track_artist_joined": 1} and queue["write_count"] == 3, \
         "the automatic case and disc number rows are written; nothing waiting is yet"
     artist = {"album_key": "rel-cedar", "field": "artist", "disc_number": 1, "track_number": 2,
               "current_value": "Amberline", "proposed_value": "Amberline & Guest Singer"}
@@ -749,7 +749,7 @@ def test_an_ambiguous_album_without_differences_refreshes_and_needs_no_correctio
     # A stored "needed" group counts the album's rows, and a group never has none.
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set title = 'Harbor Field Box' where album_key = 'rel-harbor'")
+        connection.execute("update library.local_albums set title = 'Harbour Field' where album_key = 'rel-harbor'")
         connection.execute("update library.local_album_musicbrainz_releases set match_quality = 'ambiguous',"
                            " track_order_differs = true where album_key = 'rel-harbor'")
 
@@ -1825,10 +1825,10 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
     before = _rows(repository, "rel-harbor")
-    assert ("album", "Harbor Field", "Harbor Field Box", "album_title", "review", "pending") in before
+    assert ("album", "Harbor Field", "Harbour Field", "small_edit", "review", "pending") in before
     assert any(row[0] == "album_artist" and row[2] == "Amberline & Shade Project" for row in before)
     picked = [{"album_key": "rel-harbor", "field": "album", "disc_number": row["disc_number"],
-               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbor Field Box"}
+               "track_number": row["track_number"], "current_value": "Harbor Field", "proposed_value": "Harbour Field"}
               for row in repository.album_rows(album_key="rel-harbor") if row["field"] == "album"]
     assert service.decide_rows(action="approve", section="review", rows=picked, actor_account_id=None) == 1
     with isolatedPostgres._connect(setup_url) as connection:
@@ -1844,7 +1844,7 @@ def test_an_album_moved_from_a_disc_to_its_own_release_withdraws_the_disc_propos
     repository.refresh(observed_at=NOW)
 
     after = _rows(repository, "rel-harbor")
-    assert not any(row[2] in {"Harbor Field Box", "Amberline & Shade Project"} for row in after), "withdrawn"
+    assert not any(row[2] in {"Harbour Field", "Amberline & Shade Project"} for row in after), "withdrawn"
     assert any(row[0] == "album_artist" and row[2] == "Shade Project" for row in after), "the own release's credit"
     with isolatedPostgres._connect(setup_url) as connection:
         kept = connection.execute(

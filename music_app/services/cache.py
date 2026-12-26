@@ -431,7 +431,10 @@ def _persist_cache_updates(
     )
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
-    queue_journaled_relation_drain(config, connect=getattr(adapter, "_connect", None))
+    from music_app.services.scan_cache_persistence import replay_connect_options
+
+    connect = getattr(adapter, "_connect", None)
+    queue_journaled_relation_drain(config, connect=connect, **replay_connect_options(connect))
     return {**result, "projection_mode": "stale"}
 
 

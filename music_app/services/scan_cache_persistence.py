@@ -88,6 +88,7 @@ from music_app.services.relation_projection_postgres import (
     relation_source_fingerprint,
     replace_artist_search_projection_in_transaction,
 )
+from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 from music_app.services.postgres_connections import session_connection
 
@@ -2716,7 +2717,7 @@ class PostgresScanCacheAdapter:
             with persistence_stage("gallery_refresh_scheduling"):
                 # The journal's owner drains what the save left (R3): it realigns a header behind the
                 # journal's floor itself, then publishes the albums kept for it.
-                queue_journaled_relation_drain(self._config, connect=self._connect)
+                queue_journaled_relation_drain(self._config, connect=self._connect, **replay_connect_options(self._connect))
         except Exception:
             _LOGGER.exception("Unable to schedule scoped gallery refresh after tag edit")
         return result
@@ -4076,7 +4077,8 @@ class PostgresScanCacheAdapter:
         from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
         # The scan's albums and these marks, by key, on the scan's thread.
-        drain_journaled_relations(self._config, connect=self._connect, progress=progress)
+        drain_journaled_relations(
+            self._config, connect=self._connect, progress=progress, **replay_connect_options(self._connect))
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,
@@ -4105,7 +4107,7 @@ class PostgresScanCacheAdapter:
                         _increment_inventory_mutation_revision_sql(),
                     ))).get("inventory_mutation_revision") or 0)
                 return announce(revision, marks)
-            return queue_journaled_relation_drain(self._config, connect=self._connect)
+            return queue_journaled_relation_drain(self._config, connect=self._connect, **replay_connect_options(self._connect))
 
         return after
 
@@ -4210,6 +4212,27 @@ def select_scan_cache_adapter(config: dict[str, object]) -> ScanCacheAdapter:
 
 def _connect(database_url: str) -> Any:
     return _leased_connection(database_url)
+
+
+# The journal's replay keeps one connection for all its batches (398 s for 15,000 albums on a hosted runner),
+# so it leases from the maintenance pool: on a request connection it kept that pool's start-up warm-up waiting
+# and one request connection lent for minutes. A replay that raises at a quick scan's end fails the scan, so
+# its lease waits far longer than the pool's own 30 s: the pool holds every user it has at once, a replay
+# set no limit on the relation lock it queued on before, and half an hour is four times the longest replay
+# measured, yet ends a wait on a holder that never returns.
+REPLAY_LEASE_WAIT_SECONDS = 1800.0
+
+
+def replay_connect_options(connect: Any) -> dict[str, Any]:
+    """The journal replay's connector, for a drain started on the adapter's own connector. A connector given to
+    the adapter (a writer's own factory, a test's) stays the replay's as it is."""
+    return {"replay_connect": _replay_connect} if connect is _connect else {}
+
+
+def _replay_connect(database_url: str) -> Any:
+    return _leased_connection(
+        database_url, workload=MAINTENANCE_WORKLOAD, checkout_timeout_seconds=REPLAY_LEASE_WAIT_SECONDS,
+    )
 
 
 def _published_path_key(path: object) -> str:

@@ -11,7 +11,7 @@ param(
     [string]$GeneratorCommit = '',
     [int]$VariantCount = 0,
     [int]$SourceMaxEdge = 0,
-    [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '17',
+    [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '18',
     # 5432 is the default only on GitHub Actions; elsewhere the isolated test port must be named.
     [ValidateRange(1, 65535)][int]$PostgresPort = $(
         if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }

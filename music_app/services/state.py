@@ -69,7 +69,7 @@ from music_app.services.relation_state import (
     refresh_relation_views_in_state,
 )
 from music_app.services.cover_provider_cache import _BULK_NEGATIVE_CACHE_TTL_SECONDS
-from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.runtime_shutdown import create_daemon_executor, runtime_shutdown_requested
 from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY, refresh_library_state
 from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 from music_app.services.relation_projection_postgres import (
@@ -389,6 +389,10 @@ def _submit_watcher_cover_refresh(
     config: dict[str, object],
     logger: object,
 ) -> None:
+    if runtime_shutdown_requested():
+        # The cover executor takes no work once the app stops: no attempt is spent on a submit that must fail.
+        logger.info("Watcher cover refresh not queued: the app is stopping.")
+        return
     while True:
         with _CACHE_LOCK:
             pending = library_state.get("_watcher_cover_refresh_pending_track_paths")

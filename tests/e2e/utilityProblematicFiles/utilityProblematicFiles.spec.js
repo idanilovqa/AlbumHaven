@@ -862,10 +862,12 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       if (new URL(request.url()).pathname === CORRECTION_PAGES_PATHNAME) pageRequests.push(request.url());
     });
     const filterMs = await stepLogger.step('Choose Data Correction Needed until page 1 is visible', async () => {
-      const startedAt = Date.now();
+      const startedAt = startClock();
       await utilityProblematicFilesActions.applySingleProblemFilter(DATA_CORRECTION_LABEL);
       await utilityProblematicFilesActions.waitForMusicBrainzCorrectionRows();
-      return Date.now() - startedAt;
+      const elapsedMs = performance.now() - startedAt;
+      await stopClock();
+      return elapsedMs;
     });
     const filterOutcome = evaluateTimingBudget(filterMs, READY_BUDGET);
 
@@ -879,10 +881,12 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       editsQueueRequests.push(`${pathname}${search} ${Math.round(timing.responseEnd - timing.requestStart)} ms`);
     });
     const openEditsQueue = async (label) => stepLogger.step(label, async () => {
-      const startedAt = Date.now();
+      const startedAt = startClock();
       await utilityTabBarActions.openTab('edits-queue');
       await utilityEditsQueueActions.waitForUsable('case');
-      return Date.now() - startedAt;
+      const elapsedMs = performance.now() - startedAt;
+      await stopClock();
+      return elapsedMs;
     });
     const editsQueueMs = await openEditsQueue('Open the Edits Queue cold until its kinds and first changes are on screen');
     const editsQueueOutcome = evaluateTimingBudget(editsQueueMs, EDITS_QUEUE_BUDGET);

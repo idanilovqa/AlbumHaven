@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
+import { waitForState } from '../helpers/clockScope.js';
 
 // Settings → Edits Queue (MusicBrainz Delivery 2): the Data Correction kinds and their tables.
 export class UtilityEditsQueueActions {
@@ -7,7 +8,7 @@ export class UtilityEditsQueueActions {
   }
 
   async waitForKind(kind, options = {}) {
-    await this.utilityEditsQueueTab.kindGroup(kind).waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(this.utilityEditsQueueTab.kindGroup(kind), { timeout: options.timeout || 60000 });
   }
 
   // After the page loads at the queue: its start cover is gone and the kind shows its first change, filled in.

@@ -13025,6 +13025,12 @@ _GALLERY_ALBUM_ARTISTS_FILTER = """
                 where keyed.id = any(%(gallery_album_ids)s::bigint[]))"""
 
 
+# Reads the split groups of the statement's own artists only (its ``target_artists``): every row such a statement
+# joins the groups on is one of them, so a request for artists none of whom is split reads no split artist's albums.
+_TARGET_ARTISTS_SPLIT_FILTER = """
+              and split_match.local_artist_id in (select target_artists.id from target_artists)"""
+
+
 def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
     # Reuse the exact eligibility predicate; membership returns identities, ordering fields and each album's
     # eligible track count and duration (root-gallery-v7), which page cards and previews read from the payload
@@ -13599,7 +13605,7 @@ def _selected_artist_sql() -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql()},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
         selected_artist_albums as (
           select distinct
             target_artists.id as artist_id,
@@ -14206,7 +14212,7 @@ def _selected_artist_preview_sql() -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql()},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
         search_candidate_album_ids as materialized (
           select distinct
             library.local_albums.library_id,
@@ -14331,7 +14337,7 @@ def _artist_preview_rows_sql(*, family_only: bool = False) -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql()},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
         search_candidate_album_ids as materialized (
           select distinct
             library.local_albums.library_id,

@@ -3194,6 +3194,61 @@ test('a page standing in for an address never kept, and one shown after no answe
   }
 });
 
+// Runs [source], the script a kept page carries, as that page would: beside [html] and with [worker] as its worker.
+function runInPage(source, html, worker) {
+  const marker = name => new RegExp(`<meta name="album-haven-app-copy"[^>]* ${name}="([^"]*)"`).exec(html)?.[1] ?? null;
+  const active = {
+    postMessage: (message, [port]) => void worker.message(message).then(reply => port.postMessage(reply)),
+  };
+  const never = new Promise(() => {});
+  const window = {
+    MessageChannel, AbortController, isSecureContext: true, location: { href: `${ORIGIN}/` },
+    document: {
+      visibilityState: 'visible', addEventListener() {}, getElementById: () => null,
+      querySelector: selector => (selector.startsWith('meta[name') ? { getAttribute: marker } : null),
+    },
+    navigator: { onLine: true, serviceWorker: { register: () => never, ready: never, getRegistration: async () => ({ active }) } },
+    addEventListener() {}, fetch: () => never, setTimeout: () => 0, clearTimeout() {},
+  };
+  window.window = window;
+  vm.runInNewContext(source, window);
+  return window.AlbumHavenAppCopy;
+}
+
+for (const mode of ['app', 'web']) {
+  test(`a cover saved in a page opened from the copy (${mode}) drops its old picture, through the script inside that page`, async () => {
+    const [saved, other] = ['rewritten', 'other'].map(name => `/cover/${coverReference(name)}?size=480&v=before`);
+    let down = false;
+    const { worker, handle, settled } = setup({
+      mode,
+      respond: (request) => {
+        const url = new URL(request.url);
+        if (down) return new TypeError('Failed to fetch');
+        if (url.pathname.startsWith('/cover/')) return coverResponse(12);
+        if (url.pathname.startsWith('/static/')) {
+          return new Response(APP_COPY_SOURCE, { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } });
+        }
+        return page('acct-a', { body: `${clientTag('v1')}<main>Library</main>` });
+      },
+    });
+    await worker.message({ type: 'save', url: `${ORIGIN}/` });
+    for (const cover of [saved, other]) await handle(resource(cover));
+    await settled();
+    down = true;
+    assert.equal((await handle(resource(saved))).status, 200, 'the old picture is kept');
+    const html = await (await handle(navigation('/'))).text();
+    const [script] = scriptsOf(html);
+
+    const client = runInPage(script, html, worker);
+    assert.equal(client.startedFromCopy, true);
+    client.forgetCovers([coverReference('rewritten')]);
+    await new Promise(resolve => { setTimeout(resolve, 20); });
+
+    await assert.rejects(handle(resource(saved)), TypeError);
+    assert.equal((await handle(resource(other))).status, 200, 'other covers stay kept');
+  });
+}
+
 test("a page the server answers is passed on as the server wrote it", async () => {
   const { handle, save } = scriptedServer({ mode: 'web' });
   await save();

@@ -18,9 +18,9 @@ from tests.py.test_album_bonus_join_apply_live import _songs
 SMALL, LARGE = 20, 4000
 
 
-def _library(connection, *, pairs: int, others: int):
+def _library(connection, *, pairs: int, others: int, other_artists: int = 0):
     """`pairs` bonus albums (2 songs) each decided joined to a main album (3 songs) of one artist, among `others`
-    albums of one song; the ids of the bonus albums."""
+    albums of one song, of the same artist or spread over `other_artists` more; the ids of the bonus albums."""
     token = "bonus-contract-" + uuid4().hex
     library_id = connection.execute("""select libraries.id from app.bootstrap_owners owners
         join library.libraries libraries on libraries.owner_account_id=owners.account_id
@@ -28,16 +28,20 @@ def _library(connection, *, pairs: int, others: int):
           and libraries.library_kind='local'""").fetchone()["id"]
     artist_id = connection.execute("""insert into library.local_artists (library_id,artist_key,name)
         values(%s,%s,'Vessel Choir') returning id""", (library_id, token)).fetchone()["id"]
+    crowd = [row["id"] for row in connection.execute("""insert into library.local_artists (library_id,artist_key,name)
+        select %s, %s || ' ' || n, 'Crowd ' || n from generate_series(1, %s) n returning id""",
+        (library_id, token, other_artists)).fetchall()] or [artist_id]
     connection.execute("""
         with albums as (
           insert into library.local_albums (library_id, artist_id, album_key, title)
-          select %(library_id)s, %(artist_id)s, %(token)s || '::other ' || n, 'Other ' || n
-          from generate_series(1, %(others)s) n returning id
+          select %(library_id)s, (%(crowd)s::bigint[])[n %% cardinality(%(crowd)s::bigint[]) + 1],
+                 %(token)s || '::other ' || n, 'Other ' || n
+          from generate_series(1, %(others)s) n returning id, artist_id
         )
         insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,
                                           track_number, duration_seconds)
-        select %(library_id)s, albums.id, %(artist_id)s, %(token)s || '-' || albums.id, 'Song', 1, 1, 180
-        from albums""", {"library_id": library_id, "artist_id": artist_id, "token": token, "others": others})
+        select %(library_id)s, albums.id, albums.artist_id, %(token)s || '-' || albums.id, 'Song', 1, 1, 180
+        from albums""", {"library_id": library_id, "crowd": crowd, "token": token, "others": others})
     # A stored decision for every other album too, as bonus album of its neighbour: the step reads the records of
     # its own albums by key, whatever the library has stored.
     connection.execute("""

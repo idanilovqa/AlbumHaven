@@ -42,6 +42,7 @@ from music_app.services.musicbrainz_release_identity import (
     certainty_marker,
 )
 from music_app.services.musicbrainz_track_order import track_order_proposals
+from music_app.services.musicbrainz_waiting_albums import asked_again_sql, stored_state_sql
 from music_app.services.release_versions import PART_IN_TITLE
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
@@ -242,6 +243,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'id', albums.id, 'title', albums.title, 'edition', albums.metadata ->> 'edition',
                      'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
+                     'stored_state', """ + stored_state_sql("decision") + """,
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
@@ -255,6 +257,8 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
             left join library.local_album_artist_identities identities
               on identities.library_id = albums.library_id and identities.album_key = albums.album_key
+            left join library.local_album_musicbrainz_releases decision
+              on decision.library_id = albums.library_id and decision.album_key = albums.album_key
             left join library.local_album_filename_evidence evidence
               on evidence.library_id = albums.library_id and evidence.subject_kind = 'album'
              and evidence.album_key = albums.album_key
@@ -1368,7 +1372,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
             and (releases.album_key is null
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
-                          or releases.diagnostic = 'budget_exhausted'
+                          or """ + asked_again_sql("releases") + """
                           or """ + _DISCOGS_FOUND_SINCE_SQL + """
                           or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
     ), inserted as (
@@ -1396,7 +1400,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
         and (%(force)s or releases.album_key is null
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """
-                      or releases.diagnostic = 'budget_exhausted'
+                      or """ + asked_again_sql("releases") + """
                       or """ + _DISCOGS_FOUND_SINCE_SQL + """
                       or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
     ), albums_inserted as (

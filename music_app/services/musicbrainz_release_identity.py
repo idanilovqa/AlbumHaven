@@ -2625,13 +2625,16 @@ class MusicBrainzAlbumReleaseProcessor:
             # Network-free: the Latin titles search finds tracks by (0255).
             refreshed = self._repository.refresh_latin_titles()
             return {"processed": True, "state": "succeeded"} if refreshed else stored
+        # Here, not above: that module reads this one's version.
+        from music_app.services.musicbrainz_waiting_albums import CONTINUES, settle_waiting, waiting_first
+
         job_id = int(job["id"])
-        outcomes = []
+        outcomes, unasked = [], False
         try:
             contexts = self._repository.load_context(job_id=job_id, worker_id=worker_id)
         except CopiesOutOfDate:
             return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
-        for context in contexts:
+        for context in map(waiting_first, contexts):
             outcome = resolve_album_releases(context, client=self._client)
             classification = str(outcome.get("classification") or "invalid_response")
             if classification != "complete":
@@ -2652,15 +2655,15 @@ class MusicBrainzAlbumReleaseProcessor:
                     not context.get("artist_mbid") and names_no_artist(context.get("local_name"))):
                 outcome = artistless_decisions(context, outcome)
             self._add_discogs_sections(context, outcome)
+            unasked |= settle_waiting(context, outcome, continues=job.get("reason") == CONTINUES)
             outcomes.append({**outcome, "artist_mbid": context.get("artist_mbid")})
         self._repository.record(job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
-        if job.get("local_artist_id") and any(album.get("diagnostic") == "budget_exhausted"
-                                              for outcome in outcomes for album in outcome.get("albums") or []):
-            # Albums the job's requests did not reach are asked by the artist's next job, after a rest, so an
-            # album that uses up every job's requests occupies no worker. The sweep stays the backstop.
-            self._repository.enqueue(reason="album_release_continues", observed_at=observed_at + ASK_WAITING_AGAIN_IN,
+        if job.get("local_artist_id") and unasked:
+            # Albums the job's requests did not reach are asked first by the artist's next job, after a rest.
+            # The sweep stays the backstop.
+            self._repository.enqueue(reason=CONTINUES, observed_at=observed_at + ASK_WAITING_AGAIN_IN,
                                      local_artist_id=int(job["local_artist_id"]))
         self._size_new_series(observed_at)
         if job.get("target_kind") == "album":

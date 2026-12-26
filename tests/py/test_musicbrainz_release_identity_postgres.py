@@ -2028,3 +2028,49 @@ def test_only_artists_with_a_bonus_join_candidate_are_decided_again(monkeypatch)
             " from library.local_albums where id = %s", (albums["harbor"],))
         connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
     assert repository.enqueue_bonus_join_candidates(observed_at=NOW) == 0
+
+
+def test_an_album_no_job_finishes_is_asked_first_once_and_then_waits_for_the_usual_re_check(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    asked, clock = [], {"now": NOW}
+
+    def resolve(context, client):
+        # Harbor Field takes every request: an album after it is not reached.
+        asked.append([(album["title"], album["stored_state"]) for album in context["albums"]])
+        reached, results = True, []
+        for album in context["albums"]:
+            reached = reached and album["title"] != "Harbor Field"
+            results.append({"local_album_id": album["id"], "local_title": album["title"], "state": "unresolved",
+                            "signals": [], "diagnostic": "no_title_match" if reached else "budget_exhausted"})
+        return {"classification": "complete", "albums": results, "release_groups": {}, "releases": {}}
+
+    monkeypatch.setattr(module, "resolve_album_releases", resolve)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: clock["now"])
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    assert repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"]) == 1
+
+    processor.process_next(worker_id="w")
+    clock["now"] = NOW + module.ASK_WAITING_AGAIN_IN
+    processor.process_next(worker_id="w")
+
+    assert asked == [[("Amber Cedar", None), ("Harbor Field", None)],
+                     [("Harbor Field", "waiting"), ("Amber Cedar", "decided")]]
+    assert {key: row["diagnostic"] for key, row in _rows(setup_url).items()} == {
+        "rel-cedar": "no_title_match", "rel-harbor": "budget_exhausted"}
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from ops.metadata_enrichment_jobs where job_kind = %s"
+                                  " and state <> 'succeeded'", (JOB_KIND,)).fetchone()["n"] == 0
+    sweep = {"reason": "album_release_sweep", "local_artist_id": ids["amber"]}
+    assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(minutes=15)) == 0
+    # One a lost next job left waiting is the sweep's.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set signals = '{}'"
+                           " where album_key = 'rel-harbor'")
+    assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(minutes=15)) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+        connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
+                           " where album_key = 'rel-harbor'")
+    assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(days=31)) == 1

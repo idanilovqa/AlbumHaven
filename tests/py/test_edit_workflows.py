@@ -1517,6 +1517,7 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
         prevalidate_structural_tag_edit=lambda **_kwargs: None,
         prepare_tag_edit_intent=lambda *, changes: events.append(("prepared", changes)) or "intent-1",
         mark_tag_edit_files_verified=lambda intent_id: events.append(("verified", intent_id)),
+        check_rating_choice=lambda _updates: None,
     )
 
     assert result["ok"] is True
@@ -1538,6 +1539,8 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
     timing_snapshot = queued[0]["timing_recorder"].snapshot()
     assert timing_snapshot["operation_id"] == "save-1"
     assert timing_snapshot["phase_timings_ms"]["reservation_wait"] == 0.0
+    assert timing_snapshot["phase_timings_ms"]["edit_validation"] >= 0
+    assert timing_snapshot["phase_timings_ms"]["rating_question"] >= 0
     assert timing_snapshot["phase_timings_ms"]["intent_prepare"] >= 0
     assert timing_snapshot["phase_timings_ms"]["media_writes"] >= 0
     assert timing_snapshot["phase_timings_ms"]["files_verified_checkpoint"] >= 0

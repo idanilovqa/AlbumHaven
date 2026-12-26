@@ -463,7 +463,7 @@ class FileStepsPostgres:
         """Take an approved broken file out of the library: its path ignored and the file recorded for the Recycle
         Bin (replaced_files_postgres), then its track retired; the readable reason it stayed, or None. The app itself
         moves and deletes nothing. A failure past the record leaves the step planned: recovery retires the track."""
-        from music_app.services import library_file_changes, old_files_waiting, replaced_files_postgres
+        from music_app.services import library_file_changes, replaced_files_postgres
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
             acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
@@ -492,7 +492,6 @@ class FileStepsPostgres:
                     replaced_files_postgres.hand_over(
                         connection, library_id=library_id, album_key=album_key, kind="broken", step_id=step, file=move,
                         cannot=replaced_files_postgres.cannot_be_handed(self._config))
-                old_files_waiting.announce()
                 self._retire_removed(root[0], path)
             self.finish(step, "done")
         finally:

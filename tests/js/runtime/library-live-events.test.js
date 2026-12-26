@@ -74,7 +74,6 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
-    refreshEditsQueueOldFiles: async () => { calls.oldFiles = (calls.oldFiles || 0) + 1; },
     serializeLibrarySettingsDraft: (value) => JSON.stringify(value),
   };
   if (channel) {
@@ -468,18 +467,4 @@ test('bounded interaction: a refused stream after many failed reconnects schedul
     growth: { metric: 'timers', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
-});
-
-test('a settled old file refreshes the Edits Queue rows waiting for it and nothing else', () => {
-  const { context, calls, runTimers } = load();
-  context.startLibraryLiveEvents(1);
-  const [source] = FakeEventSource.instances;
-  source.emit('change', { kinds: ['edits_queue'], refs: {} }, '2');
-  source.emit('change', { kinds: ['edits_queue'], refs: {} }, '3');
-  runTimers();
-  assert.deepEqual([calls.oldFiles, calls.viewRefreshes, calls.settings], [1, 0, 0]);
-
-  source.emit('resync', { head: 9 }, '9');
-  runTimers();
-  assert.equal(calls.oldFiles, 2);
 });

@@ -16,8 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from music_app.routes import recycle_bin_helper_asgi as routes
-from music_app.services import (
-    old_files_waiting, private_route_boundary, recycle_bin_helper_key as helper_key, recycle_bin_pass, replaced_files_postgres)
+from music_app.services import private_route_boundary, recycle_bin_helper_key as helper_key, replaced_files_postgres
 from music_app.services.current_actor import CurrentActor
 from tests.py.asgi_testing import run_asgi_request
 
@@ -69,7 +68,6 @@ def app(monkeypatch):
     monkeypatch.setattr(replaced_files_postgres, "cannot_be_handed", lambda config: (
         None if config["ALBUM_HAVEN_RECYCLE_BIN_ENABLED"] else "switched_off"))
     monkeypatch.setattr("music_app.services.library_roots.get_library_roots", lambda _config: [])
-    monkeypatch.setattr(old_files_waiting, "_helper_seen_at", None)
     asked = app.state.asked = []
 
     def waiting(_connection, library_id, _roots, **options):
@@ -127,9 +125,7 @@ def test_no_other_key_and_no_signed_in_session_opens_them(app, monkeypatch, key)
                                   ("POST", "/api/recycle-bin/results", {"json_body": RESULT})):
         status, _headers, text = _ask(app, method, path, key=key, headers=session, **options)
         assert status == 401 and "Tide Tables" not in text
-    # A question that would be held is refused as well, and nobody without the key counts as a helper.
-    assert _ask(app, "GET", "/api/recycle-bin/files", key=key, headers=session, query={"wait": "true"})[0] == 401
-    assert app.state.asked == [] and not old_files_waiting.being_moved()
+    assert app.state.asked == []
 
 
 def test_the_key_opens_no_other_route(app):
@@ -148,7 +144,6 @@ def test_a_server_that_may_not_change_files_names_none(app, switch):
     app.state.config[switch] = False
     _status, _headers, text = _ask(app, "GET", "/api/recycle-bin/files")
     assert json.loads(text) == {"files": [], "next_after": None} and app.state.asked == []
-    assert not old_files_waiting.being_moved(), "a helper that is given nothing moves nothing"
 
 
 @pytest.mark.parametrize("change,status", [
@@ -225,8 +220,7 @@ class _App:
     def __init__(self, *pages, refuses=()):
         self.pages, self.refuses, self.told = list(pages), refuses, []
 
-    def files(self, after, *, again, wait):
-        assert again and not wait
+    def files(self, after):
         self.told.append(("files", after))
         return self.pages.pop(0)
 
@@ -242,15 +236,15 @@ def _page(*steps, after=None):
 def test_each_waiting_file_is_taken_once_and_its_result_told():
     app = _App(_page(1, 2, after=2), _page(5, 6), refuses={6})
     results = {1: ("in_bin", None), 2: ("not_moved", "in_use"), 5: None, 6: ("gone", None)}
-    counted = recycle_bin_pass.run(app, lambda file: results[file["step_id"]])
+    counted = program.run(app, lambda file: results[file["step_id"]])
     assert app.told == [("files", 0), (1, "in_bin", None), (2, "not_moved", "in_use"), ("files", 2),
                         (6, "gone", None)]
     assert counted == {"in_bin": 1, "not_moved": 1, "left for later": 1, "not recorded": 1}
 
 
 def test_a_list_that_does_not_go_on_ends_the_run():
-    with pytest.raises(recycle_bin_pass.PassStopped):
-        recycle_bin_pass.run(_App(_page(after=0)), lambda _file: None)
+    with pytest.raises(program.HelperFailed):
+        program.run(_App(_page(after=0)), lambda _file: None)
 
 
 @pytest.mark.parametrize("address", ["http://192.0.2.7:5000", "http://music.test", "ftp://127.0.0.1", "127.0.0.1:5000",
@@ -292,16 +286,16 @@ def test_the_program_speaks_the_routes_own_words_and_follows_no_redirect(listeni
     server = program.Server(address, KEY)
     answers += [(200, {}, _page()), (200, {}, {"recorded": True}), (409, {}, {}),
                 (302, {"Location": f"{address}/elsewhere"}, {}), (401, {}, {})]
-    assert server.files(3, again=True, wait=False) == _page()
+    assert server.files(3) == _page()
     assert server.report(FILE, "not_moved", "too_large") is True
     assert server.report(FILE, "in_bin", None) is False
     with pytest.raises(program.HelperFailed, match="302"):
-        server.files(0, again=False, wait=True)
+        server.files(0)
     with pytest.raises(program.HelperFailed, match="does not take this key"):
-        server.files(0, again=False, wait=True)
+        server.files(0)
     assert [(method, path, key) for method, path, key, _body in seen] == [
-        ("GET", "/api/recycle-bin/files?after=3&again=true&wait=false", KEY), *[("POST", "/api/recycle-bin/results", KEY)] * 2,
-        *[("GET", "/api/recycle-bin/files?after=0&again=false&wait=true", KEY)] * 2]
+        ("GET", "/api/recycle-bin/files?after=3&again=true", KEY), *[("POST", "/api/recycle-bin/results", KEY)] * 2,
+        *[("GET", "/api/recycle-bin/files?after=0&again=true", KEY)] * 2]
     assert json.loads(seen[1][3]) == RESULT
 
 
@@ -311,41 +305,14 @@ def test_the_program_starts_without_the_app_and_names_neither_key_nor_folder(lis
     answers.append((401, {}, {}))
     key_file = tmp_path / "helper.key"
     key_file.write_text(KEY, encoding="ascii")
-    done = subprocess.run([sys.executable, _SPEC.origin, "--server", address, "--key-file", str(key_file),
-                           "--once"],
+    done = subprocess.run([sys.executable, _SPEC.origin, "--server", address, "--key-file", str(key_file)],
                           capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout) == (1, "")
     assert done.stderr.strip() == "The Recycle Bin helper stopped: the app does not take this key."
     loaded = subprocess.run([sys.executable, "-c", "import importlib.util, sys\n"
                              f"spec = importlib.util.spec_from_file_location('helper', {_SPEC.origin!r})\n"
                              "module = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n"
-                             "assert module.recycle_bin.take and module.recycle_bin_pass.keep_running\n"
+                             "assert module.load_recycle_bin().take\n"
                              "assert 'config' not in sys.modules and 'fastapi' not in sys.modules"],
                             capture_output=True, text=True, timeout=60)
     assert loaded.returncode == 0, loaded.stderr
-
-
-@windows_only
-def test_the_staying_program_asks_again_with_the_key_as_its_file_holds_it_now(listening, tmp_path, monkeypatch, capsys):
-    """The app came back with a new key: the helper reads it and goes on, saying once why it waited."""
-    address, seen, answers = listening
-    answers += [(401, {}, {}), (401, {}, {}), (200, {}, _page()), (200, {}, _page())]
-    key_file = tmp_path / "helper.key"
-    key_file.write_text(OTHER, encoding="ascii")
-
-    class _Stop:
-        waited = 0
-
-        def is_set(self):
-            return not answers
-
-        def wait(self, _seconds):
-            self.waited += 1
-            if self.waited == 2:
-                key_file.write_text(KEY, encoding="ascii")
-
-    monkeypatch.setattr(program.threading, "Event", _Stop)
-    assert program.main(["--server", address, "--key-file", str(key_file)]) == 0
-    assert [key for _method, _path, key, _body in seen] == [OTHER, OTHER, KEY, KEY]
-    said = capsys.readouterr()
-    assert said.out == "" and said.err == "The Recycle Bin helper waits: the app does not take this key.\n"

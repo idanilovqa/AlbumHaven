@@ -970,48 +970,6 @@ function refreshEditsQueueAfterChange() {
   return null;
 }
 
-const EDITS_QUEUE_OLD_FILES_LIMIT = 100;
-
-// An old file was settled (the live event stream): the finished rows listed as waiting for theirs say it by themselves,
-// in place. One read at a time; a change told meanwhile is read after it. Rows not listed yet arrive as they are.
-async function refreshEditsQueueOldFiles() {
-  if (editsQueue.loading) {
-    editsQueue.outdated = true;
-    return;
-  }
-  if (editsQueue.oldFilesReading) {
-    editsQueue.oldFilesAgain = true;
-    return;
-  }
-  editsQueue.oldFilesReading = true;
-  try {
-    do {
-      editsQueue.oldFilesAgain = false;
-      await Promise.allSettled([...editsQueue.pageReads.values()]);
-      const waiting = Object.values(editsQueue.pages).flatMap((page) => page.rows).filter((row) => row.old_file_waits);
-      const ids = [...new Set(waiting.map((row) => row.change_id))].slice(0, EDITS_QUEUE_OLD_FILES_LIMIT);
-      if (!ids.length) return;
-      const payload = await readEditsQueueJson(`/api/musicbrainz/corrections/old-files?changes=${ids.join(',')}`);
-      applyEditsQueueOldFiles(payload.changes || {});
-    } while (editsQueue.oldFilesAgain);
-  } catch {
-    // The rows keep what they say; the next event or opening the queue reads them again.
-  } finally {
-    editsQueue.oldFilesReading = false;
-  }
-}
-
-function applyEditsQueueOldFiles(changes) {
-  const kinds = new Set();
-  Object.entries(editsQueue.pages).forEach(([key, page]) => {
-    const told = (row) => (row.old_file_waits ? changes[row.change_id] : null);
-    if (!page.rows.some((row) => told(row) && (told(row).old_file !== (row.old_file || '') || !told(row).old_file_waits))) return;
-    page.rows = page.rows.map((row) => (told(row) ? { ...row, ...told(row) } : row));
-    kinds.add(key.slice(key.indexOf(':') + 1));
-  });
-  kinds.forEach((kind) => renderEditsQueueKind(kind));
-}
-
 function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};

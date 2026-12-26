@@ -2,8 +2,8 @@
 
 A step publishes its change first; ``hand_over`` then records the old file here, in the transaction that finishes the
 step, and the file stays in its folder, ignored by scans (its path's 'original' handoff). ``waiting`` gives a helper in
-the signed-in desktop session (or this server, where it runs in one) a few files at a time, each only while the songs'
-new files are there and nobody plays it; ``report`` takes its answer (services/recycle_bin.take). The path is read by scans again once the file is out of
+the signed-in desktop session a few files at a time, each only while the songs' new files are there and nobody plays
+it; ``report`` takes its answer (services/recycle_bin.take). The path is read by scans again once the file is out of
 its folder, or left there for good; a file the bin cannot take stays ignored. Every statement is keyed.
 
 The finished split or conversion itself (library.replaced_file_changes) holds what became of each old file, for its
@@ -48,7 +48,7 @@ _HAND_OVER_SQL = """
           created_at = now(), reported_at = excluded.reported_at
       where held.step_id <> excluded.step_id
 """
-# A page of the partial index on the open files; ``again`` adds the ones that were in use.
+# A page of the partial index on the open files; ``again`` adds the ones that were in use at the last start.
 _OPEN_SQL = """
     select library_id, step_id, path, album_key, root_id, change_id, volume_id, object_id, size_bytes, mtime_ns,
            track_ids, state, reason
@@ -113,8 +113,6 @@ _CHANGE_TO_LOG_SQL = """
       and disc_number = %(disc_number)s and track_number = %(track_number)s and current_value = %(current_value)s
       and proposed_value = %(proposed_value)s and run_id = %(run_id)s::uuid for update
 """
-# Open pages read the change's sentence again (their live event stream, 0189).
-_TELL_PAGES_SQL = "select library.note_change(%(library_id)s::bigint, null::bigint, 'edits_queue')"
 _KEEP_LOG_ENTRY_SQL = "update library.replaced_file_changes set log_entry = %(entry)s::jsonb where id = %(change_id)s"
 _ALBUM_NAMES_SQL = """
     select albums.title as album_title,
@@ -211,23 +209,10 @@ def is_recorded(connection: Any, library_id: int, step_id: int, path: str) -> bo
         "library_id": int(library_id), "step_id": int(step_id), "path": str(path)}).fetchone() is not None
 
 
-def page(connection: Any, config: Mapping[str, object], library_id: int, *, may_write: bool, after: int,
-         again: bool) -> dict[str, object]:
-    """``waiting`` for whoever moves the files, with the drive's file ID as a number; none while this server may not
-    change files (``may_write``): a copy of a library names files that are not its own."""
-    from music_app.services.library_roots import get_library_roots
-
-    if not may_write or cannot_be_handed(config) is not None:
-        return {"files": [], "next_after": None, "open": False}
-    found = waiting(connection, library_id, get_library_roots(dict(config)), after=after, again=again, config=config)
-    return {**found, "files": [{**file, "object_id": None if file["object_id"] is None else int(file["object_id"])}
-                               for file in found["files"]]}
-
-
 def waiting(connection: Any, library_id: int, roots: Iterable[Mapping[str, object]], *, after: int = 0,
             again: bool = False, config: Mapping[str, object] | None = None) -> dict[str, object]:
-    """The next files for the helper after step ``after``: {"files": [...], "next_after": step id or None, "open":
-    whether any was open, given or not}. ``again``: also the ones that were in use. A file being played, one whose root is not configured now and one whose songs' new
+    """The next files for the helper after step ``after``: {"files": [...], "next_after": step id or None}. ``again``:
+    also the ones that were in use. A file being played, one whose root is not configured now and one whose songs' new
     files cannot be seen now are left for a later request. A file whose song has lost its new file is the only whole
     copy left: it is kept for good, and scans read it again."""
     from music_app.services.library_file_changes import originals_playing
@@ -235,7 +220,7 @@ def waiting(connection: Any, library_id: int, roots: Iterable[Mapping[str, objec
     rows = [dict(row) for row in connection.execute(_OPEN_SQL, {
         "library_id": int(library_id), "after": int(after), "again": bool(again), "limit": BATCH}).fetchall()]
     if not rows:
-        return {"files": [], "next_after": None, "open": False}
+        return {"files": [], "next_after": None}
     root_paths = {str(root.get("id") or ""): str(root.get("path") or "").rstrip("\\/") for root in roots}
     playing = originals_playing(connection, library_id, {str(row["path"]) for row in rows}, config=config)
     track_ids = sorted({int(track_id) for row in rows for track_id in row["track_ids"]})
@@ -261,7 +246,7 @@ def waiting(connection: Any, library_id: int, roots: Iterable[Mapping[str, objec
                 "library_id", "step_id", "path")}).fetchone()
             if found is not None and _is_open(dict(found)):  # Not settled by a report meanwhile.
                 settle(connection, dict(found), KEPT, None)
-    return {"files": files, "next_after": int(rows[-1]["step_id"]) if len(rows) == BATCH else None, "open": True}
+    return {"files": files, "next_after": int(rows[-1]["step_id"]) if len(rows) == BATCH else None}
 
 
 def _is_open(row: Mapping[str, object]) -> bool:
@@ -328,7 +313,6 @@ def settle(connection: Any, row: Mapping[str, object], state: str, reason: str |
         "failed": first_failure, "old_file": _old_file(step_id, path, state, reason)}).fetchone()
     if change is not None:
         change = dict(change)
-        connection.execute(_TELL_PAGES_SQL, {"library_id": library_id})
         if change["log_entry"] is not None:
             _append(connection, library_id, _with_old_files(change["log_entry"], change["old_files"]))
         if change["album_key"] is not None:

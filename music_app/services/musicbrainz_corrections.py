@@ -16,9 +16,7 @@ from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
-from music_app.services import old_files_waiting
-from music_app.services.recycle_bin import IN_USE
-from music_app.services.replaced_file_texts import WAITING, old_files_text, waiting_said
+from music_app.services.replaced_file_texts import old_files_text
 
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
@@ -60,16 +58,8 @@ def _with_old_file(rows: list[dict[str, object]]) -> list[dict[str, object]]:
     """A finished split's or conversion's row with what became of its old files, in words."""
     for row in rows:
         if old_files := row.pop("old_files", None):
-            row.update(_old_file_told(old_files))
+            row["old_file"] = old_files_text(old_files.values())
     return rows
-
-
-def _old_file_told(old_files: Mapping[str, Mapping[str, object]]) -> dict[str, object]:
-    """The sentence as it is true now, and whether one is still open (waiting, or in use and tried again): the page
-    then reads it again when told."""
-    waits = any(file["state"] == WAITING or file["reason"] == IN_USE for file in old_files.values())
-    said = waiting_said(old_files_waiting.being_moved()) if waits else None
-    return {"old_file": old_files_text(old_files.values(), waiting=said), "old_file_waits": waits}
 
 
 def next_auto_submit_at(settings: Mapping[str, object], now: datetime) -> datetime | None:
@@ -165,11 +155,6 @@ class MusicBrainzCorrectionService:
         return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
                        "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
                 for kind, page in pages.items()}
-
-    def old_files(self, *, change_ids: list[int]) -> dict[int, dict[str, object]]:
-        """What became of the old files of the finished changes named, as their Edits Queue rows say it."""
-        return {change_id: _old_file_told(old_files)
-                for change_id, old_files in self._repository.old_files(change_ids=change_ids).items()}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None, split_format: str | None = None) -> int:

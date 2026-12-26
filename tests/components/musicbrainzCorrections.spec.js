@@ -569,9 +569,7 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
 // A finished split and conversion stay listed with what became of the old file: the sentence comes from the server.
 const OLD_FILES = {
   split: '“Fixture Tidewater Hours.mp3” could not be moved to the Recycle Bin: there is not enough room in it. The old file stays in its folder.',
-  convert: '“Fixture Low Tide.ape” was moved to the Recycle Bin.',
-  moving: '“Fixture Tidewater Hours.mp3” is being moved to the Recycle Bin.',
-  moved: '“Fixture Tidewater Hours.mp3” was moved to the Recycle Bin.' };
+  convert: '“Fixture Low Tide.ape” was moved to the Recycle Bin.' };
 for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
   ['desktop', { width: 1440, height: 900 }]]) {
   test(`on ${name} a finished split and conversion say what became of the old file, with no Undo`, async ({ page }) => {
@@ -626,27 +624,6 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       return decideEditsQueueTop('undo');
     });
     expect(await page.evaluate(() => window.finishedPosts)).toEqual([]);
-
-    // A file on its way: the open page says so, and changes the line by itself, in place, once the file is in the bin.
-    await page.evaluate((said) => {
-      const page = editsQueue.pages['applied:one_file_split'];
-      page.rows = [{ ...page.rows[0], change_id: 7, old_file: said.moving, old_file_waits: true }];
-      renderEditsQueueKind('one_file_split');
-    }, OLD_FILES);
-    const old = detail.getByText('Old file', { exact: true }).first().locator('xpath=..');
-    await expect(old).toContainText(OLD_FILES.moving);
-    const place = (await queueRow(detail, /Fixture Tidewater Hours/).first().boundingBox()).y;
-    await page.evaluate((said) => {
-      window.fetch = async (url) => {
-        window.finishedPosts.push(url);
-        return { ok: true, status: 200, json: async () => ({ changes: { 7: { old_file: said.moved, old_file_waits: false } } }) };
-      };
-      return refreshEditsQueueOldFiles();
-    }, OLD_FILES);
-    await expect(old).toContainText(OLD_FILES.moved);
-    await expect(detail.getByText(OLD_FILES.moving, { exact: true })).toHaveCount(0);
-    expect((await queueRow(detail, /Fixture Tidewater Hours/).first().boundingBox()).y).toBe(place);
-    expect(await page.evaluate(() => window.finishedPosts)).toEqual(['/api/musicbrainz/corrections/old-files?changes=7']);
   });
 }
 

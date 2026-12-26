@@ -797,7 +797,6 @@ def create_asgi_app():
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
         _app.state.musicbrainz_corrections_writer = None
-        _app.state.recycle_bin_mover = None
 
         async def shutdown_resources() -> None:
             _app.state.library_warmup_thread.request_stop()
@@ -887,11 +886,6 @@ def create_asgi_app():
                     "musicbrainz corrections writer",
                     lambda: _app.state.musicbrainz_corrections_writer.stop()
                     if getattr(_app.state, "musicbrainz_corrections_writer", None) is not None else None,
-                ),
-                (
-                    "recycle bin pass",
-                    lambda: asyncio.to_thread(_app.state.recycle_bin_mover.stop)
-                    if getattr(_app.state, "recycle_bin_mover", None) is not None else None,
                 ),
                 (
                     "library watch supervisor",
@@ -1014,15 +1008,8 @@ def create_asgi_app():
 
                 corrections_writer = LibraryDataCorrectionsWriter(_app)
                 corrections_writer.start()
-                from music_app.routes.musicbrainz_corrections_writer_asgi import (
-                    MusicBrainzCorrectionsWriter, file_writes_enabled)
+                from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
 
-                from music_app.services import old_files_waiting
-                from music_app.services.recycle_bin_mover import RecycleBinMover
-
-                old_files_waiting.start(asyncio.get_running_loop())
-                _app.state.recycle_bin_mover = RecycleBinMover(_app.state.config, file_writes_enabled)
-                _app.state.recycle_bin_mover.start()
                 # The Edits Queue's Write to files and Auto submit; it writes only with its switch on.
                 _app.state.musicbrainz_corrections_writer = MusicBrainzCorrectionsWriter(_app)
                 _app.state.musicbrainz_corrections_writer.start()

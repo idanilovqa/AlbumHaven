@@ -301,7 +301,7 @@ def test_the_log_entry_says_what_became_of_the_old_file_and_a_failure_has_an_ent
     connection, _folder, _new = songs
     path = _old(songs, 1, "1.ape", queue_row=ROW)
     replaced.log_change(connection, library_id=LIBRARY, album_key="rel-cedar", queue_row=ROW, entry=ENTRY)
-    made = ("Files converted", "Tide Tables: 1 file → FLAC", ["1.flac"])
+    made = ("Files converted", "Tide Tables: 1 file → FLAC. “1.ape” is still in its folder.", ["1.flac"])
     assert _log(connection) == [made]
 
     failure = "“1.ape” could not be moved to the Recycle Bin: the file is in use. The old file stays in its folder."
@@ -343,32 +343,6 @@ def test_an_album_that_left_the_library_takes_its_row_from_the_queue_but_not_its
     assert _log(connection)[0][1] == "Tide Tables: 1 file → FLAC. “1.ape” was moved to the Recycle Bin."
 
 
-def test_open_pages_are_told_of_each_file_settled_and_read_its_change_again_by_its_id(songs):
-    connection, _folder, _new = songs
-    path = _old(songs, 1, "1.ape", queue_row=ROW)
-    repository = corrections.MusicBrainzCorrectionsPostgresRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://test"}, connect=lambda _url: _Held(connection))
-    change = connection.execute("select id from library.replaced_file_changes").fetchone()["id"]
-    told = lambda: connection.execute(  # noqa: E731
-        "select count(*) as told from library.change_events where library_id = %s and 'edits_queue' = any(kinds)",
-        (LIBRARY,)).fetchone()["told"]
-
-    def files():
-        [(found, old)] = repository.old_files(change_ids=[change, change + 1000]).items()
-        assert found == change
-        return [(file["name"], file["state"], file["reason"]) for file in old.values()]
-
-    before = told()
-    assert files() == [("1.ape", "waiting", None)]
-    for count, (state, reason) in enumerate([("not_moved", "in_use"), ("not_moved", "in_use"), ("in_bin", None)]):
-        if state == "in_bin":
-            os.remove(path)
-        with connection.transaction():
-            _report(connection, 1, state, reason)
-        assert files() == [("1.ape", state, reason)]
-        assert told() - before == (1, 1, 2)[count], "the same answer again tells nobody"
-
-
 def test_a_finished_change_is_found_by_its_key_and_is_never_written_again(songs):
     connection, _folder, _new = songs
     _old(songs, 1, "1.ape", queue_row=ROW)
@@ -380,7 +354,6 @@ def test_a_finished_change_is_found_by_its_key_and_is_never_written_again(songs)
         for sql, params in (
                 ("select * from library.replaced_file_changes where library_id = %(library_id)s and album_key = 'rel-cedar'",
                  {"library_id": LIBRARY}),
-                (corrections._OLD_FILES_SQL, {"change_ids": [1]}),
                 (replaced._CHANGE_TO_LOG_SQL, {**ROW, "library_id": LIBRARY, "album_key": "rel-cedar"}),
                 (replaced._SETTLE_CHANGE_SQL, {"change_id": 1, "step": "1", "now": datetime.now(timezone.utc),
                                                "failed": False, "old_file": "{}"})):

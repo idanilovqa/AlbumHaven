@@ -157,6 +157,9 @@
     "integration.discogs_artists": {
       "kind": "global"
     },
+    "integration.discogs_masters": {
+      "kind": "global"
+    },
     "integration.discogs_release_musicbrainz_releases": {
       "kind": "global"
     },

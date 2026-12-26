@@ -272,14 +272,21 @@ def test_fields_filled_on_read_are_the_cue_and_technical_audio_fields():
     assert metadata.FIELDS_FILLED_ON_READ == ("embedded_cue", "codec", "bitrate", "sample_rate", "bit_depth")
 
 
+def _ffmpeg() -> str:
+    """The machine's ffmpeg, else the one the project's test dependencies bring."""
+    import imageio_ffmpeg
+
+    return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+
+
 def _generate_tagged_mp3(path: Path, *, album_rating: int) -> None:
     try:
-        import imageio_ffmpeg
+        import imageio_ffmpeg  # noqa: F401
         from mutagen.id3 import ID3, TALB, TCON, TIT2, TPE1, TPE2, TXXX
     except ImportError as exc:  # pragma: no cover - required project test dependencies
         pytest.skip(f"generated ID3 integration dependencies unavailable: {exc}")
 
-    ffmpeg = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+    ffmpeg = _ffmpeg()
     result = subprocess.run(
         [
             ffmpeg,
@@ -1164,7 +1171,7 @@ def test_no_media_write_ever_writes_a_rating_tag(tmp_path: Path):
 @pytest.mark.parametrize("extension, codec", [("m4a", "aac"), ("flac", "flac"), ("mp3", "libmp3lame")])
 def test_an_edition_is_written_read_back_and_cleared_in_every_format(tmp_path, extension, codec):
     path = tmp_path / f"track.{extension}"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", "-c:a", codec, str(path)], check=True)
+    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", "-c:a", codec, str(path)], check=True)
 
     for edition in ("Deluxe Edition", ""):
         metadata.apply_text_repairs_to_file(path, {"album": "Quiet Harbour", "edition": edition})
@@ -1177,7 +1184,7 @@ def test_the_edition_the_app_writes_is_read_before_another_programs(tmp_path, na
     from mutagen.flac import FLAC
 
     path = tmp_path / "track.flac"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
     audio = FLAC(path)
     audio[name] = ["2011 Remaster"]
     audio.save()
@@ -1191,7 +1198,7 @@ def test_an_mp3s_written_edition_is_read_before_another_programs(tmp_path):
     from mutagen.id3 import ID3, TXXX
 
     path = tmp_path / "track.mp3"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
+    subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.2", str(path)], check=True)
     tags = ID3(path)
     tags.add(TXXX(encoding=3, desc="Edition", text=["2011 Remaster"]))
     tags.save(path)

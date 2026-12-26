@@ -668,6 +668,21 @@ def test_postgres_blank_album_validation_selected_track_files_exclude_stale_scan
     )
 
 
+def test_the_validation_returns_the_destination_album_it_worked_out(monkeypatch):
+    from music_app.services import scan_cache_persistence
+
+    connection = StructuralTagEditConnection(_successful_result())
+    adapter = _adapter(monkeypatch, connection)
+    paths, previous, updated = _entries()
+    edit = dict(changed_paths=set(paths), previous_file_entries=previous, updated_file_entries=updated)
+
+    album = scan_cache_persistence._structural_destination_album_projection(
+        adapter._build_albums, updated, frozenset({"album"}))
+    assert adapter.validate_structural_tag_edit(**edit, changed_field_names={"album"}) == [(album.key, album.name)]
+    # A save that moves no track to another album works none out.
+    assert adapter.validate_structural_tag_edit(**edit, changed_field_names={"genre"}) is None
+
+
 def test_postgres_blank_album_edit_accepts_an_already_detached_non_album_track(
     monkeypatch,
 ):

@@ -1,10 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
 const {
   WORK_CLASSES,
+  describeSelection,
   endpointMatches,
   interactionsForPaths,
   loadRegistry,
+  readChangedPaths,
   validateInventory,
   validateSchema,
 } = require('../../scripts/ci/validate-bounded-interactions.cjs');
@@ -292,4 +298,102 @@ test('a navigation entrypoint needs a request-capture contract with alreadyShown
   assert.deepEqual(validateInventory(registry([{ ...requestCapture, alreadyShown: true }]), navigating), []);
   assert.deepEqual(validateInventory(registry([{ ...requestCapture, alreadyShown: true }]), { entrypoints: [entrypoint()], hazards: [] }),
     ['BI-H01-loose-track-drag: alreadyShown is declared but no entrypoint navigates']);
+});
+
+// A source file passed in place of the list was read as paths: it selected nothing, and the run looked like a proof.
+function changedPathsRepository(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'changed-paths-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: root, encoding: 'utf8' });
+  const write = (name, body) => fs.writeFileSync(path.join(root, name), body);
+  git('init', '-q');
+  for (const name of ['kept.js', 'gone.js', 'removed.js']) write(name, `// ${name}\n`);
+  write('.gitignore', 'ignored.js\n');
+  git('add', '.');
+  git('commit', '-qm', 'main');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('rm', '-q', 'gone.js');
+  git('commit', '-qm', 'branch');
+  fs.rmSync(path.join(root, 'removed.js'));
+  write('new.js', '');
+  write('ignored.js', '');
+  return (body) => {
+    const list = path.join(os.tmpdir(), `${path.basename(root)}.txt`);
+    t.after(() => fs.rmSync(list, { force: true }));
+    fs.writeFileSync(list, body);
+    return readChangedPaths(list, root);
+  };
+}
+
+test('--changed-paths reads a list of paths git knows: tracked, deleted on the branch or in the worktree, and new', (t) => {
+  const read = changedPathsRepository(t);
+  assert.deepEqual(read('kept.js\r\n\r\ngone.js\n./removed.js\nnew.js\n'), ['kept.js', 'gone.js', 'removed.js', 'new.js']);
+});
+
+test('--changed-paths refuses a file that is not such a list', (t) => {
+  const read = changedPathsRepository(t);
+  assert.throws(() => read("const fs = require('node:fs');\n"), /line 1 is not a path git knows: const fs = require/);
+  assert.throws(() => read('kept.js\nignored.js\n'), /line 2 is not a path git knows: ignored\.js/);
+  assert.throws(() => read('\n \n'), /names no path/);
+  assert.throws(() => readChangedPaths(undefined), /--changed-paths needs a file listing the changed paths, one per line/);
+});
+
+test('both guard commands refuse a source file passed as the list', () => {
+  const repo = path.resolve(__dirname, '../..');
+  for (const script of ['scripts/run-bounded-interactions.cjs', 'scripts/ci/validate-bounded-interactions.cjs']) {
+    const run = spawnSync(process.execPath, [script, '--changed-paths', 'scripts/run-bounded-interactions.cjs'], { cwd: repo, encoding: 'utf8' });
+    assert.equal(run.status, 1, script);
+    assert.match(run.stderr, /line 1 is not a path git knows/, script);
+  }
+});
+
+const SQL_LIMIT = 'SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it; nor is a JavaScript callback stored for later.';
+
+test('each changed path says which contracts it selected, or why it selected none', () => {
+  const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`js:${owner}#${id}`] });
+  const reg = { interactions: [entry('drag', 'contract', 'a.js'), entry('click', 'static', 'a.js'), entry('open', 'static', 'b.js')] };
+  const discovery = { hazards: [
+    { entrypoint: 'js:a.js#drag', path: 'helper.js' },
+    { entrypoint: 'js:b.js#open', path: 'one-shot.js' },
+  ] };
+  assert.equal(describeSelection(reg, ['a.js', 'helper.js', 'b.js', 'one-shot.js', 'README.md'], discovery), [
+    'changed paths read: 5; contracts selected: 1',
+    'a.js: drag',
+    'helper.js: drag',
+    'b.js: has registry entries, all proven statically (open)',
+    'one-shot.js: has registry entries, all proven statically (open)',
+    'README.md: no registry entry',
+    SQL_LIMIT,
+    '',
+  ].join('\n'));
+  assert.equal(describeSelection(reg, ['README.md'], discovery), `changed paths read: 1; contracts selected: 0\nREADME.md: no registry entry\n${SQL_LIMIT}\n`);
+});
+
+test('a file whose SQL text another module runs selects the contracts that reach it, and names those modules', () => {
+  const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`py:${owner}#${id}`] });
+  const reg = { interactions: [entry('save', 'contract', 'saver.py'), entry('refresh', 'static', 'links.py'), entry('count', 'static', 'counter.py')] };
+  const discovery = { hazards: [], sqlText: {
+    'links.py': { runners: ['relations.py'], entrypoints: ['py:saver.py#save'] },
+    'counts.py': { runners: ['counter.py'], entrypoints: ['py:counter.py#count'] },
+    'unused.py': { runners: ['tool.py'], entrypoints: [] },
+  } };
+  assert.deepEqual(interactionsForPaths(reg, ['links.py'], discovery), ['save']);
+  assert.equal(describeSelection(reg, ['links.py', 'counts.py', 'unused.py'], discovery), [
+    'changed paths read: 3; contracts selected: 1',
+    'links.py: save; its SQL text is run by relations.py',
+    'counts.py: has registry entries, all proven statically (count); its SQL text is run by counter.py',
+    'unused.py: no registry entry; its SQL text is run by tool.py',
+    SQL_LIMIT,
+    '',
+  ].join('\n'));
+});
+
+test('contracts that reach a changed file without being selected are named, so a green run is not read as covering them', () => {
+  const entry = (id, proof = 'contract') => ({ id, proof, owners: [`${id}.py`], entrypoints: [`py:${id}.py#run`] });
+  const reg = { interactions: [entry('save'), entry('combine'), entry('page'), entry('watch', 'static')] };
+  const reached = ['save', 'combine', 'watch'].reduce((all, id) => ({ ...all, [`py:${id}.py#run`]: [`${id}.py`, 'shared.py'] }), {});
+  const discovery = { hazards: [{ path: 'shared.py', entrypoint: 'py:save.py#run' }], reached };
+  assert.deepEqual(interactionsForPaths(reg, ['shared.py'], discovery), ['save'], 'reach alone selects nothing');
+  assert.match(describeSelection(reg, ['shared.py'], discovery), /^NOT RUN: 1 more contract reaches a changed file .*: combine$/m);
+  assert.doesNotMatch(describeSelection(reg, ['shared.py', 'combine.py'], discovery), /NOT RUN/);
 });

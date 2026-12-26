@@ -3139,6 +3139,7 @@ class VirtualArtistGrid {
     }), {
       preserveExistingChildren: Boolean(options.preserveExistingChildren),
     });
+    if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'

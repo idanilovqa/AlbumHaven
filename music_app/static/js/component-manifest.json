@@ -773,6 +773,7 @@
     "js/runtime/render-markup-helpers.js": {
       "requires": [
         "js/navigation-tree.js",
+        "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/markup-format-helpers.js",

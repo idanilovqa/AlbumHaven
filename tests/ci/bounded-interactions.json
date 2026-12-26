@@ -8318,6 +8318,64 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/render-markup-helpers.js#endSidebarRowPress",
+      "action": "Draw the tree rebuild that a pressed row held, on the timer the end of the press schedules",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#endSidebarRowPress:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/navigation-tree.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 160,
+        "renderCommits": 1,
+        "domMutations": 1,
+        "markupBytes": 66500,
+        "domQueries": 2,
+        "animationFrames": 1,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-row-press.test.js",
+      "testIdentity": "bounded interaction: a rebuild held under a pressed row renders only the tree window at 14,000 artists",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Revert the press hold in render-markup-helpers.js and its redraw option in core-state-and-helpers.js; the tree then rebuilds under a pressed row again and this entry is removed with it."
+    },
+    {
+      "id": "js:runtime/render-markup-helpers.js#ensureSidebarRowPressListeners",
+      "action": "Mark a press on a tree row, and end it at pointerup, pointercancel or window blur",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:blur",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointercancel",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerdown",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/ratings-and-love.js#initRatingsAndLove",
       "action": "One delegated click, double-click and arrow-key listener for every star and heart; each acts on the one control it hit",
       "entrypoints": [
@@ -20276,6 +20334,69 @@
         "BI-14"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#run_recover_job",
+      "action": "Re-arm the watching worker's watcher after a full rescan, then clear the watcher problems that scan resolved",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#run_recover_job:worker:job:job library.watch.recover"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 64,
+        "production": 2000
+      },
+      "budgets": {
+        "returned_rows": 2,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_worker_watch_recovery_postgres.py::test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "testIdentity": "test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "rollback": "The recovery reads the configured roots and re-arms one watcher; work per library track would make sql_statements grow with the library and fail this contract. Reverting the job kind removes the entry."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watcher_configured",
+      "action": "Run watcher watcher_configured",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watcher_configured:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watching_here",
+      "action": "Answer whether this process holds the running library watcher (one in-memory read, asked before each claim)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watching_here:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
       "proof": "static"
     },
     {

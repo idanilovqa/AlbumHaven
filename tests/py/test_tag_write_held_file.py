@@ -145,7 +145,9 @@ def _save(paths, write, workers=2, history=None, **options):
     history = [] if history is None else history
     changed, _skipped, failure = edit_workflows._run_edit_jobs(
         album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": str(path)} for path in paths]},
-        repair_jobs=[(str(path), {"path": str(path), "title": "Old"}, {"title": "New"}) for path in paths],
+        repair_jobs=[(str(path), {
+            "path": str(path), "title": "Old", "size": path.stat().st_size, "mtime": path.stat().st_mtime,
+        }, {"title": "New"}) for path in paths],
         config={}, logger=SimpleNamespace(exception=lambda *_a, **_k: None, error=lambda *_a, **_k: None),
         apply_repairs_worker=write, update_cache_entry_after_repairs=lambda *_args: {},
         append_log_history=lambda _config, entry: history.append(entry), log_app_event=lambda *_a, **_k: None,
@@ -304,9 +306,9 @@ def test_a_write_that_broke_off_is_never_reported_as_put_back(tmp_path, hold, wr
             repairs = {"title": _LONG}
         return writes.write(raw_path, repairs)
 
-    history = []
+    history, left_alone = [], {}
     changed, failure = _save(
-        [first, second], write, workers=1, history=history,
+        [first, second], write, workers=1, history=history, left_alone=left_alone,
         **({"keep_saved_files": lambda _error: True} if partly else {}),
     )
 
@@ -316,6 +318,7 @@ def test_a_write_that_broke_off_is_never_reported_as_put_back(tmp_path, hold, wr
     assert failure["unfinished_tracks"] == [{"title": "Old", "file_name": "02.mp3"}]
     assert history[0]["failed_files"] == [{"name": "02.mp3", "reason": "the app could not finish writing the file"}]
     assert _title(first) == "Old" and writes.tried.count(str(second)) == 1
+    assert left_alone == {str(second): "the app could not finish writing the file"}
 
 
 def test_a_refused_write_that_changed_nothing_needs_no_putting_back(tmp_path, hold, writes):
@@ -375,3 +378,30 @@ def test_a_file_whose_putting_back_broke_off_is_named_too(tmp_path, hold, writes
         {"name": "01.mp3", "reason": "the app could not finish writing the file"},
         {"name": "02.mp3", "reason": "the file could not be written"},
     ]
+
+
+@pytest.mark.parametrize("sharing", [_NOTHING, _READING], ids=["shut", "read only"])
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside another"])
+def test_a_file_another_program_changed_and_still_holds_counts_as_not_written(
+    tmp_path, hold, writes, pauses, sharing, beside,
+):
+    """Its size and time are not the ones the library knows, but the app never got as far as writing it."""
+    path, other = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
+    left_by_the_other = []
+
+    def write(raw_path, repairs):
+        if raw_path == str(path) and not left_by_the_other:
+            with path.open("ab") as media:
+                media.write(b"written by another program")
+            left_by_the_other.append(path.read_bytes())
+            hold(path, sharing)
+        return writes.write(raw_path, repairs)
+
+    history, left_alone = [], {}
+    _changed, failure = _save([path, other] if beside else [path], write, workers=1, history=history,
+                              left_alone=left_alone)
+
+    assert (failure["edit_outcome"], failure["failure_stage"]) == ("failed_rolled_back", "media_write")
+    assert left_alone == {} and "unfinished_tracks" not in failure
+    assert history[0]["failed_files"] == [{"name": "01.mp3", "reason": "the file could not be written"}]
+    assert _title(other) == "Old"

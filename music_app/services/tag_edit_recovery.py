@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
+import uuid
+
+from music_app.services.tag_edit_left_alone import reason_left_alone, write_began
 
 
 _UNFINISHED_STATUSES = frozenset({"prepared", "files_verified", "recovery_failed"})
@@ -14,6 +18,8 @@ def reconcile_tag_edit_intents(
     restore_physical_values: Callable[[str, dict[str, str]], None],
     persist_resolution: Callable[..., None],
     mark_recovery_failed: Callable[[str, object], None],
+    resolve_path: Callable[[str], Path] = Path,
+    leave_files_alone: Callable[[dict[str, object], dict[str, str]], None] | None = None,
 ) -> dict[str, int]:
     """Resolve unfinished intents from real files without trusting UI state."""
     summary = {
@@ -32,24 +38,35 @@ def reconcile_tag_edit_intents(
             observed: dict[str, dict[str, str]] = {}
             field_states: list[str] = []
             states_by_path: dict[str, set[str]] = {}
+            left_alone: dict[str, str] = {}
             for change in changes:
+                if change["left_alone"]:
+                    left_alone[change["path"]] = change["left_alone"]
+                    continue
                 path = change["path"]
                 old_values = change["old_values"]
                 requested_values = change["requested_values"]
                 physical_fields = set(requested_values).difference(
                     {"exception_type", "custom_collection_name"}
                 )
-                actual_values = (
-                    {
-                        field: _text(value)
-                        for field, value in read_physical_values(
-                            path,
-                            physical_fields,
-                        ).items()
-                    }
-                    if physical_fields
-                    else {}
-                )
+                began = bool(physical_fields) and write_began(change, status, resolve_path(path))
+                try:
+                    actual_values = (
+                        {
+                            field: _text(value)
+                            for field, value in read_physical_values(
+                                path,
+                                physical_fields,
+                            ).items()
+                        }
+                        if physical_fields
+                        else {}
+                    )
+                except Exception as exc:
+                    if not began or _file_not_opened(exc):
+                        raise
+                    left_alone[path] = reason_left_alone(path, ())
+                    continue
                 if set(actual_values) != physical_fields:
                     missing = sorted(physical_fields.difference(actual_values))
                     raise RuntimeError(
@@ -67,6 +84,19 @@ def reconcile_tag_edit_intents(
                     else:
                         field_states.append("external")
                     states_by_path.setdefault(path, set()).add(field_states[-1])
+                reason = reason_left_alone(path, states_by_path[path]) if began else None
+                if reason:
+                    left_alone[path] = reason
+
+            if left_alone:
+                # The save failed as a whole: its other files get their old tags back, and the record stays open.
+                old_values = _physical_values(changes, "old_values")
+                for path, states in states_by_path.items():
+                    if path not in left_alone and "requested" in states and "external" not in states:
+                        restore_physical_values(path, old_values[path])
+                leave_files_alone(intent, left_alone)
+                summary["left_alone"] = summary.get("left_alone", 0) + 1
+                continue
 
             if "external" in field_states:
                 resolution_status = "reconciled_external"
@@ -130,6 +160,13 @@ def reconcile_tag_edit_intents(
     return summary
 
 
+def _file_not_opened(error: BaseException) -> bool:
+    """The file is held, away or refused: nothing is known about what it contains."""
+    from music_app.services.edit_workflows import _error_chain
+
+    return any(isinstance(cause, OSError) for cause in _error_chain(error))
+
+
 def _is_partial_save(changes: list[dict[str, object]], states_by_path: dict[str, set[str]]) -> bool:
     """Each file wholly edited or wholly old, and no field that places a track in its album."""
     from music_app.services.edit_workflows import ALBUM_IDENTITY_EDIT_FIELDS
@@ -165,6 +202,8 @@ def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
                     str(key): _text(value)
                     for key, value in requested_values.items()
                 },
+                "file_before": raw_change.get("file_before"),
+                "left_alone": _text(raw_change.get("left_alone")),
             }
         )
     return changes
@@ -218,8 +257,8 @@ def reconcile_unfinished_tag_edit_intents_on_startup(runtime: object) -> dict[st
             if claimed is None:
                 continue
             result = _reconcile_claimed_tag_edit_intent(runtime, repository, claimed)
-            for key in summary:
-                summary[key] += result[key]
+            for key, count in result.items():
+                summary[key] = summary.get(key, 0) + count
     return summary
 
 
@@ -260,6 +299,8 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         changes = []
     for change in changes:
         raw_path = str(change["path"])
+        if (change["file_before"] or change["left_alone"]) and _library_root_is_away(raw_path, root_paths):
+            continue
         if (
             resolve_media_path_within_roots(raw_path, root_paths, require_file=False, require_exists=False)
             is not None
@@ -378,6 +419,16 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             rebuild_relation_projection=False,
         )
 
+    def leave_files_alone(intent: dict[str, object], reasons: dict[str, str]) -> None:
+        recorded = {str(change["path"]): change for change in intent["changes"]}
+        new = {path: reason for path, reason in reasons.items() if not recorded[path].get("left_alone")}
+        if new:  # An earlier start, or the save itself, has named the others.
+            # Named first: a stop in between names them twice rather than never.
+            _name_files_left_alone(config, new, file_cache[min(new)])
+        if new or len(recorded) > len(reasons):
+            # The other files are settled: kept in the record, a later save of theirs would be put back too.
+            repository.leave_files_alone(_text(intent.get("id")), reasons)
+
     summary = reconcile_tag_edit_intents(
         recoverable_intents,
         read_physical_values=lambda path, fields: read_editable_tag_values(
@@ -390,13 +441,38 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         ),
         persist_resolution=persist_resolution,
         mark_recovery_failed=mark_recovery_failed,
+        resolve_path=resolved_recovery_paths.__getitem__,
+        leave_files_alone=leave_files_alone,
     )
     summary["failed"] += preflight_failures
     logger.info(
-        "Tag edit recovery completed completed=%s rolled_back=%s external=%s failed=%s",
+        "Tag edit recovery completed completed=%s rolled_back=%s external=%s failed=%s left_alone=%s",
         summary["completed"],
         summary["rolled_back"],
         summary["reconciled_external"],
         summary["failed"],
+        summary.get("left_alone", 0),
     )
     return summary
+
+
+def _library_root_is_away(raw_path: str, root_paths: list[Path]) -> bool:
+    """The file's library folder is not there (an unplugged drive), so a missing file says nothing."""
+    path = Path(raw_path)
+    return any(path.is_relative_to(root) and not root.is_dir() for root in root_paths)
+
+
+def _name_files_left_alone(config: object, reasons: Mapping[str, str], entry: Mapping[str, object]) -> None:
+    from music_app.services import log_history
+
+    names = {path: PureWindowsPath(path).name for path in sorted(reasons)}
+    log_history.append_log_history(config, {
+        "id": uuid.uuid4().hex,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "action": "Tag edit failed",
+        "artist": _text(entry.get("album_artist")),
+        "album": _text(entry.get("album")),
+        "file_count": len(names),
+        "file_names": list(names.values()),
+        "failed_files": [{"name": name, "reason": reasons[path]} for path, name in names.items()],
+    }, scope=log_history.resolve_media_host_history_scope(config))

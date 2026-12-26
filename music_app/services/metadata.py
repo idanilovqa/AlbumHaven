@@ -769,10 +769,10 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         try:
             with file_write_step("read_back", file_unchanged=not standard_fields_changed):
                 verified_audio = _open_tag_file(path, easy=True)
+                if verified_audio is None:
+                    raise RuntimeError("the file is no longer one with tags")
         except Exception as exc:
             raise RuntimeError(f"Could not reopen tags for {path}: {exc}") from exc
-        if verified_audio is None:
-            raise RuntimeError(f"Could not reopen tags for {path}")
         mismatches: list[str] = []
         for field in requested_standard_fields:
             expected_value = str(repairs.get(field) or "").strip()

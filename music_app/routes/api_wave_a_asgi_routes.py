@@ -2448,6 +2448,11 @@ async def _run_edit_tags_payload(
                 intent_id, unsaved_paths=unsaved_paths,
             )
         ),
+        "settle_failed_tag_edit_intent": (
+            lambda intent_id, left_alone: PostgresTagEditIntentRepository(config).settle_failed_save(
+                intent_id, left_alone=left_alone,
+            )
+        ),
         "mark_tag_edit_files_verified": (
             lambda intent_id: PostgresTagEditIntentRepository(config).mark_files_verified(intent_id)
         ),

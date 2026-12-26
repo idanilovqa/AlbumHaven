@@ -1442,6 +1442,7 @@ def test_three_file_edit_rejects_field_mismatch_and_compensates_all_completed_wr
 
 def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(config):
     track_path = str((config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve())
+    file_before = [1234, 1790000000.25]
     events: list[object] = []
     queued: list[dict[str, object]] = []
 
@@ -1455,6 +1456,8 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
             "file_cache": {
                 track_path: {
                     "path": track_path,
+                    "size": 1234,
+                    "mtime": 1790000000.25,
                     "album": "Album",
                     "album_artist": "Artist",
                     "exception_type": "Non-album rarity",
@@ -1494,6 +1497,7 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
                     "path": track_path,
                     "old_values": {"album": "Album", "exception_type": "Non-album rarity"},
                     "requested_values": {"album": "", "exception_type": ""},
+                    "file_before": file_before,
                 }
             ],
         ),

@@ -18,6 +18,7 @@ from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, window
 from music_app.services.metadata import TagVerificationError
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
+from music_app.services.tag_edit_left_alone import WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
     StructuralTagEditTracksNotCurrent,
@@ -79,7 +80,7 @@ def restore_media_tag_values(
     restore is retried before it counts as failed; ``patience`` is shared by one save's restores.
     """
     _path, changed, changed_fields = write_media_tags_retrying_transient_errors(
-        apply_repairs_worker, path, previous_values, patience=patience,
+        apply_repairs_worker, path, previous_values, patience=patience, before=file_stamp(path),
     )
     if not changed or set(changed_fields) != set(previous_values):
         raise RuntimeError(f"{path}: compensation did not verify every requested field")
@@ -108,28 +109,23 @@ def _is_missing_file(exc: BaseException) -> bool:
     )
 
 
-def _file_stamp(path: str) -> tuple[int, int] | None:
-    try:
-        found = Path(path).stat()
-    except OSError:
-        return None
-    return found.st_size, found.st_mtime_ns
-
-
 @contextmanager
-def _failed_write_marked(path: str) -> Iterator[None]:
-    """Mark a failed write's error with what the write left behind, by the file's size and time before and after:
-    ``write_broke_off`` when it stopped after its first byte, ``write_finished`` when only a later step failed."""
-    before = _file_stamp(path)
+def _failed_write_marked(path: str, before: list[float] | None) -> Iterator[None]:
+    """Mark a failed write's error with what the write left behind: ``write_broke_off`` when it may have stopped after
+    its first byte, ``write_finished`` when only a later step failed. ``before`` is the file's size and time as last
+    read; a file is looked at only after a failure."""
     try:
         yield
     except Exception as exc:
-        # A file that is not there was refused at its open.
-        written = _file_stamp(path) != before and not _is_missing_file(exc)
-        exc.write_broke_off = written and any(
-            getattr(error, "tag_write_step", "") == "save" for error in _error_chain(exc)
+        chain = list(_error_chain(exc))
+        step = next((error for error in chain if hasattr(error, "tag_write_step")), None)
+        # Only a refused open names its file: nothing was written by that step.
+        refused = any(isinstance(error, OSError) and error.filename is not None for error in chain)
+        exc.write_broke_off = (
+            step is not None and step.tag_write_step == "save" and not refused
+            and (before is None or not same_file_stamp(file_stamp(path), before))
         )
-        exc.write_finished = written and not exc.write_broke_off
+        exc.write_finished = step is not None and not step.file_unchanged and not exc.write_broke_off
         raise
 
 
@@ -140,7 +136,7 @@ def _write_broke_off(exc: BaseException) -> bool:
 def _unsaved_reason(exc: BaseException) -> str:
     """Why one file was not saved, in the owner's words for Log History (no path, no raw error)."""
     if _write_broke_off(exc):
-        return "the app could not finish writing the file"
+        return WRITE_BROKE_OFF
     if _is_missing_file(exc):
         return "the file is missing"
     if isinstance(exc, TagVerificationError):
@@ -169,6 +165,7 @@ def write_media_tags_retrying_transient_errors(
     values: dict[str, str],
     *,
     patience: HeldFilePatience | None = None,
+    before: list[float] | None = None,
 ) -> tuple[str, bool, list[str]]:
     """One tag write, tried again while another program holds the file (as Windows' indexer or a virus scanner does
     right after a save, sandbox1 2026-12-06), with back-off while ``patience`` (shared by the files of one save) lasts.
@@ -180,7 +177,7 @@ def write_media_tags_retrying_transient_errors(
     while True:
         tries += 1
         try:
-            with _failed_write_marked(path):
+            with _failed_write_marked(path, before):
                 written = apply_repairs_worker(path, values)
         except Exception as exc:
             refusal = _refused_open(exc)
@@ -385,7 +382,7 @@ def _write_media_tags(
     with collect_persistence_stages() as stages:
         try:
             return write_media_tags_retrying_transient_errors(
-                write, raw_path, repairs, patience=patience,
+                write, raw_path, repairs, patience=patience, before=known_stamp(entry),
             )
         finally:
             if file_stages is not None:
@@ -409,6 +406,7 @@ def _run_edit_jobs(
     keep_saved_files: Callable[[BaseException], bool] | None = None,
     verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
     file_stages: list[dict[str, float]] | None = None,
+    left_alone: dict[str, str] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
     """Write every job's tags. A failure puts every written file back and returns the logged failure. When
     ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
@@ -477,7 +475,8 @@ def _run_edit_jobs(
         failed_paths = {path for _index, path, _exc in failures}
         reasons = {path: _unsaved_reason(exc) for _index, path, exc in failures}
         # Nothing is written into a file whose write broke off: its old tags would go over moved audio.
-        unfinished = {path for _index, path, exc in failures if _write_broke_off(exc)}
+        unfinished = {} if left_alone is None else left_alone
+        unfinished.update({path: reasons[path] for _index, path, exc in failures if _write_broke_off(exc)})
         compensation_failures = [f"{path}: {reasons[path]}" for path in sorted(unfinished)]
         restore_patience = HeldFilePatience()
 
@@ -494,8 +493,7 @@ def _run_edit_jobs(
                 except Exception as exc:
                     compensation_failures.append(f"{raw_path}: {exc}")
                     if _write_broke_off(exc):
-                        unfinished.add(raw_path)
-                        reasons[raw_path] = _unsaved_reason(exc)
+                        unfinished[raw_path] = reasons[raw_path] = _unsaved_reason(exc)
 
         # EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): save the tracks that can be saved. A failed file
         # that cannot be put back fails the whole batch, as before, so the library never holds unknown values.
@@ -518,7 +516,7 @@ def _run_edit_jobs(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=failed_paths | unfinished,
+            paths=failed_paths | set(unfinished),
             error_text=error_text,
             config=config,
             logger=logger,
@@ -858,6 +856,7 @@ def _handle_edit_tags_request_after_reservation(
     prepare_tag_edit_intent: TagEditIntentPreparer | None = None,
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
+    settle_failed_tag_edit_intent: Callable[[str, dict[str, str]], None] | None = None,
     validate_proposals: Callable | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
@@ -1039,6 +1038,8 @@ def _handle_edit_tags_request_after_reservation(
                     "path": path,
                     "old_values": old_values,
                     "requested_values": requested_values,
+                    # After a stop it tells which files' writes had begun.
+                    "file_before": known_stamp(entry) if path in repairs_by_path else None,
                 }
             )
         if intent_changes:
@@ -1067,6 +1068,19 @@ def _handle_edit_tags_request_after_reservation(
                 intent_prepare_ms = (
                     perf_counter() - intent_prepare_started
                 ) * 1000.0
+
+    left_alone: dict[str, str] = {}
+
+    def settle_failed_intent() -> None:
+        if not tag_edit_intent_id or settle_failed_tag_edit_intent is None:
+            return
+        try:
+            settle_failed_tag_edit_intent(tag_edit_intent_id, left_alone)
+        except Exception as exc:
+            _log_intent_checkpoint_failure(
+                log_app_event, config, logger, album, tag_edit_intent_id, sorted(repairs_by_path),
+                "Tag edit failed-save checkpoint failed", f"Failed to settle the failed save's intent: {exc}",
+            )
 
     file_stages: list[dict[str, float]] = []
     media_writes_started = perf_counter()
@@ -1097,11 +1111,13 @@ def _handle_edit_tags_request_after_reservation(
         ),
         verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
         file_stages=file_stages,
+        left_alone=left_alone,
     )
     media_writes_ms = (perf_counter() - media_writes_started) * 1000.0
     unsaved_tracks: list[JsonDict] = []
     if job_error is not None:
         if job_error.get("edit_outcome") != "partially_saved":
+            settle_failed_intent()
             return job_error, 500
         unsaved_tracks = job_error["unsaved_tracks"]
     skipped_files.extend(job_skipped_files)
@@ -1175,7 +1191,6 @@ def _handle_edit_tags_request_after_reservation(
         )
     except Exception as exc:
         compensation_failures: list[str] = []
-        unfinished: dict[str, str] = {}
         restore_patience = HeldFilePatience()
         changed_fields_by_path = {
             path: set(item.get("fields") or [])
@@ -1193,7 +1208,7 @@ def _handle_edit_tags_request_after_reservation(
             except Exception as compensation_exc:
                 compensation_failures.append(f"{path}: {compensation_exc}")
                 if _write_broke_off(compensation_exc):
-                    unfinished[path] = _unsaved_reason(compensation_exc)
+                    left_alone[path] = _unsaved_reason(compensation_exc)
         error_text = f"Failed to save track exceptions: {exc}"
         if compensation_failures:
             error_text += (
@@ -1202,16 +1217,17 @@ def _handle_edit_tags_request_after_reservation(
             )
         failure_payload = _record_tag_edit_failure(
             album=album,
-            paths=[*unfinished, *(path for path, _entry, _value in exception_updates)],
+            paths=[*left_alone, *(path for path, _entry, _value in exception_updates)],
             error_text=error_text,
             config=config,
             logger=logger,
             append_log_history=append_log_history,
             log_app_event=log_app_event,
-            reasons=unfinished,
+            reasons=left_alone,
         )
-        if unfinished:
-            _name_unfinished_tracks(failure_payload, unfinished, {path: entry for path, entry, _ in repair_jobs})
+        settle_failed_intent()
+        if left_alone:
+            _name_unfinished_tracks(failure_payload, left_alone, {path: entry for path, entry, _ in repair_jobs})
         failure_payload["edit_outcome"] = "recovery_pending" if compensation_failures else "failed_rolled_back"
         return failure_payload, 500
     for path, entry, override_payload in exception_updates:

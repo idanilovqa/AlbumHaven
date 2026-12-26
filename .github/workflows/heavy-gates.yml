@@ -5,7 +5,7 @@ run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases 
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1
-# on windows-2025 runners with an isolated PostgreSQL 17 database and released
+# on windows-2025 runners with an isolated PostgreSQL 18 database and released
 # synthetic fixtures. Real-library (real MP3) and full-size-library checks stay local.
 #
 # A gate with a functional stage (search, problematic-files, edit-tags) runs in parts, side by side: one job for
@@ -152,6 +152,20 @@ jobs:
         with:
           node-version: "22"
 
+      # The gate jobs' PostgreSQL binaries, downloaded here on a cache miss instead of in each of them.
+      - name: Checkout the trusted PostgreSQL action
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: .trusted-ci
+          sparse-checkout: .github/actions/windows-postgres
+          persist-credentials: false
+
+      - name: Cache the Windows jobs' PostgreSQL binaries
+        uses: ./.trusted-ci/.github/actions/windows-postgres
+        with:
+          mode: fill
+
       # A tested ref from before the split has no planner for it: its gates run whole, as before.
       - name: Plan each gate's jobs
         id: matrix
@@ -229,6 +243,7 @@ jobs:
             scripts/ci/fetch-test-fixtures.ps1
             scripts/run-regression-gate.ps1
             scripts/ci/warm-system-fonts.cjs
+            .github/actions/windows-postgres/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -284,6 +299,12 @@ jobs:
             }
           }
           "ALBUM_HAVEN_FIXTURE_DISTRIBUTION=$distribution" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The trusted copy, so a tested ref from before the action still runs its gates. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        uses: ./.trusted-ci/.github/actions/windows-postgres
+        with:
+          mode: start
 
       - name: Require the shared gate runner
         env:
@@ -350,13 +371,16 @@ jobs:
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
 
 
+      - name: Wait for PostgreSQL
+        run: .\.trusted-ci\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       # The same two isolated databases as the PR Gates Python job: one for destructive
       # contracts, one pristine database for persistent contracts.
       - name: Provision isolated PostgreSQL for destructive Python contracts
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "hg_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
@@ -374,7 +398,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "hg_contract_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
@@ -430,7 +454,7 @@ jobs:
           }
           $repeat = if ("${{ matrix.gate }}" -eq "focused") { [int]$env:REPEAT } else { 1 }
           if ($repeat -eq 1) {
-            .\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" @selection -PostgresMajor 17
+            .\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" @selection -PostgresMajor 18
             exit $LASTEXITCODE
           }
           # A diagnosis repeat: every repetition runs in its own process (its own temp folders and
@@ -440,7 +464,7 @@ jobs:
           $failed = @()
           for ($repetition = 1; $repetition -le $repeat; $repetition++) {
             Write-Host "::group::Repetition $repetition of $repeat"
-            pwsh -NoProfile -Command { param($Selection) & .\scripts\run-regression-gate.ps1 -Gate focused @Selection -PostgresMajor 17; exit $LASTEXITCODE } -args $selection
+            pwsh -NoProfile -Command { param($Selection) & .\scripts\run-regression-gate.ps1 -Gate focused @Selection -PostgresMajor 18; exit $LASTEXITCODE } -args $selection
             $result = if ($LASTEXITCODE -eq 0) { "passed" } else { "failed (exit $LASTEXITCODE)" }
             Write-Host "::endgroup::"
             $destination = "test-results/repetitions/$repetition"

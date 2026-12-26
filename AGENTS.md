@@ -363,7 +363,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   succeeded on the commit being handed off. For a split gate that is its
   verdict job, which needs every part of the gate and proves that every
   planned functional case ran exactly once; a green lane or checks job
-  alone satisfies nothing. It uses isolated PostgreSQL 17, released synthetic
+  alone satisfies nothing. It uses isolated PostgreSQL 18, released synthetic
   fixtures, and the `local` timing contract. It is not the pull-request
   pipeline: it never records review coverage or authorizes merge or
   publication.

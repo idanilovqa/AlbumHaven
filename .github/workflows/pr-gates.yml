@@ -110,7 +110,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-image
-          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          key: performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
           lookup-only: true
 
       # The raw level, the fixture as loaded: loading runs only SQL, never music_app (functional-golden-image.py,
@@ -122,7 +122,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
-          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+          key: performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
       - name: Fetch immutable performance fixture
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -151,6 +151,13 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        uses: ./album-haven-app/.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-node@v4
@@ -173,6 +180,10 @@ jobs:
       - name: Install Python dependencies
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
         run: uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
+
+      - name: Wait for PostgreSQL
+        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       # Loads and prepares the library as a shard's build does (Build-PerformanceImage), with the deploy image the
       # cold-start target starts from, then dumps both.
@@ -385,7 +396,7 @@ jobs:
     # The real server the real-server leg's cases play from, with a synthetic library.
     services: &instrumentation-services
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: isolated-android-admin
         ports: [5432:5432]
@@ -898,6 +909,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -928,11 +945,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for Windows Node tests
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "jsw_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -973,7 +993,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "jsw_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1019,6 +1039,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1049,11 +1075,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for Python tests
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1071,7 +1100,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1119,7 +1148,7 @@ jobs:
           $pwfile = Join-Path $root 'pwfile'
           [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
           try {
-            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+            & "$env:PGBIN\initdb.exe" -D "$root\data" -U $owner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
           } finally {
             Remove-Item -LiteralPath $pwfile -Force
@@ -1202,7 +1231,7 @@ jobs:
             $pwfile = Join-Path $dedicatedRoot 'pwfile'
             [IO.File]::WriteAllText($pwfile, $password, [Text.UTF8Encoding]::new($false))
             try {
-              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C | Out-Null
+              & "$env:PGBIN\initdb.exe" -D "$dedicatedRoot\data" -U $dedicatedOwner --pwfile=$pwfile --auth=scram-sha-256 -E UTF8 --locale=C --no-data-checksums | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "initdb failed with exit code $LASTEXITCODE." }
             } finally {
               Remove-Item -LiteralPath $pwfile -Force
@@ -1264,7 +1293,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "py_contract_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1278,7 +1307,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "py_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1407,6 +1436,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1435,13 +1470,16 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for the auth suite
         id: provision_phase7_auth
         if: ${{ needs.review_scope.outputs.run_phase7_auth == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7a_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1478,7 +1516,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7a_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1501,7 +1539,7 @@ jobs:
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7m_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1541,7 +1579,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7m_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1619,6 +1657,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1647,13 +1691,16 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL for the admin suite
         id: provision_phase7_admin
         if: ${{ !cancelled() && steps.setup_phase7_chrome.outcome == 'success' && needs.review_scope.outputs.run_phase7_admin == 'true' }}
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1693,7 +1740,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "p7b_${{ github.run_id }}_${{ github.run_attempt }}" `
@@ -1768,6 +1815,12 @@ jobs:
       - name: Sample this machine's CPU speed
         run: node scripts/ci/cpu-sample.cjs
 
+      # The server starts beside the installs below; the job waits for it before its first database step.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -1796,11 +1849,14 @@ jobs:
         with:
           chrome-version: "151.0.7922.138"
 
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
+
       - name: Provision isolated PostgreSQL
         run: |
           .\scripts\ci\bootstrap-windows-postgres.ps1 `
             -Mode Provision `
-            -ExpectedMajorVersion 17 `
+            -ExpectedMajorVersion 18 `
             -Pgbin $env:PGBIN `
             -HostName 127.0.0.1 `
             -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
@@ -1852,7 +1908,7 @@ jobs:
           if (Test-Path -LiteralPath $statePath -PathType Leaf) {
             .\scripts\ci\bootstrap-windows-postgres.ps1 `
               -Mode Teardown `
-              -ExpectedMajorVersion 17 `
+              -ExpectedMajorVersion 18 `
               -Pgbin $env:PGBIN `
               -HostName 127.0.0.1 `
               -DatabaseSuffix "mob_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.shard }}" `
@@ -2008,6 +2064,12 @@ jobs:
             -Profile functional-core `
             -ManifestSha256 0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -2046,6 +2108,9 @@ jobs:
 
       - name: Expand Windows IPv4 dynamic port range
         run: netsh interface ipv4 set dynamicport tcp start=10000 num=55535
+
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       # Each lane provisions, runs and tears down its lane of the plan (scripts/ci/run-functional-job.ps1). The plan
       # already holds only the selected cases, so a focused or intermediate run passes no selection of its own.
@@ -2255,6 +2320,12 @@ jobs:
           "ALBUM_HAVEN_FIXTURE_ROOT=$fixed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ALBUM_HAVEN_MEDIA_ROOT=$fixed$($media.Substring($from.Length))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # After the secret-bearing fetch, so nothing of the tested commit runs beside it. The server starts during the installs.
+      - name: Start PostgreSQL in the background
+        uses: ./album-haven-app/.github/actions/windows-postgres
+        with:
+          mode: start
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -2346,7 +2417,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-image
-          key: performance-library-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
+          key: performance-library-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-preparation-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**') }}
 
       - name: Restore the cached raw library image
         id: raw_library_image_cache
@@ -2354,7 +2425,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
-          key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
+          key: performance-library-raw-image-postgres-18-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
 
       # gallery-artwork-diversity's derived artwork (P9-CI-056) depends only on the pinned generator, the base fixture
       # and the Python packages, not on the app: a hit replaces the generator, and the derivative's checks still run.
@@ -2365,6 +2436,9 @@ jobs:
         with:
           path: artwork-diversity-derivative
           key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements-runtime.txt') }}
+
+      - name: Wait for PostgreSQL
+        run: .\.github\actions\windows-postgres\windows-postgres.ps1 -Mode Join
 
       - name: Run sequential isolated performance shard
         env:
@@ -3104,6 +3178,14 @@ jobs:
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/ci/classify-pr-review-scope.cjs
+
+      # The Windows jobs' PostgreSQL binaries: every one of them needs this job, so on a cache miss it alone downloads,
+      # verifies and trims the vendor's archive, and on a hit it only looks the key up.
+      - name: Cache the Windows jobs' PostgreSQL binaries
+        if: ${{ steps.classify.outputs.run_python == 'true' || steps.classify.outputs.run_node_windows == 'true' || steps.classify.outputs.run_functional == 'true' || steps.classify.outputs.run_performance == 'true' || steps.classify.outputs.run_mobile_e2e == 'true' || steps.classify.outputs.run_phase7_auth == 'true' || steps.classify.outputs.run_phase7_admin == 'true' }}
+        uses: ./.github/actions/windows-postgres
+        with:
+          mode: fill
 
       # A push to main takes over the plan of the pull request run main reuse would take jobs from, so that main
       # reuse compares the same jobs (scripts/ci/main-reuse.cjs candidate, scripts/ci/plan-ci.cjs inheritPlan).

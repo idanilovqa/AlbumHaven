@@ -1081,6 +1081,23 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
+// Every album object the page holds: the view, its unfiltered family, the views kept for going back, what the grid
+// draws from and the releases of Album Details. A change made to an album in place is made to all of them.
+function listHeldAlbums() {
+  const kept = getRelatedFilterCacheState() || {};
+  const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
+  const groups = [
+    ...views.flatMap((view) => [
+      view?.artist_groups, view?.primary_artist_groups, view?.family_artist_groups,
+      view?.related_filter_base_primary_groups, view?.related_filter_base_family_groups,
+    ]),
+    kept.relatedFilterBasePrimaryGroups, kept.relatedFilterBaseFamilyGroups,
+    kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
+    typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
+  ].flatMap((list) => list || []);
+  return new Set([...groups.flatMap((group) => group?.albums || []), ...(state.modalReleases || [])].filter(Boolean));
+}
+
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
 
 function isReusableRootBrowseViewCandidate(view) {
@@ -29723,34 +29740,41 @@ function galleryAcceptsOneAlbumsCover() {
     && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
 }
 
-// A cover save, here or on another page or device, named its albums: only those the page shows are read again.
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
 // Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
 async function refreshAlbumsAfterCoverSave(albumKeys) {
-  const keys = new Set(albumKeys);
-  const isNamed = (album) => keys.has(String(album?.key || '')) || keys.has(getAlbumRequestKey(album));
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  const openAlbumIsNamed = isNamed(openAlbum);
-  const shown = new Map(flattenVisibleAlbums().filter(isNamed).map((album) => [getAlbumRequestKey(album), album]));
-  if (openAlbumIsNamed) shown.set(getAlbumRequestKey(openAlbum), openAlbum);
-  // Never more reads than loading the view takes: the view, and the open album.
-  if (!galleryAcceptsOneAlbumsCover() || shown.size > (openAlbum ? 2 : 1)
-    || (openAlbumIsNamed && albumRequiresHydration(openAlbum))) {
+  const held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
     requestLibraryChangeViewRefresh();
     return;
   }
-  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
+  // Two reads can answer in either order, and a cover saved here meanwhile is newer than both.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
   try {
-    const albums = await Promise.all([...shown].map(([key, album]) => loadTrackModalAlbumDetails(key, {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
       albumId: album.album_id || album.id, canonicalRefresh: true,
-    })));
-    if (albums.some((album) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover()) {
+    })]));
+    if (albums.length && (read !== oneAlbumCoverReads
+      || coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover())) {
       requestLibraryChangeViewRefresh();
       return;
     }
-    albums.forEach(showSavedAlbumCover);
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
   } catch (error) {
     console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
     requestLibraryChangeViewRefresh();
@@ -49873,41 +49897,30 @@ function savedAlbumCoverFields(savedAlbum) {
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
-// The album's cover as the server has it now, on its gallery cards and in Album Details; what already shows it is
-// not drawn again. Cards are found by the album's key: a card need not name its tracks.
-function showSavedAlbumCover(savedAlbum) {
-  const requestKey = getAlbumRequestKey(savedAlbum);
+// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
+// it is not drawn again.
+function showSavedAlbumCover(albumKey, savedAlbum) {
   const savedFields = savedAlbumCoverFields(savedAlbum);
-  // A field the server no longer sends belongs to the replaced cover.
-  const fieldsFor = (album) => ({
-    ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields,
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
+  let changedAlbum = null;
+  listHeldAlbums().forEach((album) => {
+    if (getAlbumRequestKey(album) !== albumKey) return;
+    // A field the server no longer sends belongs to the replaced cover.
+    const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
+    if (Object.keys(fields).every((field) => (
+      JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+    ))) return;
+    Object.assign(album, fields);
+    changedAlbum = album;
   });
-  let changedCard = null;
-  const withSavedCover = (groups) => (Array.isArray(groups) ? groups.map((group) => ({
-    ...group,
-    albums: (group.albums || []).map((album) => {
-      if (getAlbumRequestKey(album) !== requestKey) return album;
-      const fields = fieldsFor(album);
-      if (Object.keys(fields).every((field) => (
-        JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
-      ))) return album;
-      changedCard = { ...album, ...fields };
-      return changedCard;
-    }),
-  })) : groups);
-  const groups = {
-    artist_groups: withSavedCover(state.view.artist_groups),
-    primary_artist_groups: withSavedCover(state.view.primary_artist_groups),
-    family_artist_groups: withSavedCover(state.view.family_artist_groups),
-  };
-  if (changedCard) {
-    preserveDocumentScrollPosition(() => {
-      mergeViewPayload(groups, { trackSidebarReveal: false });
-      refreshRenderedAlbumCoverOnly(changedCard);
-    });
-  }
-  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || {};
-  updateTrackModalIfStillShowingAlbum(savedAlbum, [savedAlbum], { coverFields: fieldsFor(openAlbum) });
+  if (!changedAlbum) return;
+  preserveDocumentScrollPosition(() => {
+    refreshRenderedAlbumCoverOnly(changedAlbum);
+    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+      && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
+      renderTrackModalRelease(openAlbum);
+    }
+  });
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {

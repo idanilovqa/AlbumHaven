@@ -513,34 +513,41 @@ function galleryAcceptsOneAlbumsCover() {
     && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
 }
 
-// A cover save, here or on another page or device, named its albums: only those the page shows are read again.
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
 // Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
 async function refreshAlbumsAfterCoverSave(albumKeys) {
-  const keys = new Set(albumKeys);
-  const isNamed = (album) => keys.has(String(album?.key || '')) || keys.has(getAlbumRequestKey(album));
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
   const openAlbum = getTrackModalElements().overlay?.hidden === false
     ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
-  const openAlbumIsNamed = isNamed(openAlbum);
-  const shown = new Map(flattenVisibleAlbums().filter(isNamed).map((album) => [getAlbumRequestKey(album), album]));
-  if (openAlbumIsNamed) shown.set(getAlbumRequestKey(openAlbum), openAlbum);
-  // Never more reads than loading the view takes: the view, and the open album.
-  if (!galleryAcceptsOneAlbumsCover() || shown.size > (openAlbum ? 2 : 1)
-    || (openAlbumIsNamed && albumRequiresHydration(openAlbum))) {
+  const held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
     requestLibraryChangeViewRefresh();
     return;
   }
-  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
   pollStatusForLiveChange();
+  // Two reads can answer in either order, and a cover saved here meanwhile is newer than both.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
   try {
-    const albums = await Promise.all([...shown].map(([key, album]) => loadTrackModalAlbumDetails(key, {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
       albumId: album.album_id || album.id, canonicalRefresh: true,
-    })));
-    if (albums.some((album) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
-      || !galleryAcceptsOneAlbumsCover()) {
+    })]));
+    if (albums.length && (read !== oneAlbumCoverReads
+      || coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover())) {
       requestLibraryChangeViewRefresh();
       return;
     }
-    albums.forEach(showSavedAlbumCover);
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
   } catch (error) {
     console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
     requestLibraryChangeViewRefresh();

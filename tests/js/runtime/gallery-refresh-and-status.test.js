@@ -9917,7 +9917,7 @@ function coverSaveGallery(size, { open = false } = {}) {
     scheduleBrowserTimeout: () => { calls.polls += 1; return calls.polls; },
     getAlbumRequestKey: (album) => String(album?.key || ''),
     getTrackModalElements: () => ({ overlay: { hidden: !open } }),
-    flattenVisibleAlbums: () => context.state.view.artist_groups.flatMap((group) => group.albums),
+    listHeldAlbums: () => new Set(context.state.view.artist_groups.flatMap((group) => group.albums)),
     albumRequiresHydration: () => false,
     hasPendingTagEditViewMutations: () => false,
     albumDetailsAnswerIsComplete: (album) => album?.tracks?.length > 0,
@@ -9926,7 +9926,7 @@ function coverSaveGallery(size, { open = false } = {}) {
       calls.reads.push([key, options.albumId, options.canonicalRefresh]);
       return { key, cover_ref: 'new', tracks: [{}] };
     },
-    showSavedAlbumCover: (album) => calls.shown.push(album.key),
+    showSavedAlbumCover: (key, album) => calls.shown.push([key, album.cover_ref]),
   });
   const reloads = () => context.state.ui.pendingInventoryMutationViewRefresh === true;
   return { context, calls, reloads };
@@ -9938,15 +9938,15 @@ test('a saved cover costs one album read whatever the gallery holds, open or not
       const { context, calls, reloads } = coverSaveGallery(size, { open });
       await context.refreshAlbumsAfterCoverSave(['album-0']);
       assert.deepEqual(calls.reads, [['album-0', 1, true]], `${size} albums, open=${open}`);
-      assert.deepEqual(calls.shown, ['album-0']);
-      assert.deepEqual(calls.dropped, [[0, ['album-0']]], 'other albums keep their loaded details');
+      assert.deepEqual(calls.shown, [['album-0', 'new']]);
+      assert.deepEqual(calls.dropped, [[0, ['album-0', 'album-0']]], 'other albums keep their loaded details');
       assert.equal(calls.polls, 1, 'Problematic Files still follows with the status');
       assert.equal(reloads(), false);
     }
   }
 });
 
-test('a saved cover of an album the page does not show reads nothing, and its kept details go', async () => {
+test('a saved cover of an album the page does not hold reads nothing, and its kept details go', async () => {
   const { context, calls, reloads } = coverSaveGallery(3);
   await context.refreshAlbumsAfterCoverSave(['elsewhere']);
   assert.deepEqual([calls.reads, calls.dropped, reloads()], [[], [[0, ['elsewhere']]], false]);
@@ -9979,5 +9979,39 @@ for (const [name, answer] of [
     context.loadTrackModalAlbumDetails = answer;
     await context.refreshAlbumsAfterCoverSave(['album-0']);
     assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}
+
+test('an album whose page key carries its year is found by its stored key, and its siblings load the view', async () => {
+  const one = coverSaveGallery(3);
+  one.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  await one.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([one.calls.shown, one.reloads()], [[['album-0::year::1999', 'new']], false]);
+
+  const two = coverSaveGallery(3);
+  two.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  two.context.state.view.artist_groups[0].albums[1].key = 'album-0::year::2004';
+  await two.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([two.calls.reads, two.reloads()], [[], true]);
+});
+
+for (const [name, meanwhile] of [
+  ['a later read', (context) => context.refreshAlbumsAfterCoverSave(['album-0'])],
+  ['a cover saved on this page', (context) => { context.state.ui.albumCoverMutationRevision = 1; }],
+]) {
+  test(`an album read that ${name} overtook never shows its older cover: the view is loaded`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    const answers = [];
+    context.loadTrackModalAlbumDetails = (key) => new Promise((resolve) => {
+      answers.push((cover) => resolve({ key, cover_ref: cover, tracks: [{}] }));
+    });
+    const first = context.refreshAlbumsAfterCoverSave(['album-0']);
+    const second = meanwhile(context);
+    answers[1]?.('newer');
+    await second;
+    answers[0]('older');
+    await first;
+    assert.equal(calls.shown.some(([, cover]) => cover === 'older'), false);
+    assert.equal(reloads(), true);
   });
 }

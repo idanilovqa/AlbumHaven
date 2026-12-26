@@ -1870,41 +1870,30 @@ function savedAlbumCoverFields(savedAlbum) {
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
 }
 
-// The album's cover as the server has it now, on its gallery cards and in Album Details; what already shows it is
-// not drawn again. Cards are found by the album's key: a card need not name its tracks.
-function showSavedAlbumCover(savedAlbum) {
-  const requestKey = getAlbumRequestKey(savedAlbum);
+// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
+// it is not drawn again.
+function showSavedAlbumCover(albumKey, savedAlbum) {
   const savedFields = savedAlbumCoverFields(savedAlbum);
-  // A field the server no longer sends belongs to the replaced cover.
-  const fieldsFor = (album) => ({
-    ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields,
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
+  let changedAlbum = null;
+  listHeldAlbums().forEach((album) => {
+    if (getAlbumRequestKey(album) !== albumKey) return;
+    // A field the server no longer sends belongs to the replaced cover.
+    const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
+    if (Object.keys(fields).every((field) => (
+      JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+    ))) return;
+    Object.assign(album, fields);
+    changedAlbum = album;
   });
-  let changedCard = null;
-  const withSavedCover = (groups) => (Array.isArray(groups) ? groups.map((group) => ({
-    ...group,
-    albums: (group.albums || []).map((album) => {
-      if (getAlbumRequestKey(album) !== requestKey) return album;
-      const fields = fieldsFor(album);
-      if (Object.keys(fields).every((field) => (
-        JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
-      ))) return album;
-      changedCard = { ...album, ...fields };
-      return changedCard;
-    }),
-  })) : groups);
-  const groups = {
-    artist_groups: withSavedCover(state.view.artist_groups),
-    primary_artist_groups: withSavedCover(state.view.primary_artist_groups),
-    family_artist_groups: withSavedCover(state.view.family_artist_groups),
-  };
-  if (changedCard) {
-    preserveDocumentScrollPosition(() => {
-      mergeViewPayload(groups, { trackSidebarReveal: false });
-      refreshRenderedAlbumCoverOnly(changedCard);
-    });
-  }
-  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || {};
-  updateTrackModalIfStillShowingAlbum(savedAlbum, [savedAlbum], { coverFields: fieldsFor(openAlbum) });
+  if (!changedAlbum) return;
+  preserveDocumentScrollPosition(() => {
+    refreshRenderedAlbumCoverOnly(changedAlbum);
+    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+      && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
+      renderTrackModalRelease(openAlbum);
+    }
+  });
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {

@@ -21,6 +21,7 @@ HARBOR = "00000000-0000-4000-8000-0000000000b7"
 CEDAR = "00000000-0000-4000-8000-0000000000b8"
 FIRST, DELUXE, OTHER = (f"00000000-0000-4000-8000-0000000000c{n}" for n in (6, 7, 8))
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag_albums_with_another_local_edition.sql"
+BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
@@ -249,7 +250,8 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        for migration in (MIGRATION, BY_KEY):  # The first brings its own functions back.
+            connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
           " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'"
     assert [tuple(row.values()) for row in library.run(run)] == [(1, 0, False)]

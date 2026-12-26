@@ -1,0 +1,300 @@
+"""Cover credits (MusicBrainz Delivery 2): a track whose recording is a cover of a work names the band of the
+work's original recording, "(Ironvale cover)". Mirror payloads only; every name here is invented."""
+from __future__ import annotations
+
+from urllib.parse import parse_qs, urlparse
+
+from music_app.services import musicbrainz_client as api
+
+RELEASE = "00000000-0000-4000-8000-0000000000c1"
+WORK = "00000000-0000-4000-8000-0000000000d1"
+OTHER_WORK = "00000000-0000-4000-8000-0000000000d2"
+COVER_RECORDING = "00000000-0000-4000-8000-0000000000e1"
+PLAIN_RECORDING = "00000000-0000-4000-8000-0000000000e2"
+ORIGINAL_BAND = "00000000-0000-4000-8000-0000000000f1"
+LATER_BAND = "00000000-0000-4000-8000-0000000000f2"
+COVER_BAND = "00000000-0000-4000-8000-0000000000f3"
+
+
+def _client(answer):
+    asked = []
+
+    def get_json(url, _agent, **_kwargs):
+        asked.append(url)
+        return answer(url), {"status": "network"}
+
+    return api.MusicBrainzClient(base_url="http://127.0.0.1:5050/ws/2", user_agent="AlbumHaven/test",
+                                 get_json=get_json), asked
+
+
+def _performance(work, *attributes):
+    return {"type": "performance", "target-type": "work", "direction": "forward", "attributes": list(attributes),
+            "work": {"id": work, "title": "Steel Gate"}}
+
+
+def _track(title, recording, *relations):
+    return {"title": title, "length": 200000, "artist-credit": [],
+            "recording": {"id": recording, "title": title, "relations": list(relations)}}
+
+
+def test_a_release_tracklist_names_each_tracks_recording_and_the_work_it_covers():
+    payload = {"id": RELEASE, "title": "Tributes", "media": [{"position": 1, "format": "CD", "track-count": 3, "tracks": [
+        _track("Steel Gate", COVER_RECORDING, _performance(WORK, "cover")),
+        _track("Own Song", PLAIN_RECORDING, _performance(OTHER_WORK)),
+        _track("Medley", "00000000-0000-4000-8000-0000000000e3", _performance(WORK, "cover"),
+               _performance(OTHER_WORK, "cover")),
+    ]}]}
+    client, asked = _client(lambda _url: payload)
+
+    tracks = client.lookup_release_recording_works(RELEASE)["release"]["media"][0]["tracks"]
+
+    assert "recording-level-rels" in parse_qs(urlparse(asked[0]).query)["inc"][0]
+    assert "work-rels" in parse_qs(urlparse(asked[0]).query)["inc"][0]
+
+    assert [(track["recording_id"], track["cover_of_work"]) for track in tracks] == [
+        (COVER_RECORDING, WORK),
+        (PLAIN_RECORDING, None),
+        # A recording of two works covers no single one: nothing is named for it.
+        ("00000000-0000-4000-8000-0000000000e3", None),
+    ]
+
+
+def _recording(recording, band, date, *relations):
+    return {"id": recording, "first-release-date": date,
+            "artist-credit": [{"name": band[1], "joinphrase": "", "artist": {"id": band[0], "name": band[1]}}],
+            "relations": list(relations)}
+
+
+def _browse(*pages, count=None):
+    def answer(url):
+        offset = int(parse_qs(urlparse(url).query).get("offset", ["0"])[0])
+        page = pages[offset // 100] if offset // 100 < len(pages) else []
+        return {"recording-count": count if count is not None else sum(map(len, pages)), "recordings": page}
+    return answer
+
+
+def test_the_original_band_is_the_earliest_released_recording_that_is_no_cover():
+    client, asked = _client(_browse([
+        _recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1979-01-01", _performance(WORK, "cover")),
+        _recording("00000000-0000-4000-8000-0000000000e4", (LATER_BAND, "Night Ferry"), "1990", _performance(WORK)),
+        _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983-10", _performance(WORK)),
+        _recording("00000000-0000-4000-8000-0000000000e6", (LATER_BAND, "Night Ferry"), "", _performance(WORK)),
+    ]))
+
+    found = client.work_original_artist(WORK)
+
+    query = parse_qs(urlparse(asked[0]).query)
+    assert urlparse(asked[0]).path.endswith("/recording") and query["work"] == [WORK]
+    assert "artist-credits" in query["inc"][0] and "work-rels" in query["inc"][0]
+    # An earlier cover (a release dated before the original's) never names the original band.
+    assert found == {"classification": "complete", "state": "found",
+                     "original_recording_mbid": "00000000-0000-4000-8000-0000000000e5",
+                     "original_artist_credit": [{"name": "Ironvale", "artist_mbid": ORIGINAL_BAND,
+                                                 "artist_name": "Ironvale", "join_phrase": ""}]}
+
+
+def test_no_original_band_is_named_when_it_cannot_be_told():
+    tie = [_recording("00000000-0000-4000-8000-0000000000e4", (LATER_BAND, "Night Ferry"), "1983", _performance(WORK)),
+           _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983-10",
+                      _performance(WORK))]
+    undated = [_recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "", _performance(WORK))]
+    covers_only = [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1979", _performance(WORK, "cover"))]
+
+    for pages in ([tie], [undated], [covers_only]):
+        client, _asked = _client(_browse(*pages))
+        assert client.work_original_artist(WORK) == {
+            "classification": "complete", "state": "undetermined",
+            "original_recording_mbid": None, "original_artist_credit": None}
+
+
+def test_a_work_with_more_recordings_than_the_pages_read_names_no_original_band():
+    page = [_recording(f"00000000-0000-4000-8000-{index:012x}", (ORIGINAL_BAND, "Ironvale"), "1983",
+                       _performance(WORK)) for index in range(100)]
+    client, asked = _client(_browse(*[page] * api.WORK_RECORDING_PAGES, count=100 * api.WORK_RECORDING_PAGES + 1))
+
+    found = client.work_original_artist(WORK)
+
+    assert len(asked) == api.WORK_RECORDING_PAGES, "the pages are bounded"
+    assert found["state"] == "undetermined"
+
+
+def test_a_work_the_mirror_does_not_answer_for_is_not_stored_as_undetermined():
+    client, _asked = _client(lambda _url: None)
+
+    assert client.work_original_artist(WORK)["classification"] != "complete"
+    assert client.work_original_artist("not-an-mbid")["classification"] == "invalid_request"
+
+
+# The idle step (musicbrainz_cover_credits): keyed batches only, one read per release and one browse per work.
+from datetime import datetime, timezone  # noqa: E402
+
+from music_app.services.musicbrainz_cover_credits import store_cover_credits  # noqa: E402
+from music_app.services.musicbrainz_cover_credits_postgres import recording_work_rows  # noqa: E402
+from music_app.services.musicbrainz_release_identity import display_track_recordings  # noqa: E402
+
+NOW = datetime(2026, 12, 20, tzinfo=timezone.utc)
+SECOND_RELEASE = "00000000-0000-4000-8000-0000000000c2"
+
+
+def _release(mbid, *tracks):
+    return {"id": mbid, "media": [{"position": 1, "tracks": [
+        {"position": index, "title": title, "recording_id": recording, "cover_of_work": work}
+        for index, (title, recording, work) in enumerate(tracks, start=1)]}]}
+
+
+class Repository:
+    def __init__(self, albums=(), works=(), waiting=None):
+        self.albums, self.works = list(albums), list(works)
+        self.waiting = len(self.albums) if waiting is None else waiting
+        self.stored, self.originals = [], []
+
+    def track_recordings_batch(self, **_kwargs):
+        return {"albums": self.albums, "waiting": self.waiting}
+
+    def store_track_recordings(self, **kwargs):
+        self.stored.append(kwargs)
+
+    def claim_work_originals(self, **_kwargs):
+        return self.works
+
+    def store_work_originals(self, *, works, observed_at):
+        self.originals.extend(works)
+
+
+class Mirror:
+    def __init__(self, releases=None, works=None):
+        self.releases, self.works, self.asked = releases or {}, works or {}, []
+
+    def lookup_release_recording_works(self, mbid):
+        self.asked.append(("release", mbid))
+        return self.releases.get(mbid, {"classification": "not_found"})
+
+    def work_original_artist(self, mbid):
+        self.asked.append(("work", mbid))
+        return self.works[mbid]
+
+
+def _album(key, release, *titles):
+    return {"library_id": 1, "album_key": key, "release_mbid": release, "track_pairing": [],
+            "tracks": [{"title": title, "disc_number": None, "track_number": number}
+                       for number, title in enumerate(titles, start=1)]}
+
+
+def test_a_track_takes_the_recording_its_release_pairs_it_with():
+    release = _release(RELEASE, ("Steel Gate", COVER_RECORDING, WORK), ("Own Song", PLAIN_RECORDING, None))
+    tracks = [{"title": "Steel Gate", "disc_number": None, "track_number": 1},
+              {"title": "Something Else", "disc_number": None, "track_number": 2}]
+
+    assert display_track_recordings(tracks, release) == [
+        {"disc_number": 1, "track_number": 1, "recording_mbid": COVER_RECORDING}], "titles that differ pair nothing"
+    # A reordered album's stored pairing decides, as it does for track artists.
+    pairing = [{"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 1}]
+    assert display_track_recordings([tracks[1]], release, pairing=pairing) == [
+        {"disc_number": 1, "track_number": 2, "recording_mbid": COVER_RECORDING}]
+
+
+def test_one_pass_reads_each_release_once_and_stores_its_albums_recordings_and_covered_works():
+    release = _release(RELEASE, ("Steel Gate", COVER_RECORDING, WORK), ("Own Song", PLAIN_RECORDING, None))
+    repository = Repository([_album("a", RELEASE, "Steel Gate", "Own Song"), _album("b", RELEASE, "Steel Gate"),
+                             _album("c", SECOND_RELEASE, "Gone")], waiting=40)
+    mirror = Mirror({RELEASE: {"classification": "complete", "release": release}})
+
+    result = store_cover_credits(repository, mirror, observed_at=NOW)
+
+    assert mirror.asked == [("release", RELEASE), ("release", SECOND_RELEASE)]
+    stored = repository.stored[0]
+    assert [(row["album_key"], row["track_recordings"]) for row in stored["albums"]] == [
+        ("a", [{"disc_number": 1, "track_number": 1, "recording_mbid": COVER_RECORDING},
+               {"disc_number": 1, "track_number": 2, "recording_mbid": PLAIN_RECORDING}]),
+        ("b", [{"disc_number": 1, "track_number": 1, "recording_mbid": COVER_RECORDING}]),
+        # A release MusicBrainz no longer has: no recordings, and the album waits no more.
+        ("c", []),
+    ]
+    assert recording_work_rows(stored["releases"]) == [
+        {"recording_mbid": COVER_RECORDING, "cover_of_work_mbid": WORK},
+        {"recording_mbid": PLAIN_RECORDING, "cover_of_work_mbid": None}]
+    assert result["cover_credits"] == {"stored": 3, "waiting": 37}
+    assert repository.originals == [], "works wait until no album does"
+
+
+def test_a_release_the_mirror_does_not_answer_for_ends_the_pass_with_what_it_read():
+    release = _release(RELEASE, ("Steel Gate", COVER_RECORDING, WORK))
+    repository = Repository([_album("a", RELEASE, "Steel Gate"), _album("c", SECOND_RELEASE, "Gone")])
+    mirror = Mirror({RELEASE: {"classification": "complete", "release": release},
+                     SECOND_RELEASE: {"classification": "rate_limited"}})
+
+    store_cover_credits(repository, mirror, observed_at=NOW)
+
+    assert [row["album_key"] for row in repository.stored[0]["albums"]] == ["a"], "album c is asked again later"
+
+
+def test_with_no_album_waiting_each_claimed_work_is_looked_up_once():
+    credit = [{"name": "Ironvale", "artist_mbid": ORIGINAL_BAND, "artist_name": "Ironvale", "join_phrase": ""}]
+    repository = Repository(works=[WORK, OTHER_WORK, "00000000-0000-4000-8000-0000000000d3"])
+    mirror = Mirror(works={
+        WORK: {"classification": "complete", "state": "found", "original_recording_mbid": PLAIN_RECORDING,
+               "original_artist_credit": credit},
+        OTHER_WORK: {"classification": "complete", "state": "undetermined", "original_recording_mbid": None,
+                     "original_artist_credit": None},
+        "00000000-0000-4000-8000-0000000000d3": {"classification": "rate_limited"},
+    })
+
+    result = store_cover_credits(repository, mirror, observed_at=NOW)
+
+    assert [(row["work_mbid"], row["state"], row["original_artist_credit"]) for row in repository.originals] == [
+        (WORK, "found", "Ironvale"), (OTHER_WORK, "undetermined", None)]
+    assert result["cover_credits"] == {"works": 2}
+
+
+def test_with_nothing_waiting_the_step_does_nothing():
+    assert store_cover_credits(Repository(), Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+
+
+def test_album_details_names_each_covered_tracks_original_band_by_disc_and_track():
+    from music_app.services.library_browse_postgres import _ALBUM_RELEASE_COLUMN, _apply_musicbrainz_track_covers
+
+    album = {"musicbrainz_release": {"track_covers": [{"disc_number": "1", "track_number": "2",
+                                                       "original_artist": "Ironvale"}]},
+             "track_rows": [{"disc_number": None, "track_number": 1, "title": "Own Song"},
+                            {"disc_number": None, "track_number": 2, "title": "Steel Gate"}]}
+
+    rows = _apply_musicbrainz_track_covers(album)["track_rows"]
+
+    assert [row.get("cover_of_artist") for row in rows] == [None, "Ironvale"]
+    assert _apply_musicbrainz_track_covers({"track_rows": [{"track_number": 1}]})["track_rows"] == [{"track_number": 1}]
+    # Read by key in the album's one release statement: its track recordings, their works, those works' bands.
+    assert "musicbrainz_recording_covers works" in _ALBUM_RELEASE_COLUMN
+    assert "works.recording_mbid = (item ->> 'recording_mbid')::uuid" in _ALBUM_RELEASE_COLUMN
+
+
+def test_a_band_playing_its_own_song_is_never_shown_as_a_cover_of_itself():
+    from music_app.services.library_browse_postgres import _apply_musicbrainz_track_covers
+
+    covers = [{"disc_number": "1", "track_number": str(number), "original_artist": "Ironvale"} for number in (1, 2)]
+    rows = [{"disc_number": 1, "track_number": 1, "artist": "ironvale"}, {"disc_number": 1, "track_number": 2, "artist": "Harrow Lane"}]
+
+    shown = _apply_musicbrainz_track_covers({"musicbrainz_release": {"track_covers": covers}, "track_rows": rows})
+    assert [row.get("cover_of_artist") for row in shown["track_rows"]] == [None, "Ironvale"]
+    own = _apply_musicbrainz_track_covers({"artist": "Ironvale", "musicbrainz_release": {"track_covers": covers},
+                                           "track_rows": [{"disc_number": 1, "track_number": 1}]})
+    assert "cover_of_artist" not in own["track_rows"][0]
+
+
+def test_status_shows_the_first_pass_until_it_ends_and_then_asks_no_more(monkeypatch):
+    from music_app.services import musicbrainz_cover_credits, musicbrainz_release_identity_postgres
+
+    answers = [None, {"done": 25, "total": 60, "completed": False}, {"done": 60, "total": 60, "completed": True}]
+
+    class Stored:
+        def __init__(self, _config):
+            pass
+
+        def cover_credit_backfill(self):
+            return answers.pop(0)
+
+    monkeypatch.setattr(musicbrainz_release_identity_postgres, "MusicBrainzReleaseIdentityPostgresRepository", Stored)
+    monkeypatch.setattr(musicbrainz_cover_credits, "_BACKFILL_ENDED", set())
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/first-pass"}
+    seen = [musicbrainz_cover_credits.backfill_progress(config) for _ in range(5)]
+    assert seen == [None, {"done": 25, "total": 60}, None, None, None]
+    assert answers == [], "each read asked once, none after the end"

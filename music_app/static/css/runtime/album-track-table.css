@@ -235,6 +235,8 @@
 .album-track-table__section-heading { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .album-track-table__section-heading > a { flex: none; }
 .album-track-table__title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A covered track's original band after its title, dimmed: "(Ironvale cover)". */
+.album-track-table__cover-of { margin-left: 0.4em; color: var(--appearance-muted, var(--muted)); }
 /* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
 .album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
 .album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }

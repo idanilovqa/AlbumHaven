@@ -53,6 +53,44 @@ const componentUrl = 'http://album-track-table-component.test/album-track-table'
 const detailsComponentUrl = 'http://album-track-table-component.test/album-details';
 
 for (const width of [390, 960]) {
+  test(`a covered track names the original band after its title, dimmed, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<style>:root { --muted: rgb(120, 130, 140); color: rgb(240, 240, 240); }</style><div id="table"></div>');
+    await page.addStyleTag({ path: compactDataTableCssPath });
+    await page.addStyleTag({ path: albumTrackTableCssPath });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+      window.ButtonComponent = { renderIconSvg: () => '' };
+    });
+    for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    await page.evaluate(() => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+        { title: 'Steel Gate', coverOfArtist: 'Ironvale', duration: '3:42' },
+        { title: 'Own Song', duration: '2:10' },
+      ] }] });
+    });
+    const [covered, own] = [0, 1].map((index) => page.locator('.album-track-table__row').nth(index));
+    const credit = covered.locator('.album-track-table__cover-of');
+    await expect(credit).toBeVisible();
+    await expect(credit).toHaveText('(Ironvale cover)');
+    await expect(credit).toHaveCSS('color', 'rgb(120, 130, 140)');
+    await expect(covered.locator('.album-track-table__title')).not.toHaveCSS('color', 'rgb(120, 130, 140)');
+    const boxes = await covered.locator('.album-track-table__title').evaluate((title) => {
+      const range = document.createRange();
+      range.selectNodeContents(title.firstChild);
+      return { text: range.getBoundingClientRect().toJSON(), credit: title.querySelector('.album-track-table__cover-of').getBoundingClientRect().toJSON() };
+    });
+    expect(boxes.credit.left, 'right after the title').toBeGreaterThan(boxes.text.right);
+    expect(boxes.credit.left - boxes.text.right).toBeLessThan(16);
+    expect(Math.abs(boxes.credit.bottom - boxes.text.bottom), 'on the title\'s line').toBeLessThanOrEqual(2);
+    await expect(own.locator('.album-track-table__cover-of')).toHaveCount(0);
+    expect((await covered.boundingBox()).height).toBe((await own.boundingBox()).height);
+  });
+}
+
+for (const width of [390, 960]) {
   test(`long track artist credits pan without moving the row at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     await page.setContent('<div id="table"></div>');

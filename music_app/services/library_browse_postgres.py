@@ -55,6 +55,7 @@ from music_app.services.gallery_scope import (
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members
 from music_app.services.artist_credit_parts import credit_artists_sql
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
+from music_app.services.musicbrainz_cover_credits_postgres import TRACK_COVERS_SQL
 from music_app.services.library_inventory_postgres import (
     MAX_NON_ALBUM_CANDIDATE_LIMIT,
     PostgresLibraryInventoryRepository,
@@ -3004,13 +3005,13 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.album_details import _attach_album_detail_track_rows
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(
+        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
             _attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )), musicbrainz.get("credit_galleries")), track_sections),
+            ))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
@@ -11622,6 +11623,8 @@ _ALBUM_RELEASE_COLUMN = """(
                'match_quality', decision.match_quality, 'track_order_differs', decision.track_order_differs,
                'disc_position', decision.disc_position,
                'bonus_disc_of', """ + BONUS_DISC_OF_SQL + """,
+               -- Each covered track's original band, by key (0762).
+               'track_covers', """ + TRACK_COVERS_SQL + """,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
       from library.local_album_musicbrainz_releases decision
       join integration.musicbrainz_release_groups release_group
@@ -11829,6 +11832,8 @@ def _album_musicbrainz_release(connection: Any, album_id: object, tracks: list[o
         # Absent keeps the local tag's type.
         "type_label": release_type_label(row.get("primary_type"), row.get("secondary_types")),
         "track_artists": [item for item in track_artists or [] if isinstance(item, Mapping) and item.get("artist")],
+        "track_covers": [item for item in _json_list(row.get("track_covers"))
+                         if isinstance(item, Mapping) and item.get("original_artist")],
         "credited_artist": credited_artist_name(row.get("artist_credit")) if row["state"] == "release" else None,
         # Each credited artist with its library gallery, for a credit of several.
         "credit_links": credit_links(row.get("artist_credit"), row.get("credit_artists")) if row["state"] == "release" else None,
@@ -12083,6 +12088,32 @@ def _positive_number(value: object) -> int | None:
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def _json_list(value: object) -> list[object]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    return value if isinstance(value, list) else []
+
+
+def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str, object] | None:
+    """A track whose matched recording covers a work names the work's original band, "(Ironvale cover)" after
+    its title (0762): display only, never a tag."""
+    covers = {(_positive_number(item.get("disc_number")) or 0, _positive_number(item.get("track_number")) or 0):
+              str(item["original_artist"])
+              for item in ((album or {}).get("musicbrainz_release") or {}).get("track_covers") or []}
+    if not covers:
+        return album
+    rows = album.get("track_rows") or []
+    untagged = untagged_disc(row.get("disc_number") for row in rows)
+    for row in rows:
+        band = covers.get((local_disc_number(row.get("disc_number"), untagged),
+                           _positive_number(row.get("track_number")) or 0))
+        # A band playing its own song is no cover, however MusicBrainz marks the recording.
+        if band and band.casefold() not in {str(name or "").strip().casefold()
+                                            for name in (row.get("artist"), album.get("artist"))}:
+            row["cover_of_artist"] = band
+    return album
 
 
 def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[str, object] | None:

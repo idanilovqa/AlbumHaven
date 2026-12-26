@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
+import { clockIsRunning, waitAtEachFrame, waitForState } from '../helpers/clockScope.js';
 import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
 import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
@@ -175,7 +176,7 @@ export class TrackModalActions {
 
   // The notice is a short toast, so start watching before the change that triggers it.
   watchForChangedAlbumNotice(options = {}) {
-    return this.trackModal.changedAlbumNotice.waitFor({
+    return waitForState(this.trackModal.changedAlbumNotice, {
       state: 'visible',
       timeout: options.timeout || 120000,
     });
@@ -366,13 +367,19 @@ export class TrackModalActions {
 
   async waitForInteractiveSummary(options = {}) {
     let summary;
-    await expect.poll(async () => {
+    const timeout = options.timeout || 60000;
+    const isInteractive = async () => {
       const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
       summary = snapshot.summary;
       return snapshot.visible && !snapshot.loading
         && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
         && (!options.expectedTitle || summary.title === options.expectedTitle);
-    }, { timeout: options.timeout || 60000 }).toBe(true);
+    };
+    if (clockIsRunning()) {
+      await waitAtEachFrame(this.trackModal.page, isInteractive, { timeout, message: 'Expected an interactive Album Details' });
+    } else {
+      await expect.poll(isInteractive, { timeout }).toBe(true);
+    }
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');

@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { createHash } from 'node:crypto';
 import { authenticatedPageGet, authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';

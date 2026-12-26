@@ -1,4 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectTimingBudget,
   expectTimingBudgetOutcome,
@@ -104,7 +105,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
 
     await trackModalActions.prepareCoverLookup();
     const firstOpening = await coverLookupActions.coverLookup.startOpeningObservation();
-    const lookupStartedAt = performance.now();
+    const lookupStartedAt = startClock();
     const modalVisible = await stepLogger.step('Measure the Cover Lookup modal becoming interactive', async () => (
       measureInteractionToPaint(
         page,
@@ -125,6 +126,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       const image = await coverLookupActions.readRemoteCandidateEvidence(readyCandidate.id);
       expect(image.sha256).not.toBe('');
     });
+    await stopClock();
 
     const localCardsShownMs = await stepLogger.step('Measure every LOCAL card of the first opening', async () => {
       await coverLookupActions.waitForModalResultsReady();

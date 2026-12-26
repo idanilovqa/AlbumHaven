@@ -3,7 +3,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test as base } from './baseFixtures.js';
+import { expect } from '../helpers/clockExpect.js';
+import { takeEndedClocks } from '../helpers/clockScope.js';
+import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
@@ -859,6 +861,19 @@ export const test = base.extend({
     const quarantined = findQuarantinedCase(testInfo);
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');
     await use(quarantined);
+  }, { auto: true }],
+  // Per measured time: each wait it held, how many looks that took, and how late its end can be at most (`latestMs`).
+  // The time read is the page's own time plus no more than its last wait's `latestMs`.
+  clockEnds: [async ({}, use, testInfo) => {
+    takeEndedClocks();
+    await use();
+    const clocks = takeEndedClocks();
+    if (clocks.length) {
+      await testInfo.attach('clock-ends', { body: JSON.stringify(clocks, null, 1), contentType: 'application/json' });
+      // A passing run keeps no attachment, only its log.
+      console.log(`[clock-ends] at most this late, ms: ${clocks
+        .map(({ at, waits }) => `${at} ${Math.ceil(waits.at(-1)?.latestMs ?? 0)}`).join(', ')}`);
+    }
   }, { auto: true }],
   syntheticSearchInventory: [async ({}, use) => {
     await use(await loadSyntheticSearchInventory());

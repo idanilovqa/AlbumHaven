@@ -453,3 +453,57 @@ def test_a_long_single_track_album_is_more_than_one_song(seconds, reason):
 
     assert settled.get("reason") == reason
     assert (credited_artist(None, [{**_album(1, AMBERLINE, songs=1), "longest_track_seconds": seconds}]) is None) is bool(reason)
+
+
+# Artist matcher 6: certain albums settle an artist under another spelling ---------------------------------
+
+def _whole(album_id, *credits):
+    return {**_album(album_id, *credits), "whole": True}
+
+
+def _settle(local_name, artist, albums, elsewhere=()):
+    repository = Repository((_automatic("manual_review"), list(albums)), local_name=local_name)
+    loaded = repository.load_album_credit_evidence
+    repository.load_album_credit_evidence = lambda **kwargs: {**loaded(**kwargs), "elsewhere": list(elsewhere)}
+    client = Client({"classification": "matched", "artist": {"mbid": AMBER, **artist}})
+    _processor(repository, client).match_from_album_credits(local_artist_id=7)
+    return repository.recorded
+
+
+def test_another_spelling_is_settled_when_every_album_is_certain_and_waits_when_one_is_not():
+    typo = {"canonical_name": "Amberlien"}
+    [settled] = _settle("Amberline", typo, [_whole(1, AMBERLINE), _whole(2, AMBERLINE)])
+    assert settled["album_credit_status"] == "auto"
+    [waiting] = _settle("Amberline", typo, [_whole(1, AMBERLINE), _album(2, AMBERLINE)])
+    assert waiting["album_credit_status"] == "unconfirmed"
+
+
+def test_certain_albums_credited_under_another_spelling_settle_an_artist_no_album_credit_names():
+    [settled] = _settle("Amberline", {"canonical_name": "Amberlien"}, [],
+                        elsewhere=[_whole(1, AMBERLINE), _whole(2, AMBERLINE)])
+    assert settled["album_credit_status"] == "auto"
+    assert [album["local_album_id"] for album in settled["album_evidence"]] == [1, 2]
+
+
+@pytest.mark.parametrize(("local_name", "artist"), [
+    ("Norway", {"canonical_name": "Amberline"}),  # a wrong tag names no artist
+    ("Cedar Quay Quartet", {"canonical_name": "Amberline"}),  # performers against the credited composer
+    ("Amberline & Cedar Quay", {"canonical_name": "Amberline"}),  # a joint tag against one of its parts
+    ("Soundtrack", {"canonical_name": "Amberline"}),
+    ("Various Artists", {"canonical_name": "Amberline"}),
+])
+def test_an_unrelated_joint_or_generic_tag_is_never_settled_by_its_albums_however_certain(local_name, artist):
+    assert _settle(local_name, artist, [], elsewhere=[_whole(1, AMBERLINE), _whole(2, AMBERLINE)]) == []
+
+
+def test_albums_whose_credit_names_the_artist_are_not_outvoted_by_one_credited_elsewhere():
+    [settled] = _settle("Amberline", {"canonical_name": "Amberline"}, [_album(1, AMBERLINE), _album(2, AMBERLINE)],
+                        elsewhere=[_whole(3, (OTHER, "Cedar Quay"))])
+    assert [album["local_album_id"] for album in settled["album_evidence"]] == [1, 2]
+
+
+def test_certain_albums_credited_to_two_artists_or_of_one_song_settle_nothing():
+    assert _settle("Amberline", {"canonical_name": "Amberlien"}, [],
+                   elsewhere=[_whole(1, AMBERLINE), _whole(2, (OTHER, "Amberlien"))]) == []
+    one_song = {**_whole(1, AMBERLINE), "songs": 1}
+    assert _settle("Amberline", {"canonical_name": "Amberlien"}, [], elsewhere=[one_song]) == []

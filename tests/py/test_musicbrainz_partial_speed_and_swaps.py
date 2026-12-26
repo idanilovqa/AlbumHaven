@@ -73,7 +73,7 @@ def test_every_length_off_by_one_factor_fits_as_a_speed_shift():
     assert {"speed_shifted", "superset", "bonus_extras"} <= signals
     assert _decided(signals)["state"] == "release"
     # Kept as a cautious decision: its lengths fit only at another speed.
-    assert certainty_marker("release", signals) == ("cautious", ["bonus_extras", "speed_shifted"])
+    assert certainty_marker("release", signals) == ("cautious", ["speed_shifted"])
 
 
 def test_factors_that_disagree_or_fall_outside_five_percent_are_no_speed_shift():

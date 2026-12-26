@@ -161,14 +161,19 @@ from music_app.services.tracklist_sections import (
 # 15: an album titled as a numbered part keeps a release that names no part, where the songs and their lengths agree
 # (or the songs alone where MusicBrainz has no length and the artist no other release of them); the year of an edition
 # ("2005 remaster") refuses no release of another year; a release's note marks only the disc it speaks of instrumental.
+# 16: certain all the same (``certainty_marker``): a release of another artist's credit (not of titles headed by
+# their work, "headed_works": composer against performers), a renamed track or lengths
+# at another speed where the songs, their count and their lengths agree; an edition with bonus files beside its own
+# tracks; an incomplete copy whose track numbers skip where the missing tracks sit ("numbered_gaps"). Lengths in one
+# proportion (0.90 to 1.10, four songs in five within 1.5 %) or all off one way by up to 15 s agree, title for title.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
-# "uncertain" every one except a release whose tracks pair in the release's order, "parts" those without a
+# "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
 # release of albums whose title or edition names a number (``PART_IN_TITLE``), and the releases of a group with one
 # whose title or note says "instrumental". A decision of
 # a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all", 14: "uncertain", 15: "parts"}
+                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -182,15 +187,30 @@ EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 _CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track",
                                 "speed_shifted", "closest_edition", "one_song_length_unknown"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
+# The songs, their count and their lengths all agree: the release, whoever is credited, whatever one title reads
+# and at whatever speed (matcher 16). Lengths and count carry it: titles alone never do.
+_WHOLE_TRACKLIST = frozenset({"track_list", "track_count", "durations"})
+_CERTAIN_WITH_WHOLE_TRACKLIST = frozenset({"artist_differs", "renamed_track", "speed_shifted"})
 
 
 def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | None]:
     """A decided album's tier and the evidence classes that fell short: "owner_check" for a release
     of another artist's credit, "cautious" for an edition of another count; (None, None) when certain
-    or undecided."""
+    or undecided. Matcher 16: on a whole agreeing track list another credit (but for titles headed by their
+    work), a renamed track and another speed do not fall short; an edition's bonus files do only beside a renamed
+    track; an incomplete copy does not where its track numbers skip the missing tracks."""
     if state not in {"release", "release_group"}:
         return None, None
-    evidence = sorted(set(signals or ()) & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE))
+    found = set(signals or ())
+    short = found & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE)
+    if state == "release":
+        if _WHOLE_TRACKLIST <= found:
+            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - ({"artist_differs"} if "headed_works" in found else set())
+        if "renamed_track" not in found:
+            short -= {"bonus_extras"}
+        if "numbered_gaps" in found:
+            short -= {"incomplete"}
+    evidence = sorted(short)
     if not evidence:
         return None, None
     return ("owner_check" if _OWNER_CHECK_EVIDENCE & set(evidence) else "cautious"), evidence

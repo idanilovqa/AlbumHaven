@@ -962,7 +962,7 @@ def greeklish_same(local: object, remote: object) -> bool:
 
 
 # A rip's own length offset: every track longer, or every one shorter, by at most this much.
-_RIP_OFFSET_SECONDS = 10
+_RIP_OFFSET_SECONDS = 15
 
 
 def consistent_offset(differences: list[float]) -> float | None:
@@ -1084,7 +1084,8 @@ def album_signals(local_album: dict[str, object], remote: dict[str, object]) -> 
         return signals
     factor = _speed_factor(local_album, remote)
     if factor is None:
-        return signals
+        # Matcher 16: the release's own songs in its order, their lengths in one proportion, is that release.
+        return signals | {"durations", "speed_shifted"} if _one_proportion(local_album, remote, signals) else signals
     shifted = _album_signals(local_album, {**remote, "tracks": [
         {**track, "length": float(track.get("length") or 0) * factor}
         for track in remote.get("tracks") or [] if isinstance(track, dict)]})
@@ -1155,6 +1156,40 @@ def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> 
             or any(abs(ratio / middle - 1) > _SPEED_AGREEMENT for ratio in ratios):
         return None
     return middle
+
+
+# One proportion (matcher 16): the songs are the release's, title for title in its order, and this share of them
+# last one ratio of their track, each within this share of it; the ratio within this range and not about 1.
+# Lengths that as many songs keep one offset of, within a second, are off by that offset, not in a proportion:
+# the offset's own rule speaks for them (``_RIP_OFFSET_SECONDS``).
+_PROPORTION_RANGE = (0.90, 1.10)
+_PROPORTION_SHARE = 0.8
+_PROPORTION_AGREEMENT = 0.015
+_ONE_OFFSET_SECONDS = 1
+
+
+def _one_proportion(local_album: dict[str, object], remote: dict[str, object], signals: set[str]) -> bool:
+    """Whether the album is the release at another speed: as many songs, each titled as the track at its place,
+    and most of their lengths in one proportion to the tracks'. Lengths off without that pattern are not."""
+    local_tracks = [track for track in local_album.get("tracks") or [] if isinstance(track, dict)]
+    remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
+    if len(local_tracks) != len(remote_tracks) or len(local_tracks) < _SPEED_TRACKS \
+            or not {"track_list", "track_count"} <= signals or signals & {"tracks_differ", "lengths_unknown"}:
+        return False
+    ratios, offsets = [], []
+    for local, track in zip(local_tracks, remote_tracks):
+        seconds, length = float(local.get("duration_seconds") or 0), float(track.get("length") or 0) / 1000
+        if not (seconds and length and _track_title_forms(local.get("title")) & _track_title_forms(track.get("title"))):
+            return False
+        ratios.append(seconds / length)
+        offsets.append(seconds - length)
+    most = _PROPORTION_SHARE * len(ratios)
+    offset = sorted(offsets)[len(offsets) // 2]
+    if sum(abs(off - offset) <= _ONE_OFFSET_SECONDS for off in offsets) >= most:
+        return False
+    middle = sorted(ratios)[len(ratios) // 2]
+    return _PROPORTION_RANGE[0] <= middle <= _PROPORTION_RANGE[1] and abs(middle - 1) > _SPEED_AGREEMENT \
+        and sum(abs(ratio / middle - 1) <= _PROPORTION_AGREEMENT for ratio in ratios) >= most
 
 
 # A single file is a whole release within this share of its total (or 3 s), from two release tracks.
@@ -1250,6 +1285,10 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         remote_works = work_titles(track.get("title") for track in remote_tracks)
         local_works = work_titles(track.get("title") for track in local_tracks)
         works = remote_works | local_works
+        if works:
+            # Titles headed by their work (a concerto's movements): a credit that differs may be the composer's
+            # against the performers', which the songs cannot tell (``certainty_marker``).
+            signals.add("headed_works")
         # Both lists headed: what follows each head must name a song, not a number alone (matcher 12).
         bare = not (remote_works and local_works)
         # A suite part also agrees by its song alone, whatever marks the part ("Part I -", "A)").
@@ -1293,19 +1332,19 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 if sum(gap <= max(3, 0.01 * length) for gap, length in zip(gaps, remote_lengths)) >= 0.8 * len(gaps) \
                         and max(kept or [0]) <= 15:
                     signals.add("durations")
-                elif len(shared) == len(local_tracks) and consistent_offset(
-                        differences := [a - b for a, b in zip(local_lengths, remote_lengths)]) is not None:
-                    # Every title agrees and every length is off by about the same. Up to 10 s one way
-                    # (each track longer, or each shorter) is a rip's own offset, gaps kept or trimmed:
-                    # the lengths agree (matcher 12), marked "length_offset" so an edition whose lengths
-                    # fit as they are still leads, unless they share one ratio (a speed shift, compared
-                    # at that speed by album_signals). Further off is another master: not evidence, and
-                    # no lengths are proposed.
-                    if (all(d > 0 for d in differences) or all(d < 0 for d in differences)) \
+                elif len(shared) == len(local_tracks):
+                    # Every title agrees. Every length off one way (each track longer, or each shorter) by up
+                    # to 15 s is a rip's own offset, gaps kept or trimmed: the lengths agree (matcher 12; 16:
+                    # however the offsets spread), marked "length_offset" so an edition whose lengths fit as
+                    # they are still leads, unless they share one ratio (a speed shift, compared at that speed
+                    # by album_signals). About one offset further off, or both ways, is another master: not
+                    # evidence, and no lengths are proposed.
+                    differences = [a - b for a, b in zip(local_lengths, remote_lengths)]
+                    if len(differences) >= 3 and (all(d > 0 for d in differences) or all(d < 0 for d in differences)) \
                             and max(map(abs, differences)) <= _RIP_OFFSET_SECONDS \
                             and _speed_factor({"tracks": local_tracks}, {"tracks": remote_tracks}) is None:
                         signals |= {"durations", "length_offset"}
-                    else:
+                    elif consistent_offset(differences) is not None:
                         signals.add("lengths_differ")
             else:
                 named = [(track, _closest_named(track, forms, remote_by_title, remote_tracks))
@@ -1352,6 +1391,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 in_order = _paired_in_order(part, remote_tracks, works) is not None \
                     and _paired_in_order(sorted(part, key=_place), remote_tracks, works) is not None
                 signals |= {"incomplete", "partial_copy", "track_list", "durations"} if in_order else {"reordered_tracks"}
+        if "incomplete" in signals and not signals & {"partial_copy", "renamed_track"} \
+                and _numbered_gaps_agree(local_tracks, remote_tracks, works):
+            signals.add("numbered_gaps")
         def near_in_place(local: dict[str, object], remote: dict[str, object]) -> bool:
             # Every length fits in place, so a title before its parts' list, either side of a bilingual title
             # ("A • B") and a title with its number set aside agree too: the lengths tell the songs apart.
@@ -1680,6 +1722,19 @@ def _titles_unusable(local_tracks: list[dict[str, object]], remote_tracks: list[
     if all(_PLACEHOLDER_TRACK_TITLE.match(title) for title in local_titles):
         return True
     return has_non_latin_letters(*local_titles) != has_non_latin_letters(*(track.get("title") for track in remote_tracks))
+
+
+def _numbered_gaps_agree(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],
+                         works: frozenset[str]) -> bool:
+    """An incomplete copy whose own track numbers skip where the release's missing tracks sit (matcher 16): every
+    file is the song at its number in the release, and a number below the last file's is absent. Files numbered
+    1 to n without a gap show no such thing: they may be a shorter edition."""
+    numbers = [int(track.get("track_number") or 0) for track in local_tracks]
+    if any(int(track.get("disc_number") or 1) != 1 for track in local_tracks) or len(set(numbers)) != len(numbers) \
+            or not numbers or min(numbers) < 1 or max(numbers) > len(remote_tracks) \
+            or len(numbers) == max(numbers):
+        return False
+    return all(_same_song(track, remote_tracks[number - 1], works) for track, number in zip(local_tracks, numbers))
 
 
 def _incomplete(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]],

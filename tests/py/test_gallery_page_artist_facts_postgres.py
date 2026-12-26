@@ -84,7 +84,7 @@ def test_live_a_page_answers_the_same_rows_as_the_statement_with_every_block(mon
                 (browse._selected_artist_preview_sql, {"artist_keys": keys}),
                 (browse._artist_preview_rows_sql, {"artist_keys": keys})):
             whole = connection.execute(build(), page).fetchall()
-            assert {row["album_id"] for row in whole} == set(ids), "every album is shown"
+            assert set(ids) <= {row["album_id"] for row in whole}, "every album is shown (an artist's others beside it)"
             assert browse._rows_with_artist_facts(connection, build, page, **named) == whole
             assert any(row["artist_group_label"] for row in whole) == ("split" in needed)
             assert any(row["artist_collaboration"] for row in whole) == ("collaboration" in needed)

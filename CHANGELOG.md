@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.227 - 2026-12-26
+
+- Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.
+- Edit Tags: when a write stops in the middle of a file, nothing more is written into that file. The message names it and asks you to check that it still plays; the other files are put back.
+- Edit Tags: the same holds after the app was stopped during a save. A file that may be only half written is left alone at the next start, and Log History says why. A file another program changed in between is left alone and named too.
+- Full rescan: the list of stored files is read page by page through its index. Before, every page read all files of the library's folders.
+- Saves and galleries that touch hundreds of artist names look up their aliases faster.
+- Log: a wait for the library's write lock names the work that waited.
+- Tests: a tap in the Android tests can no longer turn into a long press.
+
 ## 0.12.226 - 2026-12-26
 
 - Saved library: a page opened from the saved copy now always has the script that says "Offline" and refuses edits, also when the browser cannot load it. An artist never opened before says by name that it cannot load; before, the saved library could show in its place.

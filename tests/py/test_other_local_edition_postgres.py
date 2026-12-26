@@ -23,6 +23,7 @@ FIRST, DELUXE, OTHER = (f"00000000-0000-4000-8000-0000000000c{n}" for n in (6, 7
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag_albums_with_another_local_edition.sql"
 BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
 DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
+PER_ALBUM = MIGRATION.with_name("0779_look_for_other_editions_once_per_album_of_new_files.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
@@ -236,6 +237,56 @@ def test_a_new_album_is_an_edition_once_it_has_files(library):
     assert library.flagged() == ["rel-cedar", "rel-new"]
 
 
+def _add_files(connection, songs):
+    connection.execute(
+        "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+        " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+        f" from library.local_tracks where track_key like 'scan-%%' and track_number {songs}")
+
+
+def _scan(library, albums):
+    """Albums of ten songs without files, each an edition of rel-cedar by its tag."""
+    library.run("insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+                " select library_id, artist_id, 'scan-' || number, title, jsonb_build_object('edition', 'Edition ' || number)"
+                " from library.local_albums, generate_series(1, %s) number where album_key = 'rel-cedar'", albums)
+    library.run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+                " '{}'::jsonb from library.local_albums, generate_series(1, 10) place where album_key like 'scan-%%'")
+    library.run("truncate library.musicbrainz_correction_refresh_marks")
+
+
+def test_the_files_a_scan_adds_are_looked_at_once_per_album_and_statement(library):
+    _scan(library, 100)
+    with isolatedPostgres._connect(library.url) as connection:
+        with connection.transaction(force_rollback=True):
+            _add_files(connection, "<= 10")
+            marked = connection.execute(
+                "select count(*) as n from library.musicbrainz_correction_refresh_marks").fetchone()["n"]
+        with connection.transaction(force_rollback=True):
+            connection.execute("create temporary table looked_at (album_id bigint) on commit drop")
+            connection.execute(
+                "create or replace function library.mark_local_album_editions(p_album_id bigint) returns void"
+                " language sql security definer set search_path = pg_catalog"
+                " as $$ insert into pg_temp.looked_at values (p_album_id) $$")
+            looked = []
+            for songs in ("<= 5", "> 5"):  # Two statements share every album.
+                _add_files(connection, songs)
+                looked.append(connection.execute(
+                    "select count(*) as calls, count(distinct album_id) as albums from pg_temp.looked_at").fetchone())
+                connection.execute("truncate pg_temp.looked_at")
+    assert marked == 100
+    assert [tuple(row.values()) for row in looked] == [(100, 100), (100, 100)]
+
+
+def test_albums_whose_files_come_in_two_statements_are_flagged(library):
+    _scan(library, 2)
+    assert library.flagged() == []
+    for songs in ("<= 5", "> 5"):
+        with isolatedPostgres._connect(library.url) as connection:
+            _add_files(connection, songs)
+        assert library.flagged() == ["rel-cedar", "scan-1", "scan-2"]
+
+
 @pytest.mark.parametrize("write", [
     "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
@@ -261,7 +312,7 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        for migration in (MIGRATION, BY_KEY, DISCOGS):  # The first brings its own functions back.
+        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM):  # The first brings its own functions and triggers back.
             connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
           " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \
@@ -318,9 +369,11 @@ def _grow(library, albums):
             f" from library.local_albums, {numbers} where album_key = 'rel-none'")
         for table in ("local_albums", "local_tracks", "local_track_files", "local_album_musicbrainz_releases"):
             run(f"alter table library.{table} enable trigger user")
+    # Vacuumed too: rows an index-only read answers are not counted, and autovacuum would allow that at one size alone.
     with isolatedPostgres._connect(library.url) as connection:
+        connection.autocommit = True
         for table in READ_TABLES:
-            connection.execute(f"analyze library.{table}")
+            connection.execute(f"vacuum (analyze) library.{table}")
 
 
 def _rows_read(library, work):

@@ -78,6 +78,51 @@ def test_a_save_that_empties_no_album_this_account_rates_reads_no_entries(monkey
     assert (reads, warnings) == ([], [])
 
 
+def _check_after_validation(monkeypatch, validated, edited=("/music/a.flac",), may_ask=False):
+    """The save's own order: its validation, then its rating check. (answer, what the short read was asked, whole
+    reads)."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import edit_tags_rating_choice, stray_fold_decision
+
+    asked, read = [], []
+    monkeypatch.setattr(edit_tags_rating_choice, "save_may_ask",
+                        lambda config, **options: asked.append(options) or may_ask)
+    monkeypatch.setattr(stray_fold_decision, "save_entries", lambda config, updates: read.append(set(updates)))
+    options = {"prevalidate_structural_tag_edit": lambda **_options: validated}
+    check = routes._edit_tags_rating_check({}, {}, 3, None, None, routes._keep_validated_destinations(options))
+    options["prevalidate_structural_tag_edit"](changed_paths=set(edited))
+    return check({"/music/a.flac": {"album": "Other Album"}}), asked, read
+
+
+def test_the_question_is_asked_of_the_destinations_the_saves_validation_worked_out(monkeypatch):
+    destinations = [("some band::other album", "Other Album")]
+
+    answer, asked, read = _check_after_validation(monkeypatch, destinations)
+
+    assert answer is None
+    assert asked == [{"account_id": 3, "paths": {"/music/a.flac"}, "destinations": destinations}]
+    assert read == [], "the entries were read again"
+
+
+@pytest.mark.parametrize("validated, edited", [
+    (None, ("/music/a.flac",)), ([("key", "Title")], ("/music/b.flac",)),
+], ids=["no destination worked out", "other files validated"])
+def test_a_save_whose_validation_names_no_destination_for_its_files_is_asked_as_before(monkeypatch, validated, edited):
+    answer, asked, read = _check_after_validation(monkeypatch, validated, edited, may_ask=True)
+
+    assert answer is None
+    assert [options["destinations"] for options in asked] == [None]
+    assert read == [{"/music/a.flac"}], "the whole question was skipped"
+
+
+def test_a_save_without_a_validation_keeps_none():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    options = {"prevalidate_structural_tag_edit": None}
+    assert routes._keep_validated_destinations(options)({"/music/a.flac"}) is None
+    assert options == {"prevalidate_structural_tag_edit": None}
+
+
 def test_a_rating_question_that_cannot_be_read_never_fails_the_save(monkeypatch):
     """As a failed fold read: the save goes on, and the join carries ratings as it always has."""
     def unreachable():

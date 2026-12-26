@@ -32,7 +32,9 @@ _HELD_SQL = """
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
 """
 # A question needs two ratings in one join, and a join is the album the tracks go to plus albums the save leaves
-# empty. So it needs an album this account rates whose every file is edited: one statement ends any other save.
+# empty. So it needs an album this account rates whose every file is edited and, where the save's destinations
+# are known, another album it rates differently among the edited ones and those destinations (found as the save
+# finds them: by album key, or by folded title, 0269). One statement ends any other save.
 _MAY_ASK_SQL = """
     with edited as materialized (
       select tracks.library_id, tracks.album_id, count(*) as files
@@ -51,6 +53,27 @@ _MAY_ASK_SQL = """
       select count(*) from library.local_tracks tracks
       join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
       where tracks.library_id = edited.library_id and tracks.album_id = edited.album_id)
+      and (%(destination_keys)s::text[] is null or exists (
+        select 1 from (
+          select other.album_key from edited beside
+            cross join lateral (
+              select stored.album_key from library.local_albums stored where stored.id = beside.album_id offset 0) other
+          union all
+          select unnest(%(destination_keys)s::text[])
+          union all
+          select titled.album_key from unnest(%(destination_titles)s::text[]) destination(title)
+            cross join lateral (
+              select stored.album_key from library.local_albums stored
+              where stored.library_id = edited.library_id
+                and library.duplicate_identity_text(stored.title)
+                  = library.duplicate_identity_text(destination.title)
+              offset 0) titled
+        ) involved
+        cross join lateral (
+          select 1 from app.album_ratings held
+          where held.account_id = %(account_id)s and held.library_id = edited.library_id
+            and held.album_key = involved.album_key and held.rating <> ratings.rating
+          offset 0) differing))
     limit 1
 """
 # Each joined album as the dialog names it: title, artist, own cover, track count and one of its files' folders.
@@ -84,14 +107,19 @@ _WRITE_DISC_SQL = """
 """
 
 
-def save_may_ask(config: Mapping[str, object], *, account_id: int, paths) -> bool:
-    """Whether a save of these files can leave an album this account rates with no tracks. Without one no join
-    holds two ratings, so ``check`` would ask nothing; most saves end here, in one statement."""
+def save_may_ask(config: Mapping[str, object], *, account_id: int, paths,
+                 destinations: Sequence[tuple[str, str]] | None = None) -> bool:
+    """Whether a save of these files can leave an album this account rates with no tracks and, given the save's
+    ``destinations`` (album key, title), join it to one rated differently. Without that no join holds
+    two ratings, so ``check`` would ask nothing; most saves end here, in one statement."""
     from music_app.services.postgres_connections import pooled_connection
 
     with pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) as connection:
         return connection.execute(
-            _MAY_ASK_SQL, {"account_id": int(account_id), "paths": sorted(paths)}).fetchone() is not None
+            _MAY_ASK_SQL, {"account_id": int(account_id), "paths": sorted(paths),
+                           "destination_keys": None if destinations is None else [key for key, _title in destinations],
+                           "destination_titles": [title for _key, title in destinations or ()]},
+        ).fetchone() is not None
 
 
 class EditTagsRatingChoice:

@@ -45,7 +45,7 @@ STEPS = [
     ("local_tracks", "UPDATE", True,
      "update library.local_tracks set title = 'Extra again' where track_key like 'extra-%%'"),
     ("local_tracks", "UPDATE", False,
-     "update library.local_tracks set updated_at = now() where album_id = any(%(ids)s)"),
+     "update library.local_tracks set last_seen_at = now() where album_id = any(%(ids)s)"),
     ("local_track_files", "INSERT", True, """insert into library.local_track_files (track_id, library_root_id, private_path)
         select id, %(root)s, '/extra/' || id || '.flac' from library.local_tracks where track_key like 'extra-%%'"""),
     ("local_track_files", "UPDATE", True,
@@ -59,7 +59,7 @@ STEPS = [
         (library_id, album_key, state, release_group_mbid, release_mbid, matcher_version, observed_at)
         select library_id, album_key, 'release', %(group)s, %(release)s, 1, now() from {_ALBUMS}"""),
     ("local_album_musicbrainz_releases", "UPDATE", True,
-     f"update library.local_album_musicbrainz_releases kept set match_quality = 'reordered' {_KEYED.format('kept')}"),
+     f"update library.local_album_musicbrainz_releases kept set match_quality = 'order_exact' {_KEYED.format('kept')}"),
     ("local_album_musicbrainz_releases", "UPDATE", False,
      f"update library.local_album_musicbrainz_releases kept set observed_at = now() {_KEYED.format('kept')}"),
     ("local_album_musicbrainz_releases", "DELETE", True,
@@ -138,7 +138,8 @@ def _prepare(connection, library_id, root_id, albums, *, parts):
     ids = [row["id"] for row in connection.execute(
         "select id from library.local_albums where library_id = %s and album_key = any(%s) order by id",
         (library_id, list(family))).fetchall()]
-    _job(connection, library_id, solenium["id"], "queued")
+    if not parts:  # the split queued one
+        _job(connection, library_id, solenium["id"], "queued")
     return ids[:1], [*ids, albums["Interleaved"]["id"], albums["Other 000"]["id"], albums["Other 001"]["id"]], {
         "library": library_id, "root": root_id, "account": _account(connection), "group": group, "release": release,
         "discogs": discogs, "artist": artist, "other_artist": other_artist}
@@ -251,18 +252,23 @@ def test_a_statement_that_changes_nothing_watched_asks_the_queue_nothing(library
         connection.rollback()
 
 
-def test_live_a_save_that_empties_an_album_asks_the_queue_only_for_what_changed(saved_album):  # noqa: F811
-    """The whole tag save: the new album's row, the moved tracks and the emptied album's row with its cascades."""
+@pytest.mark.parametrize("target, calls", (
+    ("Renamed Row Album", {"queue_album_separation": 0}),  # the album's own row is renamed: no part of a family changed
+    ("Second Row Album", {"queue_album_separation": 1}),  # the tracks move to the other album, once for all of them
+), ids=("renamed", "moved-to-another-album"))
+def test_live_a_save_asks_the_queue_only_for_what_changed(saved_album, target, calls):  # noqa: F811
+    """The whole tag save. The second one empties the album, whose row is then deleted with its cascades."""
+    other = saved_album.entry("Owner/Second Row Album/01.flac", album="Second Row Album")
+    saved_album.seed(*saved_album.tracks, other)
     with isolatedPostgres._connect(saved_album.setup_url) as connection:
         _count_queue_calls(connection)
     try:
-        _rename_album(saved_album, "Renamed Row Album")
+        _rename_album(saved_album, target)
         with isolatedPostgres._connect(saved_album.setup_url) as connection:
-            calls = _calls(connection)
-            titles = [row["title"] for row in connection.execute("select title from library.local_albums").fetchall()]
+            made = _calls(connection)
+            titles = {row["title"] for row in connection.execute("select title from library.local_albums").fetchall()}
     finally:
         with isolatedPostgres._connect(saved_album.setup_url) as connection:
             _stop_counting(connection)
-    assert titles == ["Renamed Row Album"]
-    assert calls == {"queue_album_separation": 1, "queue_album_separation_families": 0,
-                     "wake_album_separation_families": 0}
+    assert titles == {target, "Second Row Album"}
+    assert made == dict.fromkeys(QUEUE_FUNCTIONS, 0) | calls

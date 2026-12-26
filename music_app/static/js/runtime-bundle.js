@@ -3120,6 +3120,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableField.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableListens.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
   {
@@ -7289,11 +7290,29 @@ function openRatingSheet(row) {
 // A narrow track table has room for one field between the title and Love; each person picks which.
 // Until they do, a phone shows their plays and a desktop album keeps its stars.
 const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
-const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+// Last.fm's listens of each song show in track lists unless this device switched them off.
+const TRACK_LISTENS_STORAGE_KEY = 'albumhaven.trackTableListens.v1';
+
+function showsTrackListens() {
+  return getLocalStorageItem(TRACK_LISTENS_STORAGE_KEY) !== 'off';
+}
+
+function setTrackListensShown(shown) {
+  setLocalStorageItem(TRACK_LISTENS_STORAGE_KEY, shown ? 'on' : 'off');
+  document.querySelectorAll('.album-track-table[data-track-preference-columns]').forEach((table) => {
+    table.toggleAttribute('data-track-listens', shown);
+  });
+  chooseTrackTableField(trackTableField());
+}
+
+function shownTrackTableFields() {
+  return TRACK_TABLE_FIELDS.filter(([field]) => field !== 'listens' || showsTrackListens());
+}
 
 function trackTableField() {
   const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
-  if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
+  if (shownTrackTableFields().some(([field]) => field === saved)) return saved;
   return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
 }
 
@@ -7310,7 +7329,7 @@ function buildTrackFieldButtonHtml() {
 function openTrackFieldSheet() {
   const chosen = trackTableField();
   showRatingSheet('Show in the track list', `<div class="rating-sheet__choices">${
-    TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+    shownTrackTableFields().map(([field, label]) => ButtonComponent.renderButton({
       label: field === chosen ? `\u2713 ${label}` : label,
       attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
     })).join('')}</div>`, []);
@@ -34243,7 +34262,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${config.preferences ? buildTrackListensHtml(track.trackStats, true) : ''}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -34266,6 +34285,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
+    listens: { content: buildTrackListensHtml(track.trackStats) },
     love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
   return {
@@ -34296,6 +34316,18 @@ function buildTrackPlaysHtml(stats) {
     ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
     : '';
   return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+}
+
+// Everyone's plays of a song on Last.fm. A title the artist recorded more than once has one number there, so
+// each recording's share is an estimate and says so.
+// `underTitle`: the same number as a line under the title, for tables too narrow for the column.
+function buildTrackListensHtml(stats, underTitle = false) {
+  const listens = Number(stats?.listens) || 0;
+  if (!listens) return '';
+  const estimate = stats.listens_estimated
+    ? ' title="Estimated. Last.fm counts every song with this title as one, so its listens are divided between your recordings of it."'
+    : ' title="Plays by everyone on Last.fm"';
+  return `<span class="album-track-table__listens${underTitle ? '-line' : ''}"${estimate}>${stats.listens_estimated ? '~' : ''}${listens.toLocaleString('en-US')}${underTitle ? ' listens' : ''}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -34382,6 +34414,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },
+        { key: 'listens', label: 'Listens' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({
@@ -34505,7 +34538,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}"${showsTrackListens() ? ' data-track-listens' : ''} data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at
@@ -35402,7 +35435,8 @@ function buildUtilityIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
       <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
-      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
+      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}
+      <label class="lastfm-history-choice"><input type="checkbox" data-lastfm-show-listens="1"${showsTrackListens() ? ' checked' : ''}> <span>Show Last.fm listens in track lists on this device</span></label></div>`;
 }
 
 // The last known Last.fm total stays on screen while a fresher one is fetched.
@@ -71172,6 +71206,12 @@ async function handleUtilityBootstrapClick(event) {
   if (disconnectLastfmButton) {
     event.preventDefault();
     disconnectLastfmIntegration();
+    return;
+  }
+
+  const showListens = event.target.closest('input[data-lastfm-show-listens="1"]');
+  if (showListens) {
+    setTrackListensShown(showListens.checked);
     return;
   }
 

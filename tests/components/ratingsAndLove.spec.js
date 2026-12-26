@@ -15,7 +15,8 @@ function albumFixture() {
     track_rows: TITLES.map((title, index) => ({
       path: `Artist/Album/0${index + 1}.flac`, title,
       track_preference: { rating: index ? null : 4, love_tier: index ? 'off' : 'loved' },
-      track_stats: [{ scrobble_count: 1234, estimated: true }, { scrobble_count: 12 }, { scrobble_count: 0 }][index],
+      track_stats: [{ scrobble_count: 1234, estimated: true, listens: 2500000, listens_estimated: true },
+        { scrobble_count: 12, listens: 98765 }, { scrobble_count: 0 }][index],
     })),
   };
 }
@@ -43,6 +44,44 @@ async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', m
 }
 
 const rowOf = (page, index) => page.locator('#track-modal-list [data-track-row-path]').nth(index);
+
+test('Last.fm listens show when picked on a phone, say when they are an estimate, and go when the device hides them', async ({ page }) => {
+  const { errors } = await openAlbum(page, { width: 390 });
+  const show = page.locator('#track-modal-list [data-open-track-field-sheet]');
+  const sheet = page.getByRole('dialog', { name: 'Show in the track list', exact: true });
+  const listens = (index) => rowOf(page, index).locator('.album-track-table__listens');
+  const underTitle = (index) => rowOf(page, index).locator('.album-track-table__listens-line');
+  // Until they are the picked field, a narrow table says them under the title.
+  await expect(listens(0)).toBeHidden();
+  await expect(underTitle(0)).toHaveText('~2,500,000 listens');
+  await expect(underTitle(1)).toHaveText('98,765 listens');
+  await expect(underTitle(2)).toHaveCount(0);
+
+  await show.click();
+  await sheet.locator('[data-track-field-choice="listens"]').click();
+  await expect(show).toHaveText('Show: Last.fm listens');
+  await expect(listens(0)).toHaveText('~2,500,000');
+  await expect(underTitle(0)).toBeHidden();
+  await expect(listens(0)).toHaveAttribute('title', /^Estimated\. Last\.fm counts every song with this title as one/);
+  await expect(listens(1)).toHaveText('98,765');
+  await expect(listens(1)).toHaveAttribute('title', 'Plays by everyone on Last.fm');
+  await expect(listens(2)).toHaveCount(0);
+  await expect(rowOf(page, 0).locator('.album-track-table__plays')).toBeHidden();
+  await expect(rowOf(page, 0).locator('.love-button')).toBeVisible();
+  await expect(rowOf(page, 0).locator('.track-duration')).toHaveText('4:43');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // Switched off on this device: the numbers go, the choice goes, and the table falls back to the plays.
+  await page.evaluate(() => setTrackListensShown(false));
+  await expect(listens(0)).toBeHidden();
+  await expect(underTitle(0)).toBeHidden();
+  await expect(show).toHaveText('Show: My plays');
+  await expect(rowOf(page, 0).locator('.album-track-table__plays')).toBeVisible();
+  await show.click();
+  await expect(sheet.locator('[data-track-field-choice="listens"]')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('albumhaven.trackTableListens.v1'))).toBe('off');
+  expect(errors).toEqual([]);
+});
 
 // A desktop album keeps its stars and a phone shows plays until their reader picks; a wide table shows both.
 for (const { width, stars, number, plays } of [
@@ -103,7 +142,7 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
     await expect(plays(2)).toHaveCount(0);
     await show.click();
     await expect(sheet.locator('[aria-pressed="true"]')).toHaveText('\u2713 My plays');
-    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Rating', 'Nothing extra']);
+    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Last.fm listens', 'Rating', 'Nothing extra']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });

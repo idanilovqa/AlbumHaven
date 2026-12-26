@@ -328,9 +328,9 @@ export class ArtistPageSettingsActions {
     await expect(this.artistPageSettings.nonAlbumTrackSections).toHaveCount(sections.length);
     await expect(this.artistPageSettings.nonAlbumCompactTables).toHaveCount(sections.length);
     // Owner-approved (2026-11-29): each exception group's table has its own header row. Stars, plays and Love came with
-    // the Last.fm import.
+    // the Last.fm import, listens and popularity with its crowd counts.
     await expect(this.artistPageSettings.nonAlbumColumnHeaders).toHaveText(
-      sections.flatMap(() => ['#', 'Track', 'Rating', 'Plays', 'Love', 'File path', 'Length']),
+      sections.flatMap(() => ['#', 'Track', 'Rating', 'Plays', 'Listens', 'Popularity', 'Love', 'File path', 'Length']),
     );
     await expect(this.artistPageSettings.nonAlbumTrackTable).toHaveCount(1);
     await expect(this.artistPageSettings.nonAlbumTrackTotal).toHaveCount(1);

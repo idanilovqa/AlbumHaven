@@ -436,11 +436,29 @@ function openRatingSheet(row) {
 // A narrow track table has room for one field between the title and Love; each person picks which.
 // Until they do, a phone shows their plays and a desktop album keeps its stars.
 const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
-const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+// Last.fm's listens of each song show in track lists unless this device switched them off.
+const TRACK_LISTENS_STORAGE_KEY = 'albumhaven.trackTableListens.v1';
+
+function showsTrackListens() {
+  return getLocalStorageItem(TRACK_LISTENS_STORAGE_KEY) !== 'off';
+}
+
+function setTrackListensShown(shown) {
+  setLocalStorageItem(TRACK_LISTENS_STORAGE_KEY, shown ? 'on' : 'off');
+  document.querySelectorAll('.album-track-table[data-track-preference-columns]').forEach((table) => {
+    table.toggleAttribute('data-track-listens', shown);
+  });
+  chooseTrackTableField(trackTableField());
+}
+
+function shownTrackTableFields() {
+  return TRACK_TABLE_FIELDS.filter(([field]) => field !== 'listens' || showsTrackListens());
+}
 
 function trackTableField() {
   const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
-  if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
+  if (shownTrackTableFields().some(([field]) => field === saved)) return saved;
   return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
 }
 
@@ -457,7 +475,7 @@ function buildTrackFieldButtonHtml() {
 function openTrackFieldSheet() {
   const chosen = trackTableField();
   showRatingSheet('Show in the track list', `<div class="rating-sheet__choices">${
-    TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+    shownTrackTableFields().map(([field, label]) => ButtonComponent.renderButton({
       label: field === chosen ? `\u2713 ${label}` : label,
       attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
     })).join('')}</div>`, []);

@@ -175,15 +175,22 @@ def read_track_plays(connection: Any, account_id: int, library_id: int,
     """These songs' plays for an account whose history is imported, by file path: the plays, whether part of
     them is an estimate and, for a song whose love Last.fm no longer lists, the day that was found (see
     track_numbers_sql). Empty for an account without a counted import; its songs keep Album Haven's own count."""
+    return {path: (numbers["plays"], numbers["estimated"],
+                   numbers["love_removed_on"] and date.fromisoformat(numbers["love_removed_on"]))
+            for path, numbers in read_track_numbers(connection, account_id, library_id, track_refs).items()
+            if "plays" in numbers}
+
+
+def read_track_numbers(connection: Any, account_id: int, library_id: int,
+                       track_refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """These songs' Last.fm numbers by file path (track_numbers_sql), in one read by the songs' keys. A song
+    with none is left out."""
     rows = connection.execute(
         f"""select f.private_path, {track_numbers_sql("t.id", "%s::bigint")} as numbers
             from library.local_track_files f
             join library.local_tracks t on t.id = f.track_id and t.library_id = %s
             where f.private_path = any(%s)""", (account_id, library_id, list(track_refs))).fetchall()
-    return {row["private_path"]: (
-        row["numbers"]["plays"], row["numbers"]["estimated"],
-        row["numbers"]["love_removed_on"] and date.fromisoformat(row["numbers"]["love_removed_on"]))
-        for row in rows if row["numbers"]}
+    return {row["private_path"]: row["numbers"] for row in rows if row["numbers"]}
 
 
 def add_artist_links(connection: Any, account_id: int, links: Iterable[tuple[str, int]]) -> None:

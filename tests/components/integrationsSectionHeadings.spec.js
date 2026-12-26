@@ -33,6 +33,7 @@ async function mountIntegrations(page, width, palette) {
     window.getDetectedBrowserTimeZone = () => 'UTC';
     window.getSupportedBrowserTimeZones = () => ['UTC'];
     window.buildOnPageAlertHtml = () => '';
+    window.showsTrackListens = () => true;
   });
   for (const name of SCRIPTS) await page.addScriptTag({ path: path.join(staticRoot, 'js', name) });
   await applyFixtureAppearance(page, { palette_id: palette, panel_index: 0 });

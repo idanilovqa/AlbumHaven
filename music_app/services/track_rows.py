@@ -357,10 +357,8 @@ def build_track_row_payload(
         "duration_seconds": duration_seconds,
         "duration_display": format_duration(duration_seconds),
         "track_preference": track_preference,
-        "track_stats": {
-            "scrobble_count": scrobble_count,
-        },
-        **lastfm_track_stats(track),
+        **(lastfm := lastfm_track_stats(track)),
+        "track_stats": {"scrobble_count": scrobble_count, **lastfm.get("track_stats", {})},
         "track_popularity": build_track_popularity_payload(
             track,
             viewer_opinion_preferences=resolved_viewer_opinion_preferences,

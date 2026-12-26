@@ -6164,8 +6164,6 @@ def test_the_owners_payload_is_returned_without_a_read(monkeypatch):
 
 
 def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners_marks(monkeypatch):
-    from datetime import date
-
     from music_app.routes import api_read_asgi_routes as routes
 
     payload = {
@@ -6178,9 +6176,11 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
     }
     reads = []
     monkeypatch.setattr(
-        "music_app.services.lastfm_history_import.imported_track_plays",
+        "music_app.services.lastfm_history_import.track_numbers",
         lambda _config, account_id, library_id, refs: reads.append((account_id, library_id, refs)) or {
-            "a.flac": (9, False, None), "b.flac": (3, True, date(2026, 12, 20))})
+            "a.flac": {"plays": 9, "estimated": False, "love_removed_on": None},
+            "b.flac": {"plays": 3, "estimated": True, "love_removed_on": "2026-12-20"},
+            "c.flac": {"listens": 7000, "listens_estimated": True}})
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config={})),
         state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7, current_library_id=2)))
@@ -6196,8 +6196,7 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
     assert projected["view"]["non_album_tracks"] == [
         {"path": "b.flac", "track_stats": {"scrobble_count": 3, "estimated": True},
          "lastfm_love_removed_on": "2026-12-20"},
-        {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]
-    assert projected["view"]["non_album_tracks"][1] is payload["view"]["non_album_tracks"][1]
+        {"path": "c.flac", "track_stats": {"scrobble_count": 4, "listens": 7000, "listens_estimated": True}}]
     assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}
 
     # The owner's album rows already carry the numbers, so only the Loose Tracks are read and changed.
@@ -6218,3 +6217,6 @@ def test_a_track_row_shows_the_imported_plays_its_query_carried():
         "track_stats": {"scrobble_count": 12, "estimated": True}, "lastfm_love_removed_on": "2026-12-20"}
     # No imported history: the row keeps Album Haven's own count.
     assert lastfm_track_stats({"track_lastfm": None, "track_scrobble_count": 3}) == {}
+    # Everyone's listens are shown without an imported history, beside Album Haven's own count.
+    assert lastfm_track_stats({"track_lastfm": {"listens": 900, "listens_estimated": False}}) == {
+        "track_stats": {"listens": 900, "listens_estimated": False}}

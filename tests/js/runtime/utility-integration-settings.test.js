@@ -12,7 +12,7 @@ function load(overrides = {}) {
   }, lastfmScrobbles: { summary: null, loading: false, submitting: false } } }, escapeHtml: value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
     cloneRuntimeJson: value => JSON.parse(JSON.stringify(value)), renderUtilityModalContent(){},
     formatLogHistoryTimestamp: value => value, getDetectedBrowserTimeZone:()=> 'America/Denver',getSupportedBrowserTimeZones:()=>[],
-    showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){},
+    showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){}, showsTrackListens: () => true,
     getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), document: { querySelector: () => null }, console, setTimeout, clearTimeout, ...overrides };
   context.window = context; vm.createContext(context);
   for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/utility-renderers-and-actions.js'])
@@ -975,4 +975,11 @@ test('bounded interaction: confirmed listens read an open statistics page once, 
       return { requests: page.requests.slice(before) };
     },
   });
+});
+
+test('the Last.fm settings offer to show or hide Last.fm listens on this device', () => {
+  for (const shown of [true, false]) {
+    const html = load({ showsTrackListens: () => shown }).buildUtilityIntegrationDetail({ key: 'lastfm', connected: true, api_configured: true, username: 'listener' });
+    assert.match(html, shown ? /data-lastfm-show-listens="1" checked> <span>Show Last\.fm listens in track lists on this device</ : /data-lastfm-show-listens="1"> <span>Show Last\.fm listens/);
+  }
 });

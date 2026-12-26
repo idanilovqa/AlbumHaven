@@ -99,6 +99,17 @@ def imported_track_plays(config: Any, account_id: int, library_id: int,
         return store.read_track_plays(connection, account_id, library_id, track_refs)
 
 
+def track_numbers(config: Any, account_id: int, library_id: int,
+                  track_refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """The listed songs' Last.fm numbers for a track list: the account's plays once its history is imported, and
+    everyone's plays (one read by the songs' keys)."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url
+
+    with leased_connection(database_url(config)) as connection:
+        return store.read_track_numbers(connection, account_id, library_id, track_refs)
+
+
 def run_import_job(context) -> None:
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue

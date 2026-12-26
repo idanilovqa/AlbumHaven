@@ -1,5 +1,5 @@
 import { expect as playwrightExpect } from '@playwright/test';
-import { askAfterClock, clockIsRunning, FrameWaitTimeout, waitAtEachFrame } from './clockScope.js';
+import { askAfterClock, clockIsRunning, FrameWaitTimeout, startLooks, waitAtEachFrame } from './clockScope.js';
 
 // Playwright's expect, which looks once per frame while a clock runs (clockScope.js). The looks end the wait; then
 // Playwright's own assertion is asked at once for its verdict, which is awaited after the clock's end. A verdict that
@@ -7,7 +7,7 @@ import { askAfterClock, clockIsRunning, FrameWaitTimeout, waitAtEachFrame } from
 // assertion describes the whole page, which on a large library costs more than the wait it ends.
 const DEFAULT_TIMEOUT_MS = 5000;
 // A poll reads through a function, not a locator, so it names no page whose frames could pace it.
-const POLL_INTERVALS_MS = [16];
+const POLL_INTERVAL_MS = 16;
 
 const text = (value) => String(value).replace(/\s+/gu, ' ').trim();
 const matches = (expected, actual, holds) => (expected instanceof RegExp ? expected.test(actual) : holds(actual, text(expected)));
@@ -82,11 +82,43 @@ function watchedAssertions(assertions, locator, expected = true) {
 function watched(ask) {
   return (actual, ...message) => {
     const assertions = ask(actual, ...message);
-    return isLocator(actual) ? watchedAssertions(assertions, actual) : assertions;
+    if (isLocator(actual)) return watchedAssertions(assertions, actual);
+    // toPass repeats whole steps, so it can neither be asked per frame nor say how late it ended.
+    if (typeof actual !== 'function' || !clockIsRunning()) return assertions;
+    return new Proxy(assertions, {
+      get(target, name) {
+        if (name === 'toPass') throw new Error('No toPass while a clock runs: wait for one condition.');
+        return Reflect.get(target, name);
+      },
+    });
   };
 }
 
-const poll = (look, options = {}) => playwrightExpect.poll(look, clockIsRunning() ? { ...options, intervals: POLL_INTERVALS_MS } : options);
+// expect.poll inside a clock: Playwright asks every POLL_INTERVAL_MS, and the wait records its looks as the others do.
+// Playwright empties the list of intervals it is given, so every poll gets its own.
+function poll(look, options = {}) {
+  if (!clockIsRunning()) return playwrightExpect.poll(look, options);
+  const looks = startLooks(null, options.message || (typeof options === 'string' ? options : 'expect.poll'));
+  let asked = false;
+  const recorded = () => {
+    if (asked) looks.missed();
+    asked = true;
+    looks.began();
+    return look();
+  };
+  const settings = typeof options === 'string' ? { message: options } : options;
+  const recordEnd = (assertions) => new Proxy(assertions, {
+    get(target, name) {
+      const assertion = Reflect.get(target, name);
+      if (name === 'not') return recordEnd(assertion);
+      return async (...args) => {
+        await assertion(...args);
+        looks.held();
+      };
+    },
+  });
+  return recordEnd(playwrightExpect.poll(recorded, { ...settings, intervals: [POLL_INTERVAL_MS] }));
+}
 
 export const expect = new Proxy(watched(playwrightExpect), {
   get(target, name) {

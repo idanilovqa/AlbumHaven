@@ -63,6 +63,27 @@ test('what never holds fails with Playwright\'s own words, and outside a clock n
     await expect(page.locator('#a')).toHaveAttribute('id', 'a');
     expect(3).toBe(3);
     let looks = 0;
-    await expect.poll(() => { looks += 1; return looks; }, { timeout: 2000, intervals: [1000] }).toBe(4);
+    await expect.poll(() => { looks += 1; return looks; }, { timeout: 2000, intervals: [1000], message: 'the count' }).toBe(4);
   });
+});
+
+test('a poll, a locator state and a refused toPass inside a clock', async () => {
+  const { expect } = await load('clockExpect.js');
+  const { waitForState, whileClockRuns } = await load('clockScope.js');
+  await show('<p id=a>x</p><i>1</i><i>2</i>');
+  let looks = 0;
+  const { waits } = await whileClockRuns(async () => {
+    await expect.poll(() => { looks += 1; return looks; }, { timeout: 2000, intervals: [1000], message: 'the count' }).toBe(4);
+    for (const [selector, state] of [['#a', 'attached'], ['#a', 'visible'], ['#b', 'detached'], ['#b', 'hidden']]) {
+      await waitForState(page.locator(selector), { state, timeout: 2000 });
+    }
+  });
+  assert.deepEqual(waits.map((wait) => wait.looks), [4, 1, 1, 1, 1]);
+  assert.ok(waits[0].what === 'the count' && waits[0].latestMs > 0 && waits[0].latestMs < 1000, JSON.stringify(waits[0]));
+  for (const state of ['attached', 'detached', 'visible']) {
+    await assert.rejects(whileClockRuns(() => waitForState(page.locator('i'), { state, timeout: 500 })), /strict mode violation/u, state);
+  }
+  await assert.rejects(whileClockRuns(() => expect(async () => {}).toPass()), /No toPass while a clock runs/u);
+  await expect(async () => {}).toPass();
+  await whileClockRuns(async () => { expect(() => { throw new Error('x'); }).toThrow('x'); });
 });

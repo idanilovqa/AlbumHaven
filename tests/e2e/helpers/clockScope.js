@@ -6,24 +6,46 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // the same place, only noticed sooner. Outside a clock they wait as they always did.
 const clocks = new AsyncLocalStorage();
 
-const newClock = () => ({ running: true, verdicts: [], waits: [] });
+const newClock = () => ({ at: callerOfClock(), running: true, verdicts: [], waits: [] });
+
+// The spec line that started a clock, as `file:line`.
+function callerOfClock() {
+  const frame = String(new Error().stack).split('\n').slice(1)
+    .find((line) => !/clockScope\.js|performanceHelpers\.js/u.test(line));
+  return /([^\\/]+\.[cm]?js:\d+):\d+\)?$/u.exec(frame || '')?.[1] ?? null;
+}
+
+// The clocks ended since the last call, for the test's report.
+let endedClocks = [];
+export function takeEndedClocks() {
+  const taken = endedClocks;
+  endedClocks = [];
+  return taken;
+}
 
 // Ends a clock: what it still awaits waits as it always did, and every verdict asked for while it ran must agree.
 // Gives its waits: what each waited for, how many looks it took, and how late its end can be at most.
 async function endClock(clock) {
+  endedClocks.push({ at: clock.at, waits: clock.waits });
   const failed = (await Promise.all(clock.verdicts)).find(Boolean);
   if (failed) throw failed;
   return clock.waits;
 }
 
 // Everything `run` awaits, however deep, belongs to the clock; what runs beside it does not. `readEnd` reads the
-// clock at its end, before the verdicts are awaited.
+// clock at its end, before the verdicts are awaited. Inside another running clock the verdicts wait for that one's end,
+// so they never lengthen it.
 export async function whileClockRuns(run, readEnd = () => undefined) {
+  const outer = clocks.getStore();
   const clock = newClock();
   await clocks.run(clock, run);
   clock.running = false;
   const end = await readEnd();
-  return { end, waits: await endClock(clock) };
+  if (!outer?.running) return { end, waits: await endClock(clock) };
+  outer.verdicts.push(...clock.verdicts);
+  outer.waits.push(...clock.waits);
+  endedClocks.push({ at: clock.at, waits: clock.waits });
+  return { end, waits: clock.waits };
 }
 
 // For a clock a spec reads by hand: marks it running from here in the calling function and gives its start.
@@ -70,28 +92,78 @@ async function nextFrame(page) {
   }
 }
 
+// The looks of one wait. `latestMs` is the time from the start of the last look that failed to the end, which is the most
+// the end can be late; it is 0 when the first look held. A wait on the server alone has no `page`.
+const FRAME_MS = 16;
+
+export function startLooks(page, what) {
+  let looks = 0;
+  let lookedAt = performance.now();
+  let missedAt = null;
+  const began = () => {
+    looks += 1;
+    lookedAt = performance.now();
+  };
+  return {
+    // For a wait that times its looks itself.
+    began,
+    missed: () => { missedAt = lookedAt; },
+    // After a look that failed: until the next one. While a clock runs that is the page's next frame, or `timeout` if
+    // the page never paints, or one frame's time when there is no page; outside a clock it is `pauseMs`.
+    async next(pauseMs, timeout) {
+      if (looks === 0) looks = 1;
+      missedAt = lookedAt;
+      const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+      if (!clockIsRunning()) await pause(pauseMs);
+      else if (page) await Promise.race([nextFrame(page), pause(timeout)]);
+      else await pause(FRAME_MS);
+      began();
+    },
+    held() {
+      const wait = { what, looks: Math.max(1, looks), latestMs: missedAt === null ? 0 : performance.now() - missedAt };
+      if (clockIsRunning()) clocks.getStore().waits.push(wait);
+      return wait;
+    },
+  };
+}
+
 // Ends when `look` first gives true, and looks again at each next frame of `page`. A page too busy to paint is not
-// asked again before its next frame, so looking never queues up work behind a long task. Records how many looks it
-// took and `latestMs`: the time from the start of the last look that failed to the end, which is the most the end can be
-// late. It is 0 when the first look held.
+// asked again before its next frame, so looking never queues up work behind a long task.
 export async function waitAtEachFrame(page, look, { timeout = 30000, message = 'The awaited condition did not hold' } = {}) {
   const deadline = rejectAfter(timeout, `${message} (looked once per frame for ${timeout} ms)`);
   const beforeDeadline = (promise) => Promise.race([promise, deadline.expired]);
-  let looks = 0;
-  let missedAt = null;
+  const looks = startLooks(page, message);
   try {
     for (;;) {
-      const lookedAt = performance.now();
-      looks += 1;
-      if (await beforeDeadline(Promise.resolve().then(look))) {
-        const wait = { what: message, looks, latestMs: missedAt === null ? 0 : performance.now() - missedAt };
-        clocks.getStore()?.waits.push(wait);
-        return wait;
-      }
-      missedAt = lookedAt;
+      looks.began();
+      if (await beforeDeadline(Promise.resolve().then(look))) return looks.held();
+      looks.missed();
       await beforeDeadline(nextFrame(page));
     }
   } finally {
     deadline.clear();
   }
+}
+
+// Playwright refuses a locator that matches several elements in every state; isVisible does so too, count does not.
+async function isAttached(locator) {
+  if (await locator.count() === 0) return false;
+  await locator.isVisible();
+  return true;
+}
+
+const STATE_LOOKS = {
+  attached: isAttached,
+  detached: async (locator) => !await isAttached(locator),
+  visible: (locator) => locator.isVisible(),
+  hidden: async (locator) => !await locator.isVisible(),
+};
+
+// locator.waitFor, once per frame while a clock runs.
+export async function waitForState(locator, { state = 'visible', timeout } = {}) {
+  if (!clockIsRunning()) {
+    await locator.waitFor({ state, timeout });
+    return;
+  }
+  await waitAtEachFrame(locator.page(), () => STATE_LOOKS[state](locator), { timeout, message: `Expected ${locator} to be ${state}` });
 }

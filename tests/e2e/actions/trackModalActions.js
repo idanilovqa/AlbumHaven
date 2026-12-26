@@ -1,3 +1,4 @@
+import { waitForState } from '../helpers/clockScope.js';
 import { expect } from '../helpers/clockExpect.js';
 import { clockIsRunning, waitAtEachFrame } from '../helpers/clockScope.js';
 import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
@@ -176,7 +177,7 @@ export class TrackModalActions {
 
   // The notice is a short toast, so start watching before the change that triggers it.
   watchForChangedAlbumNotice(options = {}) {
-    return this.trackModal.changedAlbumNotice.waitFor({
+    return waitForState(this.trackModal.changedAlbumNotice, {
       state: 'visible',
       timeout: options.timeout || 120000,
     });

@@ -14,6 +14,7 @@ function paintedPage({ visibleFrom = Infinity, hiddenFrom = Infinity, onFrame = 
   const locator = {
     isVisible: async () => { seen.looks += 1; return seen.frames >= visibleFrom && seen.frames < hiddenFrom; },
     waitFor: async (options) => { seen.ownWaits.push(options); },
+    page: () => page,
     toString: () => 'the dialog',
   };
   return { page, locator, seen };
@@ -122,4 +123,51 @@ test('a clock read by hand runs from its start to its stop, and does not leak in
   await step();
   assert.equal(clockIsRunning(), false);
   await assert.rejects(stopClock(), /No clock is running here/u);
+});
+
+test('a timed action inside another running clock leaves its verdicts and waits to that clock', async () => {
+  const { askAfterClock, startClock, stopClock, waitAtEachFrame, whileClockRuns } = await load('helpers/clockScope.js');
+  const { page } = paintedPage();
+  let agree;
+  startClock();
+  await whileClockRuns(async () => {
+    await waitAtEachFrame(page, () => true, { message: 'inner' });
+    askAfterClock(new Promise((resolve) => { agree = resolve; }));
+  });
+  // Reached although the verdict is still open.
+  agree();
+  assert.deepEqual((await stopClock()).map((wait) => wait.what), ['inner']);
+});
+
+test('a wait on the server alone looks again after one frame\'s time in a clock, and after its own pause outside', async () => {
+  const { startLooks, whileClockRuns } = await load('helpers/clockScope.js');
+  const threeLooks = async () => {
+    const looks = startLooks(null, 'the save task');
+    const from = performance.now();
+    await looks.next(120);
+    await looks.next(120);
+    return { ...looks.held(), tookMs: performance.now() - from };
+  };
+  const outside = await threeLooks();
+  let inside;
+  const { waits } = await whileClockRuns(async () => { inside = await threeLooks(); });
+  assert.ok(outside.tookMs >= 230 && inside.tookMs < 230, JSON.stringify({ outside, inside }));
+  assert.deepEqual([inside.looks, waits.length], [3, 1]);
+  assert.ok(inside.latestMs > 0 && inside.latestMs <= inside.tookMs);
+});
+
+test('the report gets every ended clock once, with the line that started it and its waits', async () => {
+  const { startClock, stopClock, takeEndedClocks, waitAtEachFrame } = await load('helpers/clockScope.js');
+  const { measureActionTime } = await load('helpers/performanceHelpers.js');
+  const { page, locator } = paintedPage({ visibleFrom: 2 });
+  takeEndedClocks();
+  startClock();
+  await waitAtEachFrame(page, () => locator.isVisible(), { message: 'the dialog' });
+  await stopClock();
+  await measureActionTime(async () => {});
+  const clocks = takeEndedClocks();
+  assert.deepEqual(clocks.map((clock) => clock.waits.map((wait) => [wait.what, wait.looks])), [[['the dialog', 3]], []]);
+  for (const clock of clocks) assert.match(clock.at, /^e2e-clock-scope\.test\.js:\d+$/u);
+  assert.notEqual(clocks[0].at, clocks[1].at);
+  assert.deepEqual(takeEndedClocks(), []);
 });

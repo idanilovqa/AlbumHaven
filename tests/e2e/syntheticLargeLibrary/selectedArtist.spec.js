@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   collectResponseTrafficDuringAction,
@@ -301,7 +302,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
     const albumDetailsOpenMs = await stepLogger.step('Open one selected-artist album details modal and wait for playable tracks', async () => {
-      const openedAt = performance.now();
+      const openedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(firstAlbumName);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
       albumDetailsShellMs = performance.now() - openedAt;
@@ -310,6 +311,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       const contentMs = performance.now() - openedAt;
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 60000 });
       albumDetailsCoverMs = performance.now() - openedAt;
+      await stopClock();
       return contentMs;
     });
 

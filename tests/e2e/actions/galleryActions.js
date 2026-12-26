@@ -1,3 +1,4 @@
+import { startLooks, waitForState } from '../helpers/clockScope.js';
 import { expect } from '../helpers/clockExpect.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
@@ -809,7 +810,7 @@ export class GalleryActions {
   }
 
   async waitForEmptyFamilySelection(options = {}) {
-    await this.galleryPage.emptyFamilySelection.waitFor({
+    await waitForState(this.galleryPage.emptyFamilySelection, {
       state: 'visible',
       timeout: options.timeout || 30000,
     });
@@ -1043,6 +1044,7 @@ export class GalleryActions {
     let lastGeneration = null;
     let lastObserved = [];
     let retryRequiresScrollReset = false;
+    const looks = startLooks(this.galleryPage.page, `the rendered albums of ${artistName}`);
     while (Date.now() <= deadline) {
       if (retryRequiresScrollReset) {
         await this.restoreGalleryScrollPosition(scroll.scrollTop, {
@@ -1055,7 +1057,7 @@ export class GalleryActions {
 
       if (!generationBefore.settled) {
         lastGeneration = { before: generationBefore, after: null };
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await looks.next(25, Math.max(1, deadline - Date.now()));
         continue;
       }
       const renderedCards = new Map();
@@ -1098,7 +1100,7 @@ export class GalleryActions {
         || Date.now() > deadline
       ) {
         retryRequiresScrollReset = true;
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await looks.next(25, Math.max(1, deadline - Date.now()));
         continue;
       }
       const observed = [...renderedCards.values()].sort((left, right) => (
@@ -1106,13 +1108,14 @@ export class GalleryActions {
       ));
       lastObserved = observed;
       if (JSON.stringify(observed) === JSON.stringify(expected)) {
+        looks.held();
         return {
           identities: expected,
           scroll,
         };
       }
       retryRequiresScrollReset = true;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     expect(
       lastObserved,
@@ -1165,10 +1168,11 @@ export class GalleryActions {
       finish: async (options = {}) => {
         const deadline = Date.now() + Number(options.timeout || 5000);
         let record = null;
+        const looks = startLooks(this.galleryPage.page, `the first frame that showed "${albumName}"`);
         while (Date.now() <= deadline) {
           record = await timing.peek();
           if (record.clickedAt === null || record.shownAt !== null) break;
-          await new Promise((resolve) => setTimeout(resolve, 25));
+          await looks.next(25, Math.max(1, deadline - Date.now()));
         }
         record = await timing.finish();
         if (record.clickedAt === null) throw new Error(`No click started the timing of "${albumName}".`);
@@ -1212,6 +1216,7 @@ export class GalleryActions {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
     let last = null;
+    const looks = startLooks(this.galleryPage.page, 'the view loads after the answer to be applied');
     while (Date.now() <= deadline) {
       const observation = this.galleryPage.productionViewObserver.read();
       const projection = await this.galleryPage.readAppliedGalleryProjection();
@@ -1225,8 +1230,11 @@ export class GalleryActions {
         pendingViewTransition: projection.pendingViewTransition,
       };
       if (tracker.triggered && tracker.inFlight.size === 0 && !last.galleryBusy
-        && !last.busy && !last.pendingViewTransition) return;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+        && !last.busy && !last.pendingViewTransition) {
+        looks.held();
+        return;
+      }
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     throw new Error(`Timed out after ${timeout} ms waiting for the view loads after the answer to be applied. `
       + `Last state: ${JSON.stringify(last)}`);
@@ -1236,11 +1244,12 @@ export class GalleryActions {
     const timeout = Number(options.timeout || 30000);
     const deadline = options.deadline ?? Date.now() + timeout;
     let lastSnapshot = null;
+    const looks = startLooks(this.galleryPage.page, `album "${albumName}" under heading "${artistName}"`);
     while (Date.now() <= deadline) {
       // A target read during a view request can only report 'active request', and on a busy page it costs
       // hundreds of milliseconds (FTC-TAGS-015, run 46219967687): wait for the request on the observer instead.
       if (this.galleryPage.productionViewObserver?.read?.().activeRequestCount > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await looks.next(10, Math.max(1, deadline - Date.now()));
         continue;
       }
       lastSnapshot = await this.galleryPage.readAlbumTargetState({
@@ -1249,7 +1258,10 @@ export class GalleryActions {
         query: options.expectedQuery,
       });
       const classification = classifyGalleryAlbumTargetState(lastSnapshot);
-      if (classification.status === 'ready') return;
+      if (classification.status === 'ready') {
+        looks.held();
+        return;
+      }
       if (['canonical match awaiting virtual attachment', 'incomplete canonical inventory'].includes(classification.reason)) {
         await this.scrollToAlbumUnderHeading(artistName, albumName, {
           ...options,
@@ -1258,9 +1270,10 @@ export class GalleryActions {
           deadline,
         });
         if (classification.reason === 'incomplete canonical inventory') continue;
+        looks.held();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for album "${albumName}" under heading "${artistName}". `
@@ -1275,17 +1288,21 @@ export class GalleryActions {
     const deadline = Date.now() + timeout;
     const year = String(options.year || '').trim();
     let lastState = null;
+    const looks = startLooks(this.galleryPage.page, `the card "${albumName}" under heading "${artistName}"`);
     while (Date.now() <= deadline) {
       lastState = await this.readAlbumGalleryViewportState(artistName, albumName, { year, exposure: true });
       const classification = classifyShownAlbumCard(lastState);
-      if (classification.status === 'ready') return;
+      if (classification.status === 'ready') {
+        looks.held();
+        return;
+      }
       if (classification.reason === 'card outside the gallery viewport') {
         await this.scrollToAlbumUnderHeading(artistName, albumName, {
           year, timeout: Math.max(1, deadline - Date.now()), deadline,
         });
         continue;
       }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for album card "${albumName}" shown under heading "${artistName}". `

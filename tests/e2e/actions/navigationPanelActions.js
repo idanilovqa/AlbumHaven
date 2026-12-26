@@ -1,3 +1,4 @@
+import { waitForState } from '../helpers/clockScope.js';
 import { expect } from '../helpers/clockExpect.js';
 
 export class NavigationPanelActions {
@@ -428,7 +429,7 @@ export class NavigationPanelActions {
     if (await row.count()) return;
     const rank = await this.readArtistTreeRank(selectedArtist);
     if (rank >= 0) await this.scrollArtistTreeToRank(rank);
-    const mounted = await row.waitFor({ state: 'attached', timeout: 30000 }).then(() => true, () => false);
+    const mounted = await waitForState(row, { state: 'attached', timeout: 30000 }).then(() => true, () => false);
     if (mounted) return;
     const held = await this.navigationPanel.readArtistTreeHeldState();
     throw new Error(`Sidebar artist "${selectedArtist}" (tree rank ${rank}) is not mounted`

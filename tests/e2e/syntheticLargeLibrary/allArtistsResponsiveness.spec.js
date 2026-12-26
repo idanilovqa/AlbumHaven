@@ -1,4 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   buildBenchmarkValidationPayload,
@@ -181,7 +182,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         navigationPanelActions,
         selectedArtistName,
         async () => {
-        const selectedArtistStartedAt = performance.now();
+        const selectedArtistStartedAt = startClock();
         await selectSidebarArtistAtAndVerify(
           navigationPanelActions,
           selectedArtistIndex,
@@ -196,6 +197,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           timeout: 60000,
         });
         selectedArtistCoversMs = performance.now() - selectedArtistStartedAt;
+        await stopClock();
         },
       );
       selectedArtistRequestLifecycle = lifecycle;
@@ -378,7 +380,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       trackModalSummary,
       finalMemory,
     } = await stepLogger.step('Open one visible album details modal, verify it, and close it cleanly', async () => {
-      const openedAt = performance.now();
+      const openedAt = startClock();
       await galleryActions.clickAlbumDetailsAt(stableVisibleIndex);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
       const shellMs = performance.now() - openedAt;
@@ -386,6 +388,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       const openMs = performance.now() - openedAt;
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 60000 });
       const coverMs = performance.now() - openedAt;
+      await stopClock();
       await allArtistsLocalReport.recordTimingCheckpoint({
         key: 'album-details-open',
         label: 'Album details opened',

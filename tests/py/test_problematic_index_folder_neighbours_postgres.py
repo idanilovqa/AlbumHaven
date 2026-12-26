@@ -6,8 +6,11 @@ It must never replace the neighbour's complete row.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_problematic_albums import _ready_problematic_index
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (
@@ -20,6 +23,10 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (
     _page,
     _sql,
 )
+
+MIGRATION_0778 = (Path(__file__).resolve().parents[2] / "migrations/postgres"
+                  / "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql")
+
 
 @pytest.fixture
 def shared_folder(watcher_repair_inventory, monkeypatch):
@@ -114,3 +121,39 @@ def test_live_a_backfill_batch_leaves_the_albums_of_other_batches_as_they_are(sh
         problematic_index._backfill(fixture.repository, connection, fixture.albums[0]["library_id"])
 
     assert {album["id"]: _stored(fixture, album) for album in fixture.albums} == fixture.complete
+
+
+def test_live_0778_marks_the_rows_a_neighbours_evaluation_wrote_and_no_complete_one(shared_folder):
+    fixture = shared_folder
+    damaged, complete = fixture.albums
+
+    def marked_after_the_migration():
+        _clear_marks(fixture)
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute(MIGRATION_0778.read_text(encoding="utf-8"))
+        return [row["album_id"] for row in _sql(
+            fixture, "select album_id from library.problematic_index_dirty_albums order by album_id")]
+
+    for album in fixture.albums:
+        _mark(fixture, album)
+    _page(fixture)
+    assert marked_after_the_migration() == [], "complete rows are left alone"
+
+    # As a neighbour's evaluation left it: no label and no duplicate identity.
+    _sql(fixture, "update library.problematic_index_items set duplicate_identities = '{}',"
+                  " item = (item - 'musicbrainz_album_key') || jsonb_build_object('problem_reasons',"
+                  " (item -> 'problem_reasons') - %(label)s::text) where album_id = %(id)s",
+         {**damaged, "label": NO_INFO})
+    assert _stored(fixture, damaged) != fixture.complete[damaged["id"]]
+    assert marked_after_the_migration() == [damaged["id"]]
+
+    _page(fixture)
+    assert _stored(fixture, damaged) == fixture.complete[damaged["id"]], "its next evaluation restores the row"
+    assert _stored(fixture, complete) == fixture.complete[complete["id"]]
+
+    # A missing album's row has no identity by right: none of its files is live.
+    _sql(fixture, "update library.problematic_index_items set duplicate_identities = '{}' where album_id = %(id)s",
+         dict(complete))
+    _sql(fixture, "delete from library.local_track_files files using library.local_tracks tracks"
+                  " where tracks.id = files.track_id and tracks.album_id = %(id)s", dict(complete))
+    assert marked_after_the_migration() == []

@@ -119756,7 +119756,7 @@
     "expectedContracts": [
       "watched-assertion-ends-at-the-first-frame-that-holds"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -119771,7 +119771,7 @@
     "expectedContracts": [
       "failed-assertion-keeps-playwrights-verdict-and-words"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -119786,7 +119786,7 @@
     "expectedContracts": [
       "one-look-state-fails-and-names-both-times"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -119801,6 +119801,6 @@
     "expectedContracts": [
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   }
 ]

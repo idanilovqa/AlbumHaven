@@ -19,5 +19,7 @@ def test_the_relink_reads_the_classes_counted_in_the_same_statement():
 
     relink = copy_folder_links.COPY_LINK_CTES.split("artist_linkable as materialized", 1)[1]
     # The statement's own class write is not visible to it: a counted class wins over the stored one.
-    assert "coalesce(counted.is_copy_container, classes.is_copy_container, false)" in relink
+    counted = relink.index("(select classes from counted_classes)")
+    stored = relink.index("classes.is_copy_container, false)")
+    assert relink.rindex("coalesce(", 0, counted) == relink.rindex("coalesce(", 0, stored)
     assert "copy_linked as (" in copy_folder_links.COPY_LINK_CTES

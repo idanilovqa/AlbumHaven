@@ -1,0 +1,180 @@
+// What an album shows once it has a certain MusicBrainz release (Delivery 2), through the real UI on desktop and at
+// 390 px: named discs numbered from 1, a placeholder song title filled in, guests under a song as names of their own,
+// album titles spelled out with their second part kept, and the edition on the cards of two editions.
+// The seeds (musicbrainzIdentityFixture.js, FTC-MBID-021 to 025) run before the app starts; the application compares
+// the seeded releases by itself afterwards, so each case waits for the result to be shown.
+import { expect, test } from '../support/baseFixtures.js';
+import { SHOWN_ALBUMS } from '../helpers/musicbrainzIdentityFixture.js';
+import { ShownAlbums } from '../poms/shownAlbums.js';
+
+const { band, songs, discs, placeholder, guests, titles, editions } = SHOWN_ALBUMS;
+const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(band.name)}`;
+const PHONE = { width: 390, height: 844 };
+const SHOWN_WITHIN = { timeout: 180000, intervals: [2000, 5000] };
+const numbers = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
+// A song's title cell starts with its title; a credit line may follow, further title words in parentheses may not.
+const titled = (title) => new RegExp(`^\\s*${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\s*[(\\[])`);
+
+// One check on the desktop page, then the same check on a 390 px wide page.
+async function atBothSizes({ page, stepLogger }, check) {
+  await stepLogger.step('On desktop', () => check('desktop'));
+  const desktop = page.viewportSize();
+  await page.setViewportSize(PHONE);
+  try {
+    await stepLogger.step('On a phone, 390 px wide', () => check('phone'));
+  } finally {
+    await page.setViewportSize(desktop);
+  }
+}
+
+async function openBand({ galleryActions }, album) {
+  await galleryActions.goto(ARTIST_URL);
+  await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
+}
+
+// Opens the album's details from its card (`card` is the card's whole title line). The compare runs after start-up,
+// so the page is loaded again until `shown` holds.
+async function openAlbumShowing(fixtures, card, shown) {
+  const { galleryActions, trackModalActions } = fixtures;
+  await expect(async () => {
+    await openBand(fixtures, card);
+    await galleryActions.clickAlbumDetailsByAlbumName(card);
+    await trackModalActions.waitForLoadedSummary();
+    await shown();
+  }).toPass(SHOWN_WITHIN);
+}
+
+test('FTC-MBID-021 a flat album shows its release\'s named discs, each numbered from 1', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  await atBothSizes({ page, stepLogger }, async () => {
+    await openAlbumShowing({ galleryActions, trackModalActions }, discs.album, async () => {
+      await expect(shown.discHeadings).toHaveCount(2, { timeout: 5000 });
+      await expect(shown.discNumbers(1)).toHaveText(numbers(discs.counts[1]), { timeout: 5000 });
+    });
+    // The discs carry the release's names as CD names.
+    await expect(shown.discHeadings).toHaveText(discs.names.map((name, index) => new RegExp(`^\\s*CD ${index + 1} • ${name}`)));
+    await expect(shown.discHeadings.nth(1)).toBeVisible();
+    await expect(shown.discHeadings.first()).toBeVisible();
+    // Each disc holds its own songs in order, and the second disc starts at 1 again.
+    await expect(shown.discNumbers(0)).toHaveText(numbers(discs.counts[0]));
+    await expect(shown.discTitles(0)).toHaveText(songs.slice(0, discs.counts[0]).map(titled));
+    await expect(shown.discNumbers(1)).toHaveText(numbers(discs.counts[1]));
+    await expect(shown.discTitles(1)).toHaveText(songs.slice(discs.counts[0]).map(titled));
+    await expect(shown.detailsTitle).toContainText(discs.album);
+  });
+});
+
+test('FTC-MBID-022 a song tagged with a placeholder shows its release\'s title', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  await atBothSizes({ page, stepLogger }, async () => {
+    const song = shown.discTitles(placeholder.disc - 1).nth(placeholder.position - 1);
+    await openAlbumShowing({ galleryActions, trackModalActions }, placeholder.album, async () => {
+      await expect(song).toHaveText(titled(placeholder.title), { timeout: 5000 });
+    });
+    await expect(song).toBeVisible();
+    await expect(shown.discNumbers(placeholder.disc - 1).nth(placeholder.position - 1)).toHaveText(String(placeholder.position));
+    // The placeholder is shown nowhere, and no other song changed.
+    await expect(shown.rowTitles().filter({ hasText: placeholder.tag })).toHaveCount(0);
+    await expect(shown.rowTitles()).toHaveText(songs.map(titled));
+  });
+});
+
+test('FTC-MBID-023 guests stand under their song as "feat." names of their own, and a guest in the library opens its gallery', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  const row = shown.rows.nth(guests.number - 1);
+  const linked = shown.credit(row).getByRole('button', { name: guests.linked, exact: true });
+  await atBothSizes({ page, stepLogger }, async () => {
+    await openAlbumShowing({ galleryActions, trackModalActions }, guests.album, async () => {
+      await expect(shown.credit(row)).toHaveText(`feat. ${guests.linked}, ${guests.outside}`, { timeout: 5000 });
+    });
+    // The line stands under the song's title, inside the song's row.
+    await expect(shown.rowTitle(row)).toContainText(songs[guests.number - 1]);
+    const [cell, credit, rowBox] = await Promise.all([
+      shown.rowTitle(row).boundingBox(), shown.credit(row).boundingBox(), row.boundingBox()]);
+    expect(credit.y, 'the credit starts below the title line').toBeGreaterThan(cell.y + 4);
+    expect(credit.y + credit.height).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.5);
+    // Each credited name is a part of its own: the guest in the library a link, the other text with a tooltip.
+    await expect(shown.creditGuests(row)).toHaveText([guests.linked, guests.outside]);
+    await expect(linked).toBeVisible();
+    await expect(shown.creditOutside(row, guests.outside)).toBeVisible();
+    await expect(shown.credit(row).getByRole('button', { name: guests.outside })).toHaveCount(0);
+    // The guest's name opens that artist's gallery in place of Album Details.
+    await linked.click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('artist'), { timeout: 30000 }).toBe(guests.linked);
+    await expect(shown.table).toBeHidden();
+    await galleryActions.waitForContextName(guests.linked);
+  });
+});
+
+test('FTC-MBID-024 abbreviated album titles are spelled out with their second part, and songs keep their own closing words', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(600000);
+  const shown = new ShownAlbums(page);
+  await atBothSizes({ page, stepLogger }, async () => {
+    // Both cards show the corrected titles; neither tag is left on a card.
+    await expect(async () => {
+      await openBand({ galleryActions }, titles.albums[0].shown);
+    }).toPass(SHOWN_WITHIN);
+    for (const album of titles.albums) {
+      await expect(shown.card(album.shown)).toHaveCount(1);
+      await expect(shown.card(album.shown)).toBeVisible();
+      await expect(shown.card(album.tag)).toHaveCount(0);
+    }
+    for (const album of titles.albums) {
+      await openAlbumShowing({ galleryActions, trackModalActions }, album.shown, async () => {
+        await expect(shown.detailsTitle).toContainText(album.shown, { timeout: 5000 });
+      });
+      await expect(shown.detailsTitle).toBeVisible();
+      await expect(shown.detailsTitle).not.toContainText(album.tag);
+      // The shorter title is not the longer one cut short, and the longer keeps the part after the colon.
+      if (!album.shown.includes(':')) await expect(shown.detailsTitle).not.toContainText(':');
+      // Songs whose tags end with words the release lacks keep them.
+      await expect(shown.rowTitles()).toHaveText(songs.map((song, index) => titled(titles.songs[index + 1]?.tag || song)));
+      for (const number of Object.keys(titles.songs)) await expect(shown.rowTitles().nth(Number(number) - 1)).toBeVisible();
+    }
+  });
+});
+
+test('FTC-MBID-025 cards name the edition where the library holds two editions of an album', { tag: '@area:gallery-search' }, async ({
+  galleryActions, page, stepLogger,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  const line = (album) => (album.edition ? `${album.title} (${album.edition})` : album.title);
+  await atBothSizes({ page, stepLogger }, async (size) => {
+    await expect(async () => {
+      await openBand({ galleryActions }, line(editions[0]));
+    }).toPass(SHOWN_WITHIN);
+    for (const album of editions) {
+      const card = shown.card(line(album));
+      await expect(card, `one card reads "${line(album)}"`).toHaveCount(1);
+      await card.scrollIntoViewIfNeeded();
+      if (!album.edition) {
+        // The album without an edition in its tags shows its title alone, beside its other edition.
+        await expect(shown.cardEdition(card)).toHaveCount(0);
+        continue;
+      }
+      const [name, edition] = [shown.cardTitleName(card), shown.cardEdition(card)];
+      await expect(name).toHaveText(album.title);
+      await expect(edition).toHaveText(`(${album.edition})`);
+      await expect(edition).toBeVisible();
+      // The title and its edition do not run into each other: the edition starts after the title's box on its
+      // line, or on a line below it, and stays inside the card.
+      const [nameBox, editionBox, cardBox] = await Promise.all([name.boundingBox(), edition.boundingBox(), card.boundingBox()]);
+      const sameLine = Math.abs(editionBox.y - nameBox.y) < 2 && nameBox.height < editionBox.height * 1.5;
+      if (sameLine) expect(editionBox.x, `${line(album)}: the edition starts after its title`).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+      expect(editionBox.x).toBeGreaterThanOrEqual(cardBox.x - 0.5);
+      if (size === 'phone') expect(editionBox.x + editionBox.width).toBeLessThanOrEqual(PHONE.width);
+    }
+  });
+});

@@ -30,6 +30,7 @@ from music_app.services.musicbrainz_corrections import (
     build_musicbrainz_correction_service,
 )
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
+from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
@@ -43,6 +44,8 @@ _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value",
                "state", "source")
 # An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
 _QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
+# Only on a finished split or conversion: the format it made and what became of its old files.
+_FINISHED_ROW_FIELDS = ("made", "old_file")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -209,7 +212,7 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
                                                                   "cover_path", "source", "release_mbid",
                                                                   "discogs_release_id", "track_count",
                                                                   "folder_name")},
-                        "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
+                        "rows": _queue_rows(album.get("rows"))} for album in albums],
             "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}
 
@@ -247,6 +250,10 @@ async def decide_rows(action: str, request: Request):
     if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Splitting files is not allowed here.")
+    # A conversion replaces files with new ones, as a split does.
+    if action == "approve" and rows and any(row["field"] == CONVERT_FIELD for row in rows) \
+            and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        raise HTTPException(403, "Converting files is not allowed here.")
     if action == "approve" and rows and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
@@ -264,6 +271,19 @@ async def get_split_plan(album_key: str, request: Request, part: int = 0):
     plan = await _call(request, "split_plan", album_key=album_key, part=part)
     if not isinstance(plan, Mapping):
         raise HTTPException(404, "This album has no file to split.")
+    return plan
+
+
+@router.get("/convert-plan")
+async def get_convert_plan(album_key: str, request: Request):
+    """The files a file-by-file conversion of the album makes ({formats, format, dsd, files: [{name, new_name,
+    length_seconds}]}), for its Convert dialog."""
+    await _require_current_library_owner(request)
+    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key:
+        raise HTTPException(400, "Invalid data correction request.")
+    plan = await _call(request, "conversion_plan", album_key=album_key)
+    if not isinstance(plan, Mapping):
+        raise HTTPException(404, "This album has no file to convert.")
     return plan
 
 
@@ -509,6 +529,11 @@ def _problematic_correction_item(album: Mapping[str, object]) -> dict[str, objec
 def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str, object]]:
     return [{field: item.get(field) for field in fields}
             for item in value or () if isinstance(item, Mapping)] if isinstance(value, (list, tuple)) else []
+
+
+def _queue_rows(value: object) -> list[dict[str, object]]:
+    return [{**kept, **{field: row[field] for field in _FINISHED_ROW_FIELDS if row.get(field)}}
+            for row, kept in zip(value or (), _rows(value, _QUEUE_ROW_FIELDS))]
 
 
 def _service(request: Request):

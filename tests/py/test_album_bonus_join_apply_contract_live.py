@@ -16,11 +16,16 @@ from tests.py.bounded_interactions import CountingConnection, OperationCounts, l
 from tests.py.test_album_bonus_join_apply_live import _songs
 
 SMALL, LARGE = 20, 4000
+# The move updates the stored tally of the artists whose albums changed (0369), and that tally reads the artist's own
+# albums. The other albums therefore belong to artists of an ordinary size; the case of a large artist is its own.
+ALBUMS_AN_ARTIST = 10
+LARGE_ARTIST = 130
 
 
-def _library(connection, *, pairs: int, others: int, other_artists: int = 0):
+def _library(connection, *, pairs: int, others: int, other_artists: int = 0, own: int = 0):
     """`pairs` bonus albums (2 songs) each decided joined to a main album (3 songs) of one artist, among `others`
-    albums of one song, of the same artist or spread over `other_artists` more; the ids of the bonus albums."""
+    albums of one song, of the same artist or spread over `other_artists` more (the first `own` of
+    them stay with the artist of the pairs); the ids of the bonus albums."""
     token = "bonus-contract-" + uuid4().hex
     library_id = connection.execute("""select libraries.id from app.bootstrap_owners owners
         join library.libraries libraries on libraries.owner_account_id=owners.account_id
@@ -34,14 +39,16 @@ def _library(connection, *, pairs: int, others: int, other_artists: int = 0):
     connection.execute("""
         with albums as (
           insert into library.local_albums (library_id, artist_id, album_key, title)
-          select %(library_id)s, (%(crowd)s::bigint[])[n %% cardinality(%(crowd)s::bigint[]) + 1],
+          select %(library_id)s, case when n <= %(own)s then %(artist_id)s::bigint
+                      else (%(crowd)s::bigint[])[n %% cardinality(%(crowd)s::bigint[]) + 1] end,
                  %(token)s || '::other ' || n, 'Other ' || n
           from generate_series(1, %(others)s) n returning id, artist_id
         )
         insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,
                                           track_number, duration_seconds)
         select %(library_id)s, albums.id, albums.artist_id, %(token)s || '-' || albums.id, 'Song', 1, 1, 180
-        from albums""", {"library_id": library_id, "crowd": crowd, "token": token, "others": others})
+        from albums""", {"library_id": library_id, "crowd": crowd, "own": own, "artist_id": artist_id,
+                             "token": token, "others": others})
     # A stored decision for every other album too, as bonus album of its neighbour: the step reads the records of
     # its own albums by key, whatever the library has stored.
     connection.execute("""
@@ -76,10 +83,11 @@ def _library(connection, *, pairs: int, others: int, other_artists: int = 0):
     return library_id, bonus_ids
 
 
-def _measure(setup_url, *, pairs: int, others: int) -> OperationCounts:
+def _measure(setup_url, *, pairs: int, others: int, own: int = 0) -> OperationCounts:
     counts = OperationCounts()
     with isolatedPostgres._connect(setup_url) as connection:
-        library_id, bonus_ids = _library(connection, pairs=pairs, others=others)
+        library_id, bonus_ids = _library(
+            connection, pairs=pairs, others=own + others, other_artists=others // ALBUMS_AN_ARTIST, own=own)
         changed = apply_bonus_joins(CountingConnection(connection, counts, scan_rows=True), library_id, bonus_ids)
         assert changed, "the joins moved their songs"
         connection.rollback()
@@ -110,3 +118,17 @@ def test_live_the_bonus_join_step_reads_by_key_whatever_the_joins_or_the_library
     assert one_large.scanned_rows <= one_small.scanned_rows + 20, largest_reads(one_large)
     assert many_large.scanned_rows <= 20 * one_large.scanned_rows, largest_reads(many_large)
     assert one_large.scanned_rows < LARGE / 4, "a keyed read: nothing like the library's rows"
+
+
+def test_live_a_join_for_an_artist_of_130_albums_reads_no_more_in_a_large_library(setup_url, capsys):
+    """The joined album's artist holds 130 albums in both libraries, as the largest artists of a real one do. The
+    tally reads each of them, so this join reads more than one of a small artist, and still nothing that grows
+    with the library."""
+    own = LARGE_ARTIST - 2  # beside the joined pair
+    small = _measure(setup_url, pairs=1, others=SMALL, own=own)
+    large = _measure(setup_url, pairs=1, others=LARGE, own=own)
+    with capsys.disabled():
+        for label, counts in (("small", small), ("large", large)):
+            print(f"\nartist of 130, {label} library: {counts.scanned_rows} rows read; {largest_reads(counts)}")
+    assert large.sql_statements == small.sql_statements
+    assert large.scanned_rows <= small.scanned_rows + 20, largest_reads(large)

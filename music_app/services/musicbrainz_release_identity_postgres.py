@@ -1359,6 +1359,19 @@ def last_scoped(scope: str) -> int:
 _OLDER_MATCHER_SQL = older_matcher_sql("albums", "releases", all_before="%(recheck_all_before)s",
                                        uncertain_before="%(recheck_uncertain_before)s", version="%(matcher_version)s")
 
+def _never_asked_sql(asked: str) -> str:
+    """An album without a decision (``albums`` left joined to ``releases``) is due, but one the user unlinked never gets
+    one (``_store_suggestions``): it is due until a job of its own (``asked``, a condition on ``jobs``) has looked it up
+    since the unlink, and again when that look up is as old as any other decision may get."""
+    return f"""(releases.album_key is null and not exists (
+                   select 1 from library.local_album_release_unlinks unlinks
+                   join ops.metadata_enrichment_jobs jobs on jobs.library_id = unlinks.library_id
+                   where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+                     and {asked} and jobs.job_kind = %(job_kind)s and jobs.state = 'succeeded'
+                     and jobs.updated_at >= greatest(unlinks.unlinked_at,
+                                                     %(observed_at)s - interval '{_STALE_AFTER}')))"""
+
+
 # Album comparison for artists with an identity: those with albums due, or ``force`` (every
 # artist, and every album without one when no artist is named).
 _ENQUEUE_ALBUMS = _active_library_cte() + """
@@ -1381,7 +1394,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
             and exists (select 1 from library.local_tracks tracks
                         where tracks.library_id = albums.library_id and tracks.album_id = albums.id
                           and """ + COMPARED_TRACK_SQL + """)
-            and (releases.album_key is null
+            and (""" + _never_asked_sql("jobs.local_artist_id = artists.id") + """
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
                           or """ + asked_again_sql("releases") + """
@@ -1409,7 +1422,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
         and exists (select 1 from library.local_tracks tracks
                     where tracks.library_id = albums.library_id and tracks.album_id = albums.id
                       and """ + COMPARED_TRACK_SQL + """)
-        and (%(force)s or releases.album_key is null
+        and (%(force)s or """ + _never_asked_sql("jobs.local_album_id = albums.id") + """
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """
                       or """ + asked_again_sql("releases") + """

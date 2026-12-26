@@ -2091,6 +2091,47 @@ def test_an_album_no_job_finishes_is_asked_first_once_and_then_waits_for_the_usu
     assert repository.enqueue(**sweep, observed_at=clock["now"] + timedelta(days=31)) == 1
 
 
+def test_an_unlinked_album_is_looked_up_once_and_not_by_every_sweep(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    from music_app.services.musicbrainz_album_unlink import unlink
+
+    clock = {"now": NOW}
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: clock["now"])
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+
+    def look_up(minutes):
+        clock["now"] = NOW + timedelta(minutes=minutes)
+        processor.process_next(worker_id="w")
+
+    def swept(**later):
+        return repository.enqueue(reason="album_release_sweep", local_artist_id=ids["amber"], observed_at=NOW + timedelta(**later))
+
+    assert swept(minutes=0) == 1
+    look_up(0)
+    assert swept(minutes=15) == 0, "every album is decided"
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'").fetchone()
+        assert unlink(connection, album["library_id"], "rel-cedar", None, NOW + timedelta(minutes=20))
+        # The sweep alone, without the look up the unlink itself queues.
+        connection.execute("delete from ops.metadata_enrichment_jobs where state = 'queued'")
+    assert swept(minutes=21) == 1, "not looked up since the unlink"
+    look_up(22)
+
+    assert "rel-cedar" not in _rows(setup_url), "what the user unlinked stays unlinked"
+    assert swept(minutes=37) == 0, "its look up is done: no job every 15 minutes"
+    # A new album of the artist is still found, and the unlinked one is looked up again with the usual re-check.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'")
+    assert swept(minutes=38) == 1
+    look_up(39)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set observed_at = %s", (NOW + timedelta(days=31),))
+    assert swept(days=29) == 0
+    assert swept(days=31) == 1
+
+
 def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity as module

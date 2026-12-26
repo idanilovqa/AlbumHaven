@@ -118,6 +118,15 @@ def test_only_this_artists_albums_musicbrainz_lacks_are_asked(seeded):
     assert due[0]["tracks"][0]["title"] == "Opening"
 
 
+def test_an_album_musicbrainz_gave_up_on_is_asked(seeded):
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_album_musicbrainz_releases set signals = '{asked_first}'"
+                           " where album_key = 'dl-waiting'")
+    _job, due = _queue_and_load(repository, artists["matched"])
+    assert (albums["waiting"], "musicbrainz_unresolved") in [(album["id"], album["reason"]) for album in due]
+
+
 def test_an_album_whose_files_are_all_gone_is_never_asked(seeded):
     from psycopg.types.json import Jsonb
 

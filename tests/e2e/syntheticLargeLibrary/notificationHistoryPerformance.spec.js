@@ -23,6 +23,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
 
 const CASE_ID = 'FTC-NOTIFICATIONS-001P';
 const DRAWER_BUDGET = performanceTimingBudget('notification-history.drawerOpenMs');
@@ -72,8 +73,7 @@ async function readNotificationState(coverLookup) {
 }
 
 async function sampleRenderer(coverLookup, cdp, phase) {
-  await cdp.send('HeapProfiler.enable');
-  await cdp.send('HeapProfiler.collectGarbage');
+  await collectGarbage(cdp);
   const [heap, dom, notification] = await Promise.all([
     cdp.send('Runtime.getHeapUsage'),
     cdp.send('Memory.getDOMCounters'),

@@ -10,6 +10,7 @@ import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
 import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
+import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
 
 import {
   createPerformanceCheckpointRecorder,
@@ -761,6 +762,7 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
       return recorder.checkpoints;
     },
     async recordTimingCheckpoint({ key, label, timingMs, details = null }) {
+      noteTimingCheckpoint(key, timingMs);
       const memorySample = await sampleMemoryPoint(page);
       return recorder.recordTimingCheckpoint({
         key,
@@ -924,6 +926,7 @@ export const test = base.extend({
 
   performanceReport: async ({ stepLogger, testArtifacts }, use) => {
     let payload = null;
+    resetClockDisturbances();
 
     await use({
       publishRun(nextPayload) {
@@ -934,6 +937,8 @@ export const test = base.extend({
     if (!payload) {
       return;
     }
+    // A diagnosis beside the rows: the forced collections of this test against the clocks timed around them.
+    payload = { ...payload, rawMetrics: { ...payload.rawMetrics, clockDisturbances: drainClockDisturbances() } };
 
     const declaredValidation = payload.rawMetrics?.benchmarkValidation;
     const terminalValidation = declaredValidation

@@ -13,6 +13,10 @@ import {
   performanceTimingBudget,
 } from '../helpers/index.js';
 import {
+  lastForcedCollectionEndedAtMs, readInteractionDisturbance, startMainThreadTaskWatch,
+} from '../helpers/interactionDisturbance.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
+import {
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
 } from '../helpers/physicalTagHelpers.js';
@@ -165,9 +169,9 @@ async function observeEditTagPosts(page, operation) {
   }
 }
 
+// The retention samples force a collection between the repeated saves, shortly before the next editor open is timed.
 async function sampleRendererRetention(cdp, phase) {
-  await cdp.send('HeapProfiler.enable');
-  await cdp.send('HeapProfiler.collectGarbage');
+  await collectGarbage(cdp);
   const [heap, dom] = await Promise.all([
     cdp.send('Runtime.getHeapUsage'),
     cdp.send('Memory.getDOMCounters'),
@@ -193,6 +197,15 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
     const saveTimingsMs = [];
     const editOpenTimingsMs = [];
+    // A diagnosis beside each timed editor open, not a measure: the page's long main-thread tasks and the test's
+    // own cover-body reads inside the open, and how long before it the last forced collection ended.
+    const editOpenDisturbances = [];
+    const editOpenDisturbance = (openWatch, startedAtMs, endedAtMs = performance.now()) => readInteractionDisturbance(openWatch, {
+      startedAtMs,
+      endedAtMs,
+      bodyReads: coverLookupActions.imageBodyReads,
+      collectionEndedAtMs: lastForcedCollectionEndedAtMs(),
+    });
     const retentionSamples = [];
     const metrics = {};
     const galleryRegressions = new GalleryRegressions(page);
@@ -251,11 +264,18 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
         const typoSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
         expect(typoSummary.trackRows).toBe(TYPO_TRACK_FILENAMES.length);
+        const openWatch = await startMainThreadTaskWatch(page);
         const editOpenStartedAt = startClock();
-        await trackModalActions.openTagEditor();
-        await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
-        editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
-        await stopClock();
+        let editOpenEndedAt;
+        try {
+          await trackModalActions.openTagEditor();
+          await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
+          editOpenEndedAt = performance.now();
+          editOpenTimingsMs.push(editOpenEndedAt - editOpenStartedAt);
+          await stopClock();
+        } finally {
+          editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt, editOpenEndedAt));
+        }
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
         await tagEditorActions.setAlbumArtist(CORRECTED_ARTIST);
@@ -460,11 +480,18 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       ].entries()) {
         await stepLogger.step(`Save Edit Tags transition ${index + 1}`, async () => {
           await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
+          const openWatch = await startMainThreadTaskWatch(page);
           const editOpenStartedAt = startClock();
-          await trackModalActions.openTagEditor();
-          await tagEditorActions.waitForOpen();
-          editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
-          await stopClock();
+          let editOpenEndedAt;
+          try {
+            await trackModalActions.openTagEditor();
+            await tagEditorActions.waitForOpen();
+            editOpenEndedAt = performance.now();
+            editOpenTimingsMs.push(editOpenEndedAt - editOpenStartedAt);
+            await stopClock();
+          } finally {
+            editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt, editOpenEndedAt));
+          }
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
           const startedAt = startClock();
@@ -791,6 +818,13 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       }
     }
 
+    // What else ran inside each timed editor open: a diagnosis, judged by nothing.
+    await editTagsPostEditLocalReport.recordTimingCheckpoint({
+      key: 'edit-open-disturbances',
+      label: 'Longest browser task inside a timed Edit Tags editor open',
+      timingMs: Math.max(...editOpenDisturbances.map((open) => open.longestTaskMs)),
+      details: { editOpenDisturbances },
+    });
     for (const [key, label] of [
       ['tagEditorOpenMs', 'Slowest Edit Tags editor open'],
       ['searchGalleryReadyMs', 'Post-edit exact-artist search gallery'],

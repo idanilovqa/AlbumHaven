@@ -366,13 +366,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       );
     });
 
+    const albumCloseWatch = await trackModalActions.watchTimedClose({ targetMs: ALBUM_DETAILS_CLOSE_BUDGET.targetMaximum });
     const albumDetailsClose = await stepLogger.step('Close the selected-artist album details modal cleanly', async () => (
       measureInteractionToPaint(
         page,
-        () => trackModalActions.clickClose(),
+        albumCloseWatch.clickClose,
         () => trackModalActions.waitForClosed({ timeout: 60000 }),
       )
     ));
+    await albumCloseWatch.finish('albumDetailsCloseMs', Math.round(albumDetailsClose.durationMs));
 
     await stepLogger.step('Measure notification drawer and gallery return paint', async () => {
       interactionMetrics.notificationDrawerOpenMs = await measureInteractionToPaint(

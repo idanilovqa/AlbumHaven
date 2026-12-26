@@ -21,6 +21,7 @@ const {
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
+const { appStartWitness } = require('./ci/app-start-witness.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -2518,6 +2519,10 @@ function runPerformanceAttempt(
     throw error;
   }
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
+  if (artifactDir) {
+    fs.mkdirSync(artifactDir, { recursive: true });
+    fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
+  }
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir
@@ -2938,6 +2943,7 @@ function runSharedAppBatch(targets, options) {
     const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
     const casePatterns = listTargetCasePatterns(target);
     fs.mkdirSync(targetArtifactDir, { recursive: true });
+    fs.copyFileSync(path.join(batchArtifactDir, 'app-start-witness.json'), path.join(targetArtifactDir, 'app-start-witness.json'));
     if (result.structuredJsonReport) {
       fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
         sharedAppBatch.filterJsonReportForTarget(

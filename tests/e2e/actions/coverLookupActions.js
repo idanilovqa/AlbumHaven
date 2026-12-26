@@ -1,5 +1,7 @@
 import { expect } from '../helpers/clockExpect.js';
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { noteImageBodyRead, noteImageResponseSeen } from '../helpers/interactionDisturbance.js';
 import { authenticatedPageGet, authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
@@ -127,6 +129,9 @@ export class CoverLookupActions {
     this.providerFixtureMode = 'no-results';
     this.providerFixtureLatencySeconds = 0;
     this.imageResponseEvidence = new Map();
+    // When each cover body was read over the browser's protocol, on the test's clock: a spec that times an
+    // interaction can say whether one of these reads ran inside it (helpers/interactionDisturbance.js).
+    this.imageBodyReads = [];
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -136,13 +141,18 @@ export class CoverLookupActions {
         && responseLocation.origin === pageLocation.origin
         && responseLocation.pathname.startsWith('/cover/');
       if (resourceType !== 'image' && !isSameOriginCoverFetch) return;
+      noteImageResponseSeen();
       const evidence = (async () => {
         const failure = await response.finished();
         if (failure) throw failure;
         if (!response.ok()) {
           throw new Error(`Displayed cover image request failed with ${response.status()}: ${response.url()}`);
         }
+        const startedAtMs = performance.now();
         const body = await response.body();
+        const endedAtMs = performance.now();
+        this.imageBodyReads.push({ startedAtMs, endedAtMs });
+        noteImageBodyRead(endedAtMs - startedAtMs);
         return {
           src: responseUrl,
           sha256: createHash('sha256').update(body).digest('hex').toUpperCase(),

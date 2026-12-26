@@ -119742,5 +119742,65 @@
       "keyboard-selection-clicks-the-focused-artist-row"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/clockExpect.spec.js",
+    "case": "each watched assertion ends its clock no later after the page changed than it says it can be",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "watched-assertion-ends-at-the-first-frame-that-holds"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/clockExpect.spec.js",
+    "case": "what never holds fails with Playwright's own words, and outside a clock nothing changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "failed-assertion-keeps-playwrights-verdict-and-words"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/clockExpect.spec.js",
+    "case": "a state that holds for one look only fails and says when it held and when the verdict failed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one-look-state-fails-and-names-both-times"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/clockExpect.spec.js",
+    "case": "a poll, a locator state and a refused toPass inside a clock",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "poll-and-locator-state-look-per-frame-and-topass-is-refused"
+    ],
+    "ownerApproval": "pending"
   }
 ]

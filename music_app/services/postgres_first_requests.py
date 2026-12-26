@@ -3,7 +3,8 @@
 A fresh Postgres backend loads its catalog and statistics while it plans its first statements (0.4-2.7 s for
 the search query), so each warm connection runs the selected-artist, search and Cover Look Up reads once,
 through the same repositories, with values that match nothing. The pool runs them read-only, one connection
-at a time and never beside a request. The plans of the search statement stay on the connection.
+at a time and never beside a request. The plans of the search and Album Details statements stay on
+the connection.
 """
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ def _browse_reads(config, connect):
         lambda: repository.build_album_payloads_by_track_paths({_NO_PATH}),
         # Last: a read that fails and rolls back drops the connection's prepared statements.
         repository.plan_search_statements,
+        repository.plan_album_detail_statements,
     )
 
 

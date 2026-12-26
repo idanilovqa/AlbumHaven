@@ -27,7 +27,7 @@ JOINT = [_credit("Ada North", "Ada North", " & "), _credit("Ben South", "Ben Sou
 
 
 def _connection(rows, queries=None):
-    def execute(sql, _params=None):
+    def execute(sql, _params=None, **_options):
         if queries is not None:
             queries.append(sql)
         return SimpleNamespace(fetchall=lambda: rows)

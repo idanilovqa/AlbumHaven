@@ -4703,7 +4703,7 @@ class PostgresLibraryBrowseRepository:
                 ") as file_mixed_album_folder",
                 1,
             )
-            cursor = active_connection.execute(sql, {"album_key": album_key})
+            cursor = execute_on_one_plan(active_connection, sql, {"album_key": album_key})
             return list(cursor.fetchall())
 
         if connection is not None:
@@ -4907,6 +4907,13 @@ class PostgresLibraryBrowseRepository:
             for use_path_utf8_prefilter in (False, True):
                 execute_on_one_plan(connection, _search_preview_sql(
                     use_utf8_prefilter=True, use_path_utf8_prefilter=use_path_utf8_prefilter), nothing)
+
+    def plan_album_detail_statements(self) -> None:
+        """Makes this connection's plans of Album Details' two large statements before a user waits for them. No
+        album has this key or id, so no album is read."""
+        with self._connect_to_database() as connection:
+            self._load_album_detail_rows("", connection=connection)
+            _album_musicbrainz_detail(connection, -1)
 
     def _artist_search_projection_is_authoritative(
         self,
@@ -11743,7 +11750,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
 
     if not album_id:
         return {}
-    rows = connection.execute(
+    rows = execute_on_one_plan(
+        connection,
         "with " + _split_album_groups_cte_sql(
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="

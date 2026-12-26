@@ -122094,6 +122094,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up to a row with a two-line title first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-up-holds-the-view-past-a-two-line-title-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up to a row whose card has its edition on a third line first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-up-holds-the-view-past-a-third-line-edition-row"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up through rows of one height moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scroll-up-holds-the-view-through-rows-of-one-height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
     "case": "a one-pixel resize after a deep wheel scroll keeps the top card in place",
     "profile": null,

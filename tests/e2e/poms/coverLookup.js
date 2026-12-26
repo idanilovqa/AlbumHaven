@@ -273,8 +273,9 @@ export class CoverLookup extends BasePage {
   }
 
   /**
-   * Samples the started toast in every frame from before the search until it has settled, and reads its final
-   * state in that same frame: the toast lives for a couple of seconds, so nothing may look for it again later.
+   * Reads every frame from before the search until the started toast leaves: its entrance, then one reading for
+   * each frame it is shown settled, so the dialog's redraw after the search answered is read under it too. The
+   * toast lives for a couple of seconds, so nothing may look for it again later.
    */
   async observeStartedToastEntrance(options = {}) {
     // parity-check: allow-read-only-measurement-evaluate -- observe running-layout geometry through native toast entrance; no application state or DOM mutations
@@ -292,10 +293,11 @@ export class CoverLookup extends BasePage {
       let baseline;
       let busyButtonSeen = false;
       let startedStatusSeen = false;
+      let startedToast;
       let toastSeen = false;
-      let settledFrames = 0;
+      let searchEnded = false;
       let sampledFrames = 0;
-      let firstSettledState;
+      const readings = [];
       const delta = { height: 0, width: 0, x: 0, y: 0 };
       const findStartedToast = () => Array.from(document.querySelectorAll(toastSelector)).findLast(
         (candidate) => candidate.querySelector('.on-page-alert__message')
@@ -350,24 +352,16 @@ export class CoverLookup extends BasePage {
           topmostAtCenter: toastLayerZIndex > underlyingStackingZIndex,
         };
       };
-      const readFinalState = (toast, progress) => {
-        const visualState = readVisualState(toast);
-        return {
-          message: String(toast.querySelector('.on-page-alert__message')?.textContent || '').trim(),
-          toastShown: isShown(toast),
-          progressShown: isShown(progress),
-          visualState: {
-            ...visualState,
-            transformStable: firstSettledState.transform === visualState.transform
-              && Object.keys(visualState.rectangle || {}).length === 4
-              && Object.entries(visualState.rectangle)
-                .every(([key, value]) => Math.abs(value - firstSettledState.rectangle?.[key]) <= 0.1),
-          },
-          targetBoxes: Object.fromEntries(Object.entries(occlusionTargetSelectors)
-            .map(([name, selector]) => [name, readBox(document.querySelector(selector))])),
-          stacking: readStacking(toast),
-        };
-      };
+      const readFrame = (toast, visualState, progress, searchRunning) => ({
+        message: String(toast.querySelector('.on-page-alert__message')?.textContent || '').trim(),
+        toastShown: isShown(toast),
+        searchRunning,
+        progressShown: isShown(progress),
+        visualState,
+        targetBoxes: Object.fromEntries(Object.entries(occlusionTargetSelectors)
+          .map(([name, selector]) => [name, readBox(document.querySelector(selector))])),
+        stacking: readStacking(toast),
+      });
       const initialModal = document.querySelector(modalSelector);
       const startedToastAlreadyPresent = Boolean(findStartedToast());
       if (initialModal && !startedToastAlreadyPresent) baseline = initialModal.getBoundingClientRect();
@@ -392,15 +386,30 @@ export class CoverLookup extends BasePage {
           );
           startedStatusSeen = startedStatusSeen
             || String(modalStatus?.textContent || '').includes('Cover search started.');
-          const toast = findStartedToast();
-          const runningLayoutVisible = modal && progress?.getBoundingClientRect().height > 0;
-          if (runningLayoutVisible && !toast && !baseline) baseline = modal.getBoundingClientRect();
-          if (runningLayoutVisible && toast) {
-            toastSeen = true;
-            const style = getComputedStyle(toast);
-            const settled = toast.classList.contains('is-visible')
-              && style.opacity === '1'
-              && !toast.getAnimations().some((animation) => animation.playState === 'running');
+          startedToast ||= findStartedToast();
+          const searchRunning = Boolean(modal) && progress?.getBoundingClientRect().height > 0;
+          if (searchRunning && !startedToast && !baseline) baseline = modal.getBoundingClientRect();
+          const visualState = startedToast && readVisualState(startedToast);
+          if (startedToast) {
+            const leaving = !startedToast.isConnected || (readings.length > 0 && !visualState.isVisibleClass);
+            // Three settled frames, two paints apart, prove a settled transform and rectangle.
+            if (leaving && readings.length >= 3) {
+              finish({
+                busyButtonSeen, delta, sampledFrames, startedStatusSeen, baselineUnsettled: true, readings,
+              });
+              return;
+            }
+            // The search may end while the settled toast is still shown, but not come back.
+            if (leaving || (toastSeen && !searchRunning && readings.length < 3) || (searchRunning && searchEnded)) {
+              finish({ error: 'Running progress or toast disappeared during the toast measurement.' });
+              return;
+            }
+            toastSeen ||= searchRunning;
+            searchEnded = toastSeen && !searchRunning;
+          }
+          if (startedToast && toastSeen) {
+            const settled = visualState.isVisibleClass && visualState.opacity === '1'
+              && visualState.activeAnimationCount === 0;
             if (!baseline) {
               if (settled) {
                 finish({ error: 'Toast already settled before running-layout baseline was observed.' });
@@ -408,28 +417,17 @@ export class CoverLookup extends BasePage {
               }
               baseline = modal.getBoundingClientRect();
             }
-            const rectangle = modal.getBoundingClientRect();
-            for (const key of Object.keys(delta)) {
-              delta[key] = Math.max(delta[key], Math.abs(rectangle[key] - baseline[key]));
+            // The running layout's geometry; a finished search lays its results out anew.
+            if (searchRunning) {
+              const rectangle = modal.getBoundingClientRect();
+              for (const key of Object.keys(delta)) {
+                delta[key] = Math.max(delta[key], Math.abs(rectangle[key] - baseline[key]));
+              }
             }
             sampledFrames += 1;
-            settledFrames = settled ? settledFrames + 1 : 0;
-            if (settledFrames === 1) firstSettledState = readVisualState(toast);
-            // Two paints after the first settled frame prove a settled transform and rectangle.
-            if (settledFrames >= 3) {
-              finish({
-                busyButtonSeen,
-                delta,
-                sampledFrames,
-                startedStatusSeen,
-                baselineUnsettled: true,
-                final: readFinalState(toast, progress),
-              });
-              return;
+            if (settled || readings.length > 0) {
+              readings.push(readFrame(startedToast, visualState, progress, searchRunning));
             }
-          } else if (baseline && toastSeen) {
-            finish({ error: 'Running progress or toast disappeared during entrance measurement.' });
-            return;
           }
           frame = requestAnimationFrame(sample);
         };

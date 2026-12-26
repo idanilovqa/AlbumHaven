@@ -570,7 +570,7 @@ test('managed cover-start assertion waits for settled toast geometry and preserv
   );
   assert.match(
     coverLookupPomSource,
-    /transformStable[\s\S]*settledFrames >= 3[\s\S]*final: readFinalState\(toast, progress\)[\s\S]*requestAnimationFrame/u,
+    /leaving && readings\.length >= 3[\s\S]*readings\.push\(readFrame\(startedToast[\s\S]*requestAnimationFrame/u,
   );
   assert.match(
     coverLookupPomSource,
@@ -578,12 +578,12 @@ test('managed cover-start assertion waits for settled toast geometry and preserv
   );
   assert.match(
     coverLookupActionsSource,
-    /const \{ final \} = entrance;[\s\S]*final\.targetBoxes[\s\S]*rectanglesIntersect/u,
+    /const \{ readings \} = entrance;[\s\S]*transformStable[\s\S]*readings\.some\([\s\S]*rectanglesIntersect/u,
   );
   assert.match(
     coverLookupActionsSource,
-    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?expect\(final\.toastShown[\s\S]*?expect\(final\.message\)[\s\S]*?expect\(final\.progressShown/u,
-    'every final toast reading comes from the settled frame: the toast may be gone once the search answered',
+    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?expect\(readings\.every\(\(\{ toastShown[\s\S]*?message[\s\S]*?expect\(whileRunning\.every\(\(\{ progressShown/u,
+    'every toast reading comes from the frames it was shown in: the toast may be gone once the search answered',
   );
   assert.match(
     coverLookupSpecSource,

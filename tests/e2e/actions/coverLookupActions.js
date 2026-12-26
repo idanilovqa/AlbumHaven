@@ -250,16 +250,18 @@ export class CoverLookupActions {
         await observation.dispose();
       }
     }
-    // Read in the settled frame itself: the toast may be gone by now on a slow machine.
-    const { final } = entrance;
-    if (final.stacking.error) throw new Error(final.stacking.error);
-    expect(final.toastShown, 'the settled toast is visible').toBe(true);
-    expect(final.message).toBe('Cover search started.');
-    expect(final.progressShown, 'the search progress is visible with the toast').toBe(true);
-    const toastBox = final.visualState.rectangle;
-    const targetEntries = Object.entries(final.targetBoxes);
+    // Every frame the toast was shown settled, judged by its worst: the toast may be gone by now.
+    const { readings } = entrance;
     const viewport = this.coverLookup.page.viewportSize();
-    if (!toastBox || targetEntries.some(([, box]) => !box) || !viewport) {
+    const stackingError = readings.find(({ stacking }) => stacking.error)?.stacking.error;
+    if (stackingError) throw new Error(stackingError);
+    expect(readings.every(({ toastShown }) => toastShown), 'the settled toast is visible').toBe(true);
+    expect([...new Set(readings.map(({ message }) => message))]).toEqual(['Cover search started.']);
+    const whileRunning = readings.filter(({ searchRunning }) => searchRunning);
+    expect(whileRunning.every(({ progressShown }) => progressShown), 'the search progress is visible with the toast')
+      .toBe(true);
+    if (!viewport || readings.some(({ visualState }) => !visualState.rectangle)
+      || whileRunning.some(({ targetBoxes }) => Object.values(targetBoxes).some((box) => !box))) {
       throw new Error('Expected visible toast, modal, control, and viewport geometry.');
     }
     const rectanglesIntersect = (left, right) => (
@@ -268,17 +270,37 @@ export class CoverLookupActions {
       && left.y < right.y + right.height
       && left.y + left.height > right.y
     );
-    const overlaps = Object.fromEntries(targetEntries.map(
-      ([name, box]) => [name, rectanglesIntersect(toastBox, box)],
+    const [{ visualState: first }] = readings;
+    const moved = ({ rectangle, transform }) => transform !== first.transform
+      || Object.entries(rectangle).some(([key, value]) => Math.abs(value - first.rectangle[key]) > 0.1);
+    const unsettled = ({ activeAnimationCount, isVisibleClass, opacity }) => (
+      activeAnimationCount !== 0 || !isVisibleClass || opacity !== '1'
+    );
+    const visualStates = readings.map(({ visualState }) => visualState);
+    const stackings = readings.map(({ stacking }) => stacking);
+    const lowestStacking = stackings.reduce((worst, stacking) => (
+      stacking.toastLayerZIndex - stacking.underlyingStackingZIndex
+        < worst.toastLayerZIndex - worst.underlyingStackingZIndex ? stacking : worst
     ));
     return {
-      finalVisualState: final.visualState,
-      horizontalCenterDelta: Math.abs(
-        (toastBox.x + (toastBox.width / 2)) - (viewport.width / 2),
-      ),
+      finalVisualState: {
+        ...(visualStates.find(unsettled) || visualStates.at(-1)),
+        transformStable: !visualStates.some(moved),
+      },
+      horizontalCenterDelta: Math.max(...visualStates.map(({ rectangle }) => (
+        Math.abs((rectangle.x + (rectangle.width / 2)) - (viewport.width / 2))
+      ))),
       modalGeometryDelta: entrance.delta,
-      overlaps,
-      ...final.stacking,
+      overlaps: Object.fromEntries(Object.keys(readings[0].targetBoxes).map((name) => [
+        name,
+        readings.some(({ targetBoxes, visualState }) => (
+          Boolean(targetBoxes[name]) && rectanglesIntersect(visualState.rectangle, targetBoxes[name])
+        )),
+      ])),
+      ...lowestStacking,
+      pointerEvents: stackings.find(({ pointerEvents }) => pointerEvents !== 'none')?.pointerEvents ?? 'none',
+      underlyingOverlayId: (stackings.find(({ underlyingOverlayId }) => underlyingOverlayId !== 'cover-lookup-modal')
+        || lowestStacking).underlyingOverlayId,
     };
   }
 

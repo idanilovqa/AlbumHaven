@@ -286,6 +286,185 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
     .toEqual([['/api/musicbrainz/corrections/rows/unapprove', ['Glass Orchard']], ['/api/musicbrainz/corrections/rows/undo', ['Quay Dusk']]]);
 });
 
+// Drags with real mouse events from the first character of `text` to its last, inside `locator`.
+async function dragAcrossText(page, locator, text) {
+  const box = await locator.evaluate((element, wanted) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const start = node.data.indexOf(wanted);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start); range.setEnd(node, start + 1);
+      const first = range.getBoundingClientRect();
+      range.setStart(node, start + wanted.length - 1); range.setEnd(node, start + wanted.length);
+      const last = range.getBoundingClientRect();
+      return { x0: first.left + 1, x1: last.right - 0.5, y: (first.top + first.bottom) / 2 };
+    }
+    return null;
+  }, text);
+  expect(box, `"${text}" is drawn`).not.toBeNull();
+  await page.mouse.move(box.x0, box.y);
+  await page.mouse.down();
+  for (let step = 1; step <= 6; step += 1) await page.mouse.move(box.x0 + ((box.x1 - box.x0) * step) / 6, box.y);
+  await page.mouse.up();
+}
+
+test('D2-08: a row\'s text highlights with the mouse and copies without selecting the row, and a hold or a drag off the text still selects rows', async ({ page }) => {
+  await mount(page);
+  // The library document confines a highlight to the table it started in (gallery-main-interactions.js installs it).
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/trigger-anchor.js') });
+  await page.evaluate(() => installPanelSelectionBoundary());
+  await showQueue(page, { sections: ['review'], lookups: false });
+  const detail = page.locator('#utility-problematic-detail');
+  const top = detail.locator('[data-edits-queue-top]');
+  const selected = detail.locator('[data-edits-queue-row][aria-selected="true"]');
+  const highlighted = () => page.evaluate(() => String(document.getSelection()).trim());
+  const lantern = queueRow(detail, 'Lantern Sng');
+
+  // Every text of a row: its artist, album and track, the value in the files and the suggested one.
+  for (const [column, text] of [['artist', 'Harbor Lights'], ['album', 'Night Ferry'], ['track', 'Lantern Sng'],
+    ['field', 'Title'], ['change', 'Lantern Sng'], ['change', 'Lantern Song']]) {
+    await dragAcrossText(page, lantern.locator(`[data-cdt-column="${column}"]`), text);
+    expect(await highlighted(), `${column}: "${text}"`).toBe(text);
+    await expect(selected, 'a highlight selects no row').toHaveCount(0);
+  }
+  // Ctrl+C copies it: the browser's copy carries the highlighted text.
+  await page.evaluate(() => document.addEventListener('copy', () => { window.copied = String(document.getSelection()); }));
+  await page.keyboard.press('Control+C');
+  expect(await page.evaluate(() => window.copied?.trim())).toBe('Lantern Song');
+  // Nothing was decided, and the top pair still stands for the whole page.
+  expect(await page.evaluate(() => window.sentDecisions)).toEqual([]);
+  await expect(top.getByRole('button')).toHaveText(['Approve all', 'Undo all', 'Clear applied']);
+
+  // Holding a row still selects it.
+  await holdRow(page, lantern);
+  await expect(lantern).toHaveAttribute('aria-selected', 'true');
+  await expect(top).toHaveText(/1 selected/);
+  await top.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(selected).toHaveCount(0);
+
+  // A drag that starts off the text selects the rows it crosses and highlights nothing more. The three album artist
+  // rows are changes to a whole album: their Track cell is empty.
+  const artistRows = detail.locator('[data-edits-queue-kind-group="album_artist_renamed"] [data-edits-queue-row]');
+  await expect(artistRows).toHaveCount(3);
+  const blank = async (row) => {
+    const cell = row.locator('[data-cdt-column="track"]');
+    await expect(cell).toHaveText('');
+    const box = await cell.boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const [from, to] = [await blank(artistRows.first()), await blank(artistRows.last())];
+  const before = await highlighted();
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  await expect(selected).toHaveCount(3);
+  await expect(top).toHaveText(/3 selected/);
+  expect(await highlighted()).toBe(before);
+});
+
+// P1-08: the queue page and the Log History console as Settings holds them, in one pane, over one stand-in server
+// that remembers what was cleared and undone.
+const WRITTEN_ENTRY = { id: 'e41', action: 'MusicBrainz tags written', source: 'musicbrainz', artist: 'Glass Orchard',
+  album: 'amber field', undo_ref: 'tags:41', timestamp: '2026-11-21T10:21:00Z' };
+
+async function mountQueueWithHistory(page, viewport) {
+  await mount(page, viewport);
+  await page.evaluate((entry) => {
+    const server = { cleared: false, undone: false, requests: [] };
+    window.server = server;
+    const album = (state) => ({ album_key: 'amber field', album_title: 'amber field', artist_name: 'Glass Orchard',
+      release_mbid: '00000000-0000-4000-8000-0000000000c2', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: 'quiet water', current_value: 'quiet water', proposed_value: 'Quiet Water', kind: 'case', state }] });
+    const queue = () => {
+      // A cleared change is listed again once it is undone.
+      const listed = server.undone ? [album('undone')] : server.cleared ? [] : [album('applied')];
+      const applied = listed.length ? { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: listed, next_after: null } } }
+        : { kinds: [], pages: {} };
+      return { write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null },
+        sections: { review: { kinds: [], pages: {} }, applied } };
+    };
+    const reply = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
+    window.fetch = (url, options = {}) => {
+      const method = options.method || 'GET';
+      const path = String(url).split('?')[0];
+      // The queue's reads and every change sent.
+      if (path === '/api/musicbrainz/corrections/edits' || method === 'POST') server.requests.push(`${method} ${path}`);
+      if (path === '/api/musicbrainz/corrections/edits') return reply(queue());
+      if (path === '/api/musicbrainz/lookups') return reply({ queued: [], queued_next: null });
+      if (path === '/api/musicbrainz/corrections/clear-applied') { server.cleared = true; return reply({}); }
+      if (path === '/api/musicbrainz/corrections/history/undo' && method === 'POST') { server.undone = true; return reply({ undone: true }); }
+      if (path.startsWith('/utilities/log-history')) {
+        return reply({ ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } });
+      }
+      return reply({ state: server.undone ? 'undone' : 'ready', questions: [] });
+    };
+    Object.assign(state.utility, { logHistory: [], allowedActions: { 'library.logs.read': true } });
+    window.formatLogHistoryTimestamp = (value) => String(value || '');
+  }, WRITTEN_ENTRY);
+  for (const file of ['browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
+  }
+  await page.evaluate(() => {
+    window.renderUtilityLogHistory = () => {
+      if (state.utility.activeTab !== 'log-history') return;
+      document.getElementById('utility-problematic-detail').innerHTML = buildUtilityLogHistoryConsole(getUtilityLogHistoryController().getState());
+    };
+    document.addEventListener('click', (event) => {
+      const action = event.target.closest('#utility-problematic-detail [data-log-history-action]')?.getAttribute('data-log-history-action');
+      if (action === 'undo-write') handleUtilityLogHistoryAction(action);
+    });
+    // Settings shows one tab at a time in this pane.
+    window.showTab = (tab) => {
+      state.utility.activeTab = tab;
+      document.getElementById('utility-modal').setAttribute('data-active-tab', tab);
+    };
+  });
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`P1-08: on ${name} Clear applied takes the applied changes off the list, and one undone from Log History is listed again as Undone`, async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await mountQueueWithHistory(page, viewport);
+    await page.evaluate(() => loadUtilityEditsQueue(true));
+    const detail = page.locator('#utility-problematic-detail');
+    const change = queueRow(detail, 'quiet water');
+    await expect(change).toHaveCount(1);
+    await expect(change.getByText('Applied', { exact: true })).toBeVisible();
+
+    const clear = detail.getByRole('button', { name: 'Clear applied', exact: true });
+    await expect(clear).toBeEnabled();
+    await clear.click();
+    await expect(change).toHaveCount(0);
+    await expect(detail).toContainText('Nothing is waiting for approval, and nothing was applied automatically.');
+    // With nothing listed there is nothing to clear: the top buttons are gone.
+    await expect(clear).toHaveCount(0);
+
+    // Its write is still in Log History, with Undo.
+    await page.evaluate(async (id) => { showTab('log-history'); await selectUtilityLogHistoryEvent(id); }, WRITTEN_ENTRY.id);
+    await expect(detail.getByRole('heading', { name: 'MusicBrainz tags written' })).toBeVisible();
+    await expect(detail).toContainText('Glass Orchard · amber field');
+    const undo = detail.getByRole('button', { name: 'Undo this write', exact: true });
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    await expect(detail.locator('.ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Undo this write' })).toHaveCount(0);
+
+    // Opened again, the queue reads once more by itself and lists the change as Undone.
+    await page.evaluate(async () => { showTab('edits-queue'); await loadUtilityEditsQueue(); });
+    await expect(change).toHaveCount(1);
+    await expect(change.getByText('Undone', { exact: true })).toBeVisible();
+    await expect(change.getByText('Applied', { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => window.server.requests)).toEqual([
+      'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/clear-applied',
+      'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/history/undo',
+      'GET /api/musicbrainz/corrections/edits']);
+    expect(errors).toEqual([]);
+  });
+}
+
 test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
   await mount(page);
   await showQueue(page, { sections: ['review'], lookups: false });

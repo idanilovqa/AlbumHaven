@@ -1581,20 +1581,18 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
 # album that now has none (no larger album in its group) goes. A joined bonus album, emptied, is not in the
 # job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed. The user's
-# choice holds for the songs, whatever key their album has: a decision for songs of a record the user took apart
-# (album_bonus_joins_user_apart_songs_idx) under a key no album has any more is stored apart as the user's, and
-# that record goes. One shared song is enough then: the record has lost its album, and a song is on one album.
-# While the album taken apart still has its row, another album holding one of its former songs is decided on its
-# own.
+# choice follows the songs, whatever key their album has: a decision for an album holding more than half of the
+# songs of a record the user took apart (album_bonus_joins_user_apart_songs_idx) is stored apart as the user's.
+# The record under the key the album had goes once no album has that key.
 _STORE_BONUS_JOINS = """
     with incoming as (
       select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*,
              exists (select 1 from library.album_bonus_joins apart
                      where apart.reason = 'user_apart' and apart.bonus_track_ids && rows.bonus_track_ids
                        and apart.library_id = bonus.library_id and apart.bonus_album_key <> bonus.album_key
-                       and not exists (select 1 from library.local_albums left_album
-                                       where left_album.library_id = apart.library_id
-                                         and left_album.album_key = apart.bonus_album_key)) as user_apart
+                       and 2 * (select count(*) from unnest(apart.bonus_track_ids) taken(id)
+                                where taken.id = any(rows.bonus_track_ids))
+                           > cardinality(apart.bonus_track_ids)) as user_apart
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
         bonus_track_ids bigint[], bonus_signature text, main_signature text)

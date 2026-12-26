@@ -251,7 +251,7 @@ def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(wa
         assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
         assert (stored["applied_at"], stored["carried"]) == (None, None), "no longer applied"
         (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
-        assert undone["count"] == 0 and "again" not in undone["message"], "it names no song as put back"
+        assert undone["count"] == 0 and " again, apart" not in undone["message"], "no song is said to be back"
         assert "nothing was moved" in undone["message"].casefold()
 
 

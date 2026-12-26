@@ -15,6 +15,9 @@
 -- album_bonus_joins_pkey (the empty-album retirement predicate).
 alter table library.album_bonus_joins add column if not exists id bigint generated always as identity;
 alter table library.album_bonus_joins add column if not exists applied_at timestamptz;
+-- The album row the join put the songs on, while it is applied: only songs on that row ever go back (a row keeps
+-- its id when its key changes in place). No foreign key: the record outlives the row, and an id is not reused.
+alter table library.album_bonus_joins add column if not exists main_album_id bigint;
 -- jsonb-bound: per account (one album rating each)
 alter table library.album_bonus_joins add column if not exists carried jsonb;
 create unique index if not exists album_bonus_joins_id_idx on library.album_bonus_joins (id);

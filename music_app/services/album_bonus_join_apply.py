@@ -1,34 +1,45 @@
 """The separation pass applies the stored bonus-only joins (album_bonus_joins): no file moves, only which album a
 song is on.
 
+The one rule for songs and ratings
+----------------------------------
+A join puts the bonus songs on one album row, the joined row, and remembers it by id (``main_album_id``; a row
+keeps its id when its key changes in place).
+
+- Songs. A step moves only bonus songs that are on the joined row, and only back to the bonus album's row. A
+  bonus song on any other row was put there by something else (the user's Edit Tags move, a rename that made a
+  new row, a scan) and is never moved, whatever became of the main album. Of the songs on the joined row, a step
+  of the pass (``end``) also leaves one whose album tag names that album (Edit Tags renamed the joined album in
+  place, the bonus songs with it); the user's Undo (``back``) takes every one.
+- Ratings. The bonus album's row keeps everything it holds (album and disc ratings among it) for as long as the
+  row exists; the join only copies its album rating to a main album that holds none for that account
+  (``carried``). When the join is no longer applied, that copy leaves the main album if it is unchanged and the
+  bonus row still holds the original. A bonus row left without a song is then: retired into the one album all
+  its songs are on (its ratings follow them, by the retirement's own carry); kept, when its songs are on several
+  albums (no successor is guessed here); retired alone only when none of its songs exists any more. So no step
+  that moves nothing drops a rating the user gave while its songs exist on one album.
+
 ``bonus_join_steps`` decides, for each stored record of the pass's albums:
 
 - ``join``: a joined record not applied yet, whose two sides are still the songs decided (songs_signature), with
   every bonus song on the bonus album, moves the bonus songs onto the main album. While the two albums hold user
   choices that differ (CHOICES_DIFFER_SQL) or the songs changed, it stays decided and not applied; the pass looks
   again when either album changes or the matcher decides it again (0484).
-- An applied join stands while its main album holds a song of its own with a file and at least one of the bonus
-  songs. The matcher does not decide it again: the emptied bonus album is in none of its jobs.
-- ``end`` (``album_changed``): an applied join whose main album is gone (renamed, re-keyed or removed), holds
-  none of its own songs any more, or holds none of the bonus songs any more (their files were deleted, or their
-  tags put them on another album). Its songs go back to the bonus album, except a song whose album tag names the
-  album it is on (Edit Tags renamed the joined album, the bonus songs with it): that song is where its tags put
-  it, as a scan would have it. A song on a third album while the main album stands stays there too: the join
-  did not put it there.
+- An applied join stands while its main album holds a song of its own with a file and at least one bonus song is
+  on the joined row. The matcher does not decide it again: the emptied bonus album is in none of its jobs.
+- ``end`` (``album_changed``): an applied join that no longer stands (the main album renamed, re-keyed or
+  removed, without a song of its own, or without a bonus song). The songs the rule allows go back.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
-- ``back``: a join the user took apart (Undo) is no longer applied, and its songs still on the main album go back
-  to the bonus album; when no album has the main album's key any more, the songs its row took along do. None when
-  they already left it, or when the bonus album's row is gone.
+- ``back``: a join the user took apart (Undo) is no longer applied; the songs the rule allows go back, none when
+  the bonus album's row is gone.
 
 Each record is read by its albums' keys and locked for the transaction; nothing reads the library.
 
 ``apply_bonus_joins`` makes it so. The bonus album's row stays while it is joined (the empty-album retirement
-leaves it: RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL), with its id, key and all it holds for itself, so its songs go
-back to the same album; only its album rating is carried to a main album that holds none for that account, and
-leaves it again when the songs go back unless it was changed since. A join ended leaves no empty row: the bonus
-album none of whose songs came back, and a main album left without a song, are retired as empty albums are. A
-join, and an applied join the pass ends, each write a Log History line; the user's Undo writes its own
-(musicbrainz_history_undo).
+leaves it: RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL), with its id and key, so its songs go back to the same album. A
+main album left without a song is retired as empty albums are. A join, and an applied join the pass ends, each
+write a Log History line that counts the songs that moved and names the albums the others are on; the user's
+Undo writes its own (musicbrainz_history_undo).
 """
 from __future__ import annotations
 
@@ -56,25 +67,26 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         bonus_key, main_key = str(record["bonus_album_key"]), str(record.get("main_album_key") or "")
         songs = list(record.get("bonus_songs") or [])
         away = [song for song in songs if song.get("current_key") != bonus_key]
-        on_main = tuple(sorted(int(song["track_id"]) for song in away if song.get("current_key") == main_key))
-        # The songs the join holds: those on the main album, or, once no album has its key (re-keyed, removed),
-        # those its row took along. A song on another album while the main album stands was put there by
-        # something else (the user's Edit Tags move) and stays there.
-        held = tuple(sorted(int(song["track_id"]) for song in away if not song.get("tag_names_album")
-                            and (not record.get("main_exists") or song.get("current_key") == main_key)))
+        row = record.get("joined_row_id")
+        on_row = [song for song in away if row is not None and song.get("current_album_id") == row]
         if record["state"] != "joined":
             if record.get("applied"):
-                back = on_main if record.get("main_exists") else held
+                back = _ids(on_row)
                 steps.append(Step("back", bonus_key, back if record.get("bonus_exists") else ()))
         elif record.get("applied"):
-            if record.get("main_exists") and record.get("main_own_live") and on_main:
+            if record.get("main_exists") and record.get("main_own_live") and on_row:
                 continue
-            steps.append(Step("end", bonus_key, held if record.get("bonus_exists") else (), "album_changed"))
+            back = _ids(song for song in on_row if not song.get("tag_names_album"))
+            steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
         elif not record.get("main_exists"):
             steps.append(Step("apart", bonus_key, (), "album_changed"))
         elif _as_decided(record, songs) and not away and not record.get("choices_differ"):
             steps.append(Step("join", bonus_key, tuple(sorted(int(song["track_id"]) for song in songs))))
     return steps
+
+
+def _ids(songs: Iterable[Mapping[str, object]]) -> tuple[int, ...]:
+    return tuple(sorted(int(song["track_id"]) for song in songs))
 
 
 def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]]) -> bool:
@@ -108,6 +120,7 @@ with given as materialized (
 select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins.reason, joins.bonus_track_ids,
   joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied,
   main.id as main_album_id, main.id is not null as main_exists, main.title as main_title,
+  coalesce(joins.main_album_id, main.id) as joined_row_id,
   {shown_rows_column_sql("main")} as main_shown,
   bonus.id as bonus_album_id, bonus.id is not null as bonus_exists, bonus.title as bonus_title,
   artists.name as artist_name, editions.title as edition_title,
@@ -176,6 +189,8 @@ with joined as (
 )
 update library.album_bonus_joins joins
 set applied_at = now(),
+    main_album_id = (select main.id from library.local_albums main
+                     where main.library_id = joins.library_id and main.album_key = joins.main_album_key),
     carried = (select jsonb_agg(jsonb_build_object('id', carried.id, 'account_id', carried.account_id,
                                                    'rating', carried.rating, 'updated_at', carried.updated_at))
                from carried
@@ -185,7 +200,8 @@ set applied_at = now(),
 from joined
 where joins.library_id = joined.library_id and joins.bonus_album_key = joined.bonus_album_key
 """
-# No longer applied: the carried ratings unchanged since leave the main album, and a join the pass ends (a reason
+# No longer applied: the carried ratings unchanged since leave the main album while the bonus album's row still
+# holds the original, and a join the pass ends (a reason
 # given) is recorded apart. Only a record still as the pass read it: one joined for a reason given, one already
 # apart for none (the user's, whose reason stays).
 _NOT_APPLIED_SQL = """
@@ -201,11 +217,13 @@ with ended as (
     as carried(id bigint, account_id bigint, rating smallint, updated_at timestamptz)
   where ratings.id = carried.id and ratings.album_key = ended.main_album_key
     and ratings.rating is not distinct from carried.rating and ratings.updated_at = carried.updated_at
+    and exists (select 1 from library.local_albums bonus where bonus.library_id = ended.library_id
+                and bonus.album_key = ended.bonus_album_key)
 )
 update library.album_bonus_joins joins
 set state = 'apart', reason = coalesce(ended.reason, joins.reason),
     decided_at = case when ended.reason is null then joins.decided_at else now() end,
-    applied_at = null, carried = null
+    applied_at = null, carried = null, main_album_id = null
 from ended
 where joins.library_id = ended.library_id and joins.bonus_album_key = ended.bonus_album_key
 """
@@ -243,24 +261,28 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         joined = [step.bonus_key for step in steps if step.kind == "join"]
         if joined:
             cursor.execute(_JOINED_SQL, {**parameters, "keys": joined})
-        # A join no longer applied keeps no empty row: the bonus album none of whose songs came back (its ratings
-        # go to the one album its songs are on), and a main album left without a song. The retirement's own rule
-        # (no track, no applied join) decides; a row that holds a track stays.
+        # A join no longer applied: the bonus album left without a song follows the rating rule (the module's),
+        # and a main album left without a song is retired. The retirement's own rule (no track, no applied join)
+        # decides; a row that holds a track stays.
         retire_vacated_local_albums(connection, [
             vacated for step in steps if step.kind in ("end", "back")
-            for vacated in _left_empty(records[step.bonus_key])])
+            for vacated in _left_empty(records[step.bonus_key], step)])
         entries = [_history_entry(step, records[step.bonus_key]) for step in steps]
         if any(entries):
             append_many(connection, int(library_id), [entry for entry in entries if entry])
     return tuple(sorted(changed))
 
 
-def _left_empty(record: Mapping[str, object]) -> list[tuple[int, int | None]]:
-    """The albums an ended join may have left empty, each with the album its songs went to (none for several)."""
-    elsewhere = {int(song["current_album_id"]) for song in record.get("bonus_songs") or []
-                 if song.get("tag_names_album") and song.get("current_key") != record["bonus_album_key"]}
-    vacated = [(int(record["bonus_album_id"]), next(iter(elsewhere)) if len(elsewhere) == 1 else None)
-               ] if record.get("bonus_album_id") is not None else []
+def _left_empty(record: Mapping[str, object], step: Step) -> list[tuple[int, int | None]]:
+    """The albums a join no longer applied may have left empty, each with the album its ratings follow: for the
+    bonus album the one album all its songs are on (none when no song of it exists any more; the row is left out,
+    and so kept, when they are on several), for the main album none."""
+    stayed = {int(song["current_album_id"]) for song in record.get("bonus_songs") or []
+              if song.get("current_key") != record["bonus_album_key"]
+              and int(song["track_id"]) not in step.track_ids}
+    vacated = []
+    if record.get("bonus_album_id") is not None and not step.track_ids and len(stayed) <= 1:
+        vacated.append((int(record["bonus_album_id"]), next(iter(stayed), None)))
     if record.get("main_album_id") is not None:
         vacated.append((int(record["main_album_id"]), None))
     return vacated
@@ -289,14 +311,29 @@ def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object
             files=files, count=len(songs), undo_ref=ref("bonus_join", [record["id"]]),
             message=f"{songs_text(len(songs))} of {bonus_title} joined {main_title}{edition}. No file was moved.")
     album = {"album_title": bonus_title, "artist_name": record.get("artist_name")}
-    elsewhere = [song for song in songs if song.get("current_key") != record["bonus_album_key"]]
-    stayed = sorted({str(song.get("current_title") or "") for song in elsewhere})
-    if stayed and not step.track_ids:
-        why = (": their album tag was changed" if all(song.get("tag_names_album") for song in elsewhere)
-               else f", no longer of {main_title}")
-        message = f"The bonus songs of {bonus_title} are songs of {', '.join(stayed)} now{why}. No file was moved."
-    else:
+    back = [song for song in songs if int(song["track_id"]) in step.track_ids]
+    stayed = [song for song in songs if song.get("current_key") != record["bonus_album_key"]
+              and int(song["track_id"]) not in step.track_ids]
+    names = ", ".join(sorted({str(song.get("current_title") or "") for song in stayed}))
+    on_joined = [song for song in stayed if song.get("current_album_id") == record.get("joined_row_id")]
+    if back:
         why = (f"the files of {main_title} are gone" if record.get("main_exists") and record.get("main_songs")
                else f"{main_title or 'its main album'} was renamed or removed")
-        message = f"The bonus songs of {bonus_title} are on their own album again: {why}. No file was moved."
-    return history.entry("album_bonus_join_ended", album=album, files=files, count=len(songs), message=message)
+        if not stayed:
+            message = f"The bonus songs of {bonus_title} are on their own album again: {why}."
+        else:
+            verb = "is on its" if len(back) == 1 else "are on their"
+            message = (f"{songs_text(len(back))} of {bonus_title} {verb} own album again: {why}. The other songs "
+                       f"are songs of {names} now.")
+    elif not stayed:
+        return None
+    elif not record.get("bonus_exists") and len(on_joined) == len(stayed):
+        message = f"The bonus songs of {bonus_title} stay songs of {names}: {bonus_title} is no longer in the library."
+    elif all(song.get("tag_names_album") for song in stayed):
+        message = f"The bonus songs of {bonus_title} are songs of {names} now: their album tag was changed."
+    else:
+        left = "" if on_joined else f", no longer of {main_title}"
+        message = f"The bonus songs of {bonus_title} are songs of {names} now{left}."
+    moved = back or stayed
+    return history.entry("album_bonus_join_ended", album=album, files=[song.get("path") for song in moved],
+                         count=len(moved), message=f"{message} No file was moved.")

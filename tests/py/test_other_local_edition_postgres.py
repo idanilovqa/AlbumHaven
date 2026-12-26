@@ -228,7 +228,7 @@ def test_a_new_album_is_an_edition_once_it_has_files(library):
     "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
     "update library.local_track_files set last_seen_at = now(), metadata = metadata",
-    "update library.local_album_musicbrainz_releases set observed_at = now(), signals = '{year}', state = state",
+    "update library.local_album_musicbrainz_releases set observed_at = now(), signals = signals, state = state",
 ])
 def test_a_write_that_changes_no_edition_and_no_presence_marks_nothing(library, write):
     _pair(library)

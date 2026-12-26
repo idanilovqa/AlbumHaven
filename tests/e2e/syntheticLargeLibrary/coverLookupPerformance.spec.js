@@ -1,5 +1,6 @@
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { startAutopsy } from '../helpers/mainThreadAutopsy.js';
 import {
   expectLongTaskBudget,
   expectTimingBudget,
@@ -110,8 +111,12 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       await trackModalActions.waitForLoadedSummary();
     });
 
+    const autopsy = await startAutopsy(page);
+    autopsy.note('before the first opening');
     await trackModalActions.prepareCoverLookup();
     const firstOpening = await coverLookupActions.coverLookup.startOpeningObservation();
+    autopsy.end('before the first opening');
+    autopsy.note('first opening, until a candidate shows');
     const lookupStartedAt = startClock();
     const modalVisible = await stepLogger.step('Measure the Cover Lookup modal becoming interactive', async () => (
       measureInteractionToPaint(
@@ -134,6 +139,8 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
       expect(image.sha256).not.toBe('');
     });
     await stopClock();
+    autopsy.end('first opening, until a candidate shows');
+    autopsy.note('from the first candidate to the save');
 
     const localCardsShownMs = await stepLogger.step('Measure every LOCAL card of the first opening', async () => {
       await coverLookupActions.waitForModalResultsReady();
@@ -164,6 +171,8 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
     ));
 
     let saved = null;
+    autopsy.end('from the first candidate to the save');
+    autopsy.note('the save');
     const saveAccepted = await stepLogger.step('Measure Save acceptance and modal close', async () => (
       measureInteractionToPaint(
         page,
@@ -173,11 +182,15 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
         () => coverLookupActions.coverLookup.waitForHidden(coverLookupActions.coverLookup.modal),
       )
     ));
+    autopsy.end('the save');
+    autopsy.note('from the save to the reopening');
     expect(saved?.remoteSource).toBe('spotify');
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
 
     // Owner 2026-11-21: "After album cover save Cover Look Up loads tremendously slow".
     await trackModalActions.prepareCoverLookup();
+    autopsy.end('from the save to the reopening');
+    autopsy.note('the reopening');
     const reopenAfterSave = await stepLogger.step('Measure Cover Lookup reopening with its gallery after the save', async () => (
       measureInteractionToPaint(
         page,
@@ -185,6 +198,8 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
         () => coverLookupActions.waitForModalResultsReady(),
       )
     ));
+    autopsy.end('the reopening');
+    await autopsy.finish();
     await coverLookupActions.closeModal();
 
     const reopenAllCardsShownMs = await stepLogger.step('Measure every card of the reopening after Save', async () => {

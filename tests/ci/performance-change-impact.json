@@ -137,6 +137,11 @@
     "tests/e2e/poms/utilityEditsQueueTab.js",
     "music_app/services/album_local_membership.py",
     "tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js",
+    "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+    "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js",
+    "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js",
+    "tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js",
+    "tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js",
     "music_app/services/local_cover_inventory.py",
     "music_app/services/cover_workflow.py",
     "music_app/services/cache.py",
@@ -837,6 +842,47 @@
         "loose-tracks-open",
         "search-during-scan",
         "presses-during-scan-worker"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js"
+      ],
+      "targets": [
+        "artist-tree-scroll-navigation"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js"
+      ],
+      "targets": [
+        "notification-history"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js"
+      ],
+      "targets": [
+        "selected-artist"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js"
+      ],
+      "targets": [
+        "all-artists",
+        "search-all-artists"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js"
+      ],
+      "targets": [
+        "edit-tags-post-edit"
       ]
     }
   ]

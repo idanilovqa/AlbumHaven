@@ -80,6 +80,8 @@ class _Library:
             if re.search(rf"%\({name}\)s(::\w+(\[\])?)? is null", sql):
                 continue
             return 1 if isinstance(value, str) else len(value)
+        if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
+            return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
         paged = isinstance(params.get("limit"), int) and "limit %(limit)s" in sql
         keyset = "> (%(after_title)s, %(after_key)s)" in sql
         if paged and keyset:
@@ -113,6 +115,7 @@ class _Library:
             "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
+            "leaves_at": "infinity",
             "changed_at": None, "kept": True, "before_through": False,
             "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None,
         }])

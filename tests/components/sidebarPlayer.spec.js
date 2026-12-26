@@ -18,7 +18,7 @@ async function mount(page, {
 } = {}) {
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-  if (visual) await page.route('**/cover/component-artwork', route => route.fulfill({
+  if (visual) await page.route(/\/cover\/component-artwork\?size=480&v=/, route => route.fulfill({
     contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><rect width="240" height="240" fill="#19394e"/><circle cx="160" cy="72" r="48" fill="#f5b953"/><path d="M0 210 88 70 170 210ZM70 240 184 100 240 180V240Z" fill="#55b5a1"/><path d="M0 212H240V240H0Z" fill="#17303e"/></svg>',
   }));
@@ -53,6 +53,7 @@ async function mount(page, {
   }
   await page.evaluate(() => {
     window.state = {
+      coverRefreshTokens: {},
       view: { shell_layout: { slots: { navigation_rail: { content_kind: 'artists_sidebar' } } } },
       ui: { artistsDrawerOpen: false, artistTreeFolded: null },
       gallery: { combineSimilarArtistsByArtist: {} },
@@ -83,7 +84,7 @@ async function mount(page, {
     });
     await page.evaluate(() => { window.state.player.current.coverRef = 'component-artwork'; });
   }
-  for (const file of ['client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
+  for (const file of ['modal-and-overlay-helpers.js', 'client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
     'compact-player-controller.js', 'view-state-helpers.js', 'shell-navigation-drawer.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
   }

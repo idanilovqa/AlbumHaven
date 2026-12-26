@@ -1,18 +1,22 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   collectResponseTrafficDuringAction,
   expectPostgresLibraryBrowseTelemetry,
   evaluateTimingBudget,
+  expectLongTaskBudget,
   expectTimingBudget,
+  longTaskKey,
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
   measureActionTime,
   measureInteractionToPaint,
   observeInteractionBreakdown,
   performanceTimingBudget,
+  publishJudgedTimings,
 } from '../helpers/index.js';
 import {
   flattenAlbums,
@@ -21,7 +25,7 @@ import {
   waitForPostgresBrowseWarmRoot,
   waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
-import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
+import { readStartupDiagnostics, recordSelectedStartup } from '../helpers/appOpenAllArtistsHelpers.js';
 import { markRelationProjectionStale } from '../helpers/postgresProjectionFixture.js';
 
 const CASE_ID = 'FTC-GALLERY-STARTUP-005Q';
@@ -46,7 +50,10 @@ const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([
   'notificationDrawerCloseMs',
   'galleryReturnMs',
 ].map((key) => [key, Object.freeze(performanceTimingBudget(`selected-artist.${key}`))])));
-const MAX_INTERACTION_LONG_TASK_MS = 200;
+// The main-thread freeze guard of each interaction and of the Album Details close: its longest browser task, by its own budget.
+const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries([...Object.keys(INTERACTION_BUDGETS), 'albumDetailsCloseMs'].map(
+  (key) => [key, Object.freeze(performanceTimingBudget(`selected-artist.${longTaskKey(key)}`))],
+)));
 const MAX_MOUNTED_SIDEBAR_ARTISTS = 160;
 const MAX_TOTAL_DOM_NODES = 8000;
 const MAX_SELECTED_ARTIST_VIEW_DATA_RESPONSES = 1;
@@ -93,6 +100,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     managedAppLifecycle,
     navigationPanelActions,
     page,
+    selectedArtistColdLocalReport,
     stepLogger,
   }, testInfo) => {
     requirePostgresRuntimeEnv('the stale-projection selected-artist benchmark');
@@ -106,17 +114,26 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       }
     });
 
-    const selectedStartupMs = await stepLogger.step(
-      'Open one selected artist while the full projection rebuild runs',
-      async () => measureActionTime(
-        () => galleryActions.goto(
-          `/?surface=albums&artist=${encodeURIComponent(COLD_SELECTED_ARTIST)}`,
+    const { sidebarArtistSelector, sidebarListSelector } = navigationPanelActions.navigationPanel;
+    const [firstShown, selectedStartupMs] = await Promise.all([
+      recordSelectedStartup(page, COLD_SELECTED_ARTIST, {
+        headingSelector: galleryActions.galleryPage.artistHeadingSelector,
+        albumCardSelector: galleryActions.galleryPage.albumCard.cardSelector,
+        sidebarArtistSelector,
+        sidebarListSelector,
+      }),
+      stepLogger.step(
+        'Open one selected artist while the full projection rebuild runs',
+        async () => measureActionTime(
+          () => galleryActions.goto(
+            `/?surface=albums&artist=${encodeURIComponent(COLD_SELECTED_ARTIST)}`,
+          ),
+          () => galleryActions.waitForSelectedArtistGallery(COLD_SELECTED_ARTIST, {
+            timeout: 120000,
+          }),
         ),
-        () => galleryActions.waitForSelectedArtistGallery(COLD_SELECTED_ARTIST, {
-          timeout: 120000,
-        }),
       ),
-    );
+    ]);
     const selectedStartupDiagnostics = await readStartupDiagnostics(page, {
       coverImageSelector: galleryActions.galleryPage.albumCard.coverImageSelector,
     });
@@ -133,6 +150,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     });
     expect(typeof selectedGalleryReadyMs).toBe('number');
     expect(Number.isFinite(selectedGalleryReadyMs)).toBe(true);
+    selectedArtistColdLocalReport.recordMeasuredTiming(COLD_SELECTED_GALLERY_BUDGET, 'coldSelectedGalleryMs', selectedGalleryReadyMs);
     await expectAttachedTimingBudget(
       testInfo,
       'cold-selected-gallery-timing',
@@ -142,13 +160,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     );
 
     await stepLogger.step('Keep stale tree rows out of the selected startup view', async () => {
-      expect((await galleryActions.readRelationProjectionReadiness()).ready).toBe(false);
-      expect(await navigationPanelActions.readHydratedSidebarArtistNames())
-        .toEqual([COLD_SELECTED_ARTIST]);
+      // The page asks for the complete tree 350 ms after this view shows, so a later look may find it, rightly.
+      expect(firstShown.projectionReady).toBe(false);
+      expect(firstShown.treeArtists).toEqual([COLD_SELECTED_ARTIST]);
     });
 
     // Kept for an over-target Home only: its requests, long tasks and frames, and phase marks.
-    const homeBreakdown = await observeInteractionBreakdown(page);
+    const homeBreakdown = await observeInteractionBreakdown(page, {
+      sidebarSelectors: { sidebarArtistSelector, sidebarListSelector },
+    });
     const homeMs = await stepLogger.step(
       'Supersede startup hydration through the visible Home control',
       async () => measureActionTime(
@@ -164,6 +184,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       ),
     );
     const homeTimeline = await homeBreakdown.stop();
+    console.log(`[cold-home] startup follow-up at the press: ${homeTimeline.startupFollowupAtPress}`);
+    selectedArtistColdLocalReport.recordMeasuredTiming(COLD_HOME_BUDGET, 'coldHomeMs', homeMs);
     await expectAttachedTimingBudget(
       testInfo,
       'cold-home-timing',
@@ -193,6 +215,10 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       expect(artistNames.length).toBeGreaterThan(100);
       expect(artistNames.length).toBe(Number(view.artist_count));
     });
+    await publishJudgedTimings(selectedArtistColdLocalReport, [
+      ['coldSelectedGalleryMs', 'Cold selected-artist gallery', COLD_SELECTED_GALLERY_BUDGET, selectedGalleryReadyMs],
+      ['coldHomeMs', 'Cold Home gallery', COLD_HOME_BUDGET, homeMs],
+    ]);
   });
 
   test('Selected artist UI reports library_browse telemetry and timing', async ({
@@ -254,7 +280,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
           },
           async () => {
             await navigationPanelActions.waitForSidebarSelection(selectedArtist, { timeout: 120000 });
-            await galleryActions.waitForSelectedArtistGallery(selectedArtist, { timeout: 120000 });
+            await galleryActions.waitForSelectedArtistGallery(selectedArtist, { requireShownGallery: true, timeout: 120000 });
             await galleryActions.waitForVisibleGalleryCoversLoaded({
               minimumCount: 1,
               timeout: 120000,
@@ -301,7 +327,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
     const albumDetailsOpenMs = await stepLogger.step('Open one selected-artist album details modal and wait for playable tracks', async () => {
-      const openedAt = performance.now();
+      const openedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(firstAlbumName);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
       albumDetailsShellMs = performance.now() - openedAt;
@@ -310,6 +336,7 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       const contentMs = performance.now() - openedAt;
       await trackModalActions.waitForDetailedCoverImageCheckpoint({ timeout: 60000 });
       albumDetailsCoverMs = performance.now() - openedAt;
+      await stopClock();
       return contentMs;
     });
 
@@ -352,13 +379,15 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       );
     });
 
+    const albumCloseWatch = await trackModalActions.watchTimedClose({ targetMs: ALBUM_DETAILS_CLOSE_BUDGET.targetMaximum });
     const albumDetailsClose = await stepLogger.step('Close the selected-artist album details modal cleanly', async () => (
       measureInteractionToPaint(
         page,
-        () => trackModalActions.clickClose(),
+        albumCloseWatch.clickClose,
         () => trackModalActions.waitForClosed({ timeout: 60000 }),
       )
     ));
+    await albumCloseWatch.finish('albumDetailsCloseMs', Math.round(albumDetailsClose.durationMs));
 
     await stepLogger.step('Measure notification drawer and gallery return paint', async () => {
       interactionMetrics.notificationDrawerOpenMs = await measureInteractionToPaint(
@@ -461,12 +490,11 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       expectTimingBudget(expect.soft, selectedArtistApiMs, SELECTED_ARTIST_BUDGET, 'Selected artist UI readiness'),
     );
     for (const [key, measurement] of Object.entries(interactionMetrics)) {
-      expect.soft(
-        measurement.maxLongTaskMs,
-        `${key} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
-          + `Longest tasks: ${JSON.stringify(measurement.longTasks)}. `
-          + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
-      ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
+      selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
+        LONG_TASK_BUDGETS[key].metricId,
+        longTaskKey(key),
+        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
+      );
       selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
         INTERACTION_BUDGETS[key].metricId,
         key,
@@ -478,15 +506,20 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       'albumDetailsOpenMs',
       expectTimingBudget(expect.soft, albumDetailsOpenMs, ALBUM_DETAILS_BUDGET, 'Selected artist album details readiness'),
     );
-    expect.soft(
-      albumDetailsClose.maxLongTaskMs,
-      `Closing album details produced a ${albumDetailsClose.maxLongTaskMs} ms browser main-thread task.`,
-    ).toBeLessThanOrEqual(MAX_INTERACTION_LONG_TASK_MS);
-    expectTimingBudget(
-      expect.soft,
-      albumDetailsClose.durationMs,
-      ALBUM_DETAILS_CLOSE_BUDGET,
-      'Selected artist album details close',
+    selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
+      LONG_TASK_BUDGETS.albumDetailsCloseMs.metricId,
+      'albumDetailsCloseLongTaskMs',
+      expectLongTaskBudget(expect.soft, albumDetailsClose, LONG_TASK_BUDGETS.albumDetailsCloseMs, 'Closing album details'),
+    );
+    selectedArtistFocusedLocalReport.recordTerminalTimingOutcome(
+      ALBUM_DETAILS_CLOSE_BUDGET.metricId,
+      'albumDetailsCloseMs',
+      expectTimingBudget(
+        expect.soft,
+        albumDetailsClose.durationMs,
+        ALBUM_DETAILS_CLOSE_BUDGET,
+        'Selected artist album details close',
+      ),
     );
     selectedArtistFocusedLocalReport.recordContractCompletion();
   });

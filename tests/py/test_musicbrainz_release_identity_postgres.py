@@ -34,6 +34,8 @@ def _album_labels(connection, library_id, album_id):
 
 
 def _seed(monkeypatch):
+    # The Edits Queue is read at the tests' own time: its finished rows leave 7 days later.
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres._utc_now", lambda: NOW)
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
     isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     with isolatedPostgres._connect(setup_url) as connection:

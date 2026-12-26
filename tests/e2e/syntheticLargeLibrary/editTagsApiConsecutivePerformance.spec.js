@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { expect, test } from '../support/performanceFixtures.js';
+import { startClock, startLooks, stopClock } from '../helpers/clockScope.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import {
   REMIXES_ALBUM,
@@ -107,7 +108,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     const runEdit = async ({ kind, label, albumName, filenames, fields, splitFilenames, title }) => {
       const album = await readDdtAlbumPayload(page, albumName, { observe });
       const updates = albumUpdatesFor(album, filenames, fields);
-      const startedAt = performance.now();
+      const startedAt = startClock();
       const postPromise = postEditTags(page, album, updates);
       // Settled into an outcome so a POST that fails first never leaves an unhandled rejection; the
       // probe's own failure is rethrown where it is awaited below.
@@ -124,9 +125,10 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       expect(saveTaskId, `${label} must return a save task`).not.toBe('');
       let taskStatus = String(payload.save_task_status || '');
       let taskPayload = null;
+      const looks = startLooks(null, `${label} save task`);
       while (taskStatus !== 'completed' && taskStatus !== 'failed') {
         expect(performance.now() - startedAt, `${label} save task stayed ${taskStatus}`).toBeLessThan(120000);
-        await delay(SAVE_TASK_POLL_MS);
+        await looks.next(SAVE_TASK_POLL_MS);
         const taskResponse = observe(
           `${label} save-task`,
           await authenticatedPageGet(page, `/utilities/save-task/${encodeURIComponent(saveTaskId)}`),
@@ -135,6 +137,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         taskPayload = await taskResponse.json();
         taskStatus = String(taskPayload.status || '');
       }
+      looks.held();
       const completedMs = record('completedMs', performance.now() - startedAt);
       expect(taskStatus, `${label} save task ${JSON.stringify(taskPayload)}`).toBe('completed');
       const concurrentProbeOutcome = await concurrentProbe;
@@ -142,6 +145,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       const concurrentStatusProbeMs = concurrentProbeOutcome.value;
       await waitForProjection({ splitFilenames, title });
       const browseConsistentMs = record('browseConsistentMs', performance.now() - startedAt);
+      await stopClock();
       await expectRemixesPhysicalState(expect, { splitFilenames, titles: { [TITLE_TRACK]: title } });
       const statusProbeMs = await probeStatus('statusProbeMs', `${label} /status after`);
       const entry = {

@@ -1,7 +1,7 @@
 """Authenticated, bounded playback references and ownership contracts."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import logging
 from pathlib import Path
 import time
@@ -14,7 +14,7 @@ from music_app.routes.access_log_redaction import redact_access_log_paths
 from music_app.routes.auth_asgi import _same_origin
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
 from music_app.services.auth_session_csrf import matches_session_csrf
-from music_app.services.capability_artwork import sanitized_artwork
+from music_app.services.capability_artwork import read_artwork, scaled_artwork
 from music_app.services.lastfm import get_saved_lastfm_session, lastfm_scrobbling_available, scrobble_track
 from music_app.services.lastfm_sync_bridge import (
     persist_measured_playback_completion,
@@ -44,7 +44,11 @@ _SCROBBLE_ACTION = "integration.lastfm.scrobble"
 LISTEN_REPLAY_ACTION = "playback.session.complete.replay"
 # The Android 13+ media card fills its width with the artwork; larger only costs bytes.
 _NOTIFICATION_ARTWORK_EDGE = 768
-# A claim heartbeat every ten seconds is logged only when it is this slow.
+# Where a slow artwork answer spent its time: waiting for a thread (with the reference service's set-up)
+# and finding the cover, then waiting for another, reading, and decoding with scaling. Sending is outside
+# the route and not in it.
+_ARTWORK_TIMINGS = ("lookup_wait_ms", "lookup_ms", "image_wait_ms", "read_ms", "scale_ms")
+# A claim heartbeat every ten seconds, or an artwork answer, is logged only when it is this slow.
 _QUIET_STEP_LOG_MS = 1000
 # How long Play here waits for the playing client to say anything before it is refused.
 HANDOVER_ANSWER_SECONDS = 1.5
@@ -110,10 +114,24 @@ async def timed_playback_step(step: str, *keys: str):
         status = error.status_code
         raise
     finally:
-        elapsed_ms = round((time.perf_counter() - started_at) * 1000)
+        elapsed_ms = _ms_since(started_at)
         if not (fields.pop("quiet", False) and elapsed_ms < _QUIET_STEP_LOG_MS):
             extra = "".join(f" {key}={value}" for key, value in fields.items())
             logger.info("Playback %s timing status=%s elapsed_ms=%s%s", step, status, elapsed_ms, extra)
+
+
+def _ms_since(started_at: float) -> int:
+    return round((time.perf_counter() - started_at) * 1000)
+
+
+@contextmanager
+def _timed_part(fields: dict[str, object], key: str):
+    """Sets ``key`` to the part's milliseconds, also when it fails."""
+    started_at = time.perf_counter()
+    try:
+        yield
+    finally:
+        fields[key] = _ms_since(started_at)
 
 
 @router.post("/playback/refs")
@@ -164,9 +182,27 @@ async def resume_playback_refs(request: Request) -> JSONResponse:
 @router.get(ARTWORK_PREFIX + "{resume_token}")
 async def playback_artwork(request: Request, resume_token: str) -> Response:
     """A resume token's cover, re-encoded at media-notification size; no path in the URL or any answer."""
-    path = await reference_call(request, lambda service: service.resolve_artwork(
-        request.state.current_actor, resume_token))
-    image = await run_in_threadpool(sanitized_artwork, path, max_edge=_NOTIFICATION_ARTWORK_EDGE, image_format="JPEG")
+    async with timed_playback_step("artwork", *_ARTWORK_TIMINGS) as timing:
+        timing["quiet"] = True
+
+        asked_at = time.perf_counter()
+
+        def look_up(service):
+            timing["lookup_wait_ms"] = _ms_since(asked_at)
+            with _timed_part(timing, "lookup_ms"):
+                return service.resolve_artwork(request.state.current_actor, resume_token)
+
+        path = await reference_call(request, look_up)
+        found_at = time.perf_counter()
+
+        def draw():
+            timing["image_wait_ms"] = _ms_since(found_at)
+            with _timed_part(timing, "read_ms"):
+                payload = read_artwork(path)
+            with _timed_part(timing, "scale_ms"):
+                return scaled_artwork(payload, max_edge=_NOTIFICATION_ARTWORK_EDGE, image_format="JPEG")
+
+        image = await run_in_threadpool(draw)
     # The token names a track, not an image revision, so a changed cover shows within the hour.
     return Response(image, media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})

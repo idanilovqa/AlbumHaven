@@ -45,6 +45,22 @@ function utilityState(items = []) {
   };
 }
 
+test('the offline copy drops a fetched cover only when one was downloaded', async () => {
+  for (const downloaded of [1, 0]) {
+    const dropped = [];
+    const capture = createRequestCapture(() => jsonResponse({
+      ok: true, downloaded_count: downloaded, updated_albums: [{ cover_ref: 'cover-jpg' }],
+    }));
+    const context = loadUtilityLoaders(capture, utilityState(), {
+      console: { log() {}, error() {} },
+      markAlbumCoverRefsFresh() {}, applyUpdatedAlbumsToCurrentView() {}, updateTrackModalIfStillShowingAlbum() {},
+    });
+    context.window.AlbumHavenAppCopy = { forgetCovers: references => dropped.push([...references]) };
+    await context.fetchCoverForAlbum({ name: 'Album' }, { refreshProblematicFiles: false });
+    assert.deepEqual(dropped, downloaded ? [['cover-jpg']] : []);
+  }
+});
+
 test('request capture: Problematic Files loads one bounded page and one complete summary', async () => {
   // The list is paged (BUGFIX-14): an open reads one page and never the complete list. The test keeps its
   // registered identity.

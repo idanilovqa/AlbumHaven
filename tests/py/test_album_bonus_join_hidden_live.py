@@ -16,7 +16,10 @@ from psycopg.types.json import Jsonb
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_bonus_join_apply_live import _logged, _on, _rate, _rating, _songs
 from tests.py.test_album_bonus_join_scan_live import _albums, _entries, _gallery, _join
-from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _finish_live_reconciliation,
+    watcher_repair_inventory,
+)
 from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
@@ -118,6 +121,16 @@ def test_live_a_joined_bonus_album_is_not_matched_and_its_corrections_wait_for_u
         _decide(connection, library_id, bonus, len(bonus["track_ids"]))
         artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
                                        (bonus["id"],)).fetchone()["artist_id"]
+        # A matched artist whose main album MusicBrainz lacks: both queues have that album to ask about.
+        band = uuid4()
+        connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
+                           " values (%s, 'Owner', now())", (band,))
+        connection.execute("insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id,"
+                           " artist_mbid, state, decision_source, evidence_summary)"
+                           " values (%s, %s, %s, 'matched', 'automatic', 'test')", (library_id, artist_id, band))
+        connection.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                           " diagnostic, matcher_version, observed_at)"
+                           " values (%s, %s, 'unresolved', 'no_title_match', 1, now())", (library_id, main["album_key"]))
         connection.commit()
 
     corrections.refresh(album_ids=[bonus["id"]])
@@ -134,7 +147,7 @@ def test_live_a_joined_bonus_album_is_not_matched_and_its_corrections_wait_for_u
                  job_id=job["id"], worker_id="w", limit=20, observed_at=now)])):
         assert repository.enqueue(reason="test", local_artist_id=artist_id, observed_at=now) == 1
         job = repository.claim_due_job(worker_id="w", now=now, lease_duration=timedelta(minutes=10))
-        assert bonus["id"] not in load(repository, job), type(repository).__name__
+        assert load(repository, job) == [main["id"]], type(repository).__name__
 
     _undo_join(fixture, library_id)
     corrections.refresh(album_ids=[bonus["id"]])
@@ -158,6 +171,7 @@ def test_live_the_row_of_a_main_album_deleted_while_joined_queues_its_bonus_albu
             (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the deletion"
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)
+    _finish_live_reconciliation(fixture.config)  # the deletion's own publication, which its writer queues
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _albums(connection, "Solenium", "Solenium Extras") == {}, "no ghost of the bonus album"

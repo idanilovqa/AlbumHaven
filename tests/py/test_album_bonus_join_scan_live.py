@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_bonus_join_apply_live import _logged, _on, _songs, _stored
-from tests.py.test_isolated_postgres_live import _finish_live_startup, watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _finish_live_reconciliation,
+    _finish_live_startup,
+    watcher_repair_inventory,
+)
 from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
@@ -181,7 +185,7 @@ def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_
         assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
         (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
         assert ended["album"] == "Solenium Extras" and "on their own album again" in ended["message"]
-    _finish_live_startup(fixture.config)  # the scan's own publication of its changed inventory
+    _finish_live_reconciliation(fixture.config)  # the scan's own publication of its changed inventory
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
 

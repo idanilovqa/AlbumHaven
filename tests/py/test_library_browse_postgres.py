@@ -16,6 +16,15 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
 @pytest.fixture(autouse=True)
+def _no_artist_facts(monkeypatch):
+    """These stand-in libraries hold no split name, collaboration or Discogs stand-in; test_gallery_page_artist_facts
+    and its Postgres twin cover that read."""
+    from music_app.services import library_browse_postgres
+
+    monkeypatch.setattr(library_browse_postgres, "_page_artist_facts", lambda *_args, **_kwargs: {})
+
+
+@pytest.fixture(autouse=True)
 def _search_answers_without_the_loose_tracks_store(monkeypatch):
     """This module's fake connections do not model the Loose Tracks store, so a search answer here carries no
     loose-match flag; test_loose_track_search_match_postgres.py proves that flag on a real store."""
@@ -5309,7 +5318,7 @@ def test_root_startup_preview_reads_payload_entries_then_the_chosen_albums_rows_
     ]
     assert executions[1][1]["artist_ids"] == ["name:first", "name:second"]
     assert executions[1][1]["per_artist"] == browse_module._SEARCH_PREVIEW_ALBUM_LIMIT
-    assert executions[2][0] == browse_module._root_gallery_page_rows_sql(named_artists=True)
+    assert executions[2][0] == browse_module._root_gallery_page_rows_sql(named_artists=True, facts=frozenset())
     assert executions[2][1]["gallery_album_ids"] == [11, 21]
     assert executions[2][1]["artist_keys"] == ["first", "second"]
     for sql, _params in executions:

@@ -52,7 +52,13 @@ test('a new case with no time is planned with its file\'s estimate, once, on its
   const withNew = { ...registry, cases: [...registry.cases, added], matrixRows: [...registry.matrixRows, { ...row, case: added.case }] };
   const store = fallback();
   const previous = planFunctional({ cases: registry.cases, store, registry });
-  const plan = planFunctional({ cases: withNew.cases, store, registry: withNew, previousPlan: previous });
+  // The fallback's lanes may be full to the limit. One lane has room here: its slowest case has since become quick.
+  const lane = previous.jobs.find((job) => job.lanes.length === 2).lanes[0];
+  const seconds = (unit) => Math.max(...store.units[unit]);
+  const slowest = lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))
+    .reduce((slower, unit) => (seconds(unit) > seconds(slower) ? unit : slower));
+  const roomy = { ...store, units: { ...store.units, [slowest]: [1] } };
+  const plan = planFunctional({ cases: withNew.cases, store: roomy, registry: withNew, previousPlan: previous });
   assert.deepEqual(plan.estimated, [{ unit: functionalUnit(added), source: 'sibling estimate' }]);
   assert.equal(plan.jobs.flatMap((job) => job.units).filter((unit) => unit === functionalUnit(added)).length, 1);
   assert.deepEqual(plan.moves, [], 'the other cases keep their lanes');

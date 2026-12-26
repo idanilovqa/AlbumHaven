@@ -85,7 +85,7 @@ test('a case count off by one names the constant, its file and the number to set
   const extra = { ...contract.cases[0], case: 'FTC-NEW-001 a case added to the spec' };
   contract.cases.push(extra);
   const errors = validator.validateFunctionalShardContract(contract, []);
-  assert.ok(errors.includes(`functional contract owns 429 cases; expected 428: if the new case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to 428`), errors.join('\n'));
+  assert.ok(errors.includes(`functional contract owns 429 cases; expected 428: if the new case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to 429`), errors.join('\n'));
   assert.ok(errors.includes(`functional suite ${extra.suite} owns ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1} cases; expected ${validator.FUNCTIONAL_SUITES[extra.suite].cases}: `
     + `if the new case is meant, set FUNCTIONAL_SUITES['${extra.suite}'].cases in scripts/ci/validate-functional-shards.cjs to ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1}`), errors.join('\n'));
 });

@@ -101,6 +101,10 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [150, 50, 200],
       ci: [150, 50, 200],
     },
+    'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs': {
+      local: [150, 50, 200],
+      ci: [150, 50, 200],
+    },
     'artist-tree-scroll-navigation.jumpAlignedMs': {
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
@@ -121,7 +125,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'utility-problematic-files-isolated-postgres.coldProblematicApiMs': {
       local: [1000, 200, 1200],
-      ci: [280, 127, 407],
+      ci: [170, 79, 249],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
       local: [500, 200, 700],
@@ -141,11 +145,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'playback-start.maximumStartMs': {
       local: [900, 200, 1100],
-      ci: [1250, 606, 1856],
+      ci: [780, 382, 1162],
     },
     'app-open-all-artists.visibleUiReadyMs': {
       local: [2100, 400, 2500],
-      ci: [1050, 482, 1532],
+      ci: [950, 468, 1418],
     },
     'search-browse.searchBrowseReadyMs': {
       local: [800, 400, 1200],
@@ -153,7 +157,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'artist-family.treeNealSelectionMs': {
       local: [100, 200, 300],
-      ci: [100, 94, 194],
+      ci: [100, 56, 156],
     },
     'all-artists-local-managed-chrome.selectedArtistSelectionMs': {
       local: [100, 200, 300],
@@ -161,7 +165,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'all-artists.startupPreviewSidebarMs': {
       local: [800, 400, 1200],
-      ci: [680, 327, 1007],
+      ci: [310, 149, 459],
     },
     'all-artists-local-managed-chrome.startupFullSidebarMs': {
       local: [800, 400, 1200],
@@ -201,7 +205,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.notificationDrawerCloseMs': {
       local: [500, 300, 800],
-      ci: [320, 155, 475],
+      ci: [310, 147, 457],
     },
     'selected-artist.galleryReturnMs': {
       local: [800, 400, 1200],
@@ -236,9 +240,13 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [1000, 400, 1400],
       ci: [1000, 400, 1400],
     },
+    'notification-history.galleryCoverLookupModalReadyMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
+    },
     'notification-history.galleryScrollMs': {
       local: [800, 400, 1200],
-      ci: [230, 103, 333],
+      ci: [220, 110, 330],
     },
     'loose-tracks-open.libraryWideOpenMs': {
       local: [1600, 400, 2000],

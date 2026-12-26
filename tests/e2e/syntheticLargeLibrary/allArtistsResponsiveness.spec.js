@@ -464,11 +464,8 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       ['albumDetailsOpenMs', 'Album details content ready', albumDetailsOpenMs],
       ['albumDetailsCoverMs', 'Album details decoded cover visible', albumDetailsCoverMs],
     ]) {
-      allArtistsLocalReport.recordTerminalTimingOutcome(
-        ALBUM_DETAILS_BUDGETS[key].metricId,
-        key,
-        expectTimingBudget(expect.soft, timingMs, ALBUM_DETAILS_BUDGETS[key], label),
-      );
+      // The benchmark below writes these three as rows; the judgement stays here.
+      expectTimingBudget(expect.soft, timingMs, ALBUM_DETAILS_BUDGETS[key], label);
     }
 
     const metricsPayload = {

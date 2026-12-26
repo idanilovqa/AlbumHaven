@@ -8,7 +8,7 @@ import { takeEndedClocks } from '../helpers/clockScope.js';
 import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
-import { selectedPerformanceContractName } from '../helpers/timingBudget.js';
+import { evaluateTimingBudget, selectedPerformanceContractName } from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
 import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
 
@@ -414,6 +414,15 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
   ];
 }
 
+// A case that publishes only the timings it judges: one card a judged timing, as the case labelled it.
+function buildJudgedTimingSummaryCards(checkpoints) {
+  return checkpoints.map((checkpoint) => ({
+    label: checkpoint.label,
+    value: Number.isFinite(checkpoint.timingMs) ? `${Math.round(checkpoint.timingMs)} ms` : 'Not recorded',
+    note: '',
+  }));
+}
+
 function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload) {
   return [
     ['Drawer Open', metricsPayload?.drawerOpenMs, 'First 50-row page'],
@@ -421,6 +430,7 @@ function buildNotificationHistoryLocalSummaryCards(_checkpoints, metricsPayload)
     ['Post-History Search', metricsPayload?.searchGalleryReadyMs, 'Search and decoded gallery'],
     ['Post-History Tree', metricsPayload?.treeGalleryReadyMs, 'Direct Artist Tree selection'],
     ['Notification Cover Lookup', metricsPayload?.coverLookupModalReadyMs, 'Correct task modal'],
+    ['Gallery Cover Lookup', metricsPayload?.galleryCoverLookupModalReadyMs, 'Album Details after the history'],
     ['Post-History Gallery Scroll', metricsPayload?.galleryScrollMs, 'Native wheel response'],
   ].map(([label, timingMs, note]) => ({
     label,
@@ -755,7 +765,14 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
   const recorder = createPerformanceCheckpointRecorder(config.runLabel);
   let metricsPayload = null;
   const terminalTimingOutcomes = [];
+  // What a case notes the moment it measures, before a hard judgement that may end it: one row a measure.
+  const measuredTimings = new Map();
   let contractComplete = false;
+  const timingRow = ({ metricId, key, outcome }) => ({
+    key, metricId, contractName: outcome.contractName,
+    units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
+    graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
+  });
 
   await use({
     get checkpoints() {
@@ -816,6 +833,13 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
     recordTerminalTimingOutcome(metricId, key, outcome) {
       terminalTimingOutcomes.push({ metricId, key, outcome });
     },
+    // In memory only and nothing in the page, so it can sit between two measured steps. A later note of the same
+    // measure (a running maximum) replaces the earlier one.
+    recordMeasuredTiming(budget, key, timingMs) {
+      const outcome = evaluateTimingBudget(timingMs, budget);
+      measuredTimings.set(budget.metricId, { metricId: budget.metricId, key, outcome });
+      return outcome;
+    },
     recordContractCompletion() {
       contractComplete = true;
     },
@@ -833,14 +857,22 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
         functionalChecksComplete: true,
         nonTimingChecksComplete: true,
         expectedMetricIds,
-        results: terminalTimingOutcomes.map(({ metricId, key, outcome }) => ({
-          key, metricId, contractName: outcome.contractName,
-          units: 'ms', actual: outcome.actualMs, targetMaximum: outcome.targetMaximum,
-          graceMs: outcome.graceMs, hardCeiling: outcome.hardCeiling,
-          allowedMaximum: outcome.hardCeiling, performanceStatus: outcome.status,
-          passed: outcome.passed,
+        results: terminalTimingOutcomes.map((timing) => ({
+          ...timingRow(timing),
+          allowedMaximum: timing.outcome.hardCeiling, performanceStatus: timing.outcome.status,
+          passed: timing.outcome.passed,
         })),
       },
+    };
+  } else if (measuredTimings.size > 0) {
+    // The case ended before its contract was complete (a hard judgement threw). This teardown still runs and still
+    // publishes the run, so what was measured up to the failure is in the report: under a name of its own, never as
+    // benchmarkValidation, whose rows are a complete case's and the only ones a recorded maximum is taken from.
+    metricsPayload = {
+      ...(metricsPayload || {}),
+      timingsBeforeFailure: [...measuredTimings.values()].map((timing) => ({
+        ...timingRow(timing), performanceStatus: timing.outcome.status, passed: timing.outcome.passed,
+      })),
     };
   }
 
@@ -1222,6 +1254,51 @@ export const test = base.extend({
     });
   },
 
+  // The Artist Tree target's judging cases. Each publishes only the timings it judges; the target itself has no
+  // report (scripts/run-performance-playwright.cjs extraReportIds).
+  artistTreeJumpsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-jumps-local',
+      reportId: 'artistTreeJumpsLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Artist Tree Jumps And Root HTML',
+      intro: 'The root HTML response at first load and after browsing, and the slowest artist jump of the case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs',
+        'artist-tree-scroll-navigation.jumpAlignedMs',
+      ],
+    });
+  },
+
+  artistTreeContinuationLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-continuation-local',
+      reportId: 'artistTreeContinuationLocal',
+      caseId: 'FTC-GALLERY-NAV-032',
+      title: 'Root Gallery Continuation And Root HTML',
+      intro: 'The root HTML response at first load and the root gallery continuation commit, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: [
+        'artist-tree-scroll-navigation.rootHtmlResponseMs',
+        'artist-tree-scroll-navigation.continuationCommittedMs',
+      ],
+    });
+  },
+
+  artistTreeWindowsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'artist-tree-windows-local',
+      reportId: 'artistTreeWindowsLocal',
+      caseId: 'FTC-GALLERY-NAV-052',
+      title: 'Artist Tree Windows Root HTML',
+      intro: 'The root HTML response at first load of the windowed Artist Tree case, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['artist-tree-scroll-navigation.rootHtmlResponseMs'],
+    });
+  },
+
   utilityProblematicFilesLocalReport: async ({ page, performanceReport }, use) => {
     await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
       runLabel: 'utility-problematic-files-local',
@@ -1263,7 +1340,41 @@ export const test = base.extend({
         'selected-artist.notificationDrawerCloseMs',
         'selected-artist.galleryReturnMs',
         'selected-artist.albumDetailsOpenMs',
+        'selected-artist.albumDetailsCloseMs',
+        'selected-artist.tagEditorFocusLongTaskMs',
+        'selected-artist.tagEditorTypingLongTaskMs',
+        'selected-artist.tagEditorCancelLongTaskMs',
+        'selected-artist.notificationDrawerOpenLongTaskMs',
+        'selected-artist.notificationDrawerCloseLongTaskMs',
+        'selected-artist.galleryReturnLongTaskMs',
+        'selected-artist.albumDetailsCloseLongTaskMs',
       ],
+    });
+  },
+
+  // The gallery artwork diagnostic's two hard-judged timings; the target itself has no report.
+  galleryArtworkDiversityLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'gallery-artwork-diversity-local',
+      reportId: 'galleryArtworkDiversityLocal',
+      caseId: 'FTC-GALLERY-NAV-036',
+      title: 'Gallery Artwork First Cover And Window Recovery',
+      intro: 'The first visible decoded gallery cover and the slowest decoded window of a sustained traversal, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['gallery-artwork-diversity.firstVisibleDecodedMs', 'gallery-artwork-diversity.windowRecoveryMs'],
+    });
+  },
+
+  // The target's stale-projection case: its two hard-judged timings, beside the target's own report.
+  selectedArtistColdLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'selected-artist-cold-local',
+      reportId: 'selectedArtistColdLocal',
+      caseId: 'FTC-GALLERY-STARTUP-005Q',
+      title: 'Selected Artist Cold Start With A Stale Projection',
+      intro: 'The selected-artist gallery of an app restarted with a stale relation projection, and the Home that supersedes its startup, on the synthetic large library.',
+      buildSummaryCards: buildJudgedTimingSummaryCards,
+      expectedTimingMetricIds: ['selected-artist.coldSelectedGalleryMs', 'selected-artist.coldHomeMs'],
     });
   },
 
@@ -1283,6 +1394,10 @@ export const test = base.extend({
         'cover-lookup.reopenAfterSaveMs',
         'cover-lookup.localCardsShownMs',
         'cover-lookup.reopenAllCardsShownMs',
+        'cover-lookup.modalVisibleLongTaskMs',
+        'cover-lookup.candidateSelectionLongTaskMs',
+        'cover-lookup.saveAcceptedLongTaskMs',
+        'cover-lookup.reopenAfterSaveLongTaskMs',
       ],
     });
   },
@@ -1301,10 +1416,18 @@ export const test = base.extend({
         'notification-history.searchGalleryReadyMs',
         'notification-history.treeGalleryReadyMs',
         'notification-history.coverLookupModalReadyMs',
+        'notification-history.galleryCoverLookupModalReadyMs',
         'notification-history.galleryScrollMs',
         'notification-history.coverLookupShellMs',
         'notification-history.coverLookupContentMs',
         'notification-history.coverLookupDecodedArtMs',
+        'notification-history.drawerOpenLongTaskMs',
+        'notification-history.historyScrollLongTaskMs',
+        'notification-history.searchLongTaskMs',
+        'notification-history.treeSelectionLongTaskMs',
+        'notification-history.coverLookupLongTaskMs',
+        'notification-history.galleryCoverLookupLongTaskMs',
+        'notification-history.galleryScrollLongTaskMs',
       ],
     });
   },
@@ -1327,6 +1450,11 @@ export const test = base.extend({
         'edit-tags-post-edit.albumDetailsCoverMs',
         'edit-tags-post-edit.artistJumpAlignedMs',
         'edit-tags-post-edit.rootContinuationCommittedMs',
+        'edit-tags-post-edit.concurrentProbeMaximumMs',
+        'edit-tags-post-edit.saveCommitMs',
+        'edit-tags-post-edit.saveGalleryPatchMs',
+        'edit-tags-post-edit.typoSaveResponseToSavedMs',
+        'edit-tags-post-edit.saveResponseToSavedMaximumMs',
       ],
     });
   },
@@ -1396,6 +1524,10 @@ export const test = base.extend({
         'loose-tracks-open.libraryWideReopenMs',
         'loose-tracks-open.artistOpenMs',
         'loose-tracks-open.artistPhoneOpenMs',
+        'loose-tracks-open.libraryWideOpenLongTaskMs',
+        'loose-tracks-open.libraryWideReopenLongTaskMs',
+        'loose-tracks-open.artistOpenLongTaskMs',
+        'loose-tracks-open.artistPhoneOpenLongTaskMs',
       ],
     });
   },
@@ -1412,6 +1544,9 @@ export const test = base.extend({
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
         'search-during-scan.scanArtistSearchMs',
+        'search-during-scan.idleSearchLongTaskMs',
+        'search-during-scan.scanSearchLongTaskMs',
+        'search-during-scan.scanArtistSearchLongTaskMs',
       ],
     });
   },

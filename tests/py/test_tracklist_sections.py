@@ -304,7 +304,7 @@ def _edition_album(sections=(), discs=(None,) * 4, **album):
 
 
 def _edition_headings(album, own, release="edition-mbid"):
-    shown = _apply_edition_section(album, {"edition_own_tracks": own, "release_mbid": release})
+    shown = _apply_edition_section(album, {"edition_own_tracks": own, "state": "release", "release_mbid": release})
     return ([(row.get("section"), row.get("edition_release_mbid")) for row in shown["track_rows"]],
             shown["edition_on_tracks"])
 
@@ -318,6 +318,14 @@ def test_an_editions_own_songs_after_the_main_ones_stand_under_its_name_and_link
                              "[[1, 3], [1, 4]]") == ([(None, None)] * 2 + [named] * 2, True)
     # Untagged songs beside a tagged disc 1 are disc 0, never disc 1.
     assert _edition_headings(_edition_album(discs=(1, 1, None, None)), [[0, 3], [0, 4]])[0] == [(None, None)] * 2 + [bonus] * 2
+
+
+def test_an_edition_only_discogs_knows_links_its_release_there():
+    shown = _apply_edition_section(_edition_album((None, None, None, "Bonus EP")), {
+        "edition_own_tracks": [[1, 3], [1, 4]], "state": "release_group", "release_mbid": None, "discogs_release_id": 600})
+    assert [(row.get("section"), row.get("edition_discogs_release_id")) for row in shown["track_rows"]] == [
+        (None, None)] * 2 + [("Deluxe Edition bonus tracks", 600), ("Bonus EP", 600)]
+    assert not any("edition_release_mbid" in row for row in shown["track_rows"]) and shown["edition_on_tracks"]
 
 
 def test_a_heading_that_names_the_songs_stays_and_the_header_keeps_the_edition():

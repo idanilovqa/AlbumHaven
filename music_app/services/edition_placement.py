@@ -10,6 +10,7 @@ edition's own. The answer is stored with the album's release decision, so showin
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 
 from music_app.services.edition_title_normalization import names_edition
@@ -80,6 +81,26 @@ def settled_placement(releases: Sequence[Mapping[str, object]], *, release_mbid:
     if not answers:
         return None, []
     return answers[0] if all(answer == answers[0] for answer in answers) else None
+
+
+def discogs_placement(tracks: Iterable[Mapping[str, object]], plain: Iterable[Mapping[str, object]], *,
+                      disc_position: int | None, pairing: Sequence[Mapping[str, object]]
+                      ) -> tuple[str | None, list[Place]] | None:
+    """The placement of the own songs of a Discogs release (its stored ``tracks``), which its lookup paired with the
+    album. ``plain``: the releases that may be the plain edition. None where they do not settle it."""
+    matched = {"tracks": discogs_songs(tracks)}
+    answers = [_placement(matched, release, disc_position, pairing) for release in plain]
+    return answers[0] if answers and all(answer == answers[0] for answer in answers) else None
+
+
+def discogs_songs(tracks: Iterable[Mapping[str, object]]) -> dict[str, list[object]]:
+    """Discogs tracks as a release's songs are stored (0408): titles by disc and place on it, no recordings."""
+    songs, places = {}, Counter()
+    for track in tracks:
+        disc = int(track["disc"])
+        places[disc] += 1
+        songs[f"{disc}:{places[disc]}"] = [None, track["title"]]
+    return songs
 
 
 def _listed(releases: Iterable[Mapping[str, object]], release_mbid: object) -> Mapping[str, object] | None:

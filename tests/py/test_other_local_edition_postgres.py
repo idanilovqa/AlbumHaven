@@ -22,25 +22,36 @@ CEDAR = "00000000-0000-4000-8000-0000000000b8"
 FIRST, DELUXE, OTHER = (f"00000000-0000-4000-8000-0000000000c{n}" for n in (6, 7, 8))
 MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag_albums_with_another_local_edition.sql"
 BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
+DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
     with albums as (
       select albums.id, albums.album_key, albums.artist_id, lower(btrim(albums.title)) as title,
              lower(btrim(coalesce(albums.metadata ->> 'edition', ''))) as edition,
-             decision.release_group_mbid as release_group, decision.release_mbid as release
+             decision.release_group_mbid as release_group, decision.release_mbid as release,
+             discogs.id as discogs_release, discogs.master_id as discogs_master
       from library.local_albums albums
       left join library.local_album_musicbrainz_releases decision
         on decision.album_key = albums.album_key and decision.state = 'release'
        and (decision.certainty_tier is null or decision.decision_source = 'manual')
+      left join library.local_album_discogs_releases kept on kept.album_key = albums.album_key
+      left join library.local_album_discogs_lookups lookups
+        on lookups.album_key = albums.album_key and lookups.state = 'found'
+      left join integration.discogs_releases discogs
+        on discogs.id = coalesce(kept.discogs_release_id, lookups.discogs_release_id)
+       and albums.album_key not in (select album_key from library.local_album_musicbrainz_releases where state = 'release')
       where albums.id in (select tracks.album_id from library.local_tracks tracks
                           join library.local_track_files files on files.track_id = tracks.id
                           where not files.scan_cache_stale)
     )
     select one.album_key from albums one join albums other on other.id <> one.id and (
       one.release_group = other.release_group and one.release <> other.release
-      or (one.release is null or other.release is null) and one.artist_id = other.artist_id
-         and one.title = other.title and one.edition <> other.edition)
+      or (one.release is null or other.release is null) and case
+           when one.discogs_release = other.discogs_release then false
+           when one.discogs_master is not null and other.discogs_master is not null
+           then one.discogs_master = other.discogs_master
+           else one.artist_id = other.artist_id and one.title = other.title and one.edition <> other.edition end)
     group by one.album_key order by one.album_key
 """
 
@@ -250,10 +261,11 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        for migration in (MIGRATION, BY_KEY):  # The first brings its own functions back.
+        for migration in (MIGRATION, BY_KEY, DISCOGS):  # The first brings its own functions back.
             connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
-          " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'"
+          " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \
+          " and total_albums > 0"  # 0777 looks for its own albums and finds none.
     assert [tuple(row.values()) for row in library.run(run)] == [(1, 0, False)]
     assert library.flagged() == ["rel-else", "rel-harbor"]
     assert [tuple(row.values()) for row in library.run(run)] == [(1, 1, True)]

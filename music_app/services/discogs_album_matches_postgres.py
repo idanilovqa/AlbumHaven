@@ -29,6 +29,19 @@ def discogs_release_id_sql(album: str) -> str:
              and lookup.state = 'found'))"""
 
 
+def discogs_edition_sql(album: str, column: str) -> str:
+    """``column`` (0777: ``edition_placement`` or ``edition_own_tracks``) of ``album``'s Discogs match, in the same
+    order; for an album without a MusicBrainz release, whose edition only Discogs knows. Two primary-key reads."""
+    return f"""(select matched.{column}
+          from (select 0 as rank, kept.{column} from library.local_album_discogs_releases kept
+                where kept.library_id = {album}.library_id and kept.album_key = {album}.album_key
+                union all
+                select 1, lookup.{column} from library.local_album_discogs_lookups lookup
+                where lookup.library_id = {album}.library_id and lookup.album_key = {album}.album_key
+                  and lookup.state = 'found') matched
+          order by matched.rank limit 1)"""
+
+
 # An album has one row in each table at most; the fallback's comes first (discogs_release_id_sql).
 _MATCHES = """
     select distinct on (found.album_key) found.album_key, found.source, found.discogs_release_id,

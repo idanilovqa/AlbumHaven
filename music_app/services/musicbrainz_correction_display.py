@@ -26,6 +26,7 @@ from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
+from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
@@ -140,7 +141,7 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
 
 _PAYLOAD_SQL = """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
-           albums.corrected_edition, decision.edition_placement,
+           albums.corrected_edition, placed.edition_placement,
            case when albums.other_local_edition
                 then coalesce(albums.corrected_edition, nullif(btrim(albums.metadata ->> 'edition'), '')) end as card_edition,
            latin.latin as title_latin, latin.reading_evidence as title_latin_evidence, releases.artist_credit, decision.original_year, decision.edition_year,
@@ -161,11 +162,14 @@ _PAYLOAD_SQL = """
           or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
     left join library.local_album_latin_titles latin
       on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
+    cross join lateral (select case when decision.state = 'release' then decision.edition_placement
+                                    else """ + discogs_edition_sql("albums", "edition_placement") + """ end
+                                 as edition_placement) placed
     where albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
            or albums.corrected_release_year is not null or albums.corrected_edition is not null
            or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null
-           or albums.other_local_edition or decision.edition_placement = 'after'
+           or albums.other_local_edition or placed.edition_placement = 'after'
            or identity.artist_mbid is not null or artist_match.artist_mbid is not null);
 """
 

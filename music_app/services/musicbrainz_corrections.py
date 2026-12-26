@@ -87,8 +87,11 @@ def holds_dsd(path: str) -> bool:
 class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
-    def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None) -> None:
+    def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None,
+                 loose_tracks=None) -> None:
         self._repository = repository
+        # The Loose Tracks rows (musicbrainz_loose_track_edits): listed, counted and decided by the track.
+        self._loose_tracks = loose_tracks
         self._now = now or (lambda: datetime.now(timezone.utc))
         # Where a one-file album's songs start (OneFileSteps.song_starts): the sheet write's own.
         self._song_starts = song_starts
@@ -114,7 +117,7 @@ class MusicBrainzCorrectionService:
         """The "Applied automatically" history or the rows waiting for approval, by kind, how many rows
         Write to files writes, and the first page of each kind not ``collapsed``, read together."""
         _section(section)
-        kinds, write_count = self._repository.kinds(section=section)
+        kinds, write_count = self._kinds(section)
         shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
         settings = self._repository.settings()
         return {"section": section, "kinds": kinds, "write_count": write_count,
@@ -123,12 +126,24 @@ class MusicBrainzCorrectionService:
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
+    def _kinds(self, section: str) -> tuple[list[dict[str, object]], int]:
+        """The section's kinds with their counts and what Write to files writes: the albums' kinds, then the loose
+        tracks of the section as a kind of their own, each track counted once."""
+        kinds, write_count = self._repository.kinds(section=section)
+        if self._loose_tracks is None:
+            return kinds, write_count
+        from music_app.services.musicbrainz_loose_track_edits import KIND
+
+        counts, due = self._loose_tracks.counts(now=self._now())
+        tracks = int(counts.get(section) or 0)
+        return ([*kinds, {"kind": KIND, "albums": tracks, "rows": tracks}] if tracks else kinds), write_count + int(due)
+
     def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
         """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
         ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
         sections, write_count = {}, 0
         for section in ("review", "applied"):
-            kinds, write_count = self._repository.kinds(section=section)
+            kinds, write_count = self._kinds(section)
             shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
             sections[section] = {"kinds": kinds, "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
@@ -138,7 +153,7 @@ class MusicBrainzCorrectionService:
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
-        return self._repository.kinds(section="applied")[1]
+        return self._kinds("applied")[1]
 
     def edits_queue_page(self, *, section: str, kind: str, after: tuple[str, str] | None,
                          limit: int, through: str | None = None) -> dict[str, object]:
@@ -149,12 +164,28 @@ class MusicBrainzCorrectionService:
 
     def _pages(self, *, section: str, kinds: list[str], after: tuple[str, str] | None,
                limit: int, through: str | None = None) -> dict[str, dict[str, object]]:
+        from music_app.services.musicbrainz_loose_track_edits import KIND
+
         through_album = {"through": through} if through is not None else {}
-        pages = self._repository.kind_pages(section=section, kinds=kinds, after=after, limit=limit,
-                                            rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
+        album_kinds = [kind for kind in kinds if kind != KIND or self._loose_tracks is None]
+        pages = self._repository.kind_pages(section=section, kinds=album_kinds, after=after, limit=limit,
+                                            rows=EDITS_QUEUE_PAGE_ROWS, **through_album) if album_kinds else {}
+        if len(album_kinds) < len(kinds):
+            pages = {**pages, KIND: self._loose_page(section, after, limit, through)}
         return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
                        "more": page["more"], **({"reached": page["reached"]} if through_album else {})}
                 for kind, page in pages.items()}
+
+    def _loose_page(self, section: str, after: tuple[str, str] | None, limit: int,
+                    through: str | None) -> dict[str, object]:
+        """A page of the section's loose tracks in artist and title order, after the track ``after`` names. A page
+        read through an album never holds it: it is reached at once."""
+        from music_app.services.musicbrainz_loose_track_edits import queue_item, track_id_of
+
+        place = (after[0], track_id_of(after[1]) or 0) if after else None
+        stored, more = self._loose_tracks.page(section=section, after=place, limit=limit, now=self._now())
+        return {"albums": [queue_item(row) for row in stored], "more": more,
+                **({"reached": True} if through is not None else {})}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
                     actor_account_id: int | None, split_format: str | None = None) -> int:
@@ -166,8 +197,19 @@ class MusicBrainzCorrectionService:
         decision, states = ROW_ACTIONS[action]
         if section not in states:
             raise ValueError("This section has no such action.")
+        loose, decided = None, 0
+        if self._loose_tracks is not None:
+            from music_app.services.musicbrainz_loose_track_edits import part_picked
+
+            rows, loose = part_picked(rows) if rows is not None else (None, None)
+            if loose or rows is None:
+                decided = self._loose_tracks.decide(
+                    decision=decision, from_states=states[section], section=section if rows is None else None,
+                    picked=loose, actor_account_id=actor_account_id, now=self._now())
+            if rows is not None and not rows:
+                return decided
         plan = self.approved_plan(rows, chosen=split_format) if decision == "approved" and rows else None
-        return self._repository.decide(
+        return decided + self._repository.decide(
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
             actor_account_id=actor_account_id, observed_at=self._now(), plan=plan)
 

@@ -1,6 +1,7 @@
 """MusicBrainz data corrections and the Edits Queue (Delivery 2, S4), without a database."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -515,10 +516,9 @@ def test_a_correction_row_stored_before_the_rule_is_compared_again_and_dropped()
                          "artist_name": "Fixture Duo", "media": [], "tracks": [],
                          "artist_credit": [{"name": "Fixture Duo", "artist_name": "Fixture Folk Band",
                                             "join_phrase": ""}]}]
-            elif sql is store._STORE_SQL:
-                stored_rows.clear()  # the statement deletes the album's rows before storing its summary
             elif sql is store._STORE_ROWS_SQL:
-                stored_rows.extend(params["rows"])
+                assert params["album_keys"] == ["fixture-album"]
+                stored_rows[:] = json.loads(params["rows"])  # the statement replaces the album's rows
             return type("Result", (), {"fetchall": lambda _self: rows})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://s4"})

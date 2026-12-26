@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from psycopg.errors import CheckViolation
 
 from music_app.services.album_bonus_join_apply import apply_bonus_joins
 from music_app.services.album_separation_postgres import refresh_album_separation_parts
@@ -66,7 +67,7 @@ def _families(connection):
                 (library, album_id, artist_id, f"{token}-{song}", song)).fetchone()["id"]
         return album_id
 
-    split = album("split", artists[0], ["to a new part", "to a held part", "stays"])
+    album("split", artists[0], ["to a new part", "to a held part", "stays"])
     album("split::part::held", artists[0], ["held"])
     album("joined", artists[1], ["kept"])
     album("joined::part::gone", artists[1], ["comes back"])
@@ -78,14 +79,9 @@ def _families(connection):
         values (gen_random_uuid(), 'Lowland Hours', now()) returning mbid""").fetchone()["mbid"]
     for song, name in (("to a new part", "split"), ("stays", "split"), ("comes back", "joined::part::gone")):
         connection.execute("""insert into library.local_album_tag_exceptions (library_id, album_key, field,
-              local_track_id, user_value, musicbrainz_value, release_mbid, created_at)
-            values (%s, %s, 'title', %s, 'Mine', 'Theirs', %s, now())""",
+              local_track_id, user_value, musicbrainz_value, release_mbid, origin, created_at)
+            values (%s, %s, 'title', %s, 'Mine', 'Theirs', %s, 'confirmed_edit', now())""",
             (library_id, f"{token}::{name}", tracks[song], release))
-    for song, kind in (("to a new part", "track"), ("to a held part", "recording"), ("stays", "track")):
-        connection.execute("""insert into library.local_mbid_assertions (library_id, album_id, track_id, target_kind,
-              target_key, evidence_source, mbid_assertion_state)
-            values (%s, %s, %s, %s, %s, 'test', 'unknown')""",
-            (library_id, split, tracks[song], kind, f"{token}-{song}"))
     # One artist's job is running: it is flagged; the other artist gets a new one.
     connection.execute("""insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind,
           reason, state, next_attempt_at, lease_owner, lease_expires_at, created_at, updated_at)
@@ -113,10 +109,6 @@ def _state(connection, libraries, token):
             from library.local_album_tag_exceptions exceptions
             join library.local_tracks tracks on tracks.id = exceptions.local_track_id
             where exceptions.album_key like %(token)s || '%%' order by 1""",
-        "assertions": """select replace(assertions.target_key, %(token)s, '') as target, assertions.target_kind,
-              replace(albums.album_key, %(token)s, '') as key
-            from library.local_mbid_assertions assertions join library.local_albums albums
-              on albums.id = assertions.album_id where assertions.target_key like %(token)s || '%%' order by 1""",
         "jobs": """select coalesce(artists.name, replace(albums.album_key, %(token)s, '')) as target,
               jobs.target_kind, jobs.reason, jobs.state, jobs.compare_again
             from ops.metadata_enrichment_jobs jobs
@@ -154,12 +146,30 @@ def test_the_move_answers_and_writes_what_the_earlier_function_did(setup_url):
     assert ("::split::part::new", "Corvane", "split", 1994, '{"kept": "yes"}') in state["albums"]
     assert dict(state["exceptions"]) == {
         "to a new part": "::split::part::new", "stays": "::split", "comes back": "::joined"}
-    assert {(target, key) for target, _kind, key in state["assertions"]} == {
-        ("-to a new part", "::split::part::new"), ("-to a held part", "::split"), ("-stays", "::split")}
     assert state["jobs"] == [
         ("::nameless", "album", "album_separated", "queued", False),
         ("::nameless::part::new", "album", "album_separated", "queued", False),
         ("Corvane", "artist", "test", "leased", True), ("Tessaly", "artist", "album_separated", "queued", False)]
+
+
+def test_a_track_with_a_musicbrainz_id_row_of_its_own_moves_and_keeps_that_row(setup_url):
+    """Such a row names its track and no album (0002's check); 0464 gave it one, which failed the whole move."""
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, _other_library, token, moves = _families(connection)
+        track_id, target = moves[0]
+        connection.execute("""insert into library.local_mbid_assertions (library_id, track_id, target_kind, target_key,
+              evidence_source, mbid_assertion_state) values (%s, %s, 'track', %s, 'test', 'unknown')""",
+            (library_id, track_id, token))
+        given = library_id, [track_id], [target]
+        with pytest.raises(CheckViolation), connection.transaction():
+            connection.execute(MOVE.format(name=_earlier_function(connection)), given).fetchall()
+
+        moved = {row["key"] for row in connection.execute(MOVE.format(name="move_album_part_tracks"), given).fetchall()}
+
+        assert moved == {target, f"{token}::split"}
+        assert connection.execute("select track_id, album_id from library.local_mbid_assertions where target_key = %s",
+                                  (token,)).fetchall() == [{"track_id": track_id, "album_id": None}]
+        connection.rollback()
 
 
 def _crowd(connection, others: int) -> tuple[int, int]:

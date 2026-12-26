@@ -4,6 +4,9 @@
 -- four thousand read every track twice and every album three times. Each moved track and each album is now looked
 -- up by its key (lateral ... offset 0 keeps the lookup per row, whatever the statistics say), and each update
 -- names the given track ids.
+-- One statement of 0464 is gone: it gave a moved track's own row in library.local_mbid_assertions the new album,
+-- which that table's target check (0002) forbids. A track's row names its track alone and moves with it, so the
+-- statement could only find nothing or fail the whole move.
 create or replace function library.move_album_part_tracks(
   target_library_id bigint,
   track_ids bigint[],
@@ -65,15 +68,6 @@ begin
       and exceptions.local_track_id = moved.track_id
       and exceptions.album_key is distinct from moved.album_key
     returning exceptions.id
-  ), assertions as (
-    update library.local_mbid_assertions as assertions
-    set album_id = moved.album_id
-    from moved
-    where assertions.track_id = any(track_ids)
-      and assertions.track_id = moved.track_id
-      and assertions.target_kind = 'track'
-      and assertions.album_id is distinct from moved.album_id
-    returning assertions.id
   ), changed as (
     select albums.artist_id, touched.album_id
     from (select moved.album_id from moved

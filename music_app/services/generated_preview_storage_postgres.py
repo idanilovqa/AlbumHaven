@@ -672,7 +672,9 @@ def _complete_item_sql() -> str:
               sha256 = case when %(status)s = 'completed' then finished.actual_sha256 else inventory.sha256 end,
               updated_at = now()
           from finished
-          where inventory.id = finished.inventory_id
+          -- One row, named by value: a join on it reads the inventory in key order up to the preview when the
+          -- items' statistics are those of an earlier, smaller move.
+          where inventory.id = (select inventory_id from finished)
             and %(status)s <> 'failed'
           returning inventory.id
         ), counted as (

@@ -112544,6 +112544,72 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
+    "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
+    "profile": "functional-core",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "executionWave": 1,
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-connections-kept-page-finishes-loading"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-25",
+      "job": "gallery-search-visual-2",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
+      "writes": {
+        "database": [],
+        "filesystem": [],
+        "settings": [],
+        "sessions": [
+          "worker storageState session reused (tests/e2e/support/baseFixtures.js:381-398); no login/logout by the case; authenticated requests may bump the worker session row app.account_sessions last_seen_at/idle_expires_at (music_app/services/auth_sessions_postgres.py:313-324), worker-scoped, not case data; relay origin shares the cookie (tests/e2e/helpers/networkRelay.js:7)",
+          "no playback started; playbackClaimRelease auto fixture (tests/e2e/support/baseFixtures.js:550-553 -> tests/e2e/actions/globalPlayerActions.js:398-407) returns early because the fixture page shows no Pause button"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "none needed",
+        "mechanism": "no server-side write",
+        "provesConsistency": true,
+        "evidence": "Only GET routes and browser-context state; nothing to undo server-side."
+      },
+      "integrity": "Test asserts the kept library is shown and its load event comes within 15000 ms while every connection is held, with the unversioned icon asked for and no picture left waiting.",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "Relay holds connections and the browser drops its own cached files; the app serves GET page and view requests only."
+      },
+      "evidence": [
+        "tests/e2e/specs/instantReturnHeldConnections.spec.js:96-138",
+        "tests/e2e/helpers/instantReturnHelpers.js (primeCopy, keptStaticPaths, clearBrowserHttpCache, recordPictures)",
+        "music_app/routes/api_read_asgi_routes.py:654-720 (GET /view-data read; request log is file log only, history=False music_app/routes/api_read_asgi_routes.py:416-432, music_app/services/app_logging.py:149-166)"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [],
+        "reads": {
+          "tables": []
+        },
+        "files": [],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/instantReturnBackForward.spec.js",
     "case": "FTC-IAR-W27 Back or Forward to the library loads the page again and then shows the same view, scroll position and open album in the browser, also offline from the kept copy, and after signing out none of that place or library is shown",
     "profile": "functional-core",

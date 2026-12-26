@@ -541,11 +541,11 @@ test('global toast layer stays noninteractive and above every other runtime CSS 
 
 test('managed cover-start assertion proves center-point stacking above the active overlay', () => {
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /elementFromPoint\([\s\S]*underlyingStackingZIndex[\s\S]*topmostAtCenter/u,
   );
   assert.match(
-    coverLookupActionsSource,
+    coverLookupPomSource,
     /pointerEvents:\s*toastLayerStyle\.pointerEvents/u,
   );
   assert.match(
@@ -561,16 +561,16 @@ test('managed cover-start assertion proves center-point stacking above the activ
 test('managed cover-start assertion waits for settled toast geometry and preserves modal geometry', () => {
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*toastText/u,
+    /observeStartedToastEntrance[\s\S]*querySelector\('\.on-page-alert__message'\)[\s\S]*=== 'Cover search started\.'/u,
     'toast identity must come from the message node because shared notification actions add container text',
   );
   assert.match(
     coverLookupPomSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
+    /observeStartedToastEntrance[\s\S]*classList\.contains\('is-visible'\)[\s\S]*opacity[\s\S]*getAnimations/u,
   );
   assert.match(
     coverLookupPomSource,
-    /requestAnimationFrame[\s\S]*transformStable/u,
+    /transformStable[\s\S]*settledFrames >= 3[\s\S]*final: readFinalState\(toast, progress\)[\s\S]*requestAnimationFrame/u,
   );
   assert.match(
     coverLookupPomSource,
@@ -578,12 +578,12 @@ test('managed cover-start assertion waits for settled toast geometry and preserv
   );
   assert.match(
     coverLookupActionsSource,
-    /waitForCoverLookupStartedToastFinalState[\s\S]*toastOcclusionTargets[\s\S]*rectanglesIntersect/u,
+    /const \{ final \} = entrance;[\s\S]*final\.targetBoxes[\s\S]*rectanglesIntersect/u,
   );
   assert.match(
     coverLookupActionsSource,
-    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?const finalVisualState = await this\.coverLookup\s*\.waitForCoverLookupStartedToastFinalState\(\{ timeout \}\);\s*await expect\(this\.coverLookup\.coverLookupStartedToast\)\.toBeVisible\(\{ timeout \}\);[\s\S]*?await expect\(this\.coverLookup\.searchProgress\)\.toBeVisible/u,
-    'finite-lived toast geometry must be captured before slower provider progress assertions',
+    /observeStartedToastEntrance\(\{ timeout \}\)[\s\S]*await this\.startSearch\(\{ timeout \}\);[\s\S]*?expect\(final\.toastShown[\s\S]*?expect\(final\.message\)[\s\S]*?expect\(final\.progressShown/u,
+    'every final toast reading comes from the settled frame: the toast may be gone once the search answered',
   );
   assert.match(
     coverLookupSpecSource,

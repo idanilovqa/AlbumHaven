@@ -251,6 +251,61 @@ test('cover toast entrance observation is cancelled when native search fails', a
   assert.deepEqual(calls, ['cancel', 'dispose']);
 });
 
+test('cover toast placement is judged from the settled frame alone, after the toast itself is gone', async () => {
+  const { CoverLookupActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/coverLookupActions.js')).href);
+  const settled = () => ({
+    message: 'Cover search started.',
+    toastShown: true,
+    progressShown: true,
+    visualState: {
+      activeAnimationCount: 0, isVisibleClass: true, opacity: '1', transform: 'none', transformStable: true,
+      rectangle: { x: 400, y: 20, width: 200, height: 40 },
+    },
+    targetBoxes: {
+      modalDialog: { x: 100, y: 10, width: 800, height: 700 },
+      modalActions: { x: 100, y: 660, width: 800, height: 50 },
+      toolbarRight: { x: 900, y: 0, width: 100, height: 40 },
+    },
+    stacking: {
+      pointerEvents: 'none', toastLayerZIndex: 9000, underlyingCenterElement: 'DIV',
+      underlyingOverlayId: 'cover-lookup-modal', underlyingStackingZIndex: 4600, topmostAtCenter: true,
+    },
+  });
+  const place = (change = () => {}) => {
+    const final = settled();
+    change(final);
+    // No toast locator exists here: reading the toast again would throw.
+    const action = new CoverLookupActions({
+      page: Object.assign(new EventEmitter(), { viewportSize: () => ({ width: 1000, height: 800 }) }),
+      observeStartedToastEntrance: async () => ({
+        evaluate: async (callback) => callback({
+          result: {
+            baselineUnsettled: true, busyButtonSeen: true, startedStatusSeen: true, sampledFrames: 4,
+            delta: { height: 0, width: 0, x: 0, y: 0 }, final,
+          },
+          cancel: () => {},
+        }),
+        dispose: async () => {},
+      }),
+    });
+    action.startSearch = async () => ({ ok: true });
+    return action.startSearchAndReadToastPlacement();
+  };
+  const placement = await place();
+  assert.equal(placement.horizontalCenterDelta, 0);
+  assert.deepEqual(placement.overlaps, { modalDialog: true, modalActions: false, toolbarRight: false });
+  assert.equal(placement.finalVisualState.transformStable, true);
+  assert.equal(placement.underlyingOverlayId, 'cover-lookup-modal');
+  assert.equal(placement.topmostAtCenter, true);
+  assert.deepEqual(placement.modalGeometryDelta, { height: 0, width: 0, x: 0, y: 0 });
+  await assert.rejects(place((final) => { final.toastShown = false; }), /settled toast is visible/);
+  await assert.rejects(place((final) => { final.message = 'Cover search started. Undo'; }), /Cover search started/);
+  await assert.rejects(place((final) => { final.progressShown = false; }), /search progress is visible/);
+  await assert.rejects(place((final) => { final.targetBoxes.toolbarRight = null; }), /viewport geometry/);
+  await assert.rejects(place((final) => { final.stacking = { error: 'Expected the toast layer out of document flow' }; }),
+    /out of document flow/);
+});
+
 test('notification hover evidence waits for finite owned transitions before reading styles', async () => {
   const { CoverLookup } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/coverLookup.js')).href);
   let finishTransition;
@@ -279,7 +334,7 @@ test('notification hover evidence waits for finite owned transitions before read
 test('cover toast entrance observer detects movement and owns bounded cleanup', async (t) => {
   const { CoverLookup } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/coverLookup.js')).href);
   const vm = require('node:vm');
-  for (const scenario of ['stable', 'translation', 'resize', 'settled-after-baseline', 'settled-first-running-frame', 'already-settled', 'already-animating', 'timeout', 'cancel']) {
+  for (const scenario of ['stable', 'translation', 'resize', 'settled-after-baseline', 'settled-first-running-frame', 'already-settled', 'already-animating', 'moves-after-settling', 'timeout', 'cancel']) {
     await t.test(scenario, async () => {
       const frames = new Map();
       const timers = new Map();
@@ -288,13 +343,27 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
       let progressVisible = false;
       let toastVisible = ['already-settled', 'already-animating'].includes(scenario);
       let rectangle = { x: 100, y: 50, width: 800, height: 700 };
+      let toastRectangle = { x: 400, y: 20, left: 400, top: 20, width: 200, height: 40 };
+      class HTMLElement {}
+      const toastLayer = Object.assign(new HTMLElement(), { style: { position: 'fixed', pointerEvents: 'none', zIndex: '9000' } });
+      const overlay = Object.assign(new HTMLElement(), { id: 'cover-lookup-modal', style: { zIndex: '4600' } });
+      const underlying = Object.assign(new HTMLElement(), {
+        tagName: 'DIV', parentElement: overlay, style: { zIndex: 'auto' }, closest: () => overlay,
+      });
       const toast = {
         querySelector: () => ({ textContent: 'Cover search started.' }),
+        closest: () => toastLayer,
+        getClientRects: () => [toastRectangle],
+        getBoundingClientRect: () => ({ ...toastRectangle }),
         classList: { contains: () => settled },
         getAnimations: () => settled ? [] : [{ playState: 'running' }],
       };
       const modal = {
-        querySelector: () => ({ getBoundingClientRect: () => ({ height: progressVisible ? 80 : 0 }) }),
+        querySelector: () => ({
+          getClientRects: () => [{}],
+          getBoundingClientRect: () => ({ x: 120, y: 300, width: 600, height: progressVisible ? 80 : 0 }),
+        }),
+        getClientRects: () => [rectangle],
         getBoundingClientRect: () => ({ ...rectangle }),
       };
       const HTMLButtonElement = class {};
@@ -303,15 +372,19 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
       const modalStatus = { textContent: 'Cover search started.' };
       const context = {
         HTMLButtonElement,
+        HTMLElement,
         document: {
+          elementFromPoint: (x, y) => (x === 500 && y === 40 ? underlying : null),
           querySelector: (selector) => {
+            if (selector === '.absent') return null;
             if (selector === '.find-better') return findBetterButton;
             if (selector === '.modal-status') return modalStatus;
             return modal;
           },
           querySelectorAll: () => toastVisible ? [toast] : [],
         },
-        getComputedStyle: () => ({ opacity: settled ? '1' : '0.5' }),
+        getComputedStyle: (element) => element?.style
+          || ({ opacity: settled ? '1' : '0.5', transform: 'none', visibility: 'visible' }),
         requestAnimationFrame: (callback) => { frames.set(++nextId, callback); return nextId; },
         cancelAnimationFrame: (id) => frames.delete(id),
         setTimeout: (callback) => { timers.set(++nextId, callback); return nextId; },
@@ -321,6 +394,7 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
         findBetterButtonSelector: '.find-better',
         modalDialogSelector: '.dialog',
         modalStatusSelector: '.modal-status',
+        toastOcclusionTargetSelectors: { modalDialog: '.dialog', toolbarRight: '.absent' },
         toastSelector: '.toast',
         page: { evaluateHandle: (callback, args) => vm.runInNewContext(`(${callback})`, context)(args) },
       }, { timeout: 100 });
@@ -357,8 +431,10 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
           toastVisible = true;
           settled = true;
           paint();
-          if (frames.size) paint();
-          if (frames.size) paint();
+          assert.equal(frames.size, 1, 'one settled frame is not yet a stable toast');
+          paint();
+          assert.equal(frames.size, 1, 'two settled frames are one paint apart, not two');
+          paint();
         } else if (scenario !== 'already-settled') {
           if (scenario === 'translation') rectangle = { ...rectangle, x: 104, y: 48 };
           if (scenario === 'resize') rectangle = { ...rectangle, height: 710, width: 802 };
@@ -368,7 +444,11 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
           settled = true;
           paint();
           paint();
+          if (scenario === 'moves-after-settling') toastRectangle = { ...toastRectangle, y: 24 };
+          paint();
         }
+        // The toast may go the moment it was measured: nothing reads it afterwards.
+        toastVisible = false;
       }
       const result = await measurement.result;
       if (scenario.startsWith('already-')) assert.match(result.error, /already present/);
@@ -377,7 +457,26 @@ test('cover toast entrance observer detects movement and owns bounded cleanup', 
       else {
         assert.equal(result.baselineUnsettled, true);
         assert.equal(result.sampledFrames,
-          ['settled-after-baseline', 'settled-first-running-frame'].includes(scenario) ? 3 : 4);
+          ['settled-after-baseline', 'settled-first-running-frame'].includes(scenario) ? 3 : 5);
+        const final = JSON.parse(JSON.stringify(result.final));
+        assert.equal(final.message, 'Cover search started.');
+        assert.equal(final.toastShown, true);
+        assert.equal(final.progressShown, true);
+        assert.deepEqual(final.visualState, {
+          activeAnimationCount: 0,
+          isVisibleClass: true,
+          opacity: '1',
+          rectangle: { x: 400, y: scenario === 'moves-after-settling' ? 24 : 20, width: 200, height: 40 },
+          transform: 'none',
+          transformStable: scenario !== 'moves-after-settling',
+        });
+        assert.deepEqual(final.targetBoxes, { modalDialog: { x: 100, y: 50, width: 800, height: 700 }, toolbarRight: null });
+        if (scenario !== 'moves-after-settling') {
+          assert.deepEqual(final.stacking, {
+            pointerEvents: 'none', toastLayerZIndex: 9000, underlyingCenterElement: 'DIV',
+            underlyingOverlayId: 'cover-lookup-modal', underlyingStackingZIndex: 4600, topmostAtCenter: true,
+          });
+        }
         assert.deepEqual(JSON.parse(JSON.stringify(result.delta)), {
           height: scenario === 'resize' ? 10 : 0,
           width: scenario === 'resize' ? 2 : 0,

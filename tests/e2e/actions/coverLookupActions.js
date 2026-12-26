@@ -250,67 +250,18 @@ export class CoverLookupActions {
         await observation.dispose();
       }
     }
-    const finalVisualState = await this.coverLookup
-      .waitForCoverLookupStartedToastFinalState({ timeout });
-    await expect(this.coverLookup.coverLookupStartedToast).toBeVisible({ timeout });
-    await expect(this.coverLookup.coverLookupStartedToastMessage).toHaveText('Cover search started.');
-    await expect(this.coverLookup.searchProgress).toBeVisible({ timeout });
-    const toastOcclusionTargets = this.coverLookup.toastOcclusionTargets();
-    const targetEntries = Object.entries(toastOcclusionTargets);
-    const [toastBox, ...targetBoxes] = await Promise.all([
-      this.coverLookup.coverLookupStartedToast.boundingBox(),
-      ...targetEntries.map(([, locator]) => locator.boundingBox()),
-    ]);
+    // Read in the settled frame itself: the toast may be gone by now on a slow machine.
+    const { final } = entrance;
+    if (final.stacking.error) throw new Error(final.stacking.error);
+    expect(final.toastShown, 'the settled toast is visible').toBe(true);
+    expect(final.message).toBe('Cover search started.');
+    expect(final.progressShown, 'the search progress is visible with the toast').toBe(true);
+    const toastBox = final.visualState.rectangle;
+    const targetEntries = Object.entries(final.targetBoxes);
     const viewport = this.coverLookup.page.viewportSize();
-    if (!toastBox || targetBoxes.some((box) => !box) || !viewport) {
+    if (!toastBox || targetEntries.some(([, box]) => !box) || !viewport) {
       throw new Error('Expected visible toast, modal, control, and viewport geometry.');
     }
-    // parity-check: allow-read-only-measurement-evaluate -- toast center hit-testing and stacking evidence only
-    const stackingEvidence = await this.coverLookup.coverLookupStartedToast.evaluate((toast) => {
-      const toastLayer = toast.closest('.toast-layer');
-      if (!(toastLayer instanceof HTMLElement)) {
-        throw new Error('Expected the cover lookup toast inside the global toast layer.');
-      }
-      const toastBox = toast.getBoundingClientRect();
-      const centerX = toastBox.left + (toastBox.width / 2);
-      const centerY = toastBox.top + (toastBox.height / 2);
-      const underlyingCenterElement = document.elementFromPoint(centerX, centerY);
-      const readHighestStackingZIndex = (element) => {
-        let current = element;
-        let highestZIndex = 0;
-        while (current instanceof HTMLElement) {
-          const computedZIndex = Number.parseInt(getComputedStyle(current).zIndex, 10);
-          if (Number.isFinite(computedZIndex)) {
-            highestZIndex = Math.max(highestZIndex, computedZIndex);
-          }
-          current = current.parentElement;
-        }
-        return highestZIndex;
-      };
-      const toastLayerStyle = getComputedStyle(toastLayer);
-      if (toastLayerStyle.position !== 'fixed') {
-        throw new Error('Expected the toast layer out of document flow with fixed positioning.');
-      }
-      const toastLayerZIndex = Number.parseInt(toastLayerStyle.zIndex, 10) || 0;
-      const underlyingStackingZIndex = readHighestStackingZIndex(
-        underlyingCenterElement,
-      );
-      const underlyingOverlay = underlyingCenterElement instanceof Element
-        ? underlyingCenterElement.closest('#cover-lookup-modal')
-        : null;
-      return {
-        pointerEvents: toastLayerStyle.pointerEvents,
-        toastLayerZIndex,
-        underlyingCenterElement: underlyingCenterElement instanceof Element
-          ? underlyingCenterElement.tagName
-          : '',
-        underlyingOverlayId: underlyingOverlay instanceof HTMLElement
-          ? underlyingOverlay.id
-          : '',
-        underlyingStackingZIndex,
-        topmostAtCenter: toastLayerZIndex > underlyingStackingZIndex,
-      };
-    });
     const rectanglesIntersect = (left, right) => (
       left.x < right.x + right.width
       && left.x + left.width > right.x
@@ -318,16 +269,16 @@ export class CoverLookupActions {
       && left.y + left.height > right.y
     );
     const overlaps = Object.fromEntries(targetEntries.map(
-      ([name], index) => [name, rectanglesIntersect(toastBox, targetBoxes[index])],
+      ([name, box]) => [name, rectanglesIntersect(toastBox, box)],
     ));
     return {
-      finalVisualState,
+      finalVisualState: final.visualState,
       horizontalCenterDelta: Math.abs(
         (toastBox.x + (toastBox.width / 2)) - (viewport.width / 2),
       ),
       modalGeometryDelta: entrance.delta,
       overlaps,
-      ...stackingEvidence,
+      ...final.stacking,
     };
   }
 

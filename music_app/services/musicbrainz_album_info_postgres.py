@@ -348,6 +348,9 @@ _UPSERT_RELEASE_DECISION_SQL = """
         track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
         edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
         edition_placement = excluded.edition_placement, edition_own_tracks = excluded.edition_own_tracks,
+        -- A placement the stored releases alone do not give is read again; another release marks the album by itself.
+        edition_read_due = excluded.edition_placement is null
+          and library.local_album_musicbrainz_releases.edition_placement is not null,
         decision_source = 'manual',
         decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
         matcher_version = excluded.matcher_version, observed_at = excluded.observed_at,

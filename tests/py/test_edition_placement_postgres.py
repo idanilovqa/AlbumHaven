@@ -227,6 +227,11 @@ def test_a_release_chosen_by_hand_is_placed_from_the_stored_releases(album):  # 
     assert album["save"](_verified(), at=NOW) == "saved"
     assert [tuple(row.values()) for row in album["rows"](placed)] == [("none", [])]
 
+    album["rows"]("delete from integration.musicbrainz_release_group_editions returning release_group_mbid")
+    assert album["save"](_verified(), at=NOW) == "saved"
+    assert [row["edition_read_due"] for row in album["rows"](
+        "select edition_read_due from library.local_album_musicbrainz_releases")] == [True], "lost, so read again"
+
 
 def test_waiting_editions_are_read_by_key(waiting):
     from music_app.services.musicbrainz_release_identity_postgres import _DUE_EDITIONS, _EDITIONS_LEFT

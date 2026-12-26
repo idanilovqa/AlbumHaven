@@ -1461,7 +1461,9 @@ _SYNC_SQL = _active_library_cte() + f"""
           where library_id = scope.library_id and album_key = scope.album_key offset 0
         ) releases
       ) wanted
-      where decision.library_id = wanted.library_id and decision.album_key = wanted.album_key
+      where decision.library_id = (select library_id from active_library)
+        and decision.album_key = any(array(select album_key from scope))
+        and decision.library_id = wanted.library_id and decision.album_key = wanted.album_key
         and decision.edition_read_due <> wanted.due
     ), scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).

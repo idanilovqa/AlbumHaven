@@ -224,10 +224,49 @@ function releaseReplacedSidebarFocus(container, kept = null) {
   if (focused && focused !== kept && container.contains(focused) && !kept?.contains(focused)) focused.blur();
 }
 
+// A press on a tree row keeps the rows it is on. Rows replaced between the press and its release leave the
+// browser's click without a row, and the click does nothing (FTC-SEARCH-NAV-031). A rebuild asked for during the
+// press is drawn once it has ended. Only a rebuild of the rows waits: a selection or count update keeps them, and
+// with no row pressed nothing here changes a render.
+function sidebarRowsHeldForPress(container) {
+  if (!container?.albumHavenSidebarRowPressed) return false;
+  container.albumHavenSidebarRowsHeld = true;
+  return true;
+}
+
+function endSidebarRowPress(container) {
+  container.albumHavenSidebarRowPressed = false;
+  if (!container.albumHavenSidebarRowsHeld) return;
+  container.albumHavenSidebarRowsHeld = false;
+  // The release's click is dispatched in the same step as the release, so the rows are drawn in a later one.
+  scheduleBrowserTimeout(() => container.albumHavenSidebarRedraw(), 0);
+}
+
+// `redraw` (the render's own option) draws the tree from its owner's current list. A press ends at its release
+// or when the browser cancels it (a scroll or a drag takes the pointer), read while the event goes down the
+// document so that no handler can hide it, and when the window loses focus. A release anywhere ends it, so a
+// held rebuild cannot outlast the next one.
+function ensureSidebarRowPressListeners(container, redraw) {
+  const page = container?.ownerDocument;
+  if (!page?.defaultView) return;
+  container.albumHavenSidebarRedraw = redraw;
+  if (container.albumHavenSidebarRowPressBound) return;
+  container.albumHavenSidebarRowPressBound = true;
+  container.addEventListener('pointerdown', (event) => {
+    if (event.target?.closest?.('.artist-link')) container.albumHavenSidebarRowPressed = true;
+  });
+  page.addEventListener('pointerup', () => endSidebarRowPress(container), true);
+  page.addEventListener('pointercancel', () => endSidebarRowPress(container), true);
+  page.defaultView.addEventListener('blur', () => endSidebarRowPress(container));
+}
+
 // Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
 // separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
 // never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
+// Returns false, with nothing drawn, while a pressed row holds the rows (sidebarRowsHeldForPress).
 function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], options = {}) {
+  if (typeof options.redraw === 'function') ensureSidebarRowPressListeners(container, options.redraw);
+  if (sidebarRowsHeldForPress(container)) return false;
   const allArtists = resolveSidebarAllArtistsRow(view, sidebarArtists, options);
   const mounted = container.firstElementChild;
   const separator = mounted?.nextElementSibling;
@@ -238,7 +277,7 @@ function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], opti
     const markup = buildSidebarHtml(view, sidebarArtists, options);
     releaseReplacedSidebarFocus(container);
     container.innerHTML = markup;
-    return;
+    return true;
   }
   window.NavigationTree.updateItem(mounted, { count: allArtists.count });
   window.NavigationTree.setItemSelected(mounted, allArtists.selected);
@@ -251,6 +290,7 @@ function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], opti
   releaseReplacedSidebarFocus(container, mounted);
   rows.deleteContents();
   rows.insertNode(fresh);
+  return true;
 }
 
 function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {

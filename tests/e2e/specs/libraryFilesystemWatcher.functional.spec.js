@@ -3375,6 +3375,22 @@ test('FTC-SEARCH-NAV-031 watcher keeps soundtrack track artists under Featured O
       await libraryFilesystemWatcherActions.waitForRevisionAfter(
         status.inventory_mutation_revision,
       );
+      // The watcher delivers the eight albums one at a time, and the first advance of the revision is only the
+      // first of them. The step ends when the tree lists all of them: these two performers are credited on seven,
+      // and the eighth is the owned release looked up below. The next step then selects artists in a tree that
+      // no album is still arriving in; a press that a tree rebuild lands under has its own test
+      // (tests/components/artistTreePressSurvivesRebuild.spec.js).
+      const addedAlbums = [...FEATURED_OWNERSHIP_TARGETS, ...FEATURED_SECTION_TARGETS];
+      for (const performer of ['Watcher Compilation Performer', FEATURED_SECTION_ARTIST]) {
+        await expect.poll(
+          () => navigationPanelActions.readSidebarArtistLabelCount(performer),
+          { timeout: 60000, intervals: [250, 500, 1000] },
+        ).toBe(1);
+        await expect.poll(
+          () => navigationPanelActions.readSidebarArtistAlbumCount(performer),
+          { timeout: 60000, intervals: [250, 500, 1000] },
+        ).toBe(addedAlbums.filter(({ trackArtists }) => trackArtists.includes(performer)).length);
+      }
       await appBarActions.waitForScanAndCoverRefreshIdle();
       // A compilation has no owning artist row, so only the owned release can be looked up here.
       for (const target of FEATURED_OWNERSHIP_TARGETS.filter(

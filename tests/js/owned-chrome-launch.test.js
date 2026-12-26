@@ -196,16 +196,38 @@ test('a close that never finishes fails at its limit and names what is still run
   );
 });
 
+test('a close that never finishes says what it waits for in the browser process', async () => {
+  const child = (fields) => ({ pid: 40, exitCode: null, signalCode: null, stdio: [null, { closed: true }, { closed: false }], ...fields });
+  for (const [browserProcess, expected] of [
+    [child(), 'browser 40 has not exited'],
+    [child({ exitCode: 0 }), 'browser 40 exited with 0, pipes still open: 2'],
+    [child({ signalCode: 'SIGKILL', stdio: [null, { closed: true }] }), 'browser 40 exited with SIGKILL, its pipes are closed, its profile folder is being removed'],
+    [undefined, 'the browser process is not known'],
+  ]) {
+    await assert.rejects(
+      closeOwnedChrome(fakeBrowser(new Promise(() => {})), Promise.resolve({ found: [] }), {
+        browserProcess, graceMs: 5, limitMs: 10, warnFn() {},
+      }),
+      (error) => error.message === `Chrome did not close within 10 ms; still running: nothing found; ${expected}`,
+    );
+  }
+});
+
 // The real fault, with real processes: the browser exits, its crash reporter keeps the browser's output pipes
 // open, and the close waits for those pipes. On Windows the real process queries find and end the survivor.
-test('a grandchild that keeps the pipes open is named and ended within the limit', async (t) => {
+// Its command line names the profile as Chrome's does: in the dump folder's place, or, with the dumps moved
+// (crashDumpLaunchOptions), only as the profile itself.
+for (const [where, profileArgument] of [
+  ['in its dump folder', (profile) => `--database=${path.join(profile, 'Crashpad')}`],
+  ['as the profile only', (profile) => `--user-data-dir=${profile}`],
+]) test(`a grandchild that keeps the pipes open, naming its profile ${where}, is named and ended within the limit`, async (t) => {
   const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'owned-chrome-pipes-'));
   t.after(() => fs.rmSync(tmpdir, { recursive: true, force: true }));
   const originalTmpdir = os.tmpdir;
   os.tmpdir = () => tmpdir;
   t.after(() => { os.tmpdir = originalTmpdir; });
   const profile = path.join(tmpdir, `playwright_chromiumdev_profile-${path.basename(tmpdir).slice(-6)}`);
-  const survivor = ['-e', 'setTimeout(() => {}, 120000)', '--', '--type=crashpad-handler', `--database=${path.join(profile, 'Crashpad')}`];
+  const survivor = ['-e', 'setTimeout(() => {}, 120000)', '--', '--type=crashpad-handler', profileArgument(profile)];
   // Starts the survivor on its own pipes, reports its id, and exits when told to close.
   const parent = `const child = require('node:child_process').spawn(process.execPath, ${JSON.stringify(survivor)}, { stdio: 'inherit', detached: true });
     console.log(child.pid); process.stdin.on('data', () => process.exit(0));`;
@@ -215,7 +237,7 @@ test('a grandchild that keeps the pipes open is named and ended within the limit
   const browserType = {
     async launch() {
       fs.mkdirSync(profile);
-      const child = spawn(process.execPath, ['-e', parent], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      const child = spawn(process.execPath, ['-e', parent, '--', `--user-data-dir=${profile}`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
       browserPid = child.pid;
       child.on('exit', () => { exited = true; });
       survivorPid = Number(await new Promise((resolve) => child.stdout.once('data', resolve)));
@@ -237,6 +259,7 @@ test('a grandchild that keeps the pipes open is named and ended within the limit
   await owned.close();
   assert.equal(exited, true);
   assert.match(lines.join('\n'), new RegExp(`crashpad-handler ${survivorPid} \\(parent ${browserPid}\\)`));
+  assert.match(lines.join('\n'), new RegExp(`browser ${browserPid} exited with 0, pipes still open: 1`));
   await waitForEnd(survivorPid);
 });
 

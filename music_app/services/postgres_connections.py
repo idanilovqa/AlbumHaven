@@ -220,6 +220,17 @@ _user_save = contextvars.ContextVar("album_haven_user_save", default=False)
 _PLAYBACK_WORKLOAD = "playback"
 _PLAYBACK_WORKLOAD_MAX_SIZE = 4
 _playback = contextvars.ContextVar("album_haven_playback", default=False)
+# What the pools add up to, for whoever sizes one next. One process can open 52 connections at nesting depth 0
+# (default 8, session 8, maintenance 6, playback 4, save 2, and 4 each for browse, cover-references,
+# cover_inventory, track-references, background and live-events): 46 before the maintenance pool. A lease taken
+# while its thread holds another comes from a further pool of 4 per workload and depth; save, browse and default
+# are leased that way, 12 more. A web and a worker process together: 104 at depth 0, 128 with those nested
+# pools (92 and 116 before), against a server default of max_connections = 100 that this repository does not
+# configure. Pools open lazily and close what sits idle above their minimum, so the sum is a ceiling, not a
+# count. Never a held pass in the background pool: the job platform leases there (enqueue, claims, worker
+# status), 4 connections, and a long holder makes those calls wait 30 s and fail. Known long holders there:
+# a scan's status sync (library_scan_job, one connection for the scan's life), the file identity backfill
+# (its one-time pass) and the in-process gallery catch-up job.
 
 
 @contextmanager
@@ -666,8 +677,9 @@ class _LeasedConnection:
     returns it. Everything else is the leased connection itself, until it is
     returned: from then on the lease is a closed connection."""
 
-    def __init__(self, database_url: str, workload: str):
-        self._lease = pooled_connection(database_url, workload=workload)
+    def __init__(self, database_url: str, workload: str, checkout_timeout_seconds: float | None = None):
+        wait = {} if checkout_timeout_seconds is None else {"checkout_timeout_seconds": checkout_timeout_seconds}
+        self._lease = pooled_connection(database_url, workload=workload, **wait)
         self._connection = self._lease.__enter__()
 
     def __getattr__(self, name: str):
@@ -703,9 +715,12 @@ class _LeasedConnection:
             lease.__exit__(exc_type, exc, traceback)
 
 
-def leased_connection(database_url: str, *, workload: str = "default") -> _LeasedConnection:
-    """A shared-pool connection for repositories written against `psycopg.connect()`."""
-    return _LeasedConnection(database_url, workload)
+def leased_connection(
+    database_url: str, *, workload: str = "default", checkout_timeout_seconds: float | None = None,
+) -> _LeasedConnection:
+    """A shared-pool connection for repositories written against `psycopg.connect()`. It waits the pool's own
+    time for a connection, or `checkout_timeout_seconds`."""
+    return _LeasedConnection(database_url, workload, checkout_timeout_seconds)
 
 
 def session_connection(database_url: str) -> _LeasedConnection:

@@ -1127,3 +1127,33 @@ def test_the_maintenance_pool_serves_the_three_passes_and_holds_six_connections(
             assert pool.max_size == 6
             assert pool.get_stats()["pool_size"] - pool.get_stats()["pool_available"] == 1
     assert [key for key in postgres_connections._pools if key[0] == _URL] == [(_URL, "maintenance")]
+
+
+def test_only_the_reviewed_long_passes_lease_from_the_maintenance_pool():
+    """A new holder there is a reviewed decision: the pool is sized for users that hold one connection each at
+    once. The job platform must never share a pool with a long holder (see the module's sizing note)."""
+    import re
+    from pathlib import Path
+
+    application = Path(postgres_connections.__file__).resolve().parents[1]
+    lease = re.compile(r"workload\s*=\s*(?:MAINTENANCE_WORKLOAD|[\"']maintenance[\"'])")
+    users = {
+        path.relative_to(application).as_posix(): len(lease.findall(path.read_text(encoding="utf-8")))
+        for path in application.rglob("*.py")
+    }
+
+    # Each file's lease calls, and the connections it can hold at the same moment in one process.
+    reviewed = {
+        "services/empty_album_retirement_backfill.py": (1, 1),
+        "services/loose_track_store.py": (1, 1),  # the Loose Tracks build's lock connection
+        "services/one_time_grouping_passes.py": (1, 1),
+        "services/scan_cache_persistence.py": (1, 2),  # the journal replay: a quick scan's end beside the queued drain
+        "services/series_tree_projection.py": (1, 1),
+    }
+    assert {path: count for path, count in users.items() if count} == {
+        path: leases for path, (leases, _held) in reviewed.items()}
+    # A holder more than the pool has room for would wait up to half an hour instead of failing.
+    size = postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 0)
+    assert sum(held for _leases, held in reviewed.values()) <= size == 6
+    assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 1) == 4
+    assert postgres_connections._warm_minimum(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 0

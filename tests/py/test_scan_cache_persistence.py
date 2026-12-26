@@ -3321,6 +3321,10 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     ) in sql
 
 
+# The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
+_EMPTIED_HOLDING_ALL = [{"holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
+
+
 def _move(vacated, successor):
     return {"vacated_album_id": vacated, "successor_album_id": successor}
 
@@ -3344,6 +3348,8 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     class VacatingConnection(FakeConnection):
         def execute(self, sql, params=None):
             result = super().execute(sql, params)
+            if "holds_album_rating" in sql:
+                return FakeCursor(_EMPTIED_HOLDING_ALL)
             return FakeCursor(next(batches)) if "vacated_album_id" in sql else result
 
     connection = VacatingConnection()
@@ -3369,12 +3375,13 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
 
     executed = []
     connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
-                                 or SimpleNamespace(fetchall=lambda: []))
+                                 or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) == 1 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    # First the ratings it would drop, for Log History (none here, so no entry is written).
-    (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
-    assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(dropped_sql)
+    # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
+    (read_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    for sql in (read_sql, dropped_sql):
+        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
     identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)

@@ -123433,5 +123433,80 @@
       "cancel-in-the-rating-choice-resolves-to-nothing"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreePressSurvivesRebuild.spec.js",
+    "case": "FTC-SEARCH-NAV-031 a press on an artist row survives a rebuild of the tree › a tree rebuilt between the press and the release still gives the click to the pressed artist",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "pressed-artist-row-receives-its-click-across-a-tree-rebuild"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreePressSurvivesRebuild.spec.js",
+    "case": "FTC-SEARCH-NAV-031 a press on an artist row survives a rebuild of the tree › a press the browser cancels draws the held rebuild without waiting for a release",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cancelled-press-draws-the-held-tree"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreePressSurvivesRebuild.spec.js",
+    "case": "FTC-SEARCH-NAV-031 a press on an artist row survives a rebuild of the tree › a later click on the arrived artist, after a held rebuild, reaches its row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "held-tree-rows-are-clickable-after-release"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreePressSurvivesRebuild.spec.js",
+    "case": "FTC-SEARCH-NAV-031 a press on an artist row survives a rebuild of the tree › with no row pressed, the tree is rebuilt in the same step, as before",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unpressed-tree-is-rebuilt-in-the-same-step"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreePressSurvivesRebuild.spec.js",
+    "case": "FTC-SEARCH-NAV-031 a press on an artist row survives a rebuild of the tree › a row chosen from the keyboard is clicked while the tree is rebuilt around it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "keyboard-selection-clicks-the-focused-artist-row"
+    ],
+    "ownerApproval": "approved"
   }
 ]

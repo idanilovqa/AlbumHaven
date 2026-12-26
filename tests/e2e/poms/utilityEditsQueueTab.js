@@ -1,5 +1,5 @@
 import { BasePage } from './basePage.js';
-import { UtilityMainBody } from './utilityMainBody.js';
+import { StartupProgress } from './startupProgress.js';
 
 const ROW = '[data-edits-queue-row]';
 const KIND_GROUP = '[data-edits-queue-kind-group]';
@@ -23,8 +23,11 @@ export class UtilityEditsQueueTab extends BasePage {
     this.kindGroups = page.locator(KIND_GROUP);
     this.writeButton = page.locator('[data-edits-queue-write]');
     this.player = page.locator('.global-player');
-    // The Settings detail pane the queue scrolls in.
-    this.scrollArea = new UtilityMainBody(page, testInfo).detail;
+    // What the queue scrolls in: the Settings detail pane or, on a phone, the page outlet Settings opens in. There
+    // that pane is as tall as its list and never scrolls itself.
+    this.scrollArea = page.locator('#mobile-page-outlet:has(> #utility-modal), '
+      + ':not(#mobile-page-outlet) > #utility-modal #utility-problematic-detail');
+    this.startupCover = new StartupProgress(page).overlay;
     // For read-only measurements in the page: a row, and the cells every row fills in.
     this.selectors = {
       row: ROW,

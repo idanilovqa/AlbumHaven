@@ -1662,6 +1662,9 @@ async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
+  // A view the user chose: its request changes the address, or asks once more for one whose answer was dropped.
+  const userNavigation = Boolean(push || requestOptions.pushViewNow || requestOptions.repeatsDroppedAnswer)
+    && !requestOptions.startupRefresh && !requestOptions.backgroundRefresh;
   if (requestOptions.pushViewNow) {
     pushBrowserViewState(requestOptions.pushViewNow);
     push = false;
@@ -1801,6 +1804,9 @@ async function fetchAndRender(url, push = true, options = {}) {
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
   state.ui.activeViewRequestController = controller;
+  state.ui.activeViewRequestRestoreShownPage = userNavigation
+    ? () => restoreShownPageAfterNavigation(requestOptions)
+    : null;
   state.ui.pendingViewRequest = null;
   // A search's Loose Tracks indicator runs alongside it, not after the gallery.
   if (typeof prefetchLibraryNonAlbumSearch === 'function') prefetchLibraryNonAlbumSearch(apiUrl);
@@ -1896,6 +1902,24 @@ async function fetchAndRender(url, push = true, options = {}) {
             : requestOptions,
           originatingViewStateRevision: requestViewStateRevision,
         };
+      } else if (userNavigation && !state.ui.pendingViewRequest) {
+        // The user chose this view: the tree and the address already name it, so it is asked once more, for the
+        // page as it is now. Over a tag edit still being saved, or when the repeat is dropped too, the page the
+        // user left is put back instead, so tree, address and gallery always agree.
+        if (
+          !requestOptions.repeatsDroppedAnswer
+          && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())
+        ) {
+          const { pushViewNow: _addressAlreadyNamesIt, ...repeatOptions } = requestOptions;
+          state.ui.pendingViewRequest = {
+            url: apiUrl,
+            push: state.ui.activeViewRequestPush,
+            options: { ...repeatOptions, repeatsDroppedAnswer: true },
+            originatingViewStateRevision: requestViewStateRevision,
+          };
+        } else {
+          restoreShownPageAfterNavigation(requestOptions);
+        }
       }
       return false;
     }
@@ -2238,6 +2262,12 @@ async function fetchAndRender(url, push = true, options = {}) {
       showUnreachableView(apiUrl, push);
       return false;
     }
+    // The repeat of a dropped answer was sent by the page, so nobody waits for it: the click's own failure
+    // handling runs here.
+    if (requestOptions.repeatsDroppedAnswer && typeof requestOptions.navigationFailed === 'function') {
+      requestOptions.navigationFailed();
+      return false;
+    }
     throw error;
   } finally {
     if (
@@ -2267,6 +2297,7 @@ async function fetchAndRender(url, push = true, options = {}) {
     }
     if (state.ui.activeViewRequestId === requestId) {
       state.ui.activeViewRequestController = null;
+      state.ui.activeViewRequestRestoreShownPage = null;
       state.ui.activeViewRequestTagEditMutationRevision = null;
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
@@ -2403,16 +2434,37 @@ async function triggerLibraryRefresh(fullRescan = false) {
     return false;
   }
 }
-function claimLocalViewStateNavigation() {
+// The page a navigation left is shown again when its view will not come: the tree and the address stop naming the
+// view that was asked for. A tree click brings its own way back (restoreShownPage); any other navigation had not
+// changed the address yet and only marked the tree.
+function restoreShownPageAfterNavigation(requestOptions = {}) {
+  if (typeof requestOptions.restoreShownPage === 'function') {
+    requestOptions.restoreShownPage();
+    return;
+  }
+  if (typeof clearPendingSidebarSelection === 'function') clearPendingSidebarSelection();
+  renderSidebar();
+}
+
+// restoreInterruptedNavigation: the caller takes the view for something that is not a navigation (a tag save), so
+// a view the user had asked for and is still loading will never be shown. The page goes back to the one on
+// screen. A newer navigation does not pass it: it brings its own tree row and address.
+function claimLocalViewStateNavigation({ restoreInterruptedNavigation = false } = {}) {
   cancelRootGalleryPageRequest();
   state.ui.viewStateRevision = Number(state.ui.viewStateRevision || 0) + 1;
   state.ui.pendingViewRequest = null;
+  const hadPendingTransition = Boolean(state.ui.pendingViewTransition);
   state.ui.pendingViewTransition = false;
   state.ui.pendingViewTransitionRequestId = 0;
+  const restoreShownPage = state.ui.activeViewRequestRestoreShownPage;
+  state.ui.activeViewRequestRestoreShownPage = null;
   const activeController = state.ui.activeViewRequestController;
   if (activeController && typeof activeController.abort === 'function') {
     activeController.abort();
   }
+  if (restoreInterruptedNavigation && typeof restoreShownPage === 'function') restoreShownPage();
+  // The loading state of the ended transition is taken off the page now; nothing else is due to draw it.
+  if (hadPendingTransition) renderLibraryLoader(state.status);
 }
 
 function suspendScanPageGalleryCoverLoads() {

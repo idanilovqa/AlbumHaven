@@ -508,8 +508,9 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
     ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
-    ['Trivial Read, 95th Percentile', 'pressP95Ms', 'One signed-in read during the scan, from sending it to its complete answer'],
-    ['Trivial Read, Slowest', 'pressMaxMs', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Trivial Read While The Library Loads, 95th Percentile', 'loadPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While Albums Are Grouped, 95th Percentile', 'groupingPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While The Scan Publishes, 95th Percentile', 'publicationPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
   ]);
 }
 
@@ -1549,9 +1550,15 @@ export const test = base.extend({
         'search-during-scan.idleSearchLongTaskMs',
         'search-during-scan.scanSearchLongTaskMs',
         'search-during-scan.scanArtistSearchLongTaskMs',
-        'search-during-scan.pressP50Ms',
-        'search-during-scan.pressP95Ms',
-        'search-during-scan.pressMaxMs',
+        'search-during-scan.loadPressP50Ms',
+        'search-during-scan.loadPressP95Ms',
+        'search-during-scan.loadPressMaxMs',
+        'search-during-scan.groupingPressP50Ms',
+        'search-during-scan.groupingPressP95Ms',
+        'search-during-scan.groupingPressMaxMs',
+        'search-during-scan.publicationPressP50Ms',
+        'search-during-scan.publicationPressP95Ms',
+        'search-during-scan.publicationPressMaxMs',
       ],
     });
   },

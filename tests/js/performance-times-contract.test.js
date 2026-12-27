@@ -277,20 +277,44 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [1000, 400, 1400],
       ci: [920, 459, 1379],
     },
-    // A trivial read while the scan loads the stored library in the server's own process: 1.5 times the largest of
-    // nine runs before the change that made these reads wait up to 0.9 s. The middle and the 95th percentile get no
-    // extra room: one slow read of a hundred moves neither.
-    'search-during-scan.pressP50Ms': {
+    // A trivial read during each step of a scan in the server's own process: 1.5 times the
+    // largest of six runs with the cure (three for the publication), and at least 50 ms above it for the slowest read.
+    // The middle and the 95th percentile get no such room: one slow read moves neither.
+    'search-during-scan.loadPressP50Ms': {
       local: [50, 200, 250],
       ci: [20, 9, 29],
     },
-    'search-during-scan.pressP95Ms': {
+    'search-during-scan.loadPressP95Ms': {
       local: [80, 200, 280],
-      ci: [50, 23, 73],
+      ci: [50, 22, 72],
     },
-    'search-during-scan.pressMaxMs': {
+    'search-during-scan.loadPressMaxMs': {
       local: [250, 200, 450],
-      ci: [210, 99, 309],
+      ci: [75, 36, 111],
+    },
+    'search-during-scan.groupingPressP50Ms': {
+      local: [60, 200, 260],
+      ci: [40, 16, 56],
+    },
+    'search-during-scan.groupingPressP95Ms': {
+      local: [80, 200, 280],
+      ci: [55, 23, 78],
+    },
+    'search-during-scan.groupingPressMaxMs': {
+      local: [350, 200, 550],
+      ci: [320, 159, 479],
+    },
+    'search-during-scan.publicationPressP50Ms': {
+      local: [50, 200, 250],
+      ci: [15, 8, 23],
+    },
+    'search-during-scan.publicationPressP95Ms': {
+      local: [200, 200, 400],
+      ci: [190, 92, 282],
+    },
+    'search-during-scan.publicationPressMaxMs': {
+      local: [760, 200, 960],
+      ci: [640, 318, 958],
     },
     'presses-during-scan-worker.pressP50Ms': {
       local: [50, 200, 250],

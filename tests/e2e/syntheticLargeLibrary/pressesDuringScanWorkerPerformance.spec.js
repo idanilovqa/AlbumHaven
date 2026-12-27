@@ -60,9 +60,10 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
       expect(background.readyWorkers, 'the worker process is still up').toBe(1);
     });
 
-    const presses = await steps.samplePressesDuringScan();
+    const sampled = await steps.samplePressesDuringScan();
+    const presses = sampled.press;
 
-    await steps.recordMeasurements(pressesDuringScanWorkerLocalReport, presses);
+    await steps.recordMeasurements(pressesDuringScanWorkerLocalReport, sampled);
     pressesDuringScanWorkerLocalReport.setMetricsPayload({
       query: QUERY,
       scanSearchMs: measurements.scanSearchMs.submittedMs,
@@ -72,7 +73,6 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
       pressTimeline: presses.timeline,
-      laterPresses: presses.later,
       pressP95LimitMs: PRESS_P95_LIMIT_MS,
       pressMaxLimitMs: PRESS_MAX_LIMIT_MS,
     });

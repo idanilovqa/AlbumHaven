@@ -1,7 +1,8 @@
 import { expect } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 
-import { measureInteractionToPaint, samplePresses } from '../helpers/index.js';
+import { measureInteractionToPaint, samplePresses, summarizePresses } from '../helpers/index.js';
+import { watchScanLog } from '../helpers/scanLogMarks.js';
 
 // The released «Ремиксы» MP3s are real files, so the album stays in the library through a full rescan. That
 // rescan marks the fixture's logical-only files missing for several minutes; the shard restores the database
@@ -15,11 +16,16 @@ const MAX_INTERACTION_LONG_TASK_MS = 200;
 // family, duplicate warnings and Loose Tracks answer. During a scan it waited on per-search index maintenance and
 // a library-wide Loose Tracks read (2.9 s); the during-scan budget applies.
 const EXACT_ARTIST_QUERY = ARTIST;
-// The trivial read is sampled twice. The first 100 samples (10 s) have the limits: they fall on the scan's load of
-// the stored library and, as far as the load ends sooner, on the grouping into albums. The next 300 (30 s) fall on
-// the rest of the grouping, the relation save and what follows it, and are reported without a limit; each sample's
-// time says where it fell. The rest of the scan, minutes of marking files missing, is not sampled.
-const LATER_PRESS_COUNT = 300;
+// What a rescan logs at the end of a step. The trivial read is sampled through the load of the stored library, the
+// grouping into albums and the first 20 s of the publication, where the relations are saved and the first gallery is
+// published again; each step has limits of its own, so that a slow step cannot hide in the others' many fast reads.
+const SCAN_STEP_ENDS = Object.freeze({ load: 'Scan cache read pages=', grouping: 'Library scan cache grouped' });
+export const SCAN_STEPS = Object.freeze(['load', 'grouping', 'publication']);
+const PUBLICATION_SAMPLING_MS = 20_000;
+const MAX_PRESSES = 1000;
+const MIN_PRESSES_PER_STEP = 20;
+
+export const watchScanSteps = () => watchScanLog(SCAN_STEP_ENDS);
 
 // The steps the in-process and the worker-mode target share: the same searches and the same trivial read, during
 // a full rescan started from the status menu.
@@ -65,16 +71,33 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
     // After the searches, so the samples' requests take no part in the searches' own times.
     async samplePressesDuringScan() {
       let presses = null;
-      let later = null;
       await stepLogger.step('Sample a trivial read while the rescan still runs', async () => {
         presses = await samplePresses(page);
         await expectScanStillRunning('after the last sample');
       });
-      await stepLogger.step('Sample the trivial read further into the rescan', async () => {
-        later = await samplePresses(page, { count: LATER_PRESS_COUNT });
-        await expectScanStillRunning('after the last later sample');
+      return { press: presses };
+    },
+
+    // `marks` watched the log from before the rescan started. A read belongs to the step it was sent in.
+    async samplePressesByScanStep(marks) {
+      let presses = null;
+      await stepLogger.step('Sample a trivial read through the steps of the rescan', async () => {
+        presses = await samplePresses(page, {
+          count: MAX_PRESSES,
+          until: () => Date.now() >= (marks.look().grouping ?? Infinity) + PUBLICATION_SAMPLING_MS,
+        });
+        await expectScanStillRunning('after the last sample');
       });
-      return { ...presses, later };
+      const { load, grouping } = marks.at;
+      expect(grouping, 'the rescan grouped the albums while the read was sampled').toBeGreaterThan(load);
+      const stepOf = (at) => (at < load ? 'load' : at < grouping ? 'grouping' : 'publication');
+      const byStep = Object.fromEntries(SCAN_STEPS.map((step) => [
+        step, summarizePresses(presses.timeline.filter(([at]) => stepOf(Date.parse(at)) === step)),
+      ]));
+      for (const step of SCAN_STEPS) {
+        expect(byStep[step].count, `reads sent during the ${step}`).toBeGreaterThanOrEqual(MIN_PRESSES_PER_STEP);
+      }
+      return byStep;
     },
 
     async recordMeasurements(report, presses) {
@@ -90,7 +113,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         });
       }
       // Report checkpoints for both targets; each target also writes and judges its own rows.
-      for (const [name, sampled] of [['press', presses], ['press.later', presses.later]]) {
+      for (const [name, sampled] of Object.entries(presses)) {
         for (const key of ['p50Ms', 'p95Ms', 'maxMs']) {
           await report.recordTimingCheckpoint({
             key: `${name}.${key}`,

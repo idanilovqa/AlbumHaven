@@ -15,14 +15,22 @@ function percentile(sorted, fraction) {
 }
 
 // Sends PRESS_SAMPLE_COUNT reads, one every PRESS_SAMPLE_INTERVAL_MS whether or not the one before it has been
-// answered, and returns how long the answers took. A read that fails or is refused fails the sampling. The
-// signed-in request is built once, before the first timed read.
-export async function samplePresses(page, { count = PRESS_SAMPLE_COUNT, intervalMs = PRESS_SAMPLE_INTERVAL_MS } = {}) {
+// answered, and returns how long the answers took. `until`, asked before each read, ends the sampling earlier.
+// A read that fails or is refused fails the sampling. The signed-in request is built once, before the first
+// timed read.
+export async function samplePresses(page, {
+  count = PRESS_SAMPLE_COUNT, intervalMs = PRESS_SAMPLE_INTERVAL_MS, until = () => false,
+} = {}) {
   // Each read opens its own connection (the helper's Connection: close), as a first press does.
   const request = await authenticatedPageGetRequest(page, PRESS_SAMPLE_PATH, { headers: { 'Cache-Control': 'no-store' } });
   const pending = [];
   await new Promise((resolve) => {
     const timer = setInterval(() => {
+      if (until()) {
+        clearInterval(timer);
+        resolve();
+        return;
+      }
       const sentAt = performance.now();
       const at = new Date().toISOString();
       pending.push(
@@ -44,13 +52,17 @@ export async function samplePresses(page, { count = PRESS_SAMPLE_COUNT, interval
   const samples = await Promise.all(pending);
   const failed = samples.find((sample) => sample.error);
   if (failed) throw failed.error;
-  const sorted = samples.map((sample) => Math.round(sample.ms * 10) / 10).sort((a, b) => a - b);
+  // Each read's sending time and duration, to find what the server's log says of the same moment.
+  return summarizePresses(samples.map(({ at, ms }) => [at, Math.round(ms * 10) / 10]));
+}
+
+export function summarizePresses(timeline) {
+  const sorted = timeline.map(([, ms]) => ms).sort((a, b) => a - b);
   return {
     count: sorted.length,
     p50Ms: percentile(sorted, 0.5),
     p95Ms: percentile(sorted, 0.95),
     maxMs: sorted[sorted.length - 1],
-    // Each read's sending time and duration, to find what the server's log says of the same moment.
-    timeline: samples.map(({ at, ms }) => [at, Math.round(ms * 10) / 10]),
+    timeline,
   };
 }

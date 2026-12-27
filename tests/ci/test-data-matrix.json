@@ -87388,6 +87388,30 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/quietLibraryPage.functional.spec.js",
+    "case": "FTC-GALLERY-QUIET-001 a page on a library without a change for a day asks for its view once and never again at rest",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "live-events:change-log-emptied-after-a-quiet-day"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "quiet-library-page-loads-its-view-once",
+      "keepalive-at-rest-asks-for-no-view"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:quiet-library-page"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
     "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
     "profile": "functional-core",

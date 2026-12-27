@@ -22,6 +22,8 @@ const libraryLiveEvents = {
   pendingInventoryRevision: 0,
   // Albums whose ratings changed (old and new keys of a re-keyed album): only their details are dropped.
   pendingRatedAlbumKeys: new Set(),
+  // Albums whose cover was saved: with nothing else pending, only these are read again.
+  pendingCoverAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -49,6 +51,9 @@ function noteLibraryLiveChange(message) {
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else if (String(kind) === 'covers' && !bulk.has('covers')
+        && Array.isArray(refs.cover_album_keys) && refs.cover_album_keys.length) {
+        refs.cover_album_keys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(String(key)));
       } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
@@ -121,13 +126,19 @@ function flushLibraryLiveEvents() {
   const allCollections = libraryLiveEvents.pendingAllCollections || resync;
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
+  const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
-    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
+  if (viewKinds.length) {
+    // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
+    const onlyNamedCovers = viewKinds.length === 1 && coverAlbumKeys.size > 0 && inventoryRevision === 0;
+    if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
+    else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
   if ((kinds.has('loops') || resync) && state.utility?.loopsLoaded) void loadUtilityLoops(true, { background: true });
@@ -156,6 +167,18 @@ function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
   requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
+}
+
+function refreshLibraryLiveCovers(albumKeys) {
+  const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
+  if (wait > 0) {
+    libraryLiveEvents.pendingKinds.add('covers');
+    albumKeys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(key));
+    scheduleLibraryLiveEventsFlush(wait);
+    return;
+  }
+  libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
+  void refreshAlbumsAfterCoverSave([...albumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {

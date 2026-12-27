@@ -193,7 +193,8 @@ def _json_pages(records):
 
 
 def _delete_undesired_rows(connection, table, key, library_id, desired):
-    """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order."""
+    """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
+    Each is found by its key, as in `_write_changed_rows_sql`."""
     names = ','.join(name for name, _type in key)
     wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
     undesired = []
@@ -203,26 +204,27 @@ def _delete_undesired_rows(connection, table, key, library_id, desired):
         undesired += [row_key for row_key in stored if row_key not in wanted]
     for start in range(0, len(undesired), _PAGE_ROWS):
         columns = zip(*undesired[start:start + _PAGE_ROWS])
-        connection.execute(f"""delete from {table} stored
-            using unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})
-            where stored.library_id=%(library_id)s
-              and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)}""",
+        connection.execute(f"""delete from {table} where ctid = any(array(
+              select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
+                and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
+              from unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})))""",
             {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}})
 
 
 def _write_changed_rows_sql(table, columns, key):
     """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
-    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them."""
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is a
+    scalar subquery, so it is looked up by key: as a join, a table without statistics was read whole for every page."""
     names = [name for name, _type in columns]
     key_names = [name for name, _type in key]
     compared = [name for name in names if name not in key_names]
     return f"""insert into {table} (library_id,{','.join(names)})
         select %(library_id)s,{','.join('desired.' + name for name in names)}
         from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)})
-        where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s
-          and {' and '.join(f'stored.{name}=desired.{name}' for name in key_names)}
-          and ({','.join('stored.' + name for name in compared)})
-            is not distinct from ({','.join('desired.' + name for name in compared)}))
+        where (select ({','.join('stored.' + name for name in compared)})
+              is not distinct from ({','.join('desired.' + name for name in compared)})
+            from {table} stored where stored.library_id=%(library_id)s
+              and {' and '.join(f'stored.{name}=desired.{name}' for name in key_names)}) is not true
         on conflict (library_id,{','.join(key_names)}) do update
           set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
 

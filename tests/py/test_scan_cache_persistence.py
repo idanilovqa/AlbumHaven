@@ -250,7 +250,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
-            or normalized.startswith("with desired as")
+            or (normalized.startswith("select ") and " from library.local_relation_" in normalized and "order by" in normalized)
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:

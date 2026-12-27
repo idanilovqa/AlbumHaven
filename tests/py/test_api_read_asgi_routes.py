@@ -85,6 +85,42 @@ def test_asgi_status_route_preserves_current_payload_shape(app):
     assert payload["cover_credits_backfill"] is None, "no first pass over the albums' track recordings is running"
 
 
+def test_asgi_status_reads_every_one_time_pass_in_one_hop(asgi_app, monkeypatch):
+    """A poll beside a save waits for the interpreter at every hop to another thread."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services import (
+        empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits, one_time_grouping_passes)
+
+    running, hops = {"now": 0}, {}
+
+    def reads(name, value):
+        def read(_config):
+            hops[name] = running["now"]
+            return value
+        return read
+
+    async def counted(function, *args, **kwargs):
+        running["now"] += 1
+        return await run_in_threadpool(function, *args, **kwargs)
+
+    monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", counted)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
+    monkeypatch.setattr(folder_file_counts, "backfill_progress", reads("folders", {"roots_done": 1, "roots_total": 2}))
+    monkeypatch.setattr(empty_album_retirement_backfill, "backfill_progress", reads("empty albums", {"done": 3}))
+    monkeypatch.setattr(one_time_grouping_passes, "progress", reads("grouping", "Regrouped 250 of 900 albums"))
+    monkeypatch.setattr(musicbrainz_cover_credits, "backfill_progress", reads("recordings", {"done": 4, "total": 5}))
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    payload = _decode_json(body)
+    assert status == 200
+    assert payload["folder_file_counts_backfill"] == {"roots_done": 1, "roots_total": 2}
+    assert payload["empty_album_retirement_backfill"] == {"done": 3}
+    assert payload["grouping_passes"] == "Regrouped 250 of 900 albums"
+    assert payload["cover_credits_backfill"] is None, "without the library database no album waits for recordings"
+    assert set(hops) == {"folders", "empty albums", "grouping"} and len(set(hops.values())) == 1, hops
+
+
 def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     asgi_app.state.library_state.update(
         last_error="scan failed",
@@ -5745,6 +5781,50 @@ def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monke
     assert _decode_json(body) == {"selected_series": series, "artist_groups": [], "album_count": 0,
                                   "inventory_mutation_revision": 0}
     assert calls == [series]
+
+
+def test_asgi_series_view_takes_its_page_parameters_and_says_when_it_cannot_answer_yet(app, asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services.library_browse_postgres import GalleryProjectionPending
+    from music_app.services.series_tree_projection import SeriesPagesChanged
+
+    asked = []
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_series_payload(self, *, query_params=None):
+            asked.append(dict(query_params))
+            if query_params.get("gallery_cursor") == "pending":
+                raise GalleryProjectionPending("not yet")
+            if query_params.get("gallery_cursor") == "old":
+                raise SeriesPagesChanged("The series changed; restart required.")
+            if query_params.get("gallery_cursor") == "broken":
+                raise ValueError("Invalid gallery cursor.")
+            return {"selected_series": "s", "artist_groups": [], "album_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
+    page = {"series": "s", "surface": "albums", "gallery_page_size": "50", "gallery_cursor": "next", "omit_sidebar": "1"}
+    assert _run_asgi_request(asgi_app, "GET", "/view-data", query=page)[0] == 200
+    assert asked == [page]
+    for again in ({"gallery_through": "end"}, {"gallery_through_album": "7"},
+                  # The gallery's restart: its group on screen, a page size of its own.
+                  {"gallery_anchor_artist": "Long Meadow", "gallery_page_size": "50"}):
+        assert _run_asgi_request(asgi_app, "GET", "/view-data", query={"series": "s", **again})[0] == 200
+
+    # The client asks a pending gallery again by itself; a wrong cursor is the request's own fault.
+    status, headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "pending"})
+    assert (status, headers["retry-after"], _decode_json(body)["code"]) == (503, "1", "gallery_projection_pending")
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "broken"})
+    assert (status, _decode_json(body)) == (400, {"ok": False, "error": "Invalid gallery cursor."})
+    # The series changed under the reader: the client starts its gallery again.
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "old"})
+    assert (status, _decode_json(body)["restart_required"]) == (409, True)
 
 
 def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_app, monkeypatch):

@@ -465,7 +465,8 @@ def test_live_the_one_time_pass_queues_a_join_stored_before_stored_joins_queued_
             "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
         assert queued == {main["id"], bonus["id"]}, "the joined record's two albums, not the one kept apart"
         assert woken == [{}]
-        assert apply_bonus_joins(connection, library_id, sorted(queued)) == (bonus["album_key"], main["album_key"])
+        assert apply_bonus_joins(connection, library_id, sorted(queued)) == tuple(
+            sorted((bonus["album_key"], main["album_key"])))
         assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
         connection.rollback()
 

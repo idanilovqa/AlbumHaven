@@ -49,7 +49,7 @@ print(json.dumps({"files": files}))
 // After a scan indexed it: the album matched to its release, and its Edits Queue rows compared, as after a matching
 // run.
 const MATCH = String.raw`
-import json, sys
+import json, sys, time
 import psycopg
 from psycopg.rows import dict_row
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
@@ -72,7 +72,21 @@ with connect(database_url) as connection:
                        " media, refreshed_at) values (%s, %s, %s, %s, %s, now())",
                        (release, group, album, json.dumps(credit), json.dumps(media)))
     # The app runs with its workers on: its matcher may have stored its own decision for the new album already, and
-    # would decide the album again under an older matcher version. The fixture's decision replaces it, pinned.
+    # would decide the album again under an older matcher version. The fixture's decision replaces it, pinned, and
+    # the flags it raised go with it, as when a release is chosen in the app. A run at work ends first.
+    deadline = time.monotonic() + 60
+    while connection.execute(
+            "select 1 from ops.metadata_enrichment_jobs jobs join library.local_albums albums"
+            " on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id"
+            " where albums.id = %s and jobs.state = 'leased' limit 1", (found["id"],)).fetchone():
+        connection.commit()
+        if time.monotonic() > deadline:
+            raise RuntimeError("the matcher is still at work on the fixture's artist after 60 s")
+        time.sleep(0.25)
+    connection.execute("delete from library.musicbrainz_contribution_flags flags using library.local_albums albums"
+                       " where albums.id = %s and flags.library_id = albums.library_id"
+                       " and flags.album_key = albums.album_key and flags.target_kind = 'album'"
+                       " and flags.source = 'automatic'", (found["id"],))
     connection.execute("delete from library.local_album_musicbrainz_releases decided using library.local_albums albums"
                        " where albums.id = %s and decided.library_id = albums.library_id"
                        " and decided.album_key = albums.album_key", (found["id"],))

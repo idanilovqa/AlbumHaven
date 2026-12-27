@@ -117,6 +117,10 @@ class Cursor:
     def fetchall(self):
         return deepcopy(self.rows)
 
+    def fetchmany(self, size):
+        taken, self.rows = self.rows[:size], self.rows[size:]
+        return deepcopy(taken)
+
 
 class ScanConnection:
     def __init__(self, rows=()):

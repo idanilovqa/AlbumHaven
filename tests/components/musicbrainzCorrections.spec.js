@@ -120,10 +120,9 @@ const QUEUE_ROWS = {
   ],
 };
 
-// Shows the one-page Edits Queue with the given sections' rows (waiting for approval first) and, unless left out,
-// the queued look ups.
-async function showQueue(page, { sections = ['review', 'applied'], lookups = true, unsaved = false } = {}) {
-  await page.evaluate(([listed, withLookups, withUnsaved]) => {
+// Shows the one-page Edits Queue with the given sections' rows (waiting for approval first).
+async function showQueue(page, { sections = ['review', 'applied'], unsaved = false } = {}) {
+  await page.evaluate(([listed, withUnsaved]) => {
     const pages = {};
     const bySection = {};
     const merged = new Map();
@@ -148,11 +147,6 @@ async function showQueue(page, { sections = ['review', 'applied'], lookups = tru
     Object.assign(editsQueue, {
       settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 9, sections: bySection,
       kinds: [...merged.values()], selected: new Set(), pages,
-      queueStartsAt: '2026-11-16T11:20:00Z',
-      lookups: withLookups ? [
-        { request_id: 9, target_kind: 'album', album_key: 'live', album_title: 'Live At Fixture Hall', artist_name: 'Fixture Theatre', year: 2004, requested_at: '2026-11-16T10:20:00Z' },
-        { request_id: 10, target_kind: 'artist', local_artist_id: 41, artist_name: 'Fixture Quartet', requested_at: '2026-11-16T10:22:00Z' },
-      ] : [],
     });
     // Decisions answer at once and are recorded; the counts stay as shown.
     window.sentDecisions = [];
@@ -173,7 +167,7 @@ async function showQueue(page, { sections = ['review', 'applied'], lookups = tru
       discard: (id) => { window.discardedSaves.push(id); saves = saves.filter((save) => save.id !== id); listeners.forEach((listener) => listener()); } };
     applyEditsQueueUnsavedKind();
     renderUtilityEditsQueue();
-  }, [sections.map((section) => [section, QUEUE_ROWS[section]]), lookups, unsaved]);
+  }, [sections.map((section) => [section, QUEUE_ROWS[section]]), unsaved]);
 }
 
 // Holds a row still for longer than the track tables' hold, then lets go: the row is selected.
@@ -208,7 +202,7 @@ const queueRow = (detail, text) => detail.getByRole('row').filter({ hasText: tex
 
 test('R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair', async ({ page }) => {
   await mount(page);
-  await showQueue(page, { sections: ['review'], lookups: false });
+  await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
 
   await expect(page.locator('.utility-sidebar')).toBeHidden();
@@ -261,7 +255,7 @@ test('R4: changes waiting for approval are a table per kind with full album cont
 
 test('R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it', async ({ page }) => {
   await mount(page);
-  await showQueue(page, { sections: ['review'], lookups: false });
+  await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
   const top = detail.locator('[data-edits-queue-top]');
   const copper = queueRow(detail, 'Copper Hills');
@@ -331,7 +325,7 @@ test('D2-08: a row\'s text highlights with the mouse and copies without selectin
   // The library document confines a highlight to the table it started in (gallery-main-interactions.js installs it).
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/trigger-anchor.js') });
   await page.evaluate(() => installPanelSelectionBoundary());
-  await showQueue(page, { sections: ['review'], lookups: false });
+  await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
   const top = detail.locator('[data-edits-queue-top]');
   const selected = detail.locator('[data-edits-queue-row][aria-selected="true"]');
@@ -409,7 +403,7 @@ async function mountQueueWithHistory(page, viewport) {
       // The queue's reads and every change sent.
       if (path === '/api/musicbrainz/corrections/edits' || method === 'POST') server.requests.push(`${method} ${path}`);
       if (path === '/api/musicbrainz/corrections/edits') return reply(queue());
-      if (path === '/api/musicbrainz/lookups') return reply({ queued: [], queued_next: null });
+      if (path === '/api/musicbrainz/lookups') return reply({ batches: [] });
       if (path === '/api/musicbrainz/corrections/clear-applied') { server.cleared = true; return reply({}); }
       if (path === '/api/musicbrainz/corrections/history/undo' && method === 'POST') { server.undone = true; return reply({ undone: true }); }
       if (path.startsWith('/utilities/log-history')) {
@@ -494,7 +488,7 @@ async function readQueueFrom(page, sections) {
     window.fetch = async (url, options = {}) => {
       const path = String(url).split('?')[0];
       if (options.method === 'POST') window.sentChanges.push([path, JSON.parse(options.body || '{}')]);
-      const body = options.method === 'POST' ? { decided: 1 } : path === '/api/musicbrainz/lookups' ? { queued: [], queued_next: null }
+      const body = options.method === 'POST' ? { decided: 1 } : path === '/api/musicbrainz/lookups' ? { batches: [] }
         : { write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null },
           sections: { review: section(listed.review), applied: section(listed.applied) } };
       return { ok: true, status: 200, json: async () => body };
@@ -607,13 +601,13 @@ for (const [name, viewport] of VIEWPORTS) {
 
 test('R4: Clear applied sits beside Undo all at its size and is enabled only with applied changes', async ({ page }) => {
   await mount(page);
-  await showQueue(page, { sections: ['review'], lookups: false });
+  await showQueue(page, { sections: ['review'] });
   const detail = page.locator('#utility-problematic-detail');
   const top = detail.locator('[data-edits-queue-top]');
   const clear = top.getByRole('button', { name: 'Clear applied' });
   await expect(clear).toBeDisabled();
 
-  await showQueue(page, { lookups: false });
+  await showQueue(page);
   await expect(clear).toBeEnabled();
   const box = async (name) => top.getByRole('button', { name, exact: true }).evaluate((node) => {
     const rect = node.getBoundingClientRect();
@@ -625,7 +619,7 @@ test('R4: Clear applied sits beside Undo all at its size and is enabled only wit
   expect(cleared.size).toBe(undo.size);
 });
 
-test('R4: one page lists every kind, waiting first, each row with its own state, and the queued look ups last', async ({ page }) => {
+test('R4: one page lists every kind, waiting first, each row with its own state', async ({ page }) => {
   await mount(page);
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
@@ -633,8 +627,7 @@ test('R4: one page lists every kind, waiting first, each row with its own state,
   await expect(detail.getByRole('tab')).toHaveCount(0);
   await expect(detail.locator('.album-track-table__disc-heading')).toHaveText([
     'Edition or version suffix1 album, 1 change', 'Album artist: a different name3 albums, 3 changes',
-    'Track title: substantial change1 album, 2 changes', 'Case only1 album, 2 changes', 'Accents1 album, 1 change',
-    'MusicBrainz look ups2 queued']);
+    'Track title: substantial change1 album, 2 changes', 'Case only1 album, 2 changes', 'Accents1 album, 1 change']);
   // A change applied automatically says so and can be undone; an undone one says so, with no button.
   const quiet = queueRow(detail, 'quiet water');
   await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
@@ -686,19 +679,6 @@ test('R4: an Edit Tags save the server never answered is listed in its fields\' 
   await expect(queueRow(detail, /Chamber Folk/)).toHaveCount(0);
   await expect(detail.locator('.album-track-table__disc-heading').filter({ hasText: 'Other tags' })).toHaveCount(0);
   expect(await page.evaluate(() => [window.discardedSaves, window.sentDecisions])).toEqual([['save-1'], []]);
-});
-
-test('E2: the last section lists queued look ups with when they start, in the same list', async ({ page }) => {
-  await mount(page);
-  await showQueue(page);
-  const detail = page.locator('#utility-problematic-detail');
-
-  const rows = detail.locator('[data-edits-queue-lookups] .edits-queue-entry');
-  await expect(rows.locator('.navigation-tree-item--wide .utility-list-item-title')).toHaveText(['Live At Fixture Hall', 'Fixture Quartet']);
-  await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('Release · Fixture Theatre · 2004 — queued ');
-  await expect(rows.first().locator('.utility-list-item-subtitle')).toContainText('starts by itself at ');
-  await expect(rows.nth(1).locator('.utility-list-item-subtitle')).toContainText('Artist — queued ');
-  await expect(rows.nth(1).locator('.navigation-tree-artwork .album-artbox')).toHaveAttribute('aria-label', 'Artwork for Fixture Quartet');
 });
 
 test('I1: album details show the a.k.a. title dimmed, at the title size, after the title and before the year', async ({ page }) => {
@@ -802,7 +782,7 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
       folder_name: '2018 - Fixture Avenue - Ember Season', release_mbid: '00000000-0000-4000-8000-0000000000c3' };
     const listed = { ...row, id: editsQueueRowId(row) };
     Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 0, selected: new Set(),
-      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] }, lookups: [],
+      sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] },
       kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
       pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
     renderUtilityEditsQueue();
@@ -895,7 +875,7 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
     const split = [make('Fixture Tidewater Hours', 'Fixture Kite', 'split', 'one_file_split', 'pending')];
     const cue = [make('Fixture Northbound Static', 'The Fixture Engines', 'cue', 'one_file_cue', 'pending'),
       make('Fixture Salt and Cedar', 'Fixture Halloway', 'cue', 'one_file_cue', 'approved', { reason: 'The CUE sheet could not be written.' })];
-    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 1, selected: new Set(), lookups: [],
+    Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 1, selected: new Set(),
       sections: { review: [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'one_file_cue', albums: 2, rows: 2 }] },
       kinds: [{ kind: 'one_file_split', albums: 1, rows: 1, sections: ['review'] }, { kind: 'one_file_cue', albums: 2, rows: 2, sections: ['review'] }],
       pages: { 'review:one_file_split': { rows: split, nextAfter: null }, 'review:one_file_cue': { rows: cue, nextAfter: null } } });
@@ -939,7 +919,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       const again = { ...convert[0], section: 'review', state: 'pending', old_file: null, made: null };
       const kinds = [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'files_convert', albums: 1, rows: 1 }];
       Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
-        writeCount: 0, selected: new Set(), lookups: [], sections: { review: [kinds[1]], applied: kinds },
+        writeCount: 0, selected: new Set(), sections: { review: [kinds[1]], applied: kinds },
         kinds: [{ ...kinds[0], sections: ['applied'] }, { ...kinds[1], sections: ['review', 'applied'] }],
         pages: { 'applied:one_file_split': { rows: split, nextAfter: null }, 'applied:files_convert': { rows: convert, nextAfter: null },
           'review:files_convert': { rows: [{ ...again, id: editsQueueRowId(again) }], nextAfter: null } } });
@@ -1004,7 +984,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
         current_value: 'WavPack', proposed_value: '3', kind: 'files_convert', state: 'pending',
         release_mbid: '00000000-0000-4000-8000-0000000000c5' };
       Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
-        writeCount: 0, selected: new Set(), lookups: [], sections: { review: kinds },
+        writeCount: 0, selected: new Set(), sections: { review: kinds },
         kinds: [{ ...kinds[0], sections: ['review'] }],
         pages: { 'review:files_convert': { rows: [{ ...row, id: editsQueueRowId(row) }], nextAfter: null } } });
       renderUtilityEditsQueue();
@@ -1097,27 +1077,6 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   for (const right of lines) expect(actions.left - right, 'room before the buttons').toBeGreaterThanOrEqual(12);
 });
 
-test('P2: on a phone the Edits Queue look ups keep open/remove within the screen', async ({ page }) => {
-  await mount(page, { width: 390, height: 844, phone: true });
-  await showQueue(page);
-  const detail = page.locator('#utility-problematic-detail');
-
-  await expect(page.locator('.utility-sidebar')).toBeHidden();
-  await expect(detail.getByRole('tab')).toHaveCount(0);
-  const rows = detail.locator('[data-edits-queue-lookups] .edits-queue-entry');
-  await expect(rows).toHaveCount(2);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-  for (const index of [0, 1]) {
-    for (const name of [/^Open /, /^Remove /]) {
-      const box = await rows.nth(index).getByRole('button', { name }).boundingBox();
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(390);
-    }
-    const name = await rows.nth(index).locator('.utility-list-item-title').boundingBox();
-    expect(name.width).toBeGreaterThan(80);
-  }
-});
-
 // The Grouped/Flat, selection, bulk and Write line stays at the top of the Edits Queue while a
 // long list scrolls, on desktop and phone; no row hides under it.
 for (const phone of [false, true]) {
@@ -1130,7 +1089,7 @@ for (const phone of [false, true]) {
           proposed_value: `Song ${index}`, kind: 'case', state: 'applied', section: 'applied' };
         return { ...row, id: editsQueueRowId(row) };
       });
-      Object.assign(editsQueue, { selected: new Set(), lookups: [],
+      Object.assign(editsQueue, { selected: new Set(),
         settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 80,
         sections: { review: [], applied: [{ kind: 'case', albums: 80, rows: 80 }] },
         kinds: [{ kind: 'case', albums: 80, rows: 80, sections: ['applied'] }], pages: { 'applied:case': { rows, nextAfter: null } } });
@@ -1619,7 +1578,7 @@ test('R7: opened at a change on a later page, the queue reads on through its alb
     window.setUtilityActiveTab = (tab) => { state.utility.activeTab = tab; };
     window.openUtilityModal = () => { void loadUtilityEditsQueue(true); };
     window.fetch = async (url) => {
-      if (url.startsWith('/api/musicbrainz/lookups')) return json({ queued: [] });
+      if (url.startsWith('/api/musicbrainz/lookups')) return json({ batches: [] });
       if (url.startsWith('/api/musicbrainz/corrections/edits/')) {
         window.pageReads.push(url);
         // Each page follows its cursor, as the server's do: the read through the album, then the list's read-ahead.
@@ -1706,7 +1665,7 @@ function blinkPlacement(row) {
 for (const width of [1024, 1280]) {
   test(`R8: at ${width} px the Edits Queue tables scroll inside their pane, nothing passes its edge, and every action stays reachable`, async ({ page }) => {
     await mount(page, { width, height: 800 });
-    await showQueue(page, { lookups: false });
+    await showQueue(page);
 
     const { paneOverflow, tables } = await localTables(page);
     expect(paneOverflow).toBe(0);
@@ -1734,7 +1693,7 @@ for (const width of [1024, 1280]) {
 
 test('R8: at a 1024 px window the Edits Queue table fits with no sideways scroll, and every Undo sits whole inside its table', async ({ page }) => {
   await mount(page, { width: 1024, height: 800 });
-  await showQueue(page, { lookups: false });
+  await showQueue(page);
   const tables = await page.locator('#utility-problematic-detail .compact-data-table[id^="edits-queue-"]').evaluateAll((all) => all.map((table) => {
     const frame = table.getBoundingClientRect();
     const left = frame.left + table.clientLeft;
@@ -1752,7 +1711,7 @@ test('R8: at a 1024 px window the Edits Queue table fits with no sideways scroll
 
 test('R8: at 1024 px a blinking Edits Queue row shows its whole blink inside its scrolling table', async ({ page }) => {
   await mount(page, { width: 1024, height: 800 });
-  await showQueue(page, { sections: ['review'], lookups: false });
+  await showQueue(page, { sections: ['review'] });
 
   const placement = await blinkPlacement(page.locator('#utility-problematic-detail').getByRole('row').filter({ hasText: 'Lantern Sng' }));
   expect(placement).toEqual({ name: 'album-track-table-found', inset: true, left: true, top: true, bottom: true, stripeShown: true });
@@ -1819,7 +1778,7 @@ async function readSearchableQueue(page, { albums = 40 } = {}) {
     window.queueReads = [];
     window.fetch = async (url, options = {}) => {
       const target = new URL(String(url), 'http://queue.test');
-      if (target.pathname === '/api/musicbrainz/lookups') return { ok: true, status: 200, json: async () => ({ queued: [], queued_next: null }) };
+      if (target.pathname === '/api/musicbrainz/lookups') return { ok: true, status: 200, json: async () => ({ batches: [] }) };
       if (options.method === 'POST') return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
       const query = target.searchParams.get('query') || '';
       window.queueReads.push(query);

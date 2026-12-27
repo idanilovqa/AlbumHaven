@@ -59,6 +59,28 @@ def test_a_disc_of_live_versions_of_the_albums_songs_is_a_bonus_disc():
     assert _main(live) == {"main_disc_count": 1, "source": "standard_edition_songs"}
 
 
+def test_a_disc_of_live_takes_only_their_recordings_name_so_is_a_bonus_disc():
+    # Titled exactly like the album's songs, on a disc without a title: MusicBrainz notes the takes on the recordings.
+    split = _edition(12, SONGS[:4], SONGS[4:], own_recordings=True)
+    assert _main(split)["main_disc_count"] == 2
+    for track in split["media"][1]["tracks"]:
+        track["recording_note"] = "live, 1997-05-03: Harbour Hall"
+    assert _main(split) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+    # A new mix of the album is still its songs.
+    for track in split["media"][1]["tracks"]:
+        track["recording_note"] = "2011 mix"
+    assert _main(split)["main_disc_count"] == 2
+
+
+def test_a_group_browse_reads_each_recordings_note():
+    from music_app.services.musicbrainz_client import _group_release
+
+    [medium] = _group_release({"id": _id(1), "title": "Glass", "media": [{"position": 1, "track-count": 2, "tracks": [
+        {"title": "Low Tide", "length": 1000, "recording": {"id": _id(2), "disambiguation": "demo"}},
+        {"title": "High Tide", "length": 1000, "recording": {"id": _id(3), "disambiguation": ""}}]}]})["media"]
+    assert [track.get("recording_note") for track in medium["tracks"]] == ["demo", None]
+
+
 def test_the_same_songs_as_the_editions_own_recordings_are_still_the_albums_songs():
     # A remaster lists its own recordings: the titles carry it.
     remaster = _edition(5, SONGS[:4], SONGS[4:], own_recordings=True)

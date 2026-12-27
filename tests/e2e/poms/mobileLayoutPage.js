@@ -1041,6 +1041,11 @@ export class MobileLayoutPage {
     await expect(this.trackTable).toBeVisible();
   }
 
+  async openFirstAlbumBody() {
+    await this.galleryCards.first().locator('.album-meta-row').click();
+    await expect(this.trackTable).toBeVisible();
+  }
+
   async playRow(index) { await this.albumRows.nth(index).locator('.album-track-table__title').click(); }
 
   /** Album Details' track list as it reads from top to bottom: each disc heading, subsection heading, song (its
@@ -1053,7 +1058,10 @@ export class MobileLayoutPage {
       if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
       if (node.matches('.album-track-table__row')) {
         const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';
-        return `song: ${number} ${text(node.querySelector('.album-track-table__title-text'))}`;
+        // A title with a badge has its text in an element of its own; any other title's text comes first in it.
+        const title = node.querySelector('.album-track-table__title');
+        const own = title?.querySelector('.album-track-table__title-text') || title;
+        return `song: ${number} ${text(own?.firstChild)}`;
       }
       return `length: ${text(node)}`;
     }));
@@ -1174,6 +1182,16 @@ export class MobileLayoutPage {
     return this.artistTreeEntries.evaluateAll(
       (nodes) => nodes.map((node) => node.getAttribute('data-sidebar-artist')),
     );
+  }
+
+  // One album's title on its card, by the album's key.
+  galleryCardTitle(albumKey) {
+    return this.galleryCardTitles.and(this.page.locator(`[data-album-key=${JSON.stringify(albumKey)}]`));
+  }
+
+  async readGalleryCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the drawn cards' album keys in order, at one moment
+    return this.galleryCardTitles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-album-key')));
   }
 
   async readPageHeaderSummaryGeometry() {

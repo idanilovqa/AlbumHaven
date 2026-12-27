@@ -7129,8 +7129,7 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/musicbrainz/corrections/edits",
-          "/api/musicbrainz/lookups"
+          "/api/musicbrainz/corrections/edits"
         ],
         "forbidden": []
       }
@@ -7159,7 +7158,7 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueJson",
-      "action": "Read the Edits Queue sections, its look ups and one page of a kind",
+      "action": "Read the Edits Queue sections and one page of a kind",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueJson:request:fetch"
       ],
@@ -7175,8 +7174,7 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/edits",
-          "/api/musicbrainz/corrections/edits/*",
-          "/api/musicbrainz/lookups"
+          "/api/musicbrainz/corrections/edits/*"
         ],
         "forbidden": [
           "/view-data",
@@ -7195,76 +7193,10 @@
       "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
       "performanceTargets": [],
       "budgets": {
-        "requests": 3
+        "requests": 2
       },
-      "testIdentity": "request capture: the Edits Queue opens in one read of its corrections, with the first page of each open kind, and one of its look ups",
+      "testIdentity": "request capture: the Edits Queue opens in one read of its corrections, with the first page of each open kind",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
-    },
-    {
-      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueLookups",
-      "action": "Read the first page of the waiting look ups of the Edits Queue (at most 100) when it opens and after an action, however long the queue is",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueLookups:request:readEditsQueueJson"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/lookups"
-        ],
-        "forbidden": []
-      }
-    },
-    {
-      "id": "js:runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups",
-      "action": "Read the next page of the waiting look ups (at most 100), after the last one listed, when the end of their list comes into view; one read at a time",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups:request:readEditsQueueJson"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/lookups"
-        ],
-        "forbidden": []
-      }
-    },
-    {
-      "id": "js:runtime/musicbrainz-corrections.js#removeEditsQueueLookup",
-      "action": "sendEditsQueueChange requests installed by removeEditsQueueLookup",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#removeEditsQueueLookup:request:sendEditsQueueChange"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/lookups/*"
-        ],
-        "forbidden": []
-      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#renderUtilityEditsQueue",
@@ -7342,7 +7274,7 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueChange",
-      "action": "Send one Edits Queue change: auto submit, a row decision (picked rows or all of a section) or a removed look up",
+      "action": "Send one Edits Queue change: auto submit, or a row decision (picked rows or all of a section)",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#sendEditsQueueChange:request:fetch"
       ],
@@ -7358,8 +7290,7 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/corrections/settings",
-          "/api/musicbrainz/corrections/rows/*",
-          "/api/musicbrainz/lookups/*"
+          "/api/musicbrainz/corrections/rows/*"
         ],
         "forbidden": [
           "/view-data",
@@ -7378,7 +7309,7 @@
       "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
       "performanceTargets": [],
       "budgets": {
-        "requests": 4
+        "requests": 3
       },
       "testIdentity": "request capture: Edits Queue changes reach only their own endpoints, once per action",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
@@ -7450,41 +7381,6 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd",
-      "action": "The end of the Edits Queue's listed look ups comes into view: the next page (at most 100) is read once and its entries are added below the listed ones; nothing else is drawn",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd:observer:IntersectionObserver"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-corrections.js"
-      ],
-      "rules": [
-        "BI-09"
-      ],
-      "workClass": "page",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 1,
-        "production": 500
-      },
-      "budgets": {
-        "requests": 1,
-        "renderCommits": 0,
-        "domMutations": 1,
-        "domQueries": 4,
-        "markupBytes": 6000,
-        "observers": 1
-      },
-      "growth": {
-        "metric": "markupBytes",
-        "largeMinusSmallMax": 0
-      },
-      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
-      "testIdentity": "bounded interaction: the end of the look ups coming into view reads one page and adds only its entries, however many are listed",
-      "performanceTargets": [],
-      "rollback": "Read every page of the look ups in readEditsQueueLookups again and remove watchEditsQueueLookupsEnd and readMoreEditsQueueLookups; their entries are removed with them."
-    },
-    {
       "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",
       "action": "The open Edits Queue kinds the opening left out fill in by themselves: one read on its way at most, in the order shown, a kind in view first; a read is one section's first page of one kind (50 albums at most), so the chain is at most one read per kind and section, whatever the queue holds, and it ends when the Edits Queue is left",
       "entrypoints": [
@@ -7519,10 +7415,10 @@
       "rollback": "Read every open kind's first page with the opening again (edits_queue_sections without _first_screen_kinds) and remove watchEditsQueueUnreadKinds; this entry is removed with it."
     },
     {
-      "id": "js:runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzSearchItems",
-      "action": "fetch requests installed by appendAlbumMenuMusicBrainzSearchItems",
+      "id": "js:runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem",
+      "action": "Read one album's target by its key when its menu opens, to word and add MusicBrainz Info",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzSearchItems:request:fetch"
+        "js:music_app/static/js/runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzInfoItem:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/musicbrainz-lookups.js"
@@ -18131,22 +18027,6 @@
       "rollback": "Live Postgres, migration 0369: GET /sync reads one keyed sync row. Reverting removes the route; the client then has no progress to follow."
     },
     {
-      "id": "py:routes/musicbrainz_enrichment_asgi.py#remove_queued_lookup",
-      "action": "Serve DELETE /{request_id}",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_enrichment_asgi.py#remove_queued_lookup:route:DELETE /{request_id}"
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#request_lookup",
       "action": "Serve POST ",
       "entrypoints": [
@@ -19261,7 +19141,7 @@
     },
     {
       "id": "py:services/album_separation_drain.py#_drain_in_process",
-      "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside between batches",
+      "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside and resting between batches",
       "entrypoints": [
         "py:music_app/services/album_separation_drain.py#_drain_in_process:background:executor"
       ],

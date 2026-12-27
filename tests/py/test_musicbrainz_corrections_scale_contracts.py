@@ -86,8 +86,6 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
-        if "from ops.musicbrainz_lookup_requests" in sql and "limit %(limit)s" in sql:
-            return params["limit"]  # a search's found look ups by the text's index (0935), each with its album by key
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
             # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
             return 2 * params["limit"]
@@ -162,14 +160,11 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
 def test_correction_refresh_contract_reads_only_changed_albums_at_production_album_count(monkeypatch):
     started: list[tuple] = []
 
-    class _CapturedThread:
-        def __init__(self, *, target, args, **_kwargs):
-            self.call = (target, args)
+    class _CapturedExecutor:
+        def submit(self, target, *args):
+            started.append((target, args))
 
-        def start(self):
-            started.append(self.call)
-
-    monkeypatch.setattr(corrections.threading, "Thread", _CapturedThread)
+    monkeypatch.setattr(corrections, "_REFRESH_EXECUTOR", _CapturedExecutor())
     monkeypatch.setattr(corrections, "_REFRESH_ENABLED", {URL})
     monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
     monkeypatch.setattr(corrections, "_ON_CHANGE", {URL: lambda _keys: None})

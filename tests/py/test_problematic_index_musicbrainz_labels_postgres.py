@@ -8,6 +8,8 @@ flagged album with no other problem is an item of its own. Only the library owne
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -114,6 +116,55 @@ def test_live_a_flag_on_a_listed_album_marks_it_and_the_page_reads_the_label_fro
     _sql(fixture, "delete from library.musicbrainz_contribution_flags where album_key = %(album_key)s", dict(plain))
     assert _marked(fixture, plain), "clearing the flag marks the album again"
     assert NO_INFO not in _by_name(_page(fixture))["Plain Album"]["problem_reasons"]
+
+
+def _decide(fixture, album, source):
+    _sql(fixture, "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                  " values (%(mbid)s, 'Plain Album', now()) on conflict (mbid) do nothing", {"mbid": RELEASE})
+    _sql(fixture, "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                  " values (%(mbid)s, %(mbid)s, 'Plain Album', now()) on conflict (mbid) do nothing", {"mbid": RELEASE})
+    _sql(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                  " release_group_mbid, release_mbid, decision_source, matcher_version, observed_at)"
+                  " values (%(library_id)s, %(album_key)s, 'release', %(mbid)s, %(mbid)s, %(source)s, 1, now())",
+         {**album, "mbid": RELEASE, "source": source})
+
+
+def _flags(fixture, album):
+    return {(row["source"], row["reason"]) for row in _sql(
+        fixture, "select source, reason from library.musicbrainz_contribution_flags where album_key = %(album_key)s",
+        dict(album))}
+
+
+def test_live_0946_clears_the_matchers_flags_of_a_release_chosen_by_hand_and_the_list_follows(labelled_library):
+    fixture = labelled_library
+    chosen, matched = _album(fixture, "Plain Album"), _album(fixture, "Quiet Album")
+    matcher = {("automatic", reason) for reason in (
+        "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete")}
+    others = {("automatic", "musicbrainz_track_length_missing"), ("manual", "missing_from_musicbrainz")}
+    _decide(fixture, chosen, "manual")
+    _decide(fixture, matched, "automatic")
+    for album in (chosen, matched):
+        for source, reason in matcher | others:
+            _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key,"
+                          " source, reason) values (%(library_id)s, 'album', %(album_key)s, %(source)s, %(reason)s)",
+                 {**album, "source": source, "reason": reason})
+    before = _page(fixture, reasons=(NO_INFO,), query="album")
+    assert {item["name"] for item in before["items"]} == {"Plain Album", "Quiet Album"}
+    _clear_marks(fixture)
+
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0946_clear_matcher_flags_of_releases_chosen_by_hand.sql").read_text(encoding="utf-8")
+    _sql(fixture, migration)
+
+    assert _flags(fixture, chosen) == others, "the user's own flag and a note on the release stay"
+    assert _flags(fixture, matched) == matcher | others, "the matcher's own decision keeps its flags"
+    assert _marked(fixture, chosen) and not _marked(fixture, matched), "only the cleared album is evaluated again"
+    after = _page(fixture, reasons=(NO_INFO,), query="album")
+    assert [item["name"] for item in after["items"]] == ["Quiet Album"], "the filtered list no longer holds it"
+    assert NO_INFO not in _by_name(_page(fixture))["Plain Album"]["problem_reasons"]
+    _clear_marks(fixture)
+    _sql(fixture, migration)
+    assert not _marked(fixture, matched) and not _marked(fixture, chosen), "a second run finds nothing"
 
 
 def test_live_a_leftover_set_labels_its_album_and_an_unchanged_rewrite_marks_nothing(labelled_library):

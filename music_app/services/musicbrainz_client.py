@@ -322,15 +322,20 @@ def _group_release(release: JsonDict) -> JsonDict:
             "media": [{"position": _integer(medium.get("position")), "tracks": _marked_tracks([
                 {"position": index, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
                  "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
-                 if isinstance(track.get("recording"), dict) else None, **_recording_mark(track)}
+                 if isinstance(track.get("recording"), dict) else None, **_recording_mark(track),
+                 # What tells a live or demo take titled as the album's song from that song.
+                 **({"recording_note": note} if (note := _recording_note(track)) else {})}
                 for index, track in enumerate(_audio_tracks(medium), start=1)], release, medium)} for medium in media]}
+
+
+def _recording_note(track: JsonDict) -> str:
+    recording = track.get("recording")
+    return _text(recording.get("disambiguation")) if isinstance(recording, dict) else ""
 
 
 def _recording_mark(track: JsonDict) -> JsonDict:
     """A track whose recording's note names it instrumental ("instrumental version"), marked so."""
-    recording = track.get("recording")
-    return {"instrumental": True} if isinstance(recording, dict) \
-        and names_instrumental(recording.get("disambiguation")) else {}
+    return {"instrumental": True} if names_instrumental(_recording_note(track)) else {}
 
 
 def _marked_tracks(tracks: list[JsonDict], release: JsonDict, medium: JsonDict) -> list[JsonDict]:
@@ -684,19 +689,21 @@ class MusicBrainzClient:
 
     def search_recordings(self, title: object, artist_mbids: list[object], *, limit: int = 25,
                           track_count: int | None = None, credit_name: object = None,
-                          credit_within: tuple[str, ...] = ()) -> JsonDict:
+                          credit_within: tuple[str, ...] = (), on_release: object = None) -> JsonDict:
         """Recordings titled like a local track and credited to one of ``artist_mbids`` (or,
         without them, to an artist named like ``credit_name``, or with ``credit_within`` by one of
         those names, each a phrase), with each one's credited artists and their names and the releases it is on (for
         a split name's undecided album); with ``track_count``, only on a medium of that many tracks
-        and naming only its releases of that many tracks."""
-        query_title = _text(title)
+        and naming only its releases of that many tracks. ``on_release`` asks by a release's title instead of any
+        artist (a loose track whose artist tag is wrong)."""
+        query_title, release = _text(title), _text(on_release)
         artists = [mbid for mbid in (_valid_mbid(value) for value in artist_mbids) if mbid]
         name = _text(credit_name)
-        if not query_title or not (artists or name):
+        if not query_title or not (artists or name or release):
             return {"classification": "invalid_request", "recordings": []}
         query_text = (f'recording:"{_escape_phrase(query_title)}" AND '
                       + ("(" + " OR ".join(f"arid:{mbid}" for mbid in artists) + ")" if artists
+                         else f'release:"{_escape_phrase(release)}"' if release
                          else "artist:(" + " OR ".join(f'"{_escape_phrase(held)}"' for held in credit_within) + ")"
                          if credit_within
                          else f'artist:"{_escape_phrase(name)}"'))
@@ -722,6 +729,16 @@ class MusicBrainzClient:
                     _valid_mbid(release.get("id")) for release in raw.get("releases") or []
                     if isinstance(release, dict)
                     and (not track_count or _integer(release.get("track-count")) == int(track_count))) if mbid],
+                # For one loose track (musicbrainz_loose_tracks): how long it is and what it was released on.
+                "length": _integer(raw.get("length")),
+                "releases": [{
+                    "title": _text(release.get("title")), "status": _text(release.get("status")),
+                    "release_group": {
+                        "id": _valid_mbid(group.get("id")), "title": _text(group.get("title")),
+                        "type": _text(group.get("primary-type")),
+                        "secondary_types": [_text(kind) for kind in group.get("secondary-types") or []]}}
+                    for release in raw.get("releases") or [] if isinstance(release, dict)
+                    for group in [release.get("release-group")] if isinstance(group, dict)],
             })
         return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
 

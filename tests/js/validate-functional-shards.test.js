@@ -38,7 +38,7 @@ function withPlanLanes(contract) {
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 168],
   ['cover-providers', 75],
-  ['metadata-mutations', 93],
+  ['metadata-mutations', 95],
   ['playback-utilities', 135],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 471 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 473 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 471 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 471);
+  assert.equal(cases.length, 473);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 91;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 93);
+  const invocationCount = 93;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 95);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 93);
+  assert.equal(waveByCase.size, 95);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1397,13 +1397,14 @@ function runImageVariantShard(validator, {
   buildResult = goldenImageBuilt(), mediaChanged = () => [], writeAllowlist, touchedTables = {}, rowAudit,
   firstStartCases, settleResult = { status: 0, signal: null }, startWrites = () => [], provesSettledStart,
   expectedFullRescanWrites = [],
-  writeDetail = true, backfills = () => ({}),
+  writeDetail = true, backfills = () => ({}), adjustMatrix,
   playwright = () => ({ status: 0, signal: null }),
 } = {}) {
   const { shard, matrix } = invocationIsolationFixture();
   const rebuild = matrix.find((row) => row.case === 'explicit isolated A');
   rebuild.setupGroup = 'startup-projection-rebuild';
   rebuild.appProcessOrder = 'before-shared';
+  adjustMatrix?.(matrix);
   if (rowAudit) for (const row of matrix) row.preparationAudit = rowAudit(row);
   shard.invocations[0].cases = shard.invocations[0].cases
     .filter((ownedCase) => ['reads baseline B', 'explicit isolated A', 'mutates baseline A'].includes(ownedCase.case));
@@ -2381,6 +2382,29 @@ validatorTest('only the cases whose final result failed are named for the rerun'
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+validatorTest('only an invocation with one case tells it that no case follows on its library', () => {
+  const validator = loadValidator();
+  const runs = [];
+  runImageVariantShard(validator, {
+    // A second reader, so two cases share one app.
+    adjustMatrix(matrix) {
+      const row = matrix.find((candidate) => candidate.case === 'mutates baseline A');
+      Object.assign(row, { stateMode: 'read-only', setupScope: 'suite' });
+      delete row.mutationOwnership;
+    },
+    playwright(args, options) {
+      const pattern = new RegExp(args[args.indexOf('--grep') + 1]);
+      runs.push({
+        cases: ['explicit isolated A', 'reads baseline B', 'mutates baseline A'].filter((title) => pattern.test(title)),
+        last: options.env.ALBUM_HAVEN_E2E_LAST_CASE,
+      });
+      return { status: 0, signal: null };
+    },
+  });
+  assert.ok(runs.some((run) => run.cases.length === 1) && runs.some((run) => run.cases.length > 1), JSON.stringify(runs));
+  for (const run of runs) assert.equal(run.last, run.cases.length === 1 ? '1' : undefined, run.cases.join(', '));
 });
 
 validatorTest('a failed case reruns once, traced, from its restored media and image', () => {

@@ -6,9 +6,9 @@ export class CorrectedTrackValues {
     this.matchedRows = page.locator('#track-modal [data-track-row-path][data-track-search-match="true"]');
   }
 
-  // A row by the title its title span shows.
+  // A row by the title its title span shows: the title is a text of its own, before any credit line in the same span.
   rowShowing(title) {
-    return this.rows.filter({ has: this.page.locator('.album-track-table__title').getByText(title, { exact: true }) });
+    return this.rows.filter({ has: this.page.locator('.album-track-table__title').locator(`text=${JSON.stringify(title)}`) });
   }
 
   creditLine(row) {

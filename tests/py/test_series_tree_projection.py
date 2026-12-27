@@ -1,6 +1,11 @@
 """The Series tree pass's queue (migration 0398), without a database."""
 from __future__ import annotations
 
+import base64
+import json
+
+import pytest
+
 from music_app.services import series_tree_projection
 from music_app.worker import REGISTRY, load_registry
 
@@ -59,3 +64,19 @@ def test_the_pass_backfills_to_completion_then_drains_until_a_short_batch(monkey
     assert [step["checked"] for step in reported] == [500, 700]
     assert len(checkpoints) == 3
     assert opened == [1], 'one connection for the whole pass'
+
+
+def test_a_cursor_names_one_place_in_a_series_and_anything_else_is_refused():
+    place = (7, "1985", 3, "1985-04-01", "Zwölf Lieder / 十二", "artist::zwölf lieder", 41)
+    cursor = series_tree_projection._cursor(place)
+    assert series_tree_projection._cursor_place(cursor) == place
+    longest = (2**63 - 1, "1985", 2147483647, "1985-04-01", "\U0001d11e" * 250, "\U0001d11e" * 250, 2**63 - 1)
+    assert series_tree_projection._cursor_place(series_tree_projection._cursor(longest)) == longest
+    assert series_tree_projection._cursor_place(None) is None
+    for wrong in ("x", "%%%", cursor[:-4], "A" * 5000, *(
+            base64.urlsafe_b64encode(json.dumps(value).encode()).decode()
+            for value in ([], {}, [1, "r", 3], [7, "1985", True, "1985", "a", "b", 1], [7, "1985", 2**31, "1985", "a", "b", 1],
+                          [2**63, "1985", 1, "1985", "a", "b", 1], [7, "1985", 1, "1985", "a\0", "b", 1],
+                          [7, "1985", 1, "1985", "a", "b", 2**63], ["1985", 1, "1985", "a", "b", 1]))):
+        with pytest.raises(ValueError, match="Invalid gallery cursor."):
+            series_tree_projection._cursor_place(wrong)

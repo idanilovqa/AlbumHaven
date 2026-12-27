@@ -41,7 +41,7 @@ class Albums:
         return {"processed": True, "state": "succeeded"}
 
 
-def test_each_step_advances_the_lookup_queue_and_runs_a_manual_album_lookup_before_the_artist_backlog():
+def test_each_step_advances_the_lookups_and_runs_a_manual_album_lookup_before_the_artist_backlog():
     calls = []
     chain = MusicBrainzEnrichmentChain(Artists(calls), Albums(calls, [{"processed": True, "state": "succeeded"}]),
                                        lookups=Lookups(calls), now=lambda: NOW)

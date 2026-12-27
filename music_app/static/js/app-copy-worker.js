@@ -902,6 +902,8 @@
     function galleryPlace(url) {
       if (url.pathname !== '/view-data' || url.searchParams.get('surface') !== 'albums') return null;
       if (url.searchParams.has('artist') || !url.searchParams.has('gallery_page_size')) return null;
+      // A series' pages follow its own order and are kept by their address alone.
+      if (url.searchParams.has('series')) return null;
       return {
         base: galleryBase(url),
         cursor: readCursor(url.searchParams.get('gallery_cursor')),

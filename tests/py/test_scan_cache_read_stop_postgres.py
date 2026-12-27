@@ -30,7 +30,7 @@ def _seed_pages(fixture, monkeypatch, kept, entries=6):
 
 
 def _pages_read(monkeypatch):
-    """Counts the pages after which the read stepped aside (every page but the last)."""
+    """Counts the pages after which the read stepped aside: a page of these tests is one step."""
     pages = []
     real = foreground_requests.step_aside
 
@@ -53,7 +53,7 @@ def test_live_the_read_stops_between_two_pages_and_returns_nothing(watcher_repai
     identity = library_root_cache_identity(fixture.config)
 
     whole = adapter.load_snapshot_strict(identity)[0]
-    assert len(whole) == 7 and len(pages) == 3, "unasked, the read returns every entry over four pages"
+    assert len(whole) == 7 and len(pages) == 4, "unasked, the read returns every entry over four pages"
 
     asked = []
     for load in (adapter.load_snapshot_strict, adapter.load_snapshot):

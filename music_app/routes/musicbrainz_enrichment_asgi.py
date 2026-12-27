@@ -4,7 +4,6 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -450,23 +449,20 @@ async def _request_object(request: Request) -> dict[str, object] | None:
 
 
 class _StoredLookups:
-    """The stored lookup queue while the enrichment service is not running: nothing would run a new lookup, so
-    it only reads the queue and removes a waiting lookup (the Look Up tab and its notifications)."""
+    """The stored lookups while the enrichment service is not running: nothing would run a new lookup, so
+    it only reads them (the notifications and the album menu)."""
 
     def __init__(self, config: Mapping[str, object]) -> None:
         self._lookups = MusicBrainzLookupQueuePostgresRepository(config)
 
-    def list_lookups(self, **page: object) -> dict[str, object]:
-        return {**self._lookups.list_lookups(**page), "queue_available": False}
+    def list_lookups(self) -> dict[str, object]:
+        return {**self._lookups.list_lookups(), "lookups_available": False}
 
     def get_lookup_batch(self, *, batch_id: int):
         return self._lookups.get_batch(batch_id=batch_id)
 
     def lookup_target(self, *, album_key: str):
         return self._lookups.target_status(album_key=album_key)
-
-    def remove_queued_lookup(self, *, request_id: int) -> dict[str, bool]:
-        return {"removed": self._lookups.remove_queued(request_id=request_id)}
 
 
 async def _call_service(request: Request, method_name: str, **kwargs):
@@ -537,16 +533,11 @@ def _unavailable() -> HTTPException:
     return HTTPException(503, _UNAVAILABLE)
 
 
-# The library owner's manual MusicBrainz lookups (Delivery 2, S5): queue or search one artist or
-# album, list the waiting queue and the batch notification cards, open and dismiss a batch.
+# The library owner's manual MusicBrainz lookups (Delivery 2, S5): start one for an artist or
+# album, list the batch notification cards, open and dismiss a batch.
 lookup_router = APIRouter(prefix="/api/musicbrainz/lookups")
 
 _LOOKUP_TARGET_KINDS = {"artist", "album"}
-_LOOKUP_MODES = {"queue", "search"}
-_QUEUED_FIELDS = (
-    "request_id", "target_kind", "local_artist_id", "artist_name", "album_key", "album_title", "year",
-    "requested_at",
-)
 _BATCH_FIELDS = (
     "batch_id", "started_at", "finished_at", "total", "matched", "not_matched", "artists", "albums",
     "single_title", "single_artist_name", "single_target_kind", "single_outcome", "single_problem_label",
@@ -573,44 +564,21 @@ async def request_lookup(request: Request):
 
 
 @lookup_router.get("")
-async def list_lookups(request: Request, after: str = Query(default="", max_length=100)):
-    """The notification cards with the first page of the waiting lookups, or the page after ``queued_next``."""
+async def list_lookups(request: Request):
+    """The notification cards."""
     await _require_current_library_owner(request)
-    page = {}
-    if after:
-        page["after"] = _queued_cursor(after)
-        if page["after"] is None:
-            raise HTTPException(400, "Invalid page.")
-    result = await _call_service(request, "list_lookups", **page)
+    result = await _call_service(request, "list_lookups")
     if not isinstance(result, Mapping):
         raise _unavailable()
-    queued_next = result.get("queued_next")
-    more = {"queued_next": f"{queued_next[1]} {queued_next[0].isoformat()}"} if queued_next else {}
-    if after:
-        return {"queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()], **more}
     return {
-        **more,
-        "queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()],
-        "queued_count": result.get("queued_count"),
-        "queue_starts_at": result.get("queue_starts_at"),
         "batches": [_fields(row, _BATCH_FIELDS) for row in result.get("batches") or ()],
-        # False while no lookup can be queued (the enrichment service is not running): the menus offer none.
-        "queue_available": result.get("queue_available") is not False,
+        # False while no lookup can run (the enrichment service is not running): the menus offer none.
+        "lookups_available": result.get("lookups_available") is not False,
         # The Edits Queue's Write to files run shares the MusicBrainz notification cards.
         "write_run": _write_run(request),
         # So does the matcher's notification for changes waiting for approval.
         "matcher_notice": await _matcher_notice(request),
     }
-
-
-def _queued_cursor(after: str) -> tuple[datetime, int] | None:
-    """A ``queued_next`` ("<request id> <time>") as (requested_at, request_id), or None when malformed."""
-    request_id, _space, requested_at = after.partition(" ")
-    try:
-        moment = datetime.fromisoformat(requested_at)
-    except ValueError:
-        return None
-    return (moment, int(request_id)) if request_id.isdigit() and moment.tzinfo is not None else None
 
 
 async def _matcher_notice(request: Request):
@@ -661,31 +629,21 @@ async def dismiss_lookup_batch(batch_id: int, request: Request):
     return {"dismissed": True}
 
 
-@lookup_router.delete("/{request_id}")
-async def remove_queued_lookup(request_id: int, request: Request):
-    """Settings → Edits Queue removes a lookup still waiting in the queue (S4)."""
-    await _require_current_library_owner(request)
-    result = await _call_service(request, "remove_queued_lookup", request_id=request_id)
-    if not isinstance(result, Mapping) or result.get("removed") is not True:
-        raise HTTPException(404, "Lookup was not found.")
-    return {"removed": True}
-
-
 def _lookup_target(body: object) -> dict[str, object] | None:
     """Exactly one artist (by id or by one of its albums) or one album (by key)."""
     if not isinstance(body, Mapping):
         return None
-    target_kind, mode = body.get("target_kind"), body.get("mode")
-    named = set(body) - {"target_kind", "mode"}
-    if target_kind not in _LOOKUP_TARGET_KINDS or mode not in _LOOKUP_MODES or len(named) != 1:
+    target_kind = body.get("target_kind")
+    named = set(body) - {"target_kind"}
+    if target_kind not in _LOOKUP_TARGET_KINDS or len(named) != 1:
         return None
     (name,) = named
     value = body[name]
     if name == "album_key" and isinstance(value, str) and 0 < len(value.strip()) <= 1024:
-        return {"target_kind": target_kind, "mode": mode, "album_key": value}
+        return {"target_kind": target_kind, "album_key": value}
     if (name == "local_artist_id" and target_kind == "artist" and isinstance(value, int)
             and not isinstance(value, bool) and value > 0):
-        return {"target_kind": target_kind, "mode": mode, "local_artist_id": value}
+        return {"target_kind": target_kind, "local_artist_id": value}
     return None
 
 

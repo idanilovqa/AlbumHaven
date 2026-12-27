@@ -194,8 +194,8 @@ def _app(actor):
     return app, resolver
 
 
-async def _request_async(app, path, *, method="GET", cookie=None, query="", headers=None, include_headers=False):
-    request_headers = [(b"host", b"music.test")]
+async def _request_async(app, path, *, method="GET", cookie=None, query="", headers=None, include_headers=False, host="music.test"):
+    request_headers = [(b"host", host.encode("ascii"))]
     if cookie:
         request_headers.append((b"cookie", cookie.encode("ascii")))
     for key, value in (headers or {}).items():
@@ -931,3 +931,22 @@ def test_copy_worker_script_is_readable_before_signing_in(method, path, allowed)
     """IAR-W12: the sign-in page installs the copy's worker, so the library page after it is kept."""
     from music_app.services.private_route_boundary import _is_public
     assert _is_public(method, path) is allowed
+
+
+@pytest.mark.parametrize(("method", "path", "host"), [
+    ("GET", "/status", "x/static/a?"),
+    ("GET", "/track", "x/downloads/a?"),
+    ("POST", "/mutation", "x/login?"),
+    ("HEAD", "/status", "x/health?"),
+])
+def test_the_host_header_never_makes_a_private_route_public(method, path, host):
+    app, _resolver = _app(CurrentActor.anonymous())
+    status, _body = _request(app, path, method=method, host=host)
+    assert status == 401
+
+
+def test_the_app_refuses_malformed_hosts_before_every_other_middleware():
+    from music_app import create_asgi_app
+    from music_app.services.request_shape_guard import RequestShapeGuard
+
+    assert create_asgi_app().user_middleware[0].cls is RequestShapeGuard

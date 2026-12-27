@@ -92,14 +92,14 @@ def test_automatic_http_request_uses_remaining_budget(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-        def read(self):
+        def read(self, *_args):
             return b"cover"
 
     def fake_urlopen(_request, *, timeout, context):
         seen["timeout"] = timeout
         return Response()
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", fake_urlopen)
     # The shared SSL context is built once per process, and loading its CA bundle can take over 3 s on a
     # Windows runner: build it first, so the budget below measures the request and not this process's first load.
     cover_provider_http._http_ssl_context()
@@ -122,7 +122,7 @@ def test_automatic_http_socket_timeout_is_retryable(monkeypatch):
     def timeout(*_args, **_kwargs):
         raise urllib.error.URLError(socket.timeout("timed out"))
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", timeout)
+    monkeypatch.setattr(cover_provider_http, "open_public_url", timeout)
     with automatic_cover_budget(2.0):
         with pytest.raises(AutomaticCoverDeadlineExceeded):
             cover_provider_http._http_get_bytes(
@@ -135,7 +135,7 @@ def test_automatic_http_transient_status_is_retryable(monkeypatch, status):
     from music_app.services import cover_provider_http
     from music_app.services.cover_provider_deadline import AutomaticCoverSearchFailed, automatic_cover_budget
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", lambda *_args, **_kwargs: (
+    monkeypatch.setattr(cover_provider_http, "open_public_url", lambda *_args, **_kwargs: (
         (_ for _ in ()).throw(urllib.error.HTTPError("https://example.test", status, "retry", {}, None))
     ))
     with automatic_cover_budget(2.0):
@@ -147,7 +147,7 @@ def test_automatic_http_connection_failure_is_retryable(monkeypatch):
     from music_app.services import cover_provider_http
     from music_app.services.cover_provider_deadline import AutomaticCoverSearchFailed, automatic_cover_budget
 
-    monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", lambda *_args, **_kwargs: (
+    monkeypatch.setattr(cover_provider_http, "open_public_url", lambda *_args, **_kwargs: (
         (_ for _ in ()).throw(urllib.error.URLError("connection reset"))
     ))
     with automatic_cover_budget(2.0):

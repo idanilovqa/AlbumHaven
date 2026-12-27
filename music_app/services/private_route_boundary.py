@@ -333,7 +333,8 @@ def install_private_route_boundary(app: FastAPI) -> None:
     @app.middleware("http")
     async def require_private_authentication(request: Request, call_next):
         _redact_lifecycle_link_query(request)
-        if _is_public(request.method, request.url.path):
+        # Always the routed path: `request.url` is rebuilt from the client's Host header.
+        if _is_public(request.method, request.scope["path"]):
             return await call_next(request)
         route_path = _matched_route_path(app, request)
         action = private_action_for_route(request.method, route_path) or "app.access"
@@ -371,7 +372,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
             if (
                 exc.status_code == 401
                 and request.method.upper() in _READ_METHODS
-                and request.url.path in _APP_SHELL_PATHS
+                and request.scope["path"] in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
             if (
@@ -532,8 +533,8 @@ def _matched_route_path(app: FastAPI, request: Request) -> str:
     for route in app.routes:
         match, _child_scope = route.matches(request.scope)
         if match is Match.FULL:
-            return str(getattr(route, "path", request.url.path))
-    return request.url.path
+            return str(getattr(route, "path", request.scope["path"]))
+    return request.scope["path"]
 
 
 def _private_resource(request: Request, route_path: str) -> ResourceScope | None:
@@ -548,15 +549,15 @@ def _private_resource(request: Request, route_path: str) -> ResourceScope | None
         if track_reference and route_path == "/playback/waveform":
             return ResourceScope("media", _privacy_reference(track_reference, request))
     if route_path == "/cover/{reference}":
-        return ResourceScope("cover", _safe_reference(request.url.path.rsplit("/", 1)[-1], request))
+        return ResourceScope("cover", _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request))
     if route_path == "/loops/media/{loop_id}":
         return ResourceScope(
-            "loop", _safe_reference(request.url.path.rsplit("/", 1)[-1], request)
+            "loop", _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request)
         )
     if route_path == "/loops/pitch-preview/{preview_id}":
         return ResourceScope(
             "loop_preview",
-            _safe_reference(request.url.path.rsplit("/", 1)[-1], request),
+            _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request),
         )
     if route_path == "/utilities/cover-lookup/remote-image":
         remote_ref = str(request.query_params.get("url") or "").strip()

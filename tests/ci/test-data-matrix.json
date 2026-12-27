@@ -122983,6 +122983,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row with a two-line title first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-two-line-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row whose card has its edition on a third line first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-edition-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/virtualGalleryResizeAnchor.spec.js",
     "case": "a one-pixel resize after a deep wheel scroll keeps the top card in place",
     "profile": null,

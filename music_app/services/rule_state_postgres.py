@@ -385,7 +385,7 @@ def pending_exception_override_payload_sql(library_id: str, track_key: str) -> s
 def _inventory_publication_lock_sql() -> str:
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
-    return inventory_publication_advisory_lock_sql()
+    return inventory_publication_advisory_lock_sql(caller="rule_save")
 
 
 @dataclass(frozen=True)

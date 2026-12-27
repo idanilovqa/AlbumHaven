@@ -443,7 +443,7 @@ def run_catch_up_batch(
         # The inventory lock first, as every inventory writer takes it. The batch locks the gallery state row
         # (patch_gallery_membership) and then moves the inventory revision; a save holding this lock has moved the
         # revision when its album write invalidates the gallery. Without it the two deadlocked (PR Gates, a6a06f016).
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="gallery_catch_up"))
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False

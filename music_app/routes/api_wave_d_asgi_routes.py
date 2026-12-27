@@ -2969,7 +2969,7 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
     write_backs: list[user_cover_choice.WriteBack] = []
 
     def prepare(connection) -> None:
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="cover_write"))
         guard(connection)
         write_backs.extend(
             write_back for image in chosen_images

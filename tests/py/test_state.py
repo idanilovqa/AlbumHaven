@@ -6755,7 +6755,7 @@ def test_startup_republishes_only_the_albums_whose_stored_credits_lost_their_cha
         def load_lost_text_candidate_entries(self):
             return dict(candidates)
 
-        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock):
+        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock, caller):
             # Under the inventory lock the latest stored entries are re-derived, so a newer write is never undone.
             latest = {path: candidates[path] for path in active_file_entries}
             published.append((root_id, rebase_under_lock(latest)))

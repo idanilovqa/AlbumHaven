@@ -5247,7 +5247,7 @@ class PostgresLibraryBrowseRepository:
         try:
             with self._connect_to_database() as connection:
                 set_local_lock_wait(connection, timeout_seconds)
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="publication_wait"))
             return True
         except Exception as error:
             if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available

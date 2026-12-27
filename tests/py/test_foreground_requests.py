@@ -299,3 +299,16 @@ def test_a_request_answered_within_the_limit_reads_each_processor_clock_once(mon
 
     _run_middleware_request(app)
     assert sorted(reads) == ["process", "thread"]
+
+
+def test_a_pause_point_runs_the_check_of_its_own_block_only():
+    checked = []
+    with foreground_requests.checking_at_pauses(lambda: checked.append(True)):
+        for count in range(1, 501):
+            foreground_requests.pause_every(count)
+        other = threading.Thread(target=foreground_requests.pause_every, args=(250,))
+        other.start()
+        other.join(2.0)
+        assert len(checked) == 2, "one check a pause, none for another thread's loop"
+    foreground_requests.pause_every(250)
+    assert len(checked) == 2

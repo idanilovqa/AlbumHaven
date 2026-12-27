@@ -30,9 +30,9 @@ def _scope(request: Request, action: str) -> tuple[int | None, int, bool]:
     return _library_scope(actor, action, None), actor.account_id, may_remove
 
 
-def _unavailable() -> JSONResponse:
-    """Answers a failed read or write from its `except` block; the log keeps the cause."""
-    _LOGGER.exception("A releases request failed")
+async def _unavailable(error: Exception) -> JSONResponse:
+    """Answers a failed read or write; the log keeps the cause, written off the event loop."""
+    await run_in_threadpool(_LOGGER.error, "A releases request failed", exc_info=error)
     return JSONResponse({"ok": False, "error": "releases_unavailable"}, status_code=503, headers=_NO_STORE)
 
 
@@ -49,8 +49,8 @@ async def home_releases(request: Request) -> JSONResponse:
             _catalog(request).list_releases, tab=tab, genres=genres, library_id=library_id,
             account_id=account_id, may_remove=may_remove, today=today,
         )
-    except Exception:
-        return _unavailable()
+    except Exception as error:
+        return await _unavailable(error)
     return JSONResponse(
         {"ok": True, "today": today.isoformat(), "genres": list(GENRES), "releases": releases}, headers=_NO_STORE,
     )
@@ -63,8 +63,8 @@ async def home_release(request: Request, release_id: int) -> JSONResponse:
         release = await run_in_threadpool(
             _catalog(request).release, release_id, library_id=library_id, account_id=account_id, may_remove=may_remove,
         )
-    except Exception:
-        return _unavailable()
+    except Exception as error:
+        return await _unavailable(error)
     if release is None:
         return JSONResponse({"ok": False, "error": "release_not_found"}, status_code=404, headers=_NO_STORE)
     return JSONResponse({"ok": True, "release": release}, headers=_NO_STORE)
@@ -79,8 +79,8 @@ async def add_release_to_library(request: Request, release_id: int) -> JSONRespo
         added = await run_in_threadpool(
             _catalog(request).add_to_library, release_id, library_id=library_id, account_id=account_id,
         )
-    except Exception:
-        return _unavailable()
+    except Exception as error:
+        return await _unavailable(error)
     if not added:
         return JSONResponse({"ok": False, "error": "release_not_found"}, status_code=404, headers=_NO_STORE)
     return JSONResponse({"ok": True, "added": True, "can_remove": True}, headers=_NO_STORE)
@@ -97,8 +97,8 @@ async def remove_release_from_library(request: Request, release_id: int) -> JSON
             _catalog(request).remove_from_library, release_id, library_id=library_id, account_id=account_id,
             may_remove=may_remove,
         )
-    except Exception:
-        return _unavailable()
+    except Exception as error:
+        return await _unavailable(error)
     if outcome == "forbidden":
         return JSONResponse({"ok": False, "error": "release_removal_not_allowed"}, status_code=403, headers=_NO_STORE)
     return JSONResponse({"ok": True, "added": False}, headers=_NO_STORE)
@@ -108,8 +108,8 @@ async def remove_release_from_library(request: Request, release_id: int) -> JSON
 async def home_shop_editions(request: Request) -> JSONResponse:
     try:
         albums = await run_in_threadpool(_catalog(request).shop_editions)
-    except Exception:
-        return _unavailable()
+    except Exception as error:
+        return await _unavailable(error)
     return JSONResponse({"ok": True, "albums": albums}, headers=_NO_STORE)
 
 

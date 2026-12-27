@@ -124,13 +124,16 @@ def _start_connection_attempt(pool) -> None:
     """Have the pool open one connection now, or keep the attempt it already has under way."""
     # The check replaces idle connections the server dropped and tops a warm pool up to its minimum.
     pool.check()
-    # A pool opens connections only to reach its minimum (psycopg-pool 3.3.4), so a cold pool's is raised to
-    # one for this call; resizing starts what it lacks. Restored at once, a failed attempt leaves no reconnect
-    # loop behind, and a connection that succeeds idles out.
+    # A pool opens connections only to reach its minimum (psycopg-pool 3.3.4), so the minimum is raised for this
+    # call to one more than are lent: the pool has no live connection, so those are dead, yet it counts them until
+    # their holders return them. Resizing starts what it lacks. Restored at once, a failed attempt leaves no
+    # reconnect loop behind, and a connection that succeeds idles out.
     with _resize_lock:
-        if pool.min_size == 0:
-            pool.resize(1, pool.max_size)
-            pool.resize(0, pool.max_size)
+        minimum = pool.min_size
+        needed = min(len(_holders_of(pool)) + 1, pool.max_size)
+        if minimum < needed:
+            pool.resize(needed, pool.max_size)
+            pool.resize(minimum, pool.max_size)
 
 
 # Leases each thread holds right now, by thread id. A lease taken while the thread already holds one
@@ -522,12 +525,14 @@ def _lease_connection(
 
             def replace(ended):
                 settings = {name: getattr(ended, name) for name in _SESSION_SETTINGS}
+                holding = _lease_holders.pop(lease_id)
                 checkouts.close()  # the pool discards the ended connection and opens another
                 token = _replacing.set(True)
                 try:
                     fresh = checkouts.enter_context(connected(_pool_checkout(pool, timeout_seconds), perf_counter()))
                 finally:
                     _replacing.reset(token)
+                _lease_holders[lease_id] = holding
                 for name, value in settings.items():
                     if getattr(fresh, name) != value:
                         setattr(fresh, name, value)

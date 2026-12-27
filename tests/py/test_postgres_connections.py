@@ -1166,12 +1166,12 @@ def test_only_the_reviewed_long_passes_lease_from_the_maintenance_pool():
     assert postgres_connections._warm_minimum(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 0
 
 
-def _borrow_in_a_thread(checkout):
+def _borrow_in_a_thread(lease):
     outcome = []
 
     def borrow():
         try:
-            with checkout as connection:
+            with lease() as connection:
                 outcome.append(connection)
         except Exception as error:
             outcome.append(error)
@@ -1186,7 +1186,7 @@ def test_a_borrower_on_its_way_to_a_pool_that_closes_is_told_at_once(driver):
     checkout = postgres_connections.pooled_connection(_URL)
     postgres_connections.close_pools()
 
-    borrower, outcome = _borrow_in_a_thread(checkout)
+    borrower, outcome = _borrow_in_a_thread(lambda: checkout)
     borrower.join(5)
 
     assert not borrower.is_alive(), "it waits the pool's 30 seconds for a connection nobody opens"
@@ -1204,7 +1204,7 @@ def test_closing_the_pools_ends_a_wait_for_a_first_connection(driver, monkeypatc
         return connect(*args, **kwargs)
 
     monkeypatch.setattr(driver, "connect", slow_connect)
-    borrower, outcome = _borrow_in_a_thread(postgres_connections.pooled_connection(_URL))
+    borrower, outcome = _borrow_in_a_thread(lambda: postgres_connections.pooled_connection(_URL))
     assert connecting.wait(5)
     closing = threading.Thread(target=postgres_connections.close_pools)
     closing.start()
@@ -1215,3 +1215,43 @@ def test_closing_the_pools_ends_a_wait_for_a_first_connection(driver, monkeypatc
 
     assert not waited
     assert isinstance(outcome[0], PoolClosed)
+
+
+def _background_lease_of_the_pools_only_connection():
+    """A first lease may make the pool open a spare beside it; held to one connection meanwhile, it cannot."""
+    checkout = postgres_connections.pooled_connection(_URL, workload="background")
+    pool = postgres_connections._pools[(_URL, "background")]
+    room = pool.max_size
+    pool.resize(0, 1)
+    connection = checkout.__enter__()
+    pool.resize(0, room)
+    return checkout, connection, pool
+
+
+def test_a_dead_connection_still_lent_leaves_the_next_borrower_a_fresh_one(driver):
+    # This pool keeps no connection open and counts the lent one, which nobody can use any more.
+    held, _connection, pool = _background_lease_of_the_pools_only_connection()
+    driver.connections[0].closed = True
+    assert pool.get_stats()["pool_size"] == 1
+
+    borrower, outcome = _borrow_in_a_thread(
+        lambda: postgres_connections.pooled_connection(_URL, workload="background"))
+    borrower.join(5)
+    waited = borrower.is_alive()
+    held.__exit__(None, None, None)
+
+    assert not waited, "it waits for the holder although the pool has room"
+    assert outcome[0] in driver.connections[1:]
+
+
+def test_a_lease_that_replaces_its_ended_connection_asks_for_one(driver, monkeypatch):
+    held, connection, pool = _background_lease_of_the_pools_only_connection()
+    minimums = []
+    resize = pool.resize
+    monkeypatch.setattr(pool, "resize", lambda low, high: (minimums.append(low), resize(low, high)))
+    driver.connections[0].ended_by_server = True
+
+    connection.execute("select 1")
+    held.__exit__(None, None, None)
+
+    assert max(minimums, default=1) == 1, "its own ended connection went back before it asked"

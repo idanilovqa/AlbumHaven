@@ -1176,6 +1176,16 @@ export class MobileLayoutPage {
     );
   }
 
+  // One album's title on its card, by the album's key.
+  galleryCardTitle(albumKey) {
+    return this.galleryCardTitles.and(this.page.locator(`[data-album-key=${JSON.stringify(albumKey)}]`));
+  }
+
+  async readGalleryCardKeys() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the drawn cards' album keys in order, at one moment
+    return this.galleryCardTitles.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-album-key')));
+  }
+
   async readPageHeaderSummaryGeometry() {
     // parity-check: allow-read-only-measurement-evaluate -- read the settled phone page-header title and count geometry
     return this.page.evaluate(() => {

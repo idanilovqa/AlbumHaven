@@ -2319,6 +2319,23 @@ test('IAR-W20: album details opened online open offline, kept without a file pat
   for (const response of stored) assert.doesNotMatch(await response.clone().text(), /Music/);
 });
 
+test('a series\' pages are kept by their address, never served as a page of All artists', async () => {
+  const first = '/view-data?surface=albums&series=s1';
+  const next = `${first}&gallery_cursor=after-50&gallery_page_size=50&omit_sidebar=1`;
+  const server = dataServer({
+    [ROOT]: galleryPage(['Aster'], { end: 1 }), [pageAt(1)]: galleryPage(['Briar']),
+    [first]: galleryPage(['Long Meadow'], { revision: 's1' }), [next]: galleryPage(['Long Meadow'], { revision: 's1' }),
+  });
+  const { handle } = setup({ mode: 'web', respond: server.respond });
+  for (const url of [ROOT, pageAt(1), first, next]) await handle(resource(url));
+  server.online.value = false;
+
+  assert.deepEqual(artistsOf(await json(await handle(resource(next)))), ['Long Meadow']);
+  assert.deepEqual(artistsOf(await json(await handle(resource(ROOT)))), ['Aster']);
+  await assert.rejects(handle(resource(`${first}&gallery_cursor=after-100&gallery_page_size=50&omit_sidebar=1`)), /Failed to fetch/,
+    'a page never read says so, as any other');
+});
+
 test('IAR-W20: an answer still holding a path outside the listed fields is not kept', async () => {
   const url = '/album-details?album_key=A%3A%3AB';
   const other = '/album-details?album_key=C%3A%3AD';

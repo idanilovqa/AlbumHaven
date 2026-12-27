@@ -55,6 +55,7 @@ from music_app.services.library_browse_postgres import (
 from music_app.services.library_watch_health import LibraryWatchHealthService
 from music_app.services import deferred_missing_marks, problematic_index
 from music_app.services.private_track_search import build_private_track_search_contract
+from music_app.services.series_tree_projection import SeriesPagesChanged
 from music_app.services.library_warning_dismissals import PostgresLibraryWarningDismissals, warning_token
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
 from music_app.services.view_search import build_search_highlights, collect_search_highlight_texts
@@ -1011,11 +1012,7 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_startup_preview_payload(
                 query_params=page_params, library_state=library_state)
         except GalleryProjectionPending:
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending",
-                 "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+            return _gallery_pending_response("Gallery is being prepared.")
         except ValueError as error:
             restart = "restart required" in str(error)
             return JSONResponse({"ok": False, "error": str(error), "restart_required": restart},
@@ -1135,8 +1132,17 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
     )
 
 
+def _gallery_pending_response(message: str) -> JSONResponse:
+    return JSONResponse({"ok": False, "code": "gallery_projection_pending", "error": message},
+                        status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+
+
 _SERIES_VIEW_PARAMS = {"series", "surface", "gallery_scope", "gallery_display", "gallery_display_mode",
-                       "gallery_scale_percent", "category"}
+                       "gallery_scale_percent", "category",
+                       # Its pages, and the albums already on screen when the view is read again.
+                       "gallery_page_size", "gallery_cursor", "gallery_through", "gallery_through_album", "omit_sidebar",
+                       # The gallery's own restart after a change names the group on screen: the series.
+                       "gallery_anchor_artist"}
 
 
 def _series_view_response(request: Request, inventory_mutation_revision: int) -> dict[str, object] | JSONResponse:
@@ -1148,8 +1154,15 @@ def _series_view_response(request: Request, inventory_mutation_revision: int) ->
     selection = select_runtime_persistence_adapter("library_browse", _app_config(request))
     if selection.effective_backend != PERSISTENCE_BACKEND_POSTGRES:
         return JSONResponse({"ok": False, "error": "Series need the PostgreSQL library."}, status_code=409)
-    payload = PostgresLibraryBrowseRepository(_app_config(request)).build_series_payload(
-        query_params=request.query_params)
+    try:
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_series_payload(
+            query_params=request.query_params)
+    except GalleryProjectionPending:
+        return _gallery_pending_response("The series are being prepared.")
+    except ValueError as error:
+        restart = isinstance(error, SeriesPagesChanged)
+        return JSONResponse({"ok": False, "error": str(error), **({"restart_required": True} if restart else {})},
+                            status_code=409 if restart else 400)
     payload["inventory_mutation_revision"] = inventory_mutation_revision
     # Projected and encoded with every other view-data page (_view_data_response).
     return payload

@@ -2126,6 +2126,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place": [
+      60
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
       127.7
     ],

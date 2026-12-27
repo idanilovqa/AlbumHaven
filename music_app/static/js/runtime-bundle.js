@@ -2687,6 +2687,15 @@ function resolveViewSeries(view = {}) {
   return view.query || view.selected_artist ? '' : String(view.selected_series || '').trim();
 }
 
+// Where the loaded albums of the series on screen end, once it has loaded more than its first page: read again in
+// place (an edit, a scan, the way back from an album's page), nothing on screen goes away.
+function resolveLoadedSeriesEnd(series) {
+  const shown = (typeof state === 'undefined' ? null : state?.view) || {};
+  const page = shown.gallery_page;
+  const loaded = (shown.artist_groups || []).reduce((total, group) => total + (group.albums || []).length, 0);
+  return page?.end_cursor && resolveViewSeries(shown) === series && loaded > Number(page.page_size || 0) ? page.end_cursor : '';
+}
+
 // Whether the gallery shown is All artists: the albums surface with no search, artist or series of its own. The
 // Artists tree marks its All artists row only then, never as a default for another tree's view.
 function isAllArtistsViewShown(view = {}) {
@@ -2782,8 +2791,14 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
-  // A series is one bounded view: never paged, tiered, anchored or filtered like artists.
-  if (resolvedSurface === 'albums' && resolveViewSeries(view)) return `/view-data?${params.toString()}`;
+  // A series is never tiered, anchored or filtered like artists; its pages follow its own order. A return to
+  // one of its albums asks for every album up to that one; the series on screen, for all it has loaded.
+  if (resolvedSurface === 'albums' && resolveViewSeries(view)) {
+    const loadedTo = resolveLoadedSeriesEnd(resolveViewSeries(view));
+    if (options.seriesThroughAlbum) params.set('gallery_through_album', String(options.seriesThroughAlbum));
+    else if (loadedTo) params.set('gallery_through', loadedTo);
+    return `/view-data?${params.toString()}`;
+  }
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -82902,7 +82917,14 @@ async function returnToGalleryPlace(attempt, place) {
     if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
-  if (!found && place.album && canLoadReturnArtist(place.artist)) {
+  const series = resolveViewSeries(state.view || {});
+  if (!found && series && place.album?.id && state.view.gallery_page?.has_more) {
+    // A series opens with its first page: it is read once more, through the album it was left at.
+    await fetchAndRender(buildApiUrl(state.view, { seriesThroughAlbum: place.album.id }), false, { preserveScroll: false });
+    if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+  }
+  if (!found && !series && place.album && canLoadReturnArtist(place.artist)) {
     // One window around its artist, as the artist tree's own jump asks for.
     await fetchAndRender(
       buildApiUrl(state.view, { galleryAnchorArtist: place.artist, omitSidebar: true }),

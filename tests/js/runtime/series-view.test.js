@@ -299,13 +299,34 @@ test('the Series view is part of the page and data URLs only without a search or
   assert.equal(new URL(buildUrl(view), 'http://localhost').searchParams.get('series'), CENDREL);
   const api = new URL(buildApiUrl(view), 'http://localhost');
   assert.equal(api.searchParams.get('series'), CENDREL);
-  // A series is never paged like the root gallery, nor asks for a payload tier.
+  // The first page is the server's own size; a series never asks for a payload tier.
   assert.equal(api.searchParams.has('gallery_page_size'), false);
   assert.equal(api.searchParams.has('payload_tier'), false);
+  // The way back to one of its albums asks for the series through that album, and nothing else for more.
+  const back = new URL(buildApiUrl(view, { seriesThroughAlbum: 41 }), 'http://localhost');
+  assert.deepEqual([back.searchParams.get('series'), back.searchParams.get('gallery_through_album')], [CENDREL, '41']);
+  assert.equal(api.searchParams.has('gallery_through_album'), false);
   for (const other of [{ ...view, query: 'cendrel' }, { ...view, selected_artist: 'Cendrel Project' }]) {
     assert.equal(new URL(buildUrl(other), 'http://localhost').searchParams.has('series'), false);
     assert.equal(new URL(buildApiUrl(other), 'http://localhost').searchParams.has('series'), false);
   }
+});
+
+test('the series on screen is read again through its last loaded album; any other request starts at the first page', () => {
+  const context = viewHelpers();
+  const albums = (count) => [{ artist: 'Cendrel Projects', albums: Array.from({ length: count }, (_, i) => ({ key: `s${i}` })) }];
+  const through = (view, options) => new URL(context.buildApiUrl(view, options), 'http://localhost').searchParams.get('gallery_through');
+  const opened = { surface: { active: 'albums' }, selected_series: CENDREL };
+  context.state.view = { ...opened, artist_groups: albums(260), gallery_page: { end_cursor: 'place-260', page_size: 200 } };
+  assert.equal(through(context.state.view), 'place-260');
+  assert.equal(through(opened), 'place-260', 'back from an album page, by the address');
+  assert.equal(through(opened, { seriesThroughAlbum: 7 }), null, 'the way back to one album');
+  assert.equal(through({ ...opened, selected_series: 'another' }), null);
+  assert.equal(through({ surface: { active: 'albums' } }), null, 'All artists');
+  context.state.view = { ...context.state.view, artist_groups: albums(200) };
+  assert.equal(through(opened), null, 'only its first page is loaded');
+  context.state.view = { ...context.state.view, artist_groups: albums(260), selected_artist: 'Mavra' };
+  assert.equal(through(opened), null, 'an artist is on screen');
 });
 
 // Series is a library navigation mode, in both rails, never an ad hoc element.

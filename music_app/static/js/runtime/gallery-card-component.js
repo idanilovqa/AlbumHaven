@@ -55,7 +55,8 @@ function buildGalleryCardHtml(config = {}) {
     : 'none';
   // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
   // they are the shared SmallAlert. On a phone each is its glyph alone over the cover (D2 rows 38/39): the source at
-  // the top-left, the warning's triangle at the bottom-right.
+  // the top-left, the warning's triangle at the bottom-right. The warning is that glyph on the web too; its end
+  // anchors it, so under a pointer its name opens toward the start.
   const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
     severity: category === 'duplicate' ? 'warning' : 'info',
@@ -64,7 +65,8 @@ function buildGalleryCardHtml(config = {}) {
     iconHtml: glyphHtml,
     className: `gallery-source-action gallery-source-action--${category}`,
     interactive: true,
-    presentation: badgePresentation,
+    presentation: category === 'duplicate' ? 'glyph' : badgePresentation,
+    hoverOpens: category === 'duplicate' ? 'start' : '',
     attributes: {
       'aria-label': label,
       tabindex: '-1',

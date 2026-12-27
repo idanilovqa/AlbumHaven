@@ -2680,6 +2680,147 @@ def test_postgres_cover_repair_does_not_overwrite_manual_save_after_commit(
         assert publication["file_cache"][path]["cover_path"] == "old.png"
 
 
+def _library_with_a_cover_saved_during_its_scan(config, monkeypatch, albums, repaired=None):
+    """A scan's publication state of `albums` albums of two tracks; its save returns one album's newer cover. Every
+    build and index made for it notes whether another thread could take the state's lock meanwhile."""
+    from threading import Thread
+
+    from music_app.services import edit_state, library, library_album_index as album_index
+
+    config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://example"
+    paths = {(album, track): str(Path(f"C:/Music/Artist {album}/Album {album}/{track:02}.flac"))
+             for album in range(albums) for track in (1, 2)}
+    entries = {path: {"path": path, "title": f"Title {track}", "artist": f"Artist {album}", "mtime": 1.0,
+                      "album_artist": f"Artist {album}", "album": f"Album {album}", "cover_path": "old.png"}
+               for (album, track), path in paths.items()}
+    publication = {"file_cache": entries, "separate_release_keys": set(), "last_scan": 10.0}
+    album_index.publish_library_albums(publication, library.build_albums_from_file_cache(entries))
+    library_state = {"scan_generation": 7, "file_cache": {}, "albums": []}
+    seen = SimpleNamespace(built=[], lock_was_free=[], during_build=lambda: None)
+
+    def noting(work):
+        def noted(*args, **options):
+            free = []
+
+            def take():
+                free.append(state_module._CACHE_LOCK.acquire(timeout=1))
+                if free[0]:
+                    state_module._CACHE_LOCK.release()
+
+            other = Thread(target=take)
+            other.start()
+            other.join()
+            seen.lock_was_free += free
+            if free[0]:  # a save in between needs that lock as well
+                seen.during_build()
+            return work(*args, **options)
+        return noted
+
+    build = library.build_albums_from_file_cache
+
+    def counted(cache, *args):
+        seen.built.append(len(cache))
+        return build(cache, *args)
+
+    monkeypatch.setattr(library, "build_albums_from_file_cache", noting(counted))
+    monkeypatch.setattr(edit_state, "build_albums_from_file_cache", noting(counted))
+    monkeypatch.setattr(album_index.LibraryAlbumIndex, "replaced", noting(album_index.LibraryAlbumIndex.replaced))
+    cover = {"cover_path": "new.png", "cover_selection_origin": "automatic"}
+    repaired = repaired or {paths[1, track]: cover for track in (1, 2)}
+    monkeypatch.setattr(state_module, "library_root_cache_identity", lambda _config: "root")
+    monkeypatch.setattr(state_module, "save_cache_to_disk_for_config", lambda *_args, **_kwargs: {
+        "relation_views": {"artists": []}, "relations_last_built": 1.0, "repaired_cover_entries": repaired})
+    monkeypatch.setattr("music_app.services.gallery_projection_postgres.ensure_gallery_projection_ready", lambda _config: None)
+    publish = lambda: state_module.refresh_relation_views_for_state(  # noqa: E731
+        library_state, config, expected_scan_generation=7, publication_state=publication)
+    return SimpleNamespace(paths=paths, publication=publication, live=library_state, seen=seen, publish=publish)
+
+
+def _shown(state):
+    """Every album as shown: key, cover and titles, in the list's order; each found by its tracks as well."""
+    from music_app.services.library_album_index import library_album_index
+
+    index = library_album_index(state)
+    for album in state["albums"]:
+        assert all(index.albums_with_any_track([str(track.path)]) == [album] for track in album.tracks)
+    return [(album.key, str(album.cover_path), [track.title for track in album.tracks]) for album in state["albums"]]
+
+
+@pytest.mark.parametrize("albums", [12, 14_673])
+def test_a_cover_saved_during_a_scan_builds_its_own_album_alone_and_outside_the_lock(config, monkeypatch, albums):
+    """One such cover grouped the whole library under the lock that requests take."""
+    from music_app.services import library
+
+    case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, albums)
+    before = {id(album) for album in case.publication["albums"]}
+    case.publish()
+
+    assert case.seen.lock_was_free and all(case.seen.lock_was_free), "a request could not take the lock"
+    assert case.seen.built == [2], "entries built"
+    built, = [album for album in case.publication["albums"] if id(album) not in before]
+    assert (built.key, str(built.cover_path)) == ("artist 1::album 1", "new.png")
+    assert len(case.publication["albums"]) == albums
+    if albums == 12:  # the whole library's own build is the oracle
+        assert _shown(case.publication) == [
+            (album.key, str(album.cover_path), [track.title for track in album.tracks])
+            for album in library.build_albums_from_file_cache(case.publication["file_cache"])]
+
+
+def test_a_repaired_entry_that_moves_its_track_to_another_album_groups_the_library_outside_the_lock(config, monkeypatch):
+    path = str(Path("C:/Music/Artist 1/Album 1/02.flac"))
+    case = _library_with_a_cover_saved_during_its_scan(
+        config, monkeypatch, 12, {path: {"album": "Album 2", "album_artist": "Artist 2"}})
+    case.publish()
+
+    assert all(case.seen.lock_was_free)
+    assert case.seen.built == [2, 24], "the two tracks, then the whole library"
+    assert sorted(len(titles) for _key, _cover, titles in _shown(case.publication))[0] == 1
+
+
+@pytest.mark.parametrize("splits", [False, True], ids=["one album", "whole library"])
+def test_a_tag_saved_while_a_repaired_cover_is_prepared_stays(config, monkeypatch, splits):
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+    from music_app.services.library_album_index import merge_file_cache_entries
+
+    moved = {str(Path("C:/Music/Artist 1/Album 1/02.flac")): {"album": "Album 2", "album_artist": "Artist 2"}}
+    case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12, moved if splits else None)
+    saved = [case.paths[1, 1], case.paths[5, 1]]
+
+    def save_tags():
+        if splits and len(case.seen.built) < 1:
+            return  # during the build of the whole library, the second one
+        case.seen.during_build = lambda: None
+        before = {path: case.publication["file_cache"][path] for path in saved}
+        with state_module._CACHE_LOCK:
+            live = merge_file_cache_entries(
+                case.publication, {path: {**entry, "title": "Saved", "mtime": 5.0} for path, entry in before.items()})
+        rebuild_affected_albums_in_state(case.publication, before, live, set(saved), set())
+
+    case.seen.during_build = save_tags
+    case.publish()
+
+    titles = {key: titles for key, _cover, titles in _shown(case.publication)}
+    assert "Saved" in titles["artist 1::album 1"] and "Saved" in titles["artist 5::album 5"], titles
+    assert all(case.publication["file_cache"][path]["title"] == "Saved" for path in saved)
+    if not splits:
+        assert case.publication["file_cache"][saved[0]]["cover_path"] == "new.png"
+
+
+def test_a_cover_chosen_by_hand_while_a_repaired_cover_is_prepared_wins(config, monkeypatch):
+    case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12)
+
+    def choose():
+        case.seen.during_build = lambda: None
+        state_module.run_authoritative_cover_commit_for_state(
+            case.live, lambda: case.live.update(albums=["chosen by hand"]))
+
+    case.seen.during_build = choose
+    with pytest.raises(state_module.ScanCancelled):
+        case.publish()
+    assert case.live["albums"] == ["chosen by hand"]
+    assert not any(entry["cover_path"] == "new.png" for entry in case.publication["file_cache"].values())
+
+
 def test_postgres_relation_refresh_fails_loudly_without_committed_canonical_state(
     config,
     monkeypatch,

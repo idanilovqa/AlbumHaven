@@ -62,4 +62,14 @@ test('a compact alert with progress is as wide as the table below it, its label 
   const content = Math.max(icon.height, bar.bottom - Math.min(title.top, label.top));
   expect(box.height).toBeLessThanOrEqual(content + edge.top + edge.bottom + 0.5);
   expect(icon.height).toBe(28);
+  // The bar shows how far it is: 9% of it stands out from the rest.
+  const shot = (await alert.locator('progress').screenshot()).toString('base64');
+  const brightness = await page.evaluate(async (base64) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return [0.04, 0.14, 0.9].map((part) => context.getImageData(Math.round(bitmap.width * part), Math.floor(bitmap.height / 2), 1, 1).data[1]);
+  }, shot);
+  expect(brightness[0]).toBeGreaterThan(brightness[1] + 100);
+  expect(brightness[2]).toBe(brightness[1]);
 });

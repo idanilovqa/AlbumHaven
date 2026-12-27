@@ -48,7 +48,7 @@ const PERFORMANCE_PROFILES = Object.freeze({
     fixtureMode: 'preloaded-release',
     harness: 'managed-app',
     basePort: 4253,
-    targets: ['utility-problematic-files', 'problematic-files-focused'],
+    targets: ['utility-problematic-files', 'problematic-files-focused', 'edits-queue-long-albums'],
   },
   'playback-media': {
     fixtureProfile: 'playback-media',

@@ -119,7 +119,30 @@ _REBASE_LOOPS_SQL = """
     from decided where loops.id = decided.id
     returning decided.inside and decided.clipped as clipped, not decided.inside as outside, decided.title
 """
-_DELETE_GONE_SQL = "delete from library.local_track_files where private_path = any(%(gone)s::text[])"
+# A gone file's row. Its track takes one of the change's new files (a conversion), or it has none: the row is
+# deleted. Its track takes none (a split's original belongs to the whole-file track, which none of the songs is):
+# the row stays, marked stale as a scan marks a file that went, so readers of live files leave that track out
+# instead of counting a track with no file at all.
+_RETIRE_GONE_SQL = """
+    with gone as (
+      select files.id, files.track_id from library.local_track_files files
+      where files.private_path = any(%(gone)s::text[])
+    ), kept as (
+      update library.local_track_files files
+      set metadata = jsonb_set(
+            coalesce(files.metadata, '{}'::jsonb), '{scan_cache}',
+            coalesce(files.metadata -> 'scan_cache', '{}'::jsonb) || jsonb_build_object(
+              'stale', true,
+              'stale_marked_at', coalesce(files.metadata #>> '{scan_cache,stale_marked_at}', now()::text),
+              'missing_reason', 'deleted', 'missing_checked_at', now()::text),
+            true)
+      from gone
+      where files.id = gone.id
+        and not (gone.track_id is null or gone.track_id = any(%(track_ids)s::bigint[]))
+    )
+    delete from library.local_track_files files using gone
+    where files.id = gone.id and (gone.track_id is null or gone.track_id = any(%(track_ids)s::bigint[]))
+"""
 
 # The songs being played in the library: one row per account's live claim (app.playback_claims, a 30 s lease).
 _PLAYING_SQL = """
@@ -268,7 +291,7 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
         }).fetchall()
         clipped = [_value(row, "title", 2) for row in rebased if _value(row, "clipped", 0)]
         outside = [_value(row, "title", 2) for row in rebased if _value(row, "outside", 1)]
-        connection.execute(_DELETE_GONE_SQL, {"gone": gone})
+        connection.execute(_RETIRE_GONE_SQL, {"gone": gone, "track_ids": track_ids})
     record_moved_paths(connection, library_id, named, replaced)
     moved_paths = {str(move[key]) for move in change.moves for key in ("old_path", "new_path")}
     publication = publish_affected_relation_projection_or_defer(

@@ -1214,14 +1214,14 @@ class PostgresScanCacheAdapter:
     def write_cue_sources_in(self, connection, *, root_id: str, candidates: tuple[object, ...],
                              missing_paths: tuple[str, ...] = ()) -> tuple[tuple[CueReconciliationResult, ...], int]:
         """The CUE programs of ``candidates`` written, and the sheets at ``missing_paths`` (already resolved: gone
-        from disk) marked unavailable, in the caller's transaction, which commits them: the app's own CUE sheet step
-        publishes its sheet with its record and its album at once. Reads no file; a program that cannot be persisted
-        raises ValueError, so nothing of the step is kept. Returns the programs written and how many stored
-        programs were marked unavailable: none of either changed no library row."""
+        from disk) retired with their songs, in the caller's transaction, which commits them: the app's own CUE sheet
+        step publishes its sheet with its record and its album at once. Reads no file; a program that cannot be
+        persisted raises ValueError, so nothing of the step is kept. Returns the programs written and how many songs
+        left their album: none of either changed no album."""
         results = tuple(self._write_cue_program_revision(connection, _prepare_cue_program_revision(root_id, candidate),
                                                          commit=False) for candidate in candidates)
-        marked = _mark_missing_cue_sources(connection, root_id, sorted(missing_paths)) if missing_paths else 0
-        return results, marked
+        left = _retire_removed_cue_sheets(connection, root_id, sorted(missing_paths)) if missing_paths else 0
+        return results, left
 
     def mark_root_change_pending(self, root_identity: str) -> None:
         """Remember across a restart that a saved root change still waits for its scan."""
@@ -4385,6 +4385,42 @@ def is_scan_cache_postgres_available(config: dict[str, object] | None) -> bool:
         return False
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     return bool(database_url) and psycopg is not None and callable(getattr(psycopg, "connect", None))
+
+
+def _retire_removed_cue_sheets(connection: Any, root_id: str, removed_paths: list[str]) -> int:
+    """The app took its own sheets at ``removed_paths`` away (Undo of a written sheet), so their songs are no songs of
+    the album any more; those of a sheet that went missing stay listed as unavailable (_mark_missing_cue_sources).
+    One statement in the caller's transaction: their programs are no longer active, their segments go, and so does
+    each song that holds nothing the user gave it. A song kept is changed too, so the album is journaled either way.
+    Returns how many songs left their album."""
+    row = _first_row(connection.execute("""
+        /* cue_retire_removed_sheets */
+        with removed as (
+          update library.cue_programs program
+             set is_active = false, source_status = 'offline',
+                 source_problems = '["CUE source is unavailable."]'::jsonb, updated_at = now()
+            from library.library_roots root
+           where root.id = program.library_root_id
+             and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
+             and program.source_kind = 'external'
+             and (program.is_active is true or program.is_valid is false)
+             and library.local_path_key(root.root_path || '/' || program.source_identity) = any(array(
+               select library.local_path_key(path) from unnest(%(removed_paths)s::text[]) path))
+          returning program.id
+        ), segments as (
+          delete from library.cue_track_segments where program_id in (select id from removed) returning track_id
+        ), songs as (
+          update library.local_tracks track set metadata = track.metadata - 'cue_source_kind'
+            from segments where track.id = segments.track_id
+          returning track.id
+        ), listed as (
+          select count(*) as songs, array_agg(id) as ids from songs
+        )
+        -- A volatile function sees what its calling statement changed so far: here every segment gone.
+        select listed.songs, (select count(*) from library.retire_unplayable_cue_tracks(listed.ids)) as retired
+        from listed;
+    """, {"root_id": root_id, "removed_paths": removed_paths}))
+    return int(_row_mapping(row).get("songs") or 0) if row is not None else 0
 
 
 def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list[str]) -> int:

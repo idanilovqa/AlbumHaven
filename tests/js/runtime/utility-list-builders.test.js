@@ -3748,10 +3748,13 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
   };
   const alerts = [];
   context.showRepairAlert = (message) => alerts.push(message);
+  // The album was unlinked by this save: its MusicBrainz look up is announced after the save's own message, once.
+  context.announceMusicBrainzLookup = (subject) => alerts.push(`look up: ${subject}`);
   context.updateOpenTrackModalAfterTagEdit = () => {};
 
   await context.watchSaveTask('merge-task', {
     originalAlbum,
+    musicBrainzUnlinked: true,
     originatingViewStateRevision: 7,
     tagEdits: { [trackPath]: { album: 'Ремиксы' } },
     tagEditAlert: { completionMessage: 'Saved changes to 1 track in “Ремиксы2”.' },
@@ -3765,7 +3768,7 @@ test('watchSaveTask leaves a search started after Saved alone instead of refetch
     },
   });
 
-  assert.deepEqual(alerts, ['Saved changes to 1 track in “Ремиксы2”.']);
+  assert.deepEqual(alerts, ['Saved changes to 1 track in “Ремиксы2”.', 'look up: album']);
   assert.deepEqual(fetchedUrls, []);
   assert.equal(context.state.view.query, 'Ария');
 });

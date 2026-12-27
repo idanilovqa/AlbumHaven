@@ -670,6 +670,27 @@
       ]
     },
     {
+      "name": "edits-queue-long-albums",
+      "fixtureProfile": "utility-problematic-files",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/editsQueueLongAlbums.spec.js",
+          "case": "FTC-MBID-044 production-path Edits Queue of long albums › the Edits Queue opens in time with 85,000 changes in albums of 10 to 20 songs"
+        }
+      ]
+    },
+    {
       "name": "scan-cold",
       "fixtureProfile": "scan-library",
       "fixtureMode": "generated-isolated",

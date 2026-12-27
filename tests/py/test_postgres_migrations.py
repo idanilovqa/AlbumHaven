@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-343:] == [
+    assert migration_names[-344:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -821,6 +821,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0943_store_the_order_of_series_albums.sql",
         "0944_mark_albums_whose_lengths_differ_for_problematic_index.sql",
         "0945_let_separation_marks_never_wait.sql",
+        "0946_clear_matcher_flags_of_releases_chosen_by_hand.sql",
     ]
 
 

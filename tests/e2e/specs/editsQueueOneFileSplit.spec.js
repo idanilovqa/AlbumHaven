@@ -5,6 +5,7 @@ import {
   listOneFileSplitFolder,
   matchOneFileSplitFixture,
   readOneFileAudio,
+  readOneFileSplitSongFiles,
   removeOneFileSplitFixture,
 } from '../helpers/oneFileSplitFixture.js';
 
@@ -126,13 +127,17 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     expect((await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).text).toBe(rating.text);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
     await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: ONE_FILE_SONGS });
-    for (const [index, song] of ONE_FILE_SONGS.entries()) {
-      expect(await trackModalActions.readTrackPathByTitle(song)).toBe(fixture.parts[index]);
-    }
+    expect(await readOneFileSplitSongFiles(fixture), 'each song is on its own new file').toEqual(
+      Object.fromEntries(ONE_FILE_SONGS.map((song, index) => [song, fixture.parts[index]])));
+    // The page names each song's file by a mark of its own, never by its path.
+    const marks = [];
+    for (const song of ONE_FILE_SONGS) marks.push(await trackModalActions.readTrackPathByTitle(song));
+    expect(marks.every(Boolean)).toBe(true);
+    expect(new Set(marks).size, 'one file per song').toBe(ONE_FILE_SONGS.length);
     const mark = await playbackEvidence.playbackMark();
     await trackModalActions.playTrackByTitle(ONE_FILE_SONGS[0]);
-    await globalPlayerActions.waitForCurrentTrack({ path: fixture.parts[0], trackTitle: ONE_FILE_SONGS[0] });
-    const audio = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: fixture.parts[0] });
+    await globalPlayerActions.waitForCurrentTrack({ path: marks[0], trackTitle: ONE_FILE_SONGS[0] });
+    const audio = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: marks[0] });
     expect(audio.nonZeroSamples, 'the new file plays its own sound').toBeGreaterThan(0);
     expect(audio.renderedFrameDelta, 'and the player renders it').toBeGreaterThan(0);
   });

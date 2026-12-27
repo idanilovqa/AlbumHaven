@@ -124,7 +124,7 @@ function applyAlbumTrackNumbers(root, trackRowsByPath, albumPopularity) {
   for (const row of root.querySelectorAll('[data-track-row-path]')) {
     const stats = trackRowsByPath.get(row.getAttribute('data-track-row-path'))?.track_stats;
     if (!stats) continue;
-    for (const [column, html] of [['plays', buildTrackPlaysHtml(stats)], ['listens', buildTrackListensHtml(stats)]]) {
+    for (const [column, html] of [['plays', buildTrackPlaysHtml(stats)], ['listens', buildTrackListensHtml(stats)], ['popularity', buildTrackPopularityHtml(stats)]]) {
       const cell = row.querySelector(`[data-cdt-column="${column}"]`);
       if (cell && html) cell.innerHTML = html;
     }
@@ -202,7 +202,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
     listens: { content: buildTrackListensHtml(track.trackStats) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
+    popularity: { content: buildTrackPopularityHtml(track.trackStats) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference), shared: trackLoveShared(track.trackPreference) }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,
@@ -244,6 +245,14 @@ function buildTrackListensHtml(stats, underTitle = false) {
     ? ' title="Estimated. Last.fm counts every song with this title as one, so its listens are divided between your recordings of it."'
     : ' title="Plays by everyone on Last.fm"';
   return `<span class="album-track-table__listens${underTitle ? '-line' : ''}"${estimate}>${stats.listens_estimated ? '~' : ''}${listens.toLocaleString('en-US')}${underTitle ? ' listens' : ''}</span>`;
+}
+
+// The song's 0-100 score, worked out from everyone's listens.
+function buildTrackPopularityHtml(stats) {
+  const score = Number(stats?.popularity) || 0;
+  return score
+    ? `<span class="album-track-table__popularity" title="Popularity ${score} of 100, from everyone's listens on Last.fm">${score}</span>`
+    : '';
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -331,6 +340,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },
         { key: 'listens', label: 'Listens' },
+        { key: 'popularity', label: 'Popularity' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({

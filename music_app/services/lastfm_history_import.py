@@ -17,7 +17,7 @@ from music_app.services.lastfm import (
     load_saved_lastfm_sessions,
 )
 from music_app.services.lastfm_love_sync import apply_new_loves
-from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher
+from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher
 
 IMPORT_JOB_KIND = "lastfm.history_import"
 # New plays are read this often, from a little before the newest one stored.
@@ -238,8 +238,10 @@ def _match(context, connection: Any, account_id: int) -> None:
         added = store.artists_added_since(connection, library_id, state["library_seen_at"])
         store.add_artist_links(connection, account_id, [(store.sent_artist_key(name), artist_id)
                                                         for artist_id, name in added])
-        rematch_artists(connection, account_id, library_id, store.unmatched_artist_keys(connection, account_id),
-                        [artist_id for artist_id, _name in added])
+        added_ids = [artist_id for artist_id, _name in added]
+        names, artist_ids = store.credited_elsewhere(connection, account_id, library_id, added_ids)
+        rematch_artists(connection, account_id, library_id,
+                        [*store.unmatched_artist_keys(connection, account_id), *names], [*added_ids, *artist_ids])
         store.save_state(connection, account_id, library_seen_at=started)
     apply_new_loves(connection, account_id, library_id)
     connection.commit()
@@ -259,29 +261,35 @@ def rematch_artists(connection: Any, account_id: int, library_id: int, artist_ke
 
 
 def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],
-                     song_artists: dict[int, int | None], plays: Sequence[tuple[int, Play]],
+                     song_artists: dict[int, int | None], plays: Sequence[tuple[int | None, Play]],
                      loves: Sequence[dict[str, Any]], links: list[tuple[str, int]], *, every_song: bool) -> None:
     """Matches these plays and loves against these songs and stores the answers, the songs' plays and the names
     each artist was found under."""
     matcher = PlayMatcher(songs)
+    store.want_fingerprints(connection, matcher.songs_to_compare())
     heard = [play for _name_id, play in plays]
     matcher.learn_names(heard)
-    matches = matcher.match_plays(heard)
+    # From here on only the plays asked for, not the nameless ones beside them (read_plays).
+    matched = [(name_id, play, match) for (name_id, play), match in zip(plays, matcher.match_plays(heard))
+               if name_id is not None]
     settled, by_id = store.plays_settled_by_foobar(connection, account_id), {song.id: song for song in songs}
     matches = [Match("foobar", song.id, song.album_id, match.candidates)
                if (song := by_id.get(settled.get((play.timestamp, name_id)))) else match
-               for (name_id, play), match in zip(plays, matches)]
+               for name_id, play, match in matched]
     store.write_matches(connection, account_id, [
-        (play.timestamp, name_id, match.song_id, match.evidence) for (name_id, play), match in zip(plays, matches)])
+        (play.timestamp, name_id, match.song_id, match.evidence)
+        for (name_id, play, _match), match in zip(matched, matches)])
     store.replace_track_plays(connection, account_id, matcher.count_plays(matches),
                               None if every_song else [song.id for song in songs])
     links = links + [(store.sent_artist_key(play.artist), song_artists[match.song_id])
-                     for play, match in zip(heard, matches)
+                     for (_name_id, play, _match), match in zip(matched, matches)
                      if match.song_id is not None and song_artists[match.song_id]]
     store.add_artist_links(connection, account_id, sorted(set(links)))
     # A love set in Album Haven marks the song it was set on, also when Last.fm lists it under another spelling.
     loved_here = {track_id for love in loves if love["loved_here"] for track_id in love["track_ids"]}
     store.add_love_tracks(connection, sorted({
-        (love["id"], song_id) for love in loves if not love["loved_here"]
+        # Copies of one recording are one song: only other recordings of the title share the love.
+        (love["id"], song_id, len({matcher.recording(marked) for marked in song_ids}) > 1)
+        for love in loves if not love["loved_here"]
         for song_ids in [matcher.loved_songs(love["artist"], love["title"])] if loved_here.isdisjoint(song_ids)
         for song_id in song_ids}))

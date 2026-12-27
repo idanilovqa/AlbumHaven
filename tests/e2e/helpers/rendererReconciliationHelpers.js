@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from './clockExpect.js';
 
 import { readRuntimeView } from './realAppBenchmarkHelpers.js';
 

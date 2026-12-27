@@ -1,9 +1,12 @@
 """One Last.fm play or love belongs to one local song, or to none."""
 from __future__ import annotations
 
+import random
+from dataclasses import replace
+
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
+from music_app.services.scrobble_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
 
 T = 1_700_000_000
 
@@ -298,8 +301,9 @@ def test_a_song_played_from_an_album_the_library_lacks_is_the_artists_only_song_
 
 
 def test_a_live_album_or_an_album_with_one_shared_title_is_not_a_repeat():
-    assert {song for _why, song in _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "Live in Town"))
-            } == {None}
+    # Its songs are other versions of the library's.
+    assert _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "Live in Town")) == [
+        ("other_version", 2), ("other_version", 3)]
     assert _learned(FIRST + OTHER, _sent_as("Artist", ["Overture", "Unknown", "Unheard"], "Missing Album"))[0] == (
         "other_album", None)
 
@@ -379,7 +383,7 @@ def test_a_number_the_artist_or_another_script_in_the_title_is_set_aside(sent, s
     ("Creation", "Creation: One Mind/In Light", True), ("Creation", "Creation: One Mind", True)])
 def test_a_title_may_leave_out_its_suite_its_note_or_name_its_parts(held, sent, same):
     [match] = _match(_album(1, 10, "First", [held, "Other"]), (T, "Artist", sent, "First"))
-    assert (match.song_id == 1) is same
+    assert match.song_id == 1 and (match.evidence != "other_version") is same
 
 
 def test_the_closest_spelling_wins_over_a_title_without_its_note():
@@ -429,6 +433,110 @@ def test_a_new_recording_of_a_whole_album_keeps_its_own_counts():
     first = _album(1, 10, "Same", titles, durations={1: 304.0, 2: 200.0, 3: 180.0, 4: 260.0})
     again = _album(11, 20, "Same", titles, durations={1: 330.0, 2: 214.0, 3: 181.0, 4: 280.0})
     assert PlayMatcher(first + again).recording(11) == 11
+
+
+def test_a_play_is_of_the_albums_own_disc_and_not_of_a_labelled_bonus_disc_with_the_same_titles():
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "First", None, 2, 340.0, folder="First"),
+             LocalSong(2, 10, ("Artist",), "Song", "First", None, 2, 390.0, folder="CD2 (instrumental)")]
+    plain, labelled = _match(songs, (T, "Artist", "Song", "First"), (T + 9000, "Artist", "Song", "First (Instrumental)"))
+    assert (plain.song_id, plain.evidence) == (1, "full_title")
+    assert (labelled.song_id, labelled.evidence) == (2, "other_version")
+    # Another album's folder says nothing about which of two albums was played.
+    remix = [songs[0], replace(songs[1], album_id=20, folder="First (Remix)")]
+    assert _match(remix, (T, "Artist", "Song", "First"))[0].evidence == "ambiguous"
+
+
+def test_a_disc_folder_called_bonus_or_extra_holds_other_recordings_of_the_albums_songs():
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "First", 1, 2, 346.0, folder="CD1"),
+             LocalSong(2, 10, ("Artist",), "Song", "First", 2, 3, 340.0, folder="CD2 (Bonus)")]
+    assert _match(songs, (T, "Artist", "Song", "First"))[0].song_id == 1
+    assert _match(songs, (T, "Artist", "Song", "First Extra Disc Limited Edition"))[0].song_id != 1
+    # "+ bonus tracks" is said of the whole album, so it does not make the other disc the album's own.
+    whole = [replace(songs[0], folder="First + Bonus Tracks"), replace(songs[1], folder="CD2")]
+    assert _match(whole, (T, "Artist", "Song", "First"))[0].evidence == "ambiguous"
+
+
+def test_a_file_without_an_album_is_a_copy_of_the_song_as_long_as_it():
+    own, bonus = (LocalSong(1, 10, ("Artist",), "Song", "First", 1, 2, 346.0),
+                  LocalSong(2, 10, ("Artist",), "Song", "First", 2, 3, 340.0, folder="CD2 (Bonus)"))
+    loose = LocalSong(3, None, ("Artist",), "Song", "", None, 41, 346.0)
+    matcher = PlayMatcher([own, bonus, loose])
+    assert [matcher.recording(song_id) for song_id in (1, 2, 3)] == [1, 2, 1]
+    # The copy shows the song's plays; they are counted once.
+    counts = matcher.count_plays(matcher.match_plays([Play(T, "Artist", "Song", "First")]))
+    assert (counts[1].exact, counts[3].exact) == (1, 1) and 2 not in counts
+    # Another length is another recording, and an unknown one says nothing.
+    for length in (300.0, None):
+        assert PlayMatcher([own, bonus, replace(loose, duration=length)]).recording(3) == 3
+
+
+def test_a_file_without_an_album_never_makes_two_recordings_one():
+    songs = [LocalSong(5, 10, ("Artist",), "Song", "First", 1, 2, 346.0),
+             LocalSong(6, 20, ("Artist",), "Song", "Second", 1, 2, 349.0)]
+    loose = LocalSong(1, None, ("Artist",), "Song", "", None, None, 347.5)
+    assert [PlayMatcher([*songs, loose]).recording(song_id) for song_id in (1, 5, 6)] == [1, 5, 6]
+    # The album its own tags name decides.
+    tagged = PlayMatcher([*songs, replace(loose, tag_album="Second")])
+    assert [tagged.recording(song_id) for song_id in (1, 5, 6)] == [1, 5, 1]
+
+
+@pytest.mark.parametrize("sent, held, placed", [
+    ("Go Home Mr. Dull Man", "Go Home Mister Dull Man", True), ("Harbour of Nine Lamps", "Harbour of the Nine Lamps", True),
+    ("Fight", "Flight", False), ("Main Title", "Main Titles", False)])
+def test_an_only_song_written_a_little_differently_is_the_one_from_any_album(sent, held, placed):
+    matcher = PlayMatcher([LocalSong(1, 10, ("Artist",), held, "First", 1, 2, 240.0)])
+    [match] = matcher.match_plays([Play(T, "Artist", sent, "Collected")])
+    assert (match.song_id == 1) is placed
+
+
+@pytest.mark.parametrize("sent, held", [
+    ("Winter Fair - CD II", "Winter Fair"), ("Winter Fair", "Winter Fair[2004, Example Records XX 0000 CD]"),
+    ("Winter Fair", "Winter Fair [Example Music 0000000]")])
+def test_a_disc_or_pressing_note_is_no_part_of_the_album_name(sent, held):
+    matcher = PlayMatcher([LocalSong(1, 10, ("Artist",), "Song", "Other", 1, 2, 366.0),
+                           LocalSong(2, 20, ("Artist",), "Song", held, 2, 2, 350.0)])
+    [match] = matcher.match_plays([Play(T, "Artist", "Song", sent)])
+    assert (match.song_id, match.evidence) == (2, "album")
+
+
+def test_the_albums_own_song_comes_before_a_file_tagged_with_the_album():
+    matcher = PlayMatcher([LocalSong(1, None, ("Artist",), "Song", "", None, 6, 228.0, tag_album="First"),
+                           LocalSong(2, 10, ("Artist",), "Song", "First", 1, 3, 225.0)])
+    assert matcher.recording(1) == 1
+    [match] = matcher.match_plays([Play(T, "Artist", "Song", "First")])
+    assert (match.song_id, match.evidence) == (2, "album")
+
+
+def test_a_version_the_library_lacks_counts_on_the_one_it_has_until_it_is_there():
+    held = [LocalSong(1, 10, ("Artist",), "Long Song", "First", 1, 2, 354.0, year=1975),
+            LocalSong(2, 20, ("Artist",), "Long Song", "Collected", 1, 2, 300.0, year=1981),
+            LocalSong(3, 10, ("Artist",), "Overture", "First", 1, 1, 60.0, year=1975)]
+    plays = [Play(T, "Artist", "Long Song", "Live in Town"), Play(T + 9000, "Artist", "Long Song (Radio Edit)", "Long Song"),
+             Play(T + 18000, "Artist", "Another Song", "Live in Town"), Play(T + 27000, "Artist", "Overture", "Live in Town")]
+    matches = PlayMatcher(held).match_plays(plays)
+    assert [(match.song_id, match.evidence) for match in matches[:2]] == [(1, "other_version")] * 2
+    # Another song is never offered, nor is a name that many pieces share.
+    assert [match.song_id for match in matches[2:]] == [None, None]
+    # Of two copies of one recording, the original album's stands for it.
+    copies = [replace(held[1], id=5, duration=354.0), replace(held[0], id=6)]
+    assert PlayMatcher(copies).match_plays(plays[:1])[0].song_id == 6
+    # With the album there, its plays are its own.
+    live = LocalSong(4, 30, ("Artist",), "Long Song", "Live in Town", 1, 5, 330.0, year=1979)
+    matches = PlayMatcher([*held, live]).match_plays(plays)
+    assert [match.song_id for match in matches[:2]] == [4, 1]
+
+
+def test_the_named_albums_song_comes_before_a_nearer_title_on_another_album():
+    matcher = PlayMatcher([
+        LocalSong(1, 10, ("Artist",), "Lighthouse, Pt. 1: The Keeper and the Ladder", "Lamps and Ladders", 1, 5, 570.0),
+        LocalSong(2, 20, ("Artist",), "Lighthouse Pt. 1", "Live Evenings", 1, 2, 636.0)])
+    [match] = matcher.match_plays([Play(T, "Artist", "Lighthouse Part 1", "Lamps and Ladders")])
+    assert (match.song_id, match.evidence) == (1, "album_title")
+
+
+def test_two_files_without_an_album_are_copies_of_each_other():
+    first = LocalSong(1, None, ("Artist",), "Song", "", None, None, 200.0)
+    assert PlayMatcher([first, replace(first, id=2, duration=201.0)]).recording(2) == 1
 
 
 def test_a_title_sent_without_a_label_is_the_song_without_one():
@@ -533,7 +641,7 @@ def test_a_play_older_than_a_later_copy_of_the_album_belongs_to_the_earlier_copy
 
 @pytest.mark.parametrize("sent, album, song_id", [
     ("Overture, Whirl", "Storm", 1), ("Overture, Whirl", "Elsewhere", None), ("Second Sung Again", "Storm", None),
-    ("Second Song (Instrumental)", "Storm", 2), ("Second Song (live)", "Storm", None)])
+    ("Second Song (Instrumental)", "Storm", 2)])
 def test_a_loosely_alike_title_is_the_song_only_on_the_album_the_play_names(sent, album, song_id):
     songs = _album(1, 10, "Storm", ["The Storm: I. Overture / Whirl", "Second Song"])
     [(_evidence, found)] = _learned(songs, _sent_as("Artist", [sent], album))
@@ -565,6 +673,40 @@ def test_musicbrainz_recordings_decide_whether_a_song_on_another_album_is_the_sa
     assert [matcher.recording(song_id) for song_id in (1, 2, 3, 4)] == [1, 1, 3, 1]
 
 
+def _sound(seed: int) -> bytes:
+    return random.Random(seed).randbytes(1600)
+
+
+@pytest.mark.parametrize("first, second, same", [
+    # The sound decides over place and length: another take as long, or one recording in two places.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 240.0, "", 2), False),
+    ((10, "First", 1, 240.0, "", 1), (20, "First", 1, 240.0, "", 2), False),
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 250.0, "", 1), True),
+    ((None, "", None, 240.0, "", 1), (20, "Collected", 5, 240.0, "", 1), True),
+    # An edit begins like the whole song; its length still tells them apart.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 420.0, "", 1), False),
+    # MusicBrainz's word comes first.
+    ((10, "First", 1, 240.0, "aa", 1), (20, "Collected", 5, 240.0, "bb", 1), False),
+    ((10, "First", 1, 240.0, "aa", 1), (20, "Collected", 5, 240.0, "aa", 2), True),
+    # A sound not worked out yet leaves it to the lengths.
+    ((10, "First", 1, 240.0, "", 1), (20, "Collected", 5, 241.0, "", None), True),
+    ((10, "First", 1, 240.0, "", None), (20, "Collected", 5, 250.0, "", None), False),
+])
+def test_what_two_songs_sound_like_decides_after_musicbrainz_and_before_their_lengths(first, second, same):
+    songs = [LocalSong(song_id, album_id, ("Artist",), "Harbour", album, 1, number, length, recording,
+                       fingerprint=b"" if seed is None else _sound(seed))
+             for song_id, (album_id, album, number, length, recording, seed) in enumerate((first, second), 1)]
+    assert (PlayMatcher(songs).recording(2) == 1) is same
+
+
+def test_only_songs_sharing_a_title_need_their_sound_and_only_where_musicbrainz_does_not_know_them():
+    def song(song_id, title, recording="", artist="Artist"):
+        return LocalSong(song_id, song_id * 10, (artist,), title, f"Album {song_id}", 1, 1, 240.0, recording)
+    matcher = PlayMatcher([song(1, "Harbour"), song(2, "Harbour", "aa"), song(3, "Alone"),
+                           song(4, "Known", "bb"), song(5, "Known", "cc"), song(6, "Alone", artist="Another")])
+    assert matcher.songs_to_compare() == [1, 2]
+
+
 @pytest.mark.parametrize("lengths, song_id", [((200, 201, 199), 2), ((90, 95, 300), None), ((200,), None)])
 def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_last_as_long(lengths, song_id):
     songs = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"], durations={2: 200.0})
@@ -573,3 +715,12 @@ def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_
         plays += [Play(at, "Artist", "This Is My Second Song", "Collected"), Play(at + length, "Artist", "Overture", "First")]
         at += 9000
     assert _learned(songs, plays)[0][1] == song_id
+
+
+def test_a_love_under_another_credit_marks_the_song_its_plays_are_of():
+    """A love names no album; the plays of its artist and title did."""
+    matcher = PlayMatcher(FIRST + OTHER)
+    plays = [Play(T, "A Singer", "Second Song", "First"), *_sent_as("A Singer", ["Third Song"])]
+    matcher.learn_names(plays)
+    assert [match.song_id for match in matcher.match_plays(plays)] == [2, 3]
+    assert matcher.loved_songs("A Singer", "Second Song") == (2,)

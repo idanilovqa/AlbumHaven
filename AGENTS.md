@@ -37,7 +37,8 @@ operate, or contribute to the application.
   inherited covers to user-owned or blanket-clear genuine manual ownership.
 - Shared UI presentation belongs to its component CSS/templates: anchored menus
   match their originating surface (light content stays light; dark chrome stays
-  dark), switch rows have no hover fill, checkbox hover uses neutral control
+  dark), switch rows have no hover fill, headers that fold or unfold a section have
+  no background on hover or press, checkbox hover uses neutral control
   colors, and buttons share visibly disabled states. Keep light-theme alerts
   readable without changing approved dark-theme alerts; do not add page-local
   copies or overrides of these rules. Never add buttons to the web

@@ -69,6 +69,8 @@ function noteTrackPreference(identity, holder, mediaRef = '') {
   if (!holder.track_preference) holder.track_preference = preference;
   // The day Last.fm was found to have dropped a love the song still has here.
   if ('lastfm_love_removed_on' in holder) preference.lastfm_love_removed_on = holder.lastfm_love_removed_on;
+  // Last.fm's love of the song also stands for other recordings of its title.
+  if ('lastfm_love_shared' in holder) preference.lastfm_love_shared = holder.lastfm_love_shared;
   // A payload read before a save finished must not put the old value back.
   Object.assign(preference, preferenceSaves.get(`track:${key}`)?.next);
   trackPreferences.set(key, {
@@ -86,6 +88,12 @@ function trackLoveTier(preference) {
 function trackLoveDiffers(preference) {
   return trackLoveTier(preference) === 'off' ? '' : String(preference?.lastfm_love_removed_on || '');
 }
+
+function trackLoveShared(preference) {
+  return trackLoveTier(preference) !== 'off' && !trackLoveDiffers(preference) && Boolean(preference?.lastfm_love_shared);
+}
+
+const LOVE_SHARED_NOTE = 'Loved on Last.fm, which counts all songs with this title as one. Remove it here for this song only.';
 
 function loveDifferenceNote(tier, removedOn) {
   const day = new Date(`${removedOn}T00:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
@@ -107,14 +115,15 @@ function canChangeTrackPreference(identity) {
   return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
 }
 
-function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '' }) {
+function buildLoveButtonHtml({ identity, tier = 'off', differs = '', shared = false, className = '' }) {
   const classes = ['love-button', className].filter(Boolean).join(' ');
   if (!canChangeTrackPreference(identity)) {
     const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
     return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
   }
-  const label = differs ? `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
-  const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : ` title="${label}"`;
+  const note = differs ? loveDifferenceNote(tier, differs) : (shared ? LOVE_SHARED_NOTE : '');
+  const label = note ? `${note} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
+  const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : (shared ? ' data-love-shared' : ` title="${label}"`);
   return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }
 
@@ -135,11 +144,14 @@ function showTrackPreference(identity, chosen) {
     Object.assign(known.preference, chosen);
     // Sent to Last.fm again, or turned off: the love no longer differs.
     if (chosen.love_on_lastfm || trackLoveTier(chosen) === 'off') known.preference.lastfm_love_removed_on = null;
+    // Turned off for this song only: it no longer shares the title's love.
+    if (trackLoveTier(chosen) === 'off') known.preference.lastfm_love_shared = false;
     delete known.preference.love_on_lastfm;
   }
   const differs = trackLoveDiffers(known?.preference);
+  const shared = trackLoveShared(known?.preference);
   document.querySelectorAll(preferenceSelector('data-love-track', identity))
-    .forEach((button) => paintLoveButton(button, trackLoveTier(chosen), differs));
+    .forEach((button) => paintLoveButton(button, trackLoveTier(chosen), differs, shared));
   document.querySelectorAll(preferenceSelector('data-rating-track', identity))
     .forEach((row) => paintRating(row, trackRatingValue(chosen)));
 }
@@ -159,17 +171,19 @@ function saveTrackPreference(identity, change) {
   });
 }
 
-function paintLoveButton(button, tier, differs = '') {
+function paintLoveButton(button, tier, differs = '', shared = false) {
   if (button.dataset.loveTier === tier && (button.dataset.loveDiffers || '') === differs
-    && (button.title || differs)) return;
+    && 'loveShared' in button.dataset === shared && (button.title || differs || shared)) return;
   button.dataset.loveTier = tier;
-  if (differs) {
-    // The note and its two choices replace the hover title.
-    button.dataset.loveDiffers = differs;
+  if (differs) button.dataset.loveDiffers = differs;
+  else delete button.dataset.loveDiffers;
+  button.toggleAttribute('data-love-shared', shared);
+  const note = differs ? loveDifferenceNote(tier, differs) : (shared ? LOVE_SHARED_NOTE : '');
+  if (note) {
+    // The popup with the note replaces the hover title.
     button.removeAttribute('title');
-    button.setAttribute('aria-label', `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}`);
+    button.setAttribute('aria-label', `${note} ${LOVE_LABELS[tier]}`);
   } else {
-    delete button.dataset.loveDiffers;
     button.setAttribute('aria-label', LOVE_LABELS[tier]);
     button.title = LOVE_LABELS[tier];
     if (loveDifferencePopup()?.anchor === button) hideLoveDifference();
@@ -178,15 +192,20 @@ function paintLoveButton(button, tier, differs = '') {
 
 // --- A love that differs from Last.fm ------------------------------------------------------------------------
 
-// One popup for the page, beside the half heart it explains: the note and the two ways to settle it.
+// One popup for the page, beside the heart it explains: the note and, for a half heart, the two ways to settle it.
+const LOVE_NOTE_HEARTS = 'button[data-love-differs], button[data-love-shared]';
+
 function loveDifferencePopup() {
   return document.getElementById('love-difference');
 }
 
 function showLoveDifference(button) {
   const popup = loveDifferencePopup();
+  const differs = button.dataset.loveDiffers;
   popup.anchor = button;
-  popup.querySelector('.love-difference__note').textContent = loveDifferenceNote(button.dataset.loveTier, button.dataset.loveDiffers);
+  popup.querySelector('.love-difference__note').textContent = differs ? loveDifferenceNote(button.dataset.loveTier, differs) : LOVE_SHARED_NOTE;
+  popup.querySelector('.love-difference__actions').hidden = !differs;
+  popup.setAttribute('aria-label', differs ? 'Love differs from Last.fm' : 'Loved on Last.fm');
   popup.hidden = false;
   const heart = button.getBoundingClientRect();
   const box = popup.getBoundingClientRect();
@@ -208,7 +227,7 @@ function hideLoveDifference() {
 function handleLoveDifferenceReach(event) {
   const popup = loveDifferencePopup();
   const reached = event.type.endsWith('out') ? event.relatedTarget : event.target;
-  const heart = reached?.closest?.('button[data-love-differs]');
+  const heart = reached?.closest?.(LOVE_NOTE_HEARTS);
   if (heart) showLoveDifference(heart);
   else if (popup && !popup.hidden && !popup.contains(reached)) hideLoveDifference();
 }
@@ -230,7 +249,7 @@ function handleLoveDifferenceKeydown(event) {
     hideLoveDifference();
     return true;
   }
-  if (event.key !== 'Tab') return false;
+  if (event.key !== 'Tab' || popup.querySelector('.love-difference__actions').hidden) return false;
   const buttons = [...popup.querySelectorAll('button')];
   const from = document.activeElement;
   if (!event.shiftKey && from === popup.anchor) buttons[0].focus();
@@ -260,8 +279,8 @@ function applyTrackPreferences(root, trackRows) {
     const rating = element?.querySelector('[data-cdt-column="rating"]');
     if (!love || !rating) continue;
     const button = love.querySelector('[data-love-track]');
-    if (button) paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference));
-    else love.innerHTML = buildLoveButtonHtml({ identity, tier: trackLoveTier(preference), differs: trackLoveDiffers(preference) });
+    if (button) paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference), trackLoveShared(preference));
+    else love.innerHTML = buildLoveButtonHtml({ identity, tier: trackLoveTier(preference), differs: trackLoveDiffers(preference), shared: trackLoveShared(preference) });
     const stars = rating.querySelector('.rating-row.is-interactive');
     if (stars) paintRating(stars, trackRatingValue(preference));
     else rating.innerHTML = buildTrackRatingHtml({ identity, value: trackRatingValue(preference), title: row.title });
@@ -276,7 +295,7 @@ function syncPlayerLove(button, track) {
   if (button.hidden) return;
   if (!button.firstElementChild) button.innerHTML = LOVE_ICON_SVG;
   const preference = trackPreferences.get(identity)?.preference;
-  paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference));
+  paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference), trackLoveShared(preference));
   if (button.dataset.loveTrack === identity) return;
   button.dataset.loveTrack = identity;
   if (!preference?.love_tier) void loadTrackPreference(identity);
@@ -436,8 +455,8 @@ function openRatingSheet(row) {
 // A narrow track table has room for one field between the title and Love; each person picks which.
 // Until they do, a phone shows their plays and a desktop album keeps its stars.
 const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
-const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'], ['rating', 'Rating'], ['none', 'Nothing extra']];
-// Last.fm's listens of each song show in track lists unless this device switched them off.
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'], ['popularity', 'Popularity'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+// Everyone's Last.fm listens show (songs, albums, artists) unless this device switched them off.
 const TRACK_LISTENS_STORAGE_KEY = 'albumhaven.trackTableListens.v1';
 
 function showsTrackListens() {
@@ -450,10 +469,85 @@ function setTrackListensShown(shown) {
     table.toggleAttribute('data-track-listens', shown);
   });
   chooseTrackTableField(trackTableField());
+  document.querySelectorAll('[data-gallery-listens]').forEach((element) => {
+    element.innerHTML = galleryListensText(element.dataset.galleryListens, element.dataset.listensKey);
+  });
+}
+
+// --- Everyone's listens on album cards and artist headers ------------------------------------------------------
+
+// A card or header draws the number this page already knows, or an empty place and asks: keys asked for within a
+// moment go out as one request, after the gallery is drawn. Numbers change daily, so a page keeps what it read.
+const GALLERY_LISTENS_DELAY_MS = 150;
+const GALLERY_LISTENS_MOST_KEYS = 100;
+const galleryListens = { known: new Map(), wanted: new Set(), timer: null, available: true };
+
+function formatShortListens(plays) {
+  return Number(plays).toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
+}
+
+function galleryListensText(kind, key) {
+  if (!key || !galleryListens.available || !showsTrackListens()) return '';
+  const id = `${kind}:${key}`;
+  if (!galleryListens.known.has(id)) {
+    galleryListens.wanted.add(id);
+    galleryListens.timer ??= setTimeout(loadGalleryListens, GALLERY_LISTENS_DELAY_MS);
+    return '';
+  }
+  const number = galleryListens.known.get(id);
+  if (!number?.plays) return '';
+  const about = number.estimated ? '~' : '';
+  const title = `${about}${Number(number.plays).toLocaleString('en-US')} listens by everyone on Last.fm${number.estimated ? ' (estimated from its songs)' : ''}`;
+  return `<span title="${title}">${about}${formatShortListens(number.plays)}<span class="gallery-listens__word"> listens</span></span>`;
+}
+
+// Last.fm's numbers of these albums changed: the cards and headers on screen ask again and keep what they show until
+// the answer; the open album, when it is one of them, is completed in place.
+function refreshLastfmNumbers(albumKeys) {
+  galleryListens.known.clear();
+  document.querySelectorAll('[data-gallery-listens]').forEach(({ dataset }) => {
+    galleryListensText(dataset.galleryListens, dataset.listensKey);
+  });
+  if (!albumKeys.length) return;
+  invalidateAllHydratedTrackModalAlbumDetails(0, albumKeys);
+  const open = state.modalReleases?.[state.modalReleaseIndex];
+  if (open && albumKeys.includes(String(getAlbumRequestKey(open) || ''))) {
+    void refreshOpenTrackModalAfterInventoryMutation().catch((error) => {
+      console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', error);
+    });
+  }
+}
+
+async function loadGalleryListens() {
+  galleryListens.timer = null;
+  const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);
+  asked.forEach((id) => galleryListens.wanted.delete(id));
+  if (!asked.length) return;
+  const query = new URLSearchParams();
+  for (const id of asked) query.append(id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1));
+  try {
+    const response = await fetch(`/lastfm-listens?${query}`, { headers: { Accept: 'application/json' } });
+    if (!response.ok) return;
+    const answer = await response.json();
+    galleryListens.available = answer.available !== false;
+    for (const id of asked) {
+      const kind = id.slice(0, id.indexOf(':'));
+      galleryListens.known.set(id, answer[`${kind}s`]?.[id.slice(kind.length + 1)] || null);
+    }
+  } catch (_error) {
+    // The places stay empty; a card or header drawn later asks again.
+    return;
+  }
+  const read = new Set(asked);
+  document.querySelectorAll('[data-gallery-listens]').forEach((element) => {
+    const { galleryListens: kind, listensKey } = element.dataset;
+    if (read.has(`${kind}:${listensKey}`)) element.innerHTML = galleryListensText(kind, listensKey);
+  });
+  if (galleryListens.wanted.size) galleryListens.timer ??= setTimeout(loadGalleryListens, GALLERY_LISTENS_DELAY_MS);
 }
 
 function shownTrackTableFields() {
-  return TRACK_TABLE_FIELDS.filter(([field]) => field !== 'listens' || showsTrackListens());
+  return TRACK_TABLE_FIELDS.filter(([field]) => !['listens', 'popularity'].includes(field) || showsTrackListens());
 }
 
 function trackTableField() {
@@ -557,7 +651,7 @@ function initRatingsAndLove() {
     document.addEventListener(type, handleLoveDifferenceReach);
   }
   document.addEventListener('contextmenu', (event) => {
-    const heart = event.target.closest?.('button[data-love-differs]');
+    const heart = event.target.closest?.(LOVE_NOTE_HEARTS);
     if (!heart) return;
     event.preventDefault();
     showLoveDifference(heart);

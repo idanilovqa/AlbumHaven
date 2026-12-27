@@ -83,6 +83,7 @@ function albumCardHtml(album, options = {}) {
     albumFallback,
     openLabel: `Open ${displayName} tracklist${albumMissing ? '. Album not found' : ''}`,
     title: displayName,
+    albumId: album.album_id,
     artist: album.album_artist,
     year: displayYear,
     ratingHtml: ratingMarkup,

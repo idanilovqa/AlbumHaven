@@ -17,6 +17,8 @@ from starlette.routing import Match
 _LOGGER = logging.getLogger(__name__)
 _changed = Condition()
 _in_flight = 0
+# When a request last arrived or its response last started (monotonic).
+_last_activity = monotonic()
 # Set while a request's own code runs (its threadpool work inherits it), so request code never waits for requests.
 _handling_request: ContextVar[bool] = ContextVar("album_haven_handling_request", default=False)
 # Seconds each thread inside counting_steps_aside() has waited for requests in flight (a catch-up pass's progress
@@ -108,20 +110,28 @@ def foreground_request():
 
 
 def _started() -> None:
-    global _in_flight
+    global _in_flight, _last_activity
     with _changed:
         _in_flight += 1
+        _last_activity = monotonic()
 
 
 def _finished() -> None:
-    global _in_flight
+    global _in_flight, _last_activity
     with _changed:
         _in_flight -= 1
+        _last_activity = monotonic()
         _changed.notify_all()
 
 
 def busy() -> bool:
     return _in_flight > 0
+
+
+def idle_seconds() -> float:
+    """How long this process has served no request; 0 while one is in flight."""
+    with _changed:
+        return 0.0 if _in_flight else monotonic() - _last_activity
 
 
 def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:

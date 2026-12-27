@@ -6171,7 +6171,7 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
             {"path": "a.flac", "track_stats": {"scrobble_count": 1, "last_played": "x"}},
             # The owner's numbers, from the album's own query.
             {"path": "d.flac", "track_stats": {"scrobble_count": 40, "estimated": True},
-             "lastfm_love_removed_on": "2026-12-01"}],
+             "lastfm_love_removed_on": "2026-12-01", "lastfm_love_shared": True}],
         # What the album's query read for the owner, before it became the row above.
         "tracks": [{"path": "a.flac"}, {"path": "d.flac", "track_lastfm": {
             "plays": 40, "estimated": True, "love_removed_on": "2026-12-01"}}],
@@ -6182,7 +6182,7 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
         "music_app.services.lastfm_history_import.track_numbers",
         lambda _config, account_id, library_id, refs: reads.append((account_id, library_id, refs)) or {
             "a.flac": {"plays": 9, "estimated": False, "love_removed_on": None},
-            "b.flac": {"plays": 3, "estimated": True, "love_removed_on": "2026-12-20"},
+            "b.flac": {"plays": 3, "estimated": True, "love_removed_on": "2026-12-20", "love_shared": True},
             "c.flac": {"listens": 7000, "listens_estimated": True}})
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config={})),
@@ -6194,11 +6194,11 @@ def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners
     assert reads == [(7, 2, ["a.flac", "b.flac", "c.flac", "d.flac"])]
     assert projected["track_rows"] == [
         {"path": "a.flac", "track_stats": {"scrobble_count": 9, "last_played": "x", "estimated": False},
-         "lastfm_love_removed_on": None},
+         "lastfm_love_removed_on": None, "lastfm_love_shared": False},
         {"path": "d.flac", "track_stats": {"scrobble_count": 40}}]
     assert projected["view"]["non_album_tracks"] == [
         {"path": "b.flac", "track_stats": {"scrobble_count": 3, "estimated": True},
-         "lastfm_love_removed_on": "2026-12-20"},
+         "lastfm_love_removed_on": "2026-12-20", "lastfm_love_shared": True},
         {"path": "c.flac", "track_stats": {"scrobble_count": 4, "listens": 7000, "listens_estimated": True}}]
     assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}
     assert projected["tracks"] == [{"path": "a.flac"}, {"path": "d.flac"}]
@@ -6220,7 +6220,10 @@ def test_a_track_row_shows_the_imported_plays_its_query_carried():
     from music_app.services.lastfm_track_numbers import lastfm_track_stats
 
     assert lastfm_track_stats({"track_lastfm": {"plays": 12, "estimated": True, "love_removed_on": "2026-12-20"}}) == {
-        "track_stats": {"scrobble_count": 12, "estimated": True}, "lastfm_love_removed_on": "2026-12-20"}
+        "track_stats": {"scrobble_count": 12, "estimated": True}, "lastfm_love_removed_on": "2026-12-20",
+        "lastfm_love_shared": False}
+    assert lastfm_track_stats({"track_lastfm": {"listens": 900, "listens_estimated": False, "popularity": 38}})[
+        "track_stats"] == {"listens": 900, "listens_estimated": False, "popularity": 38}
     # No imported history: the row keeps Album Haven's own count.
     assert lastfm_track_stats({"track_lastfm": None, "track_scrobble_count": 3}) == {}
     # Everyone's listens are shown without an imported history, beside Album Haven's own count.

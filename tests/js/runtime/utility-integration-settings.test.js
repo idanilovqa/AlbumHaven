@@ -980,6 +980,6 @@ test('bounded interaction: confirmed listens read an open statistics page once, 
 test('the Last.fm settings offer to show or hide Last.fm listens on this device', () => {
   for (const shown of [true, false]) {
     const html = load({ showsTrackListens: () => shown }).buildUtilityIntegrationDetail({ key: 'lastfm', connected: true, api_configured: true, username: 'listener' });
-    assert.match(html, shown ? /data-lastfm-show-listens="1" checked> <span>Show Last\.fm listens in track lists on this device</ : /data-lastfm-show-listens="1"> <span>Show Last\.fm listens/);
+    assert.match(html, shown ? /data-lastfm-show-listens="1" checked> <span>Show everyone's Last\.fm listens and popularity on this device</ : /data-lastfm-show-listens="1"> <span>Show everyone's Last\.fm listens/);
   }
 });

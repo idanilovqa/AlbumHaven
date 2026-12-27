@@ -2021,6 +2021,7 @@ async function saveOrderedCoverSelection() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to save cover selection.');
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     const libraryId = Number(album.selected_covers_library_id || 0);
     const saved = (Array.isArray(data.selected_covers) ? data.selected_covers : []).map((item) => ({
       ...item,
@@ -4883,6 +4884,10 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   }
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
+    // The server writes cover.jpg, or an album file that already holds this picture: the album's cover now.
+    window.AlbumHavenAppCopy?.forgetCovers([
+      pendingRemoteSave.savedCoverRef, task.matched_cover_ref, readCoverUrlReference(task.current_cover_preview_url),
+    ]);
     if (task.matched_cover_ref) {
       dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
       selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
@@ -6760,6 +6765,7 @@ async function saveLocalCoverFromLookup(sourceRef) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to select local cover art');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     const updatedAlbums = Array.isArray(data.updated_albums) && data.updated_albums.length
       ? data.updated_albums
@@ -7187,6 +7193,8 @@ async function saveRemoteCoverFromLookup() {
           ? previousOptimisticCovers[optimisticEntry[0]]
           : undefined,
         previousGallery,
+        // The file the worker writes when the album holds no copy of this picture.
+        savedCoverRef: optimisticCoverRef,
         saveGeneration: String(data.task?.save_generation || ''),
       });
       markCoverLookupTaskActionTaken(acceptedTaskId, optimisticAlbum || album, { persist: false });
@@ -7422,6 +7430,7 @@ async function savePastedCoverFromLookup(imageId) {
     if (!response.ok || !data.ok) {
       throw new Error(data.error || 'Failed to save pasted image.');
     }
+    window.AlbumHavenAppCopy?.forgetCovers([data.selected_cover_ref]);
     allowCoverLookupArtChosen(mutation);
     if (data.pasted_image_kept) forgetSavedCoverLookupPastedImage(album, pastedItem);
     const updatedAlbums = Array.isArray(data.updated_albums) ? data.updated_albums : [data.updated_album].filter(Boolean);

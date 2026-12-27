@@ -15,6 +15,8 @@ const MIN_GRACE_MS_BY_METRIC = Object.freeze({
   'search-preview.syntheticFirstVisibleMs': 100,
   // Owner (2026-12-16): the root HTML answers in 54-142 ms on hosted runners; 150 ms + 50 ms grace.
   'artist-tree-scroll-navigation.rootHtmlResponseMs': 50,
+  // The same response after browsing: the HTML reload gate keeps both under the same limits.
+  'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs': 50,
 });
 const METRIC_ID_ALIASES = Object.freeze({
   'artist-family.treeCosmicSelectionMs': 'artist-family-local-managed-chrome.treeCosmicSelectionMs',

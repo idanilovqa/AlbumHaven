@@ -38,10 +38,17 @@
 .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(140px, 1fr); --album-track-path-column: minmax(160px, .9fr); }
 .album-track-table[data-track-preference-columns][data-track-problem-column] .album-track-table__disc { --album-track-problem-column: 20px; }
 /* Last.fm listens sit after the reader's own plays while the device shows them and the table is wide enough. */
-.album-track-table[data-track-preference-columns]:not([data-track-listens]) [data-cdt-column="listens"] { display: none; }
+.album-track-table[data-track-preference-columns]:not([data-track-listens]) :is([data-cdt-column="listens"], [data-cdt-column="popularity"]) { display: none; }
 .album-track-table:not([data-track-listens]) .album-track-table__album-listens { display: none; }
 @container (min-width: 800px) {
   .album-track-table[data-track-listens] .album-track-table__disc { --album-track-preference-pair: 78px 52px 76px 30px; }
+}
+/* The 0-100 popularity has a column only in the widest tables; a narrow one can pick it as its one field. */
+@container (min-width: 640px) and (max-width: 899px) {
+  .album-track-table[data-track-preference-columns] [data-cdt-column="popularity"] { display: none; }
+}
+@container (min-width: 900px) {
+  .album-track-table[data-track-listens] .album-track-table__disc { --album-track-preference-pair: 78px 52px 76px 68px 30px; }
 }
 /* A narrower table says them on a line under the title instead, unless its one picked field is the listens. */
 .album-track-table__listens-line { display: none; color: var(--appearance-muted, var(--muted)); font-size: 0.7rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
@@ -64,7 +71,9 @@
   .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 52px 30px; }
   .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 78px 30px; }
   .album-track-table[data-track-field="listens"] .album-track-table__disc { --album-track-preference-pair: 76px 30px; }
-  .album-track-table:not([data-track-field="listens"]) [data-cdt-column="listens"] { display: none; }
+  .album-track-table[data-track-field="popularity"] .album-track-table__disc { --album-track-preference-pair: 68px 30px; }
+  .album-track-table:not([data-track-field="listens"]) [data-cdt-column="listens"],
+  .album-track-table:not([data-track-field="popularity"]) [data-cdt-column="popularity"] { display: none; }
   .album-track-table[data-track-field="none"] .album-track-table__disc { --album-track-preference-pair: 30px; }
   .album-track-table:not([data-track-field="rating"]) [data-cdt-column="rating"],
   .album-track-table:not([data-track-field="plays"]) [data-cdt-column="plays"] { display: none; }
@@ -80,6 +89,7 @@
   .album-track-table[data-track-preference-columns] [data-cdt-column="rating"],
   .album-track-table[data-track-preference-columns] [data-cdt-column="plays"],
   .album-track-table[data-track-preference-columns] [data-cdt-column="listens"],
+  .album-track-table[data-track-preference-columns] [data-cdt-column="popularity"],
   .album-track-table__tools { display: none; }
 }
 .album-track-table__disc { min-width: 0; }
@@ -300,7 +310,7 @@
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
-.album-track-table__plays, .album-track-table__listens { display: block; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.album-track-table__plays, .album-track-table__listens, .album-track-table__popularity { display: block; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .album-track-table [data-cdt-column="plays"] { text-align: right; }
 .album-track-table__track-rating { display: block; min-width: 0; }
 .album-track-table__track-rating::after, .album-track-table__track-rating .rating-text { display: none; }

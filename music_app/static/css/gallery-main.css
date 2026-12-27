@@ -19,6 +19,18 @@
    The dot belongs to the genres group, so a dropped or hidden genre never leaves a stray dot or gap. */
 .gallery-bar__artist-genres { display: flex; gap: 6px; min-width: 0; overflow: hidden; }
 .gallery-bar__artist-genres:has(> .gallery-bar__artist-genre:not([hidden]))::before { content: "\2022"; flex: 0 0 auto; align-self: center; margin-left: 6px; font-size: 1.25em; line-height: 0; }
+/* Everyone's listens follow the count they stand beside, after a dot; an unknown number takes no room. */
+.gallery-listens { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gallery-listens:empty { display: none; }
+.family-artist-header { grid-auto-flow: column; }
+/* One line: listens that do not fit beside the track count wrap out of sight whole, never cut. */
+.track-count-group { display: flex; flex-wrap: wrap; row-gap: 1em; min-width: 0; max-height: 1.35em; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 0.72rem; line-height: 1.15; }
+.track-count-group > .gallery-listens:not(:empty)::before { margin-inline: 2px; }
+.gallery-listens:not(:empty)::before { content: "\00b7"; margin-inline: 5px; }
+.family-artist-header > .gallery-listens:not(:empty)::before { content: none; }
+.family-artist-header > .gallery-listens:not(:empty)::after { content: "\00b7"; margin-inline-start: 10px; }
+/* A card has room for the number only; its hover text and screen readers say what it counts. */
+.album-card .gallery-listens__word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .gallery-bar__artist-genre { display: inline-flex; flex: 0 0 auto; align-items: center; min-width: 0; overflow: hidden; }
 .gallery-bar__summary[hidden], .gallery-bar__artist-metadata[hidden], .gallery-bar__artist-country[hidden], .gallery-bar__artist-genre[hidden] { display: none; }
 .gallery-bar__actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; --gallery-toolbar-button-background: var(--appearance-main-surface, var(--panel)); }

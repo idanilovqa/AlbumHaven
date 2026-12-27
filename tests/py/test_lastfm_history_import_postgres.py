@@ -301,6 +301,62 @@ def test_plays_of_songs_the_library_gains_later_are_matched_then(library):
     assert _track_plays(library) == {gale: (2, 0)}
 
 
+def test_a_song_credited_to_someone_else_is_found_whichever_comes_first(library):
+    """The plays name a singer of the film; the library has the film under its composer."""
+    _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    library.lastfm.plays = [_play(0, "A Singer", "River Song", "The Crossing (Original Motion Picture Soundtrack)")]
+    _start(library)
+    _run(library)
+    assert _track_plays(library) == {}
+
+    river, storm, _credits = _add_album(library, "Composer", "The Crossing", ["River Song", "Storm", "Credits"],
+                                        ["Ann Lee", "Bo Ray", "Composer"])
+    _run(library)
+    assert _track_plays(library) == {river: (1, 0)}
+
+    # A new play under yet another name, of the album the library has by now.
+    library.lastfm.plays.append(_play(3, "New Singer", "Storm", "The Crossing OST"))
+    _run(library)
+    assert _track_plays(library) == {river: (1, 0), storm: (1, 0)}
+
+
+def test_matching_one_artist_again_keeps_what_the_plays_of_others_between_them_prove(library):
+    # Two recordings of one title: only how long it was heard, up to another artist's song, tells which was played.
+    [short] = _add_album(library, "Ada Vale", "Rivers", ["Stillwater"])
+    [long] = _add_album(library, "Ada Vale", "Winter Light", ["Stillwater"])
+    _add_album(library, "Moss Choir", "Fern", ["Bracken"])
+    lengths = {row["id"]: int(row["duration_seconds"]) for row in _rows(
+        library, "select id, duration_seconds from library.local_tracks where library_id = "
+                 "(select id from library.libraries where owner_account_id = %s)")}
+    assert abs(lengths[short] - lengths[long]) >= 20
+    library.lastfm.plays = [
+        LastfmScrobble(START, "Ada Vale", "Stillwater"),
+        LastfmScrobble(START + lengths[long], "Moss Choir", "Bracken", "Fern"),
+        LastfmScrobble(START + lengths[long] + 210, "Ada Vale", "Stillwater")]
+    _start(library)
+    _run(library)
+    stored = "select played_at, track_id, evidence from integration.lastfm_plays where account_id = %s order by 1"
+    first = _rows(library, stored)
+    assert (first[0]["track_id"], first[0]["evidence"]) == (long, "length")
+
+    with library.connect() as connection:
+        history.rematch_artists(connection, library.account_id, library.library_id, ["ada vale"])
+        connection.commit()
+
+    assert _rows(library, stored) == first
+
+
+def test_songs_are_read_with_the_name_of_the_folder_they_are_in(library):
+    [plain, inner] = _add_album(library, "Ada Vale", "Rivers", ["Stillwater", "Bracken"])
+    with library.owner_connect() as connection:
+        for track_id, path in ((plain, "/music/Rivers/1.flac"), (inner, "D:\\music\\Rivers\\CD2 (instrumental)\\1.flac")):
+            connection.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+                               (track_id, path))
+        connection.commit()
+        songs, _artists = history.store.read_songs(connection, library.library_id)
+    assert {song.id: song.folder for song in songs} == {plain: "Rivers", inner: "CD2 (instrumental)"}
+
+
 def test_plays_that_fit_two_songs_are_divided_and_marked_as_estimated(library):
     first_overture, first_other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     second_overture, _second_other = _add_album(library, "Northern Lights", "Dusk", ["Overture", "Harbour"])
@@ -349,13 +405,18 @@ def test_a_songs_shown_plays_add_the_plays_made_here_since_the_import_to_the_imp
 
 
 def test_a_love_marks_every_song_of_its_title_and_a_complete_read_shows_a_removed_one(library):
-    first, _other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    first, other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     [second] = _add_album(library, "Northern Lights", "Dusk", ["Overture"])
     library.lastfm.loves = [LastfmScrobble(START, "Northern Lights", "Overture"),
                             LastfmScrobble(START, "Northern Lights", "Arrival")]
     _start(library)
     _run(library)
 
+    # Two recordings share the title's love; the other song has its own.
+    assert {row["track_id"]: row["shared"] for row in _rows(library, """
+        select ties.track_id, ties.shared from integration.lastfm_loves loves
+        join integration.lastfm_love_tracks ties on ties.love_id = loves.id
+        where loves.account_id = %s""")} == {first: True, second: True, other: False}
     loved = _rows(library, """select ties.track_id from integration.lastfm_loves loves
                               join integration.lastfm_love_tracks ties on ties.love_id = loves.id
                               where loves.account_id = %s and loves.title = 'Overture'""")

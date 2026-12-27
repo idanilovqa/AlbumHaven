@@ -295,7 +295,9 @@ function updatePlayerUi() {
     els.play.title = canPlayHere ? 'Play in this tab instead' : '';
     els.play.disabled = (lockedByAnotherTab && !canPlayHere) || !hasTrack || trackUnplayable;
   }
-  if (els.love) syncPlayerLove(els.love, hasTrack && !playingElsewhere ? displayTrack : null);
+  for (const heart of [els.love, els.compactLove]) {
+    if (heart) syncPlayerLove(heart, hasTrack && !playingElsewhere ? displayTrack : null);
+  }
   if (typeof syncCompactPlayerUi === 'function') {
     syncCompactPlayerUi({ displayTrack, playback, hasTrack, lockedByAnotherTab, trackUnplayable });
   }
@@ -374,18 +376,19 @@ function setCurrentPlayerTrack(track, options = {}) {
 // Loads a cover only when the shown song or its artwork changes: redraws while it plays reuse it.
 function renderGlobalPlayerCover(els, track) {
   if (!els.coverButton) return;
-  const coverRef = track?.coverRef || '';
-  const coverKey = track ? `${playerTrackKey(track)}\n${coverRef}` : '';
+  const coverSrc = playerCoverUrl(track);
+  const coverKey = track ? `${playerTrackKey(track)}\n${coverSrc}` : '';
   if (state.player.coverKey === coverKey) return;
+  // The same song's cover at a new address: its picture stays unless the new one loads.
+  const keepsPicture = coverSrc && String(state.player.coverKey || '').startsWith(`${playerTrackKey(track)}\n`);
   state.player.coverKey = coverKey;
   const loadId = (state.player.coverLoadId || 0) + 1;
   state.player.coverLoadId = loadId;
   els.coverButton.hidden = false;
   els.coverButton.classList.toggle('is-idle-placeholder', !track);
-  els.coverButton.style.backgroundImage = '';
+  if (!keepsPicture) els.coverButton.style.backgroundImage = '';
   els.coverButton.textContent = '';
-  if (track && coverRef) {
-    const coverSrc = `/cover/${encodeURIComponent(coverRef)}`;
+  if (coverSrc) {
     const probe = new Image();
     probe.onload = () => {
       if (state.player.coverLoadId !== loadId) return;
@@ -395,7 +398,7 @@ function renderGlobalPlayerCover(els, track) {
     };
     probe.onerror = () => {
       if (state.player.coverLoadId !== loadId) return;
-      els.coverButton.style.backgroundImage = '';
+      if (!keepsPicture) els.coverButton.style.backgroundImage = '';
       els.coverButton.hidden = false;
       els.coverButton.classList.remove('is-idle-placeholder');
     };

@@ -471,6 +471,16 @@ test('Artist Family panel and artist states retain Appearance palette and intera
   }
 });
 
+test('a header that folds a section gets neither the hover nor the press background', () => {
+  const css = require('node:fs').readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'appearance-backgrounds.css'), 'utf8');
+  for (const [press, token] of [[':hover', '--appearance-item-action-hover-background'], [':active', '--appearance-item-action-pressed']]) {
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector, body]) => selector.includes(":is(button, .button, [role='button'], [data-actionable])")
+      && selector.includes(`${press}:not(:disabled)`) && body.includes(`background: var(${token}`));
+    assert.equal(rules.length, 1);
+    assert.match(rules[0][1], /:not\(\.utility-section-toggle\)/);
+  }
+});
+
 test('main and panel automatic hover fill uses the approved player tint and preserves explicit overrides', () => {
   const appearance = runtime();
   const effective = player => ({ tokens: { control: '#112233', 'panel-control': '#445566', 'player-surface-start': player } });

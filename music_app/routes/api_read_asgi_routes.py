@@ -267,7 +267,8 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         if row.get("path") not in numbers and not owners:
             return row
         stats.pop("estimated", None)
-        changed = {key: value for key, value in row.items() if key != "lastfm_love_removed_on"}
+        changed = {key: value for key, value in row.items() if key not in (
+            "lastfm_love_removed_on", "lastfm_love_shared")}
         # With the day a love of the song was found removed on Last.fm, while it is still loved here.
         shown = lastfm_track_stats(numbers.get(row.get("path")) or {})
         return {**changed, **shown, "track_stats": {**stats, **shown.get("track_stats", {})}}

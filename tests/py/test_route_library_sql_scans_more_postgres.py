@@ -255,6 +255,8 @@ REQUESTS = {
     "py:routes/api_wave_a_asgi_routes.py#utilities_remove_duplicate_copy": _remove_copy,
     "py:routes/api_wave_b_asgi_routes.py#album_rating_write": lambda library: library.request(
         "POST", "/album-ratings", json_body={"album_key": library.album_key, "rating": 8}),
+    "py:routes/api_wave_b_asgi_routes.py#lastfm_listens_read": lambda library: library.request(
+        "GET", "/lastfm-listens", query={"album": "1", "artist": "Owner"}),
     "py:routes/api_wave_b_asgi_routes.py#track_preference_read": lambda library: library.request(
         "GET", "/track-preferences", query={"media_ref": library.state["media_ref"]}),
     "py:routes/api_wave_b_asgi_routes.py#track_preferences_write": lambda library: library.request(

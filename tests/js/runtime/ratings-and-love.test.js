@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { measureInteractionContract } = require('../helpers/request-capture');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/ratings-and-love.js'), 'utf8');
 
@@ -111,4 +112,87 @@ test('arrow, digit and delete keys choose a rating and other keys do not', () =>
   assert.equal(pick('ArrowRight', 5), 5);
   assert.equal(pick('ArrowLeft', 0), 0);
   assert.deepEqual([' ', '7', 'Enter', 'a'].map((key) => pick(key)), [null, null, null, null]);
+});
+
+function loadListens({ answer = {}, shown = true } = {}) {
+  const loaded = load({ respond: async () => ({ ok: true, payload: { ok: true, available: true, albums: {}, artists: {}, ...answer } }) });
+  const timers = [];
+  Object.assign(loaded.context, {
+    getLocalStorageItem: () => (shown ? null : 'off'),
+    setTimeout: (run) => timers.push(run),
+  });
+  return { ...loaded, timers };
+}
+
+test('request capture: the cards and headers drawn together ask for their listens once, whatever the page already knows', async () => {
+  await measureInteractionContract('js:runtime/ratings-and-love.js#loadGalleryListens', {
+    setup(known) {
+      const page = loadListens({ answer: { albums: { 900000: { plays: 1250000, estimated: true } } } });
+      vm.runInContext(`for (let i = 1; i <= ${known}; i += 1) galleryListens.known.set('album:' + i, { plays: i });`, page.context);
+      return page;
+    },
+    async act({ context, requests, timers }, pass) {
+      const before = requests.length;
+      for (let id = 1; id <= 20; id += 1) assert.notEqual(context.galleryListensText('album', String(id)), '');
+      for (let id = 900001; id < 900040; id += 1) assert.equal(context.galleryListensText('album', String(id)), '');
+      context.galleryListensText('album', '900000');
+      context.galleryListensText('artist', 'AC/DC: Live & Loud');
+      // Answered, with a number or without one: the second drawing asks for nothing.
+      assert.equal(timers.length, 1);
+      if (pass === 1) {
+        await timers[0]();
+        const query = new URL(requests[0][0], 'http://localhost').searchParams;
+        assert.equal(query.getAll('album').length, 40);
+        assert.deepEqual(query.getAll('artist'), ['AC/DC: Live & Loud']);
+      }
+      assert.match(context.galleryListensText('album', '900000'), />~1\.25M<span class="gallery-listens__word"> listens</);
+      return { requests: requests.slice(before).map(([url]) => url) };
+    },
+  });
+});
+
+test('more places than one request may name are asked for in parts', async () => {
+  const { context, requests, timers } = loadListens();
+  for (let id = 1; id <= 130; id += 1) context.galleryListensText('album', String(id));
+  await timers[0]();
+  await timers[1]();
+  assert.deepEqual(requests.map(([url]) => url.match(/album=/g).length), [100, 30]);
+  assert.equal(timers.length, 2);
+});
+
+test('listens switched off on the device, or a server without Last.fm, ask for nothing', async () => {
+  const off = loadListens({ shown: false });
+  assert.equal(off.context.galleryListensText('album', '1'), '');
+  assert.equal(off.timers.length, 0);
+
+  const without = loadListens({ answer: { available: false } });
+  without.context.galleryListensText('album', '1');
+  await without.timers[0]();
+  without.context.galleryListensText('album', '2');
+  assert.equal(without.timers.length, 1);
+});
+
+test('new numbers are asked for again for what is on screen, and complete the open album when it is one of them', async () => {
+  const { context, requests, timers } = loadListens({ answer: { albums: { 7: { plays: 20, estimated: false } } } });
+  const place = { dataset: { galleryListens: 'album', listensKey: '7' }, innerHTML: 'old' };
+  const refreshed = [];
+  Object.assign(context, {
+    document: { querySelectorAll: () => [place] },
+    getAlbumRequestKey: (album) => album.key,
+    invalidateAllHydratedTrackModalAlbumDetails: (...sent) => refreshed.push(sent),
+    refreshOpenTrackModalAfterInventoryMutation: async () => refreshed.push('open album'),
+  });
+  context.state.modalReleases = [{ key: 'a::one' }];
+  context.state.modalReleaseIndex = 0;
+  vm.runInContext("galleryListens.known.set('album:7', { plays: 10 });", context);
+
+  context.refreshLastfmNumbers(['b::one']);
+  assert.equal(place.innerHTML, 'old', 'the number shown stays until the new one is here');
+  await timers[0]();
+  assert.match(place.innerHTML, />20</);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(refreshed, [[0, ['b::one']]]);
+
+  context.refreshLastfmNumbers(['a::one']);
+  assert.equal(refreshed.at(-1), 'open album');
 });

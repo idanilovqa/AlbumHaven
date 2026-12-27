@@ -1836,7 +1836,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
   assert.match(markup, /data-cdt-column="duration"/);
   assert.match(
     markup,
-    /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="rating"[^>]*>Rating<\/div><div role="columnheader" data-cdt-column="plays"[^>]*>Plays<\/div><div role="columnheader" data-cdt-column="listens"[^>]*>Listens<\/div><div role="columnheader" data-cdt-column="love"[^>]*>Love<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
+    /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="rating"[^>]*>Rating<\/div><div role="columnheader" data-cdt-column="plays"[^>]*>Plays<\/div><div role="columnheader" data-cdt-column="listens"[^>]*>Listens<\/div><div role="columnheader" data-cdt-column="popularity"[^>]*>Popularity<\/div><div role="columnheader" data-cdt-column="love"[^>]*>Love<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
   assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. Guest<\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
@@ -1963,7 +1963,9 @@ function createAlbumCard(viewport, options = {}) {
     'data-remote-cover-url': 'https://images.example/primary-1-thumb.jpg',
   };
   imageElement.getAttribute = (name) => imageElement.attributes[name] || '';
-  context.buildRemoteCoverLookupImageUrl = (url) => `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}`;
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => (
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent(url)}${preview ? '&size=480' : ''}`
+  );
   context.handleAlbumDisplayCoverImageError(imageElement);
   assert.equal(
     context.state.coverFailures.localDisplayPaths['C:/covers/local-primary-1.jpg'],
@@ -1971,12 +1973,24 @@ function createAlbumCard(viewport, options = {}) {
   );
   assert.equal(imageElement.dataset.remoteCoverTried, '1');
   // FTC-COVERS-019 (hosted 46228813754): the fallback asked the provider directly from the browser. It goes
-  // through the app's own remote-image proxy; the page never requests a third-party host.
+  // through the app's own remote-image proxy; the page never requests a third-party host. It is the small picture.
   assert.equal(
     imageElement.src,
-    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}`,
+    `/utilities/cover-lookup/remote-image?url=${encodeURIComponent('https://images.example/primary-1-thumb.jpg')}&size=480`,
   );
 }
+
+test('an online cover is drawn small on cards and in Album Details, and whole in the viewer', () => {
+  const { context } = loadHelper();
+  context.buildRemoteCoverLookupImageUrl = (url, _key, { preview } = {}) => `${url}${preview ? '?size=480' : ''}`;
+  const full = 'https://images.example/full.jpg';
+  const thumbnail = 'https://images.example/thumbnail.jpg';
+  for (const remote_cover_thumbnail_url of [thumbnail, null]) {
+    const album = { name: 'Online', remote_cover_url: full, remote_cover_thumbnail_url };
+    assert.equal(context.buildAlbumDisplayCoverUrl(album), `${remote_cover_thumbnail_url || full}?size=480`);
+    assert.equal(context.buildAlbumLightboxCoverUrl(album), full);
+  }
+});
 
 {
   const { context } = loadHelper();
@@ -2297,6 +2311,49 @@ test('a full-size preload that fails falls back to the viewer download of that p
   assert.equal(image.src, '/cover?selection_id=a');
   assert.equal(image.hidden, false);
 });
+
+// Offline, a cover the player alone has shown is kept only at the display size.
+for (const opened of ['from its decoded picture in Album Details', 'with no picture on the page']) {
+  test(`with only the small cover kept, Album Details and the full-size viewer show it, opened ${opened}`, async () => {
+    const { context, image, loading } = loadLightboxForPreloads();
+    const error = new FakeElement('image-lightbox-error');
+    const retry = new FakeElement('image-lightbox-retry');
+    error.hidden = true;
+    retry.hidden = true;
+    const overlay = new FakeElement('image-lightbox');
+    context.getLightboxElements = () => ({ image, loading, error, retry, overlay });
+    const album = { key: 'album', name: 'Album', cover_ref: 'cover-reference' };
+    const small = context.buildAlbumDisplayCoverUrl(album);
+    assert.match(small, /^\/cover\/cover-reference\?size=480&v=/, 'the picture Album Details shows');
+
+    const details = new FakeElement('album-details-cover');
+    details.src = small;
+    details.getBoundingClientRect = () => ({ width: 640 });
+    const failing = { decode: () => Promise.reject(new Error('not kept')) };
+    await context.sharpenAlbumDetailsCover(details, album, () => true, { devicePixelRatio: 1, createImage: () => failing });
+    assert.match(failing.src, /size=1000/, 'a sharper picture was asked for');
+    assert.equal(details.src, small);
+
+    const [item] = context.buildLightboxGalleryItemsForAlbum(album);
+    if (opened.startsWith('from')) context.state.lightbox.openingPreview = { src: item.src, preview: small };
+    context.showStandaloneLightboxItem(item);
+    if (opened.startsWith('from')) assert.equal(image.src, small, 'shown at once');
+    // The original and its one repeat fail; the small cover is the next source.
+    context.__preloaders[0].onerror();
+    context.__preloaders[1].onerror();
+    assert.equal(context.__preloaders[2].src, small);
+    context.__preloaders[2].onload();
+    context.__preloaders[2].resolveDecode();
+    await flushLightboxPromises();
+
+    assert.equal(image.src, small);
+    assert.equal(image.hidden, false);
+    assert.equal(loading.hidden, true);
+    assert.equal(error.hidden, true, 'no missing-cover message');
+    assert.equal(retry.hidden, false);
+    assert.equal(retry.textContent, 'Retry full-size cover');
+  });
+}
 
 test('lightbox exhausts broken sources without a native broken image and retries full source on reopen', async () => {
   const { context } = loadHelper();
@@ -4941,7 +4998,7 @@ test('collection artwork swaps between the compact header add control and body a
   assert.equal(header.innerHTML, '');
 });
 
-test('library-wide Loose Tracks shows stars, Love and your plays, and no popularity', () => {
+test('library-wide Loose Tracks shows stars, Love, your plays and popularity', () => {
   const { context } = loadHelper();
   loadLooseTracksHeaderOwners(context);
   context.window.AlbumHavenCapabilities = { isCurrentLibraryOwner: () => true, allows: () => true };
@@ -4957,7 +5014,7 @@ test('library-wide Loose Tracks shows stars, Love and your plays, and no popular
   assert.match(markup, /aria-valuenow="4"/);
   assert.match(markup, /data-love-tier="loved"/);
   assert.match(markup, />Plays</);
-  assert.doesNotMatch(markup, />Popularity</);
+  assert.match(markup, />Popularity</);
 });
 
 test('collection detail and All Loose Tracks use the identical supported table columns', () => {
@@ -4982,7 +5039,7 @@ test('collection detail and All Loose Tracks use the identical supported table c
   for (const markup of [collection, looseTracks]) {
     for (const label of ['Track', 'File path', 'Rating', 'Length']) assert.match(markup, new RegExp(`>${label}<`));
     assert.match(markup, />Plays</);
-  assert.doesNotMatch(markup, />Popularity</);
+  assert.match(markup, />Popularity</);
     assert.match(markup, /--cdt-mobile-columns: var\(--album-track-preference-columns\)/);
   }
   const columns = markup => [...markup.matchAll(/data-cdt-column="([^"]+)"/g)].map(match => match[1]);

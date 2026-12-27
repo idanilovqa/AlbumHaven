@@ -299,3 +299,11 @@ def test_a_request_answered_within_the_limit_reads_each_processor_clock_once(mon
 
     _run_middleware_request(app)
     assert sorted(reads) == ["process", "thread"]
+
+
+def test_idle_time_is_none_during_a_request_and_starts_again_after_it():
+    with foreground_requests.foreground_request():
+        assert foreground_requests.idle_seconds() == 0.0
+    assert foreground_requests.idle_seconds() < 1.0
+    time.sleep(0.05)
+    assert foreground_requests.idle_seconds() >= 0.04

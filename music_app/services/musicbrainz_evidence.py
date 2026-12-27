@@ -10,6 +10,8 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 
+from music_app.services.song_names import within_typo_distance as _within_typo_distance
+
 # Letters NFKD does not decompose, and the Cyrillic and Greek alphabets, folded
 # to Latin so "Cønstantine", "ЯRuGa" and "Μόρσο" compare with "Constantine",
 # "YARuGA" and "Morso". Used only for comparison keys, never for display.
@@ -212,22 +214,6 @@ def _subtitle_keys(title: object) -> set[str]:
     """The words after a subtitle separator: part of a title, never the whole of it."""
     raw = str(title or "")
     return {fold(raw.split(separator, 1)[1]) for separator in _SUBTITLE_SEPARATORS if separator in raw} - {""}
-
-
-def _within_typo_distance(a: str, b: str) -> bool:
-    """One edit for 5 to 9 characters, two from 10, a swap counting once."""
-    limit = 1 if 5 <= min(len(a), len(b)) <= 9 else 2 if min(len(a), len(b)) >= 10 else 0
-    if not limit or abs(len(a) - len(b)) > limit:
-        return False
-    previous2, previous = None, list(range(len(b) + 1))
-    for i in range(1, len(a) + 1):
-        current = [i] + [0] * len(b)
-        for j in range(1, len(b) + 1):
-            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] != b[j - 1]))
-            if previous2 and i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
-                current[j] = min(current[j], previous2[j - 2] + 1)
-        previous2, previous = previous, current
-    return previous[-1] <= limit
 
 
 # Words many titles share: never the distinctive word of a partial title ("The Grey

@@ -29,6 +29,7 @@ from music_app.routes.playback_control_asgi import (
     resolve_listen_track,
 )
 from music_app.services.lastfm import get_saved_lastfm_session, get_lastfm_total_scrobbles
+from music_app.services.lastfm_listens import MOST_KEYS, read_gallery_listens
 
 from music_app.routes.api_loop_helpers import (
     parse_pitch_semitones,
@@ -1277,6 +1278,21 @@ def _album_rating_write_response(request: Request, payload: JsonDict) -> JSONRes
     if not saved:
         return _json_response(({"ok": False, "error": "This album is no longer in the library."}, 404))
     return JSONResponse({"ok": True, "album_key": album_key.strip(), "rating": rating})
+
+
+@router.get("/lastfm-listens")
+def lastfm_listens_read(request: Request) -> JSONResponse:
+    """Everyone's Last.fm listens of the album cards and artist headers on screen."""
+    try:
+        album_ids = [int(value) for value in request.query_params.getlist("album")]
+    except ValueError:
+        return _json_response(({"ok": False, "error": "An album is named by its number."}, 400))
+    artists = [name for name in request.query_params.getlist("artist") if name.strip()]
+    if len(album_ids) + len(artists) > MOST_KEYS or any(not 0 < number < 2 ** 63 for number in album_ids):
+        return _json_response(({"ok": False, "error": f"Ask for at most {MOST_KEYS} albums and artists."}, 400))
+    actor = request.state.current_actor
+    return JSONResponse({"ok": True, **read_gallery_listens(
+        _app_config(request), actor.current_library_id, album_ids, artists)})
 
 
 @router.get("/track-preferences")

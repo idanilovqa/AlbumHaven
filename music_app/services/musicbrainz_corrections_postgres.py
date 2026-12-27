@@ -633,6 +633,9 @@ _CHECK_RUNS_SQL = """
 _CLEAR_MARKS_SQL = """
     delete from library.musicbrainz_correction_refresh_marks where id = any(%(mark_ids)s::bigint[]);
 """
+_ALBUM_IDS_SQL = """
+    select id from library.local_albums where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]);
+"""
 _ALBUM_KEYS_SQL = _active_library_cte() + """
     select albums.album_key
     from library.local_albums albums
@@ -2355,7 +2358,9 @@ class MusicBrainzCorrectionsPostgresRepository:
     def undo_written(self, *, library_id: int, rows: list[Mapping[str, object]], actor_account_id: int | None,
                      observed_at: datetime) -> int:
         """Record undone the rows a write wrote (each named by its change), as the Edits Queue's Undo ends: the next
-        comparison and Write to files leave the values put back. Returns how many were recorded."""
+        comparison and Write to files leave the values put back. Their albums are compared before this returns: the
+        written rows are listed no longer, and the page reads the queue once the undo answers. Returns how many were
+        recorded."""
         if not rows:
             return 0
         params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at),
@@ -2369,8 +2374,23 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if decided:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 changed = self._store_derived(connection, decided_keys) if decided else ()
-        self._changed(changed)
+            if decided:
+                changed = {*changed, *self._compare_undone(connection, library_id, decided_keys, params["now"])}
+        self._changed(tuple(sorted(changed)))
         return decided
+
+    def _compare_undone(self, connection: Any, library_id: int, album_keys: list[str], now: datetime) -> tuple[str, ...]:
+        """The undone albums compared with the tags put back, in a transaction of their own: a failure leaves the
+        decisions, and the background refresh the save asked for compares them again."""
+        try:
+            with _transaction(connection):
+                connection.execute(_LOCK_SQL)
+                ids = [int(_row_mapping(row)["id"]) for row in connection.execute(
+                    _ALBUM_IDS_SQL, {"library_id": int(library_id), "album_keys": album_keys}).fetchall()]
+                return self._refresh_albums(connection, ids, now)[1] if ids else ()
+        except Exception as error:
+            _logger.warning("The undone albums were not compared at once: %s.", type(error).__name__)
+            return ()
 
     def clear_applied(self, *, actor_account_id: int | None, observed_at: datetime) -> int:
         """Clear applied: every applied, written or undone row of the active library leaves the Edits Queue (the

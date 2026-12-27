@@ -62,7 +62,8 @@ def _write_album_file(folder: Path, extension: str, encoder: str) -> tuple[Path,
             f"*sin(2*PI*(440+220*floor(t/{SONG_SECONDS}))*t)")
     _ffmpeg("-f", "lavfi", "-i",
             f"aevalsrc={tone}|{tone}:s={SAMPLE_RATE}:d={SONG_SECONDS * len(SONGS)}",
-            "-c:a", encoder, "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
+            # Whole-number samples, as a disc has: the tones are made as floating-point ones, which WavPack would keep.
+            "-c:a", encoder, *(("-sample_fmt", "s16p") if encoder == "wavpack" else ()), "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
             "-metadata", f"album={ALBUM}", "-metadata", f"title={ALBUM}", "-metadata", "date=2011", str(path))
     sound = _pcm(path)
     if extension == ".iso.wv":
@@ -91,8 +92,9 @@ def _album(fixture) -> dict:
 
 
 def _tracks(fixture, album_id: int) -> list[dict]:
-    """The album's tracks in order, with the file each plays (its own, or for a song of a sheet the sheet's audio)
-    and, for a song of a sheet, its start."""
+    """The album's live tracks in order, with the file each plays (its own, or for a song of a sheet the sheet's
+    audio) and, for a song of a sheet, its start. A track whose every file is gone is none; one with no file row at
+    all is listed, as the matcher counts it."""
     with _connect(fixture) as connection:
         return [dict(row) for row in connection.execute(
             """
@@ -104,6 +106,8 @@ def _tracks(fixture, album_id: int) -> list[dict]:
             left join library.cue_track_segments segments on segments.track_id = tracks.id
             left join library.cue_media_sources sources on sources.id = segments.media_source_id
             where tracks.album_id = %s
+              and (files.id is not null or segments.id is not null
+                   or not exists (select 1 from library.local_track_files gone where gone.track_id = tracks.id))
             order by coalesce(tracks.track_number, 0), tracks.id
             """, (album_id,)).fetchall()]
 

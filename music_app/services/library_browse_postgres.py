@@ -11712,6 +11712,7 @@ _ALBUM_PAGES_COLUMN = f"""(
                'state', decision.state, 'release_mbid', decision.release_mbid::text,
                'release_group_mbid', decision.release_group_mbid::text,
                'discogs_release_id', discogs.discogs_release_id, 'leftover_rows', leftovers.rows,
+               'joined_rows', joined.rows,
                'disc_names', case when decision.state = 'release' and decision.disc_position is null
                                   then decision.disc_names end,
                'track_pairing', case when decision.state = 'release' then decision.track_pairing end,
@@ -11752,7 +11753,36 @@ _ALBUM_PAGES_COLUMN = f"""(
           limit 1) medium on true
         where leftovers.library_id = album.library_id and leftovers.album_key = album.album_key
           and leftovers.outcome in ('none', 'edition_disc', 'own_release', 'other_edition', 'other_release')
-      ) leftovers)"""
+      ) leftovers
+      -- The bonus songs a bonus-only join put on this album (album_bonus_joins, applied), each with its place on
+      -- the join's edition: read by the main album's key, the songs by id.
+      cross join lateral (
+        select coalesce(jsonb_agg(jsonb_build_object(
+                 'path', files.private_path, 'join_id', joins.id, 'release_mbid', joins.release_mbid::text,
+                 'position', (place.item ->> 'position')::integer,
+                 'bonus_disc', joins.bonus_disc, 'disc_title', medium.title,
+                 'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
+                 order by files.private_path), '[]'::jsonb) as rows
+        from library.album_bonus_joins joins
+        cross join lateral unnest(joins.bonus_track_ids) as song(track_id)
+        join library.local_tracks joined_track on joined_track.id = song.track_id and joined_track.album_id = album.id
+        join library.local_track_files files
+          on files.track_id = song.track_id and files.scan_cache_stale is false
+        left join library.local_albums bonus
+          on bonus.library_id = joins.library_id and bonus.album_key = joins.bonus_album_key
+        left join integration.musicbrainz_releases edition on edition.mbid = joins.release_mbid
+        left join lateral (
+          select places.item from jsonb_array_elements(joins.bonus_places) as places(item)
+          where places.item ->> 'track_id' = song.track_id::text
+          limit 1) place on true
+        left join lateral (
+          select nullif(btrim(item ->> 'title'), '') as title
+          from jsonb_array_elements(edition.media) as media(item)
+          where item ->> 'position' = joins.bonus_disc::text
+          limit 1) medium on true
+        where joins.library_id = album.library_id and joins.main_album_key = album.album_key
+          and joins.state = 'joined' and joins.applied_at is not null
+      ) joined)"""
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
@@ -11921,6 +11951,8 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
     # the table lists last; one on another edition shows as that edition's disc, the edition itself unnamed;
     # one that is another release shows under that release's title and type (until it gets its own card).
     placed = [_leftover_placement(item) for item in leftovers]
+    joined = row.get("joined_rows") or []
+    placed += joined_bonus_placements(json.loads(joined) if isinstance(joined, str) else joined)
     links = []
     if row.get("state") == "release" and row.get("release_mbid"):
         links.append({"provider": "musicbrainz", "url": f"https://musicbrainz.org/release/{row['release_mbid']}"})
@@ -12204,6 +12236,44 @@ def _link_track_credits(album: dict[str, object] | None,
     for part in parts:
         part["artist"] = galleries.get(local_inventory_identity_key(part["name"]))
     return album
+
+
+# A bonus disc of a join whose edition gives the disc no name.
+BONUS_DISC_TITLE = "Bonus Disc"
+# This many loose bonus songs of one join stand under a heading; fewer close the track list without one.
+BONUS_SUBSECTION_FROM = 4
+
+
+def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str, object]]:
+    """Where Album Details shows the bonus songs a bonus-only join put on the album (``joined_rows``), never
+    inside a main disc's list:
+
+    - a bonus disc of the join's edition (``bonus_disc``, the matcher's): that disc, after the main discs, named by
+      the edition's own title for it or "Bonus Disc";
+    - loose bonus songs, four or more: after the album's songs, numbered on, under "<EDITION> BONUS TRACKS", or
+      "BONUS FROM ANOTHER EDITION" when the bonus album names no edition. Always in capitals;
+    - one to three: after the album's songs, numbered on, without a heading.
+
+    In the edition's order; the songs' tags are not changed."""
+    by_join: dict[object, list[Mapping[str, object]]] = {}
+    for item in joined:
+        if item.get("path"):
+            by_join.setdefault(item.get("join_id"), []).append(item)
+    placed = []
+    for songs in by_join.values():
+        songs = sorted(songs, key=lambda song: (_positive_number(song.get("position")) or 0, str(song["path"])))
+        disc = _positive_number(songs[0].get("bonus_disc"))
+        edition = str(songs[0].get("edition") or "").strip()
+        section = "" if len(songs) < BONUS_SUBSECTION_FROM else (
+            f"{edition} bonus tracks".upper() if edition else BONUS_FROM_ANOTHER_EDITION_SECTION)
+        for song in songs:
+            if disc:
+                placed.append({"path": song["path"], "edition_disc": {
+                    "number": disc, "title": str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE}})
+            else:
+                placed.append({"path": song["path"], "section": section, "release_set": True,
+                               "edition_release_mbid": song.get("release_mbid")})
+    return placed
 
 
 def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:

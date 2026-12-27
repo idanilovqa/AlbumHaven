@@ -1595,7 +1595,7 @@ _STORE_BONUS_JOINS = """
                            > cardinality(apart.bonus_track_ids)) as user_apart
       from jsonb_to_recordset(%(rows)s::jsonb) as rows(
         bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
-        bonus_track_ids bigint[], bonus_signature text, main_signature text)
+        bonus_track_ids bigint[], bonus_signature text, main_signature text, bonus_places jsonb, bonus_disc integer)
       join library.local_albums bonus on bonus.id = rows.bonus_album_id
       left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
     ), left_key as (
@@ -1609,17 +1609,20 @@ _STORE_BONUS_JOINS = """
                           and left_album.album_key = apart.bonus_album_key)
     ), stored as (
       insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
-                                             release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at)
+                                             release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at,
+                                             bonus_places, bonus_disc)
       select library_id, bonus_album_key, case when user_apart then 'apart' else state end,
              case when user_apart then 'user_apart' else reason end, 'musicbrainz',
              case when not user_apart then main_album_key end, case when not user_apart then release_mbid end,
-             bonus_track_ids, bonus_signature, case when not user_apart then main_signature end, %(observed_at)s
+             bonus_track_ids, bonus_signature, case when not user_apart then main_signature end, %(observed_at)s,
+             case when not user_apart then bonus_places end, case when not user_apart then bonus_disc end
       from incoming
       on conflict (library_id, bonus_album_key) do update
       set state = excluded.state, reason = excluded.reason, source = excluded.source,
           main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
           bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
-          main_signature = excluded.main_signature, decided_at = excluded.decided_at
+          main_signature = excluded.main_signature, decided_at = excluded.decided_at,
+          bonus_places = excluded.bonus_places, bonus_disc = excluded.bonus_disc
       -- A join the user took apart stays apart: only the user joins it again.
       where album_bonus_joins.reason is distinct from 'user_apart'
       returning bonus_album_key

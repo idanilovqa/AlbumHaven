@@ -3863,6 +3863,30 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-043 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-044 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
       "area": "tag-edit",

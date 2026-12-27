@@ -123472,6 +123472,91 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "joined-bonus-disc-is-its-own-disc-after-main-songs",
+      "no-bonus-song-inside-main-list",
+      "bonus-disc-heading-and-length-lines-at-pc-and-390"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-042",
+      "filesystemCopy": "media/cases/ftc-mbid-042"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-043 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "four-song-bonus-card-joins-album-of-eleven-one-card",
+      "bonus-subsection-heading-in-capitals-numbered-on",
+      "no-bonus-song-inside-main-list",
+      "bonus-join-undo-restores-both-cards"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-043",
+      "filesystemCopy": "media/cases/ftc-mbid-043"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-044 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "one-to-three-bonus-songs-close-track-list-numbered-on",
+      "no-heading-for-one-to-three-bonus-songs",
+      "no-bonus-song-inside-main-list"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-044",
+      "filesystemCopy": "media/cases/ftc-mbid-044"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",

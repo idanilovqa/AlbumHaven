@@ -839,6 +839,49 @@ test('Album Details keeps a local-only track between the album\'s songs in its p
   assert.deepEqual(shown, [['song 1||false', 'song 2||true', 'song 3||false', 'song 4|LOCAL EXTRAS|false']]);
 });
 
+test('Album Details shows a joined bonus album as a bonus disc, a headed subsection or closing songs, never inside the main list', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const track = (folder, number) => ({ path: `C:/Music/${folder}/${number}.flac`, title: `${folder} ${number}`,
+    track_number: number, disc_number: null, duration_seconds: 180 });
+  // Eleven songs of the album's own and a joined bonus album, its files tagged from 1 as the album's own are.
+  const own = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((number) => track('own', number));
+  const bonus = (count) => Array.from({ length: count }, (_item, index) => track('bonus', index + 1));
+  const shown = () => [...tableConfig.groups].map((group) => [group.discLabel,
+    [...group.tracks].map((item) => `${item.trackNumber} ${item.title}|${item.section}`)]);
+  const main = own.map((item) => `${item.track_number} ${item.title}|`);
+
+  // A. The edition's bonus disc: a disc of its own after the main one, its songs numbered from 1.
+  let songs = bonus(4);
+  context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item) => (
+    { path: item.path, edition_disc: { number: 2, title: 'Bonus Disc' } })) });
+  assert.deepEqual(shown(), [['', main],
+    ['CD 2 \u2022 Bonus Disc', ['1 bonus 1|', '2 bonus 2|', '3 bonus 3|', '4 bonus 4|']]]);
+  assert.equal(tableConfig.groups[1].isBonus, true);
+
+  // B. Four loose bonus songs: after the album's eleven, numbered on, under the heading in capitals.
+  songs = bonus(4);
+  context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item) => (
+    { path: item.path, section: 'DELUXE EDITION BONUS TRACKS', release_set: true })) });
+  assert.deepEqual(shown(), [['', [...main, '12 bonus 1|DELUXE EDITION BONUS TRACKS', '13 bonus 2|DELUXE EDITION BONUS TRACKS',
+    '14 bonus 3|DELUXE EDITION BONUS TRACKS', '15 bonus 4|DELUXE EDITION BONUS TRACKS']]]);
+
+  // C. Two loose bonus songs: after the album's eleven, numbered on, without a heading.
+  songs = bonus(2);
+  context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item) => (
+    { path: item.path, section: '', release_set: true })) });
+  assert.deepEqual(shown(), [['', [...main, '12 bonus 1|', '13 bonus 2|']]]);
+  assert.deepEqual(songs.map((item) => item.track_number), [1, 2], 'tags unchanged');
+});
+
 test('Album Details shows a set found on another edition as that disc, in disc order, without the edition', () => {
   let tableConfig = null;
   const context = loadHelper([], {

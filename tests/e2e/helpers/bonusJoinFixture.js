@@ -19,6 +19,11 @@ const OWNER_NAME = /^E2E Bonus Join [a-z0-9]+$/u;
 
 export const BONUS_JOIN_MAIN = { title: 'Glass Harbor', songs: ['Harbor Song 1', 'Harbor Song 2', 'Harbor Song 3'] };
 export const BONUS_JOIN_BONUS = { title: 'Glass Harbor Bonus Disc', songs: ['Bonus Song 1', 'Bonus Song 2'], files: ['01.mp3', '02.mp3'] };
+// An album of eleven songs, with either four songs that fill a bonus disc of its edition, or a card of four more
+// tagged "Bonus EP", which its edition lists after the eleven.
+export const BONUS_JOIN_ELEVEN = { title: 'Quiet Engines', songs: Array.from({ length: 11 }, (_song, index) => `Engine Song ${index + 1}`) };
+export const BONUS_JOIN_DISC = { title: 'Quiet Engines Bonus Disc', songs: ['Spare Song 1', 'Spare Song 2', 'Spare Song 3', 'Spare Song 4'] };
+export const BONUS_JOIN_EP = { title: 'Bonus EP', songs: ['Idle Song 1', 'Idle Song 2', 'Idle Song 3', 'Idle Song 4'] };
 
 const GENERATE = `
 import json, shutil, sys
@@ -49,13 +54,13 @@ for album, songs, color in json.loads(sys.argv[3]):
 print(json.dumps({"owner": str(owner)}))
 `;
 
-export async function createBonusJoinFixture(artist) {
+export async function createBonusJoinFixture(artist, { main = BONUS_JOIN_MAIN, bonus = BONUS_JOIN_BONUS } = {}) {
   if (!OWNER_NAME.test(artist)) throw new Error('Invalid fixture ownership name');
   const mediaRoot = resolveWritableFixtureMediaRoot();
-  const albums = [[BONUS_JOIN_MAIN.title, BONUS_JOIN_MAIN.songs, 'teal'], [BONUS_JOIN_BONUS.title, BONUS_JOIN_BONUS.songs, 'navy']];
+  const albums = [[main.title, main.songs, 'teal'], [bonus.title, bonus.songs, 'navy']];
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env),
     ['-c', GENERATE, mediaRoot, artist, JSON.stringify(albums)], { encoding: 'utf8', windowsHide: true });
-  return { ...JSON.parse(stdout), artist, mediaRoot };
+  return { ...JSON.parse(stdout), artist, mediaRoot, main, bonus };
 }
 
 export async function removeBonusJoinFixture(fixture) {
@@ -68,7 +73,8 @@ export async function removeBonusJoinFixture(fixture) {
 
 // Stores the join of the fixture's two scanned albums as the matcher's result write stores one: the bonus album's
 // songs, both sides' song signatures (the app's own songs_signature) and the main album's key. The write queues
-// both albums for the separation pass, which the next scan starts.
+// both albums for the separation pass, which the next scan starts. The songs' places on the join's edition are
+// stored as the matcher stores them: on its bonus disc (bonusDisc), else after the main album's songs on disc 1.
 const RECORD = `
 import json, os, sys, uuid
 from pathlib import Path
@@ -97,24 +103,31 @@ with psycopg.connect(os.environ["ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL"], row_
     bonus, bonus_songs = album(connection, sys.argv[4])
     if len(main_songs) != int(sys.argv[5]) or len(bonus_songs) != int(sys.argv[6]):
         raise RuntimeError("The scanned fixture albums do not hold their own songs")
+    bonus_disc = int(sys.argv[7]) if sys.argv[7] else None
+    in_order = sorted(bonus_songs, key=lambda song: song["track_number"])
+    places = [{"track_id": song["id"], "disc": bonus_disc or 1,
+               "position": place if bonus_disc else len(main_songs) + place}
+              for place, song in enumerate(in_order, start=1)]
     connection.execute("""
         insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, main_album_key,
-          release_mbid, bonus_track_ids, bonus_signature, main_signature)
-        values (%s, %s, 'joined', null, %s, %s, %s, %s, %s)
+          release_mbid, bonus_track_ids, bonus_signature, main_signature, bonus_places, bonus_disc)
+        values (%s, %s, 'joined', null, %s, %s, %s, %s, %s, %s::jsonb, %s)
     """, (main["library_id"], bonus["album_key"], main["album_key"], str(uuid.uuid4()),
-          [song["id"] for song in bonus_songs], songs_signature(bonus_songs), songs_signature(main_songs)))
+          [song["id"] for song in bonus_songs], songs_signature(bonus_songs), songs_signature(main_songs),
+          json.dumps(places), bonus_disc))
     connection.commit()
 print(json.dumps({"mainAlbumKey": main["album_key"], "bonusAlbumKey": bonus["album_key"]}))
 `;
 
-export async function recordBonusJoin(fixture) {
+export async function recordBonusJoin(fixture, { bonusDisc = null } = {}) {
   resolveIsolatedE2ESetupConnection(String(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim());
   const owned = path.resolve(fixture.owner);
   if (path.dirname(owned) !== path.resolve(fixture.mediaRoot) || !OWNER_NAME.test(path.basename(owned))) {
     throw new Error('A bonus join is recorded only for test-owned media');
   }
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', RECORD, REPOSITORY_ROOT, owned,
-    BONUS_JOIN_MAIN.title, BONUS_JOIN_BONUS.title, String(BONUS_JOIN_MAIN.songs.length), String(BONUS_JOIN_BONUS.songs.length)],
+    fixture.main.title, fixture.bonus.title, String(fixture.main.songs.length), String(fixture.bonus.songs.length),
+    bonusDisc ? String(bonusDisc) : ''],
   { encoding: 'utf8', windowsHide: true });
   return JSON.parse(stdout);
 }

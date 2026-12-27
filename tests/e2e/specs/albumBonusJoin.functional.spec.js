@@ -4,6 +4,11 @@
 //   the bonus songs together; a reload and a full rescan keep it joined.
 // - 035: Log History holds one entry for the join naming the bonus files, its Undo gives the bonus album its songs
 //   back, and a full rescan does not join them again.
+// - 042/043/044: Album Details shows the joined bonus songs apart from the album's own, at PC width and at 390 px:
+//   as the edition's bonus disc ("CD 2 • Bonus Disc"), as a headed subsection numbered on (four or more), or
+//   closing the track list numbered on without a heading (one to three). No bonus song sits inside the main list.
+//   043 is an album of eleven songs with a card of four tagged "Bonus EP": one card after the join, both back
+//   after Undo.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -11,13 +16,19 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
-  BONUS_JOIN_BONUS, BONUS_JOIN_MAIN, createBonusJoinFixture, recordBonusJoin, removeBonusJoinFixture,
+  BONUS_JOIN_BONUS, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN, createBonusJoinFixture,
+  recordBonusJoin, removeBonusJoinFixture,
 } from '../helpers/bonusJoinFixture.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 const tag = { tag: '@area:album-details' };
 let fixture = null;
 let coverPassScope = null;
+// The albums a case's title names; every other case has the two-song bonus album.
+const FIXTURE_ALBUMS = [
+  ['FTC-MBID-042', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
+  ['FTC-MBID-043', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
+];
 
 async function rescan(galleryActions, appBarActions) {
   await galleryActions.goto();
@@ -26,10 +37,11 @@ async function rescan(galleryActions, appBarActions) {
   await appBarActions.waitForScanAndCoverRefreshIdle();
 }
 
-test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) => {
+test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }, testInfo) => {
   await managedAppLifecycle.stop();
   try {
-    fixture = await createBonusJoinFixture(`E2E Bonus Join ${randomUUID().replaceAll('-', '')}`);
+    const albums = FIXTURE_ALBUMS.find(([id]) => testInfo.title.startsWith(id))?.[1];
+    fixture = await createBonusJoinFixture(`E2E Bonus Join ${randomUUID().replaceAll('-', '')}`, albums);
   } finally {
     await managedAppLifecycle.restart();
   }
@@ -82,6 +94,47 @@ function artistAlbums({ page, galleryActions }) {
     },
   };
 }
+
+// Album Details' track list as it reads from top to bottom: each disc heading, subsection heading, song (its
+// shown number and title) and length line. Read from the open page.
+async function trackList(page) {
+  return page.locator('#track-modal').evaluate((modal) => [...modal.querySelectorAll([
+    '.album-track-table__disc-title', '.album-track-table__section-title', '.album-track-table__row',
+    '.album-track-table__main-total', '.album-track-table__disc-total', '.album-track-table__bonus-total',
+    '.album-track-table__aggregate-total'].join(', '))].map((node) => {
+    const text = (element) => String(element?.textContent || '').replace(/\s+/gu, ' ').trim();
+    if (node.matches('.album-track-table__disc-title')) return `disc: ${text(node)}`;
+    if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
+    if (node.matches('.album-track-table__row')) {
+      const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';
+      return `song: ${number} ${text(node.querySelector('.album-track-table__title-text'))}`;
+    }
+    return `length: ${text(node)}`;
+  }));
+}
+
+// Opens the joined album's Album Details at PC width and at 390 px and gives each width's track list.
+async function trackListsAtBothWidths({ page, galleryActions }, title) {
+  const mobile = new MobileLayoutPage(page);
+  const desktop = page.viewportSize();
+  const lists = {};
+  for (const [name, size] of [['pc', desktop], ['phone', { width: 390, height: 844 }]]) {
+    await page.setViewportSize(size);
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
+    await galleryActions.waitForGalleryReady();
+    await mobile.galleryCards.getByRole('button', { name: title, exact: true }).click();
+    await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
+    await expect(mobile.albumRows).toHaveCount(fixture.main.songs.length + fixture.bonus.songs.length, { timeout: 60000 });
+    lists[name] = await trackList(page);
+    await page.keyboard.press('Escape');
+    await expect(mobile.albumDetails).toBeHidden();
+  }
+  await page.setViewportSize(desktop);
+  return lists;
+}
+
+const songsOf = (list) => list.filter(item => item.startsWith('song: '));
+const numbered = (songs, from = 1) => songs.map((song, index) => `song: ${from + index} ${song}`);
 
 const APART = [BONUS_JOIN_MAIN, BONUS_JOIN_BONUS];
 const JOINED = [{ title: BONUS_JOIN_MAIN.title, songs: [...BONUS_JOIN_MAIN.songs, ...BONUS_JOIN_BONUS.songs] }];
@@ -150,4 +203,89 @@ test('FTC-MBID-035 Log History names the joined bonus files, and its Undo gives 
       await albums.expectAlbums(APART);
       await expectFilesInTheirFolders();
     });
+  });
+
+test('FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after the album\'s songs, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    const joined = [{ title: fixture.main.title, songs: [...fixture.main.songs, ...fixture.bonus.songs] }];
+    await stepLogger.step('The join is decided with the bonus songs on disc 2 of the edition, and applied', async () => {
+      await recordBonusJoin(fixture, { bonusDisc: 2 });
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums(joined, { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: the album's songs, then "CD 2 • Bonus Disc" with the bonus songs numbered from 1`, async () => {
+        expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs)]);
+        const heading = list.indexOf('disc: CD 2 • Bonus Disc');
+        expect(heading, `${width}: ${JSON.stringify(list)}`).toBeGreaterThan(-1);
+        // No bonus song sits above the bonus disc's heading, and no song of the album below it.
+        expect(songsOf(list.slice(0, heading)), width).toEqual(numbered(fixture.main.songs));
+        expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs));
+        expect(list.filter(item => item.startsWith('section: ')), width).toEqual([]);
+        // The main album's length, the bonus disc's own and the total each have their line.
+        expect(list.filter(item => /^length: Total Main Album Length\b.*\d/u.test(item)), width).toHaveLength(1);
+        expect(list.filter(item => /^length: CD 2 • Bonus Disc Length\b.*\d/u.test(item)), width).toHaveLength(1);
+        expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
+      });
+    }
+  });
+
+test('FTC-MBID-043 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back', tag,
+  async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityLogHistoryActions, stepLogger }) => {
+    test.setTimeout(900000);
+    const albums = artistAlbums({ page, galleryActions });
+    const history = utilityLogHistoryActions.utilityLogHistoryTab;
+    const apart = [fixture.bonus, fixture.main];
+    const joined = [{ title: fixture.main.title, songs: [...fixture.main.songs, ...fixture.bonus.songs] }];
+    await stepLogger.step('Before the join the artist has two cards', () => albums.expectAlbums(apart));
+    await stepLogger.step('The join is decided with the four songs listed after the eleven, and applied: one card', async () => {
+      await recordBonusJoin(fixture);
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums(joined, { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: eleven songs, the heading in capitals, then the four numbered 12 to 15`, async () => {
+        expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 12)]);
+        expect(list.filter(item => item.startsWith('section: ')), width).toEqual(['section: BONUS FROM ANOTHER EDITION']);
+        const heading = list.indexOf('section: BONUS FROM ANOTHER EDITION');
+        expect(songsOf(list.slice(0, heading)), width).toEqual(numbered(fixture.main.songs));
+        expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs, 12));
+        expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
+        expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
+      });
+    }
+    await stepLogger.step('Undo of the join in Log History brings both cards back, each with its own songs', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityLogHistoryActions.waitForReady();
+      await utilityLogHistoryActions.selectEntryByAction('Bonus songs joined to album', { timeout: 60000 });
+      await expect(history.undoWrite).toBeEnabled({ timeout: 60000 });
+      await history.undoWrite.click();
+      await expect(history.undoneBadge).toBeVisible({ timeout: 60000 });
+      await albums.expectAlbums(apart, { timeout: 120000 });
+    });
+  });
+
+test('FTC-MBID-044 one to three joined bonus songs close the album\'s track list, numbered on, without a heading, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    await stepLogger.step('The join is decided with the two songs listed after the album\'s own, and applied', async () => {
+      await recordBonusJoin(fixture);
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums(JOINED, { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: the album's three songs, then the two numbered 4 and 5, no heading`, async () => {
+        expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 4)]);
+        expect(list.filter(item => item.startsWith('section: ')), width).toEqual([]);
+        expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
+        expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
+      });
+    }
   });

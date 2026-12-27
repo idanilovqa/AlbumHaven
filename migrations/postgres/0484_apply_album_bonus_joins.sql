@@ -20,6 +20,13 @@ alter table library.album_bonus_joins add column if not exists applied_at timest
 alter table library.album_bonus_joins add column if not exists main_album_id bigint;
 -- jsonb-bound: per account (one album rating each)
 alter table library.album_bonus_joins add column if not exists carried jsonb;
+-- Where the join's edition holds each bonus song (track_id, disc, position), as the matcher decided the join;
+-- Album Details shows the songs by it.
+-- jsonb-bound: per album (one place per bonus song of the one bonus album)
+alter table library.album_bonus_joins add column if not exists bonus_places jsonb;
+-- The edition's disc the bonus songs fill as a bonus disc (after the main album's discs, none of its songs on
+-- it); null for loose bonus tracks.
+alter table library.album_bonus_joins add column if not exists bonus_disc integer;
 create unique index if not exists album_bonus_joins_id_idx on library.album_bonus_joins (id);
 
 alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_reason_check;

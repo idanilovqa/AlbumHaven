@@ -45,7 +45,9 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
 
       await galleryActions.goto();
       await utilityProblematicFilesActions.waitForIndexReady();
-      // The cold read must not compete with the end of the start-up warm-up, or it is slow in a run where they meet.
+      // The read must not compete with the end of the start-up warm-up, or it is slow in a run where they meet.
+      // Cold is the page: its first open, with no list held. The server is not: the warm-up's last step queues the
+      // index pass, which builds the first album's detail once. Opening during the warm-up is not measured here.
       await waitForStartupWarmupComplete(galleryActions.galleryPage);
 
       const {

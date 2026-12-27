@@ -184,6 +184,29 @@ def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_p
     assert refreshes == ({0} if first_save == "refreshed" else {MOST_REFRESHES})
 
 
+@pytest.mark.parametrize("known", ["every other table", "every table"])
+def test_live_a_rescan_with_statistics_older_than_the_rows_reads_a_fixed_number_of_rows_per_album(
+        still_library, known, record_property):
+    """The server may analyze a table while it holds a row or two and not again before the next scan: the planner
+    then takes it for tiny. Two statements read theirs whole for every album: 501,501 rows of the separation marks,
+    1,003,002 of the album facts."""
+    if known == "every table":
+        _know_one_album(still_library, "analyzed at one album")
+    else:  # those whose automatic analyze the tests above leave on
+        _run(still_library, *(f"analyze library.{row['tablename']}" for row in edits._rows(
+            still_library, "select tablename from pg_tables where schemaname = 'library'")
+            if row["tablename"] not in (*TABLES, *PAGED_TABLES)))
+    _save(still_library, _entries(still_library, 1_000))
+    edits._finish_live_reconciliation(still_library.config)
+    tables = []
+
+    rows = _save(still_library, _entries(still_library, 1_000, "New Title"), before_commit=_by_table(tables))
+
+    print(f"rescan, {known} analyzed at one album: {rows} rows read at 1,000 albums")
+    record_property("rows_read_at_1000_albums", str(rows))
+    assert rows <= 178 * 1_000, sorted(tables[0].items(), key=lambda table: -table[1])[:4]
+
+
 def test_live_a_rescan_reads_as_many_rows_per_album_in_a_larger_library(still_library, record_property):
     """A page compared by a join read the whole stored table again without statistics: with twice the pages and twice
     the table, four times the rows. One library size cannot show that."""

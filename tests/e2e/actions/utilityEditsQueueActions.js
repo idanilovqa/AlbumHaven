@@ -89,6 +89,34 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Undone');
   }
 
+  // Type a search and press Enter; resolves once the list of what it found is drawn (the list before it cannot be
+  // acted on meanwhile).
+  async search(text) {
+    const tab = this.utilityEditsQueueTab;
+    await tab.searchInput.fill(text);
+    await tab.searchInput.press('Enter');
+    await expect(tab.searchInput).toHaveValue(text);
+    await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
+  }
+
+  // The search box's own clear button: the box is empty and the whole queue is listed again.
+  async clearSearch() {
+    const tab = this.utilityEditsQueueTab;
+    await tab.searchClearButton.click();
+    await expect(tab.searchInput).toHaveValue('');
+    await expect(tab.tables).not.toHaveAttribute('inert', '', { timeout: 30000 });
+  }
+
+  // Every listed row's visible text, whitespace collapsed, whatever its kind.
+  async readListedRows() {
+    return (await this.utilityEditsQueueTab.rows.allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim());
+  }
+
+  // A kind's heading line: its name and how many albums and changes it lists.
+  async readKindSummary(kind) {
+    return (await this.utilityEditsQueueTab.kindSummary(kind).innerText()).replace(/\s+/g, ' ').trim();
+  }
+
   async clearApplied() {
     await expect(this.utilityEditsQueueTab.clearAppliedButton).toBeEnabled();
     await this.utilityEditsQueueTab.clearAppliedButton.click();

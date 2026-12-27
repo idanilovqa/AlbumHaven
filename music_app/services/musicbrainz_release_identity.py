@@ -167,14 +167,21 @@ from music_app.services.tracklist_sections import (
 # 15: an album titled as a numbered part keeps a release that names no part, where the songs and their lengths agree
 # (or the songs alone where MusicBrainz has no length and the artist no other release of them); the year of an edition
 # ("2005 remaster") refuses no release of another year; a release's note marks only the disc it speaks of instrumental.
+# 16: certain all the same (``certainty_marker``): a release of another artist's credit (not of titles headed by
+# their work, "headed_works": composer against performers), a renamed track or lengths
+# at another speed where the songs, their count and their lengths agree; an edition with bonus files beside its own
+# tracks; an incomplete copy whose track numbers skip where the missing tracks sit ("numbered_gaps"). Lengths in one
+# proportion (0.90 to 1.10, four songs in five within 1.5 %) or all off one way by up to 15 s agree, title for title.
+# 17: the main album's discs are read from the release group's editions (``edition_main_discs``): a later disc is a
+# bonus disc only when the discs before it hold every song of the standard edition and it holds none of them.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
-# "uncertain" every one except a release whose tracks pair in the release's order, "parts" those without a
+# "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
 # release of albums whose title or edition names a number (``PART_IN_TITLE``), and the releases of a group with one
-# whose title or note says "instrumental". A decision of
-# a version before the last "all" one is always re-checked.
+# whose title or note says "instrumental", "discs" the releases of albums
+# of several discs. A decision of a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all", 14: "uncertain", 15: "parts"}
+                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -188,15 +195,30 @@ EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 _CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track",
                                 "speed_shifted", "closest_edition", "one_song_length_unknown"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
+# The songs, their count and their lengths all agree: the release, whoever is credited, whatever one title reads
+# and at whatever speed (matcher 16). Lengths and count carry it: titles alone never do.
+_WHOLE_TRACKLIST = frozenset({"track_list", "track_count", "durations"})
+_CERTAIN_WITH_WHOLE_TRACKLIST = frozenset({"artist_differs", "renamed_track", "speed_shifted"})
 
 
 def certainty_marker(state: object, signals) -> tuple[str | None, list[str] | None]:
     """A decided album's tier and the evidence classes that fell short: "owner_check" for a release
     of another artist's credit, "cautious" for an edition of another count; (None, None) when certain
-    or undecided."""
+    or undecided. Matcher 16: on a whole agreeing track list another credit (but for titles headed by their
+    work), a renamed track and another speed do not fall short; an edition's bonus files do only beside a renamed
+    track; an incomplete copy does not where its track numbers skip the missing tracks."""
     if state not in {"release", "release_group"}:
         return None, None
-    evidence = sorted(set(signals or ()) & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE))
+    found = set(signals or ())
+    short = found & (_CAUTIOUS_EVIDENCE | _OWNER_CHECK_EVIDENCE)
+    if state == "release":
+        if _WHOLE_TRACKLIST <= found:
+            short -= _CERTAIN_WITH_WHOLE_TRACKLIST - ({"artist_differs"} if "headed_works" in found else set())
+        if "renamed_track" not in found:
+            short -= {"bonus_extras"}
+        if "numbered_gaps" in found:
+            short -= {"incomplete"}
+    evidence = sorted(short)
     if not evidence:
         return None, None
     return ("owner_check" if _OWNER_CHECK_EVIDENCE & set(evidence) else "cautious"), evidence
@@ -783,7 +805,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                                                         pairing=result["edition"]["track_pairing"])
         discs = local_discs(album.get("tracks") or [])
         result["disc_names"] = musicbrainz_disc_names(release)
-        original, fewest_discs = None, None
+        original, fewest_discs, editions = None, None, None
         if len(discs) > 1 and not result.get("disc_position"):
             found = _ask_once(asked, mirror, "original_release_id", result["release_group_mbid"])
             fewest_discs = (found or {}).get("fewest_discs")
@@ -795,7 +817,10 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             original = releases.get(original_id or "")
             if original:
                 result["original_release_mbid"] = original_id
-        result["main_disc"] = main_disc_count(discs, original=original, matched=release, fewest_discs=fewest_discs)
+            editions = (_ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
+                        or {}).get("releases")
+        result["main_disc"] = main_disc_count(discs, original=original, matched=release, fewest_discs=fewest_discs,
+                                              editions=editions)
     mirror.asking = None
     align_release_parts(albums, results, releases)
     group_editions = {mbid: release_group_edition_rows(found.get("releases") or [])
@@ -2569,11 +2594,67 @@ def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object
     return "track_count" in signals and bool(signals & {"track_list", "durations"})
 
 
+def _standard_song(track: dict[str, object], song: dict[str, object]) -> bool:
+    """A track of an edition that is a song of the standard edition: the same recording, or the edition's own
+    recording under the same title naming the same version (a remaster; a "(live)" or "(demo)" take is another)."""
+    recording = track.get("recording_id")
+    if recording and recording == song.get("recording_id"):
+        return True
+    return same_track_title(track.get("title"), song.get("title")) \
+        and version_kinds(track.get("title")) == version_kinds(song.get("title"))
+
+
+def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[str, object] | None,
+                       local_count: int) -> dict[str, object] | None:
+    """How many discs of the matched edition are the main album, from the release group's editions (their media
+    with each track's title and recording). The standard edition is the earliest official one of those with the
+    fewest discs. A later disc goes on with the album when it adds songs of the standard edition that no disc
+    before it holds: two, or one that is half of the disc. Any other later disc is a bonus disc
+    ("standard_edition_songs": songs the album lacks, or its songs again as other takes), as is one MusicBrainz
+    titles so ("medium_titles"). The main album ends at the last disc going on with it, every disc of an edition
+    that spreads the album's songs over its discs ("extended_edition"). An edition holding under half of the
+    standard edition's songs lists the album as other tracks: only a titled disc is told apart. None: the edition
+    is not listed with as many discs as the local album, or is itself one of the fewest discs (the other evidence
+    counts it)."""
+    listed = [edition for edition in editions or [] if edition.get("media")]
+    own = next((edition for edition in listed if edition.get("id") == (matched or {}).get("id")), None)
+    if own is None or local_count < 2 or len(own["media"]) != local_count:
+        return None
+    fewest = min(len(edition["media"]) for edition in listed)
+    if len(own["media"]) <= fewest:
+        return None
+    standard = min((edition for edition in listed if len(edition["media"]) == fewest), key=lambda edition: (
+        edition.get("status") != "Official", not edition.get("date"), str(edition.get("date") or ""),
+        str(edition.get("id") or "")))
+    songs = [song for medium in standard["media"] for song in medium.get("tracks") or []]
+    if not songs:
+        return None
+    titled = {medium.get("position"): bool(_BONUS_MEDIUM.search(str(medium.get("title") or "")))
+              for medium in (matched or {}).get("media") or []}
+    holds = [{number for number, song in enumerate(songs)
+              if any(_standard_song(track, song) for track in medium.get("tracks") or [])} for medium in own["media"]]
+    recut = 2 * len(set().union(*holds)) < len(songs)
+    held: set[int] = set()
+    main, reasons = 1, {}
+    for index, (medium, here) in enumerate(zip(own["media"], holds), start=1):
+        added = len(here - held)
+        goes_on = recut or added >= 2 or (added and 2 * added >= len(medium.get("tracks") or []))
+        reason = None if index == 1 else "medium_titles" if titled.get(medium.get("position")) \
+            else None if goes_on else "standard_edition_songs"
+        if reason is None:
+            main = index
+        reasons[index] = reason
+        held |= here
+    return {"main_disc_count": main, "source": reasons.get(main + 1) or "extended_edition"}
+
+
 def main_disc_count(local_discs: list[list[dict[str, object]]], *, original: dict[str, object] | None,
-                    matched: dict[str, object] | None, fewest_discs: int | None = None) -> dict[str, object] | None:
+                    matched: dict[str, object] | None, fewest_discs: int | None = None,
+                    editions: list[dict[str, object]] | None = None) -> dict[str, object] | None:
     """How many of the local album's discs, in order, are the main album.
 
     ``local_discs`` holds each local disc's tracks in disc order. Evidence order:
+    first, the release group's editions where they list the matched edition (``edition_main_discs``), then
     0. the fewest audio discs any release of the group has: a one-disc version makes every
        later disc a bonus disc; when every version has two discs, both are the main album;
     1. the release group's original release: its media, matched to the local discs by
@@ -2585,6 +2666,8 @@ def main_disc_count(local_discs: list[list[dict[str, object]]], *, original: dic
         return None
     if len(local_discs) == 1:
         return {"main_disc_count": 1, "source": "single_disc"}
+    if from_editions := edition_main_discs(editions, matched, len(local_discs)):
+        return from_editions
     if fewest_discs:
         return {"main_disc_count": min(fewest_discs, len(local_discs)), "source": "fewest_discs"}
     media = (original or {}).get("media") or []

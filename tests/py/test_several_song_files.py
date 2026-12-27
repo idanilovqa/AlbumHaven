@@ -38,9 +38,9 @@ def test_files_that_each_hold_a_run_of_songs_keep_their_titles_artists_and_numbe
         {"field": "track_number", "disc_number": 1, "track_number": 2, "current_value": "2", "proposed_value": "4",
          "kind": "track_order"}])
     assert _song_rows(album) == set()
-    # What is said of the whole file or album stays: each file's own split row, and the album's title.
+    # What is said of the whole file or album stays: the album's title, and each file's own CUE sheet and split rows.
     rows = compare_album({**album, "title": "Harbor"})["rows"]
-    assert [row["field"] for row in rows if row["disc_number"] == 0] == ["album", "split", "split"]
+    assert [row["field"] for row in rows if row["disc_number"] == 0] == ["album", "cue", "split", "cue", "split"]
 
 
 def test_a_run_of_the_files_a_discogs_release_names_is_offered_no_title_either():

@@ -631,7 +631,7 @@ def test_a_track_whose_title_loosely_names_another_track_never_pairs_by_length_a
 def test_lengths_consistently_offset_with_every_title_agreeing_pair_in_order_and_mark_lengths_differ():
     from music_app.services.musicbrainz_evidence import album_level, album_signals
 
-    local = [{**track, "duration_seconds": track["duration_seconds"] - 13 - index % 3}
+    local = [{**track, "duration_seconds": track["duration_seconds"] - 19 - index % 3}
              for index, track in enumerate(_local())]
     release = _release(CHOSEN)
     assert pair_tracks(local, release)["quality"] == "order_exact"

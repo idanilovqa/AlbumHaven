@@ -36638,6 +36638,21 @@ function buildMusicBrainzReleaseSearchUrl(album) {
   return `https://musicbrainz.org/search?query=${encodeURIComponent(query)}&type=release&method=indexed`;
 }
 
+// A detail's Discogs and MusicBrainz buttons, drawn once, in its header: each opens the page a finding of the
+// detail names (the album's release on MusicBrainz, the edition Discogs lists), else, with `search`, a search for the album.
+function buildDetailServiceLinksHtml(album, { search = false } = {}) {
+  const release = [album?.musicbrainz_edition_gaps, album?.musicbrainz_edition_mapping, album?.musicbrainz_copied_lengths,
+    album?.musicbrainz_tracks_to_combine, album?.musicbrainz_one_file].map((finding) => finding?.musicbrainz_url).find(Boolean);
+  const page = (service, href) => (href
+    ? ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject: 'this edition', href }) : '');
+  return [
+    page('discogs', album?.musicbrainz_edition_missing?.discogs_url)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } }) : ''),
+    page('musicbrainz', release)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } }) : ''),
+  ].join('');
+}
+
 function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   const collapsed = Boolean(state.utility.collapsedSections?.[sectionKey]);
   const cardClass = String(sectionKey || '').startsWith('rule-problem-ignore:') ? ' utility-detail-section-card' : '';
@@ -37017,8 +37032,7 @@ function buildProblematicAlbumDetail(album) {
       </div>
       <div class="utility-detail-header-actions">
         <div class="utility-detail-service-actions">
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } })}
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } })}
+          ${buildDetailServiceLinksHtml(album, { search: true })}
         </div>
         <div class="utility-detail-context-actions">
           ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
@@ -40782,7 +40796,7 @@ const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: Edition m
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -40849,8 +40863,6 @@ function buildMusicBrainzBonusDiscHtml(bonus) {
 // An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
 // holds (the server lists audio discs only).
 function buildMusicBrainzEditionGapsHtml(gaps) {
-  const link = buildMusicBrainzExternalLinkHtml(gaps.musicbrainz_url, 'Open the edition on MusicBrainz',
-    { title: 'Open release page' });
   const tracks = Array.isArray(gaps.missing_tracks) ? gaps.missing_tracks : [];
   const discs = [...new Set(tracks.map((track) => track.disc))];
   const trackTables = discs.map((disc) => {
@@ -40871,7 +40883,7 @@ function buildMusicBrainzEditionGapsHtml(gaps) {
   const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
   const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
     line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
-  return `${[...trackTables, ...missing].join('')}<div class="utility-detected-actions">${link}</div>`;
+  return [...trackTables, ...missing].join('');
 }
 
 // An album holding one disc of an edition other albums of yours hold the rest of, or part of a disc whose rest they
@@ -40897,19 +40909,13 @@ function buildMusicBrainzEditionPartsHtml(parts) {
 
 // An edition MusicBrainz lacks: Discogs lists it (with its release), or only the files hold it.
 function buildMusicBrainzEditionMissingHtml(missing) {
-  const link = missing.discogs_url && typeof ButtonComponent !== 'undefined'
-    ? ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this edition', href: missing.discogs_url })
-    : '';
   const where = missing.source === 'discogs_edition' ? 'Discogs has it' : 'your files hold it';
-  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>${link ? `<div class="utility-detected-actions">${link}</div>` : ''}`;
+  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>`;
 }
 
 // An album of one file holding a whole release by length: split it into the release's tracks.
 function buildMusicBrainzOneFileHtml(oneFile) {
-  const link = buildMusicBrainzExternalLinkHtml(oneFile.musicbrainz_url, 'Open the release on MusicBrainz',
-    { title: 'Open release page' });
-  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>
-    <div class="utility-detected-actions">${link}</div>`;
+  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>`;
 }
 
 // A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.
@@ -40929,11 +40935,8 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
     mobile: 'stack', frame: 'outline',
     rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
   });
-  const link = buildMusicBrainzExternalLinkHtml(edition.musicbrainz_url, 'Open the edition on MusicBrainz',
-    { title: 'Open release page' });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
-    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}
-    <div class="utility-detected-actions">${link}</div>`;
+    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.
@@ -41064,14 +41067,16 @@ function buildMusicBrainzAlbumLookupHtml(album) {
 function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
   const undecided = item.musicbrainz_artist_undecided;
+  const links = buildDetailServiceLinksHtml(item);
   return `<div class="utility-detail-header">
-      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` })}</div>
+      <div class="utility-detail-cover">${buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true })}</div>
       <div class="utility-detail-summary">
         <h3 class="utility-detail-title">${escapeHtml(title)}</h3>
         <div class="utility-detail-meta">${escapeHtml(item.album_artist || 'Unknown Artist')}</div>
         <div class="utility-detail-meta">Year: ${escapeHtml(item.year ?? 'Unknown')}</div>
         ${undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : ''}
       </div>
+      ${links ? `<div class="utility-detail-header-actions"><div class="utility-detail-service-actions">${links}</div></div>` : ''}
     </div>
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
     <h4 class="utility-detail-section-title">Detected problems</h4>
@@ -59932,8 +59937,12 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false, target: null, finding: null,
-  found: null };
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
+  target: null, finding: null, found: null,
+  // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
+  // search found more changes than it reads.
+  lookupsNext: null, lookupsRead: null, lookupsEnd: null,
+  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -60277,27 +60286,30 @@ function isOwnDialogRow(row) {
   return isOneFileRow(row) || row.kind === EDITS_QUEUE_CONVERT_KIND;
 }
 
-function buildEditsQueueApproveHtml(label, approved, attributes) {
+function buildEditsQueueApproveHtml(label, approved, attributes, { disabled = false } = {}) {
   return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
-    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
+    disabled: disabled || editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
 }
 
 // The one Approve / Undo pair: all of the page, or the selection with its count and a reset. Approve decides only
 // changes waiting for approval.
 function buildEditsQueueTopActionsHtml() {
-  if (!(editsQueue.kinds || []).length) return '';
+  // A search acts on what it shows: the buttons for the whole queue stay in their places, switched off.
+  const searching = Boolean(editsQueue.query);
+  if (!(editsQueue.kinds || []).length && !searching) return '';
   const picked = editsQueueSelectedRows();
-  const scope = picked.length ? 'selected' : 'all';
+  const whole = searching && !picked.length;
+  const scope = picked.length ? `selected (${picked.length})` : 'all';
   const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
-  return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
-    approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: editsQueue.busy || !canReviewMusicBrainzCorrections(),
+  return `${
+    approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
-      disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      disabled: searching || editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
@@ -60566,10 +60578,13 @@ function buildEditsQueueFlatHtml() {
     + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 }
 
+// How many look ups are queued: the ones read, and a plus while the queue has more than those.
+const editsQueueLookupsCount = (listed) => `${listed}${editsQueue.lookupsNext ? '+' : ''} queued`;
+
 // The queued MusicBrainz look ups: the page's last section, while something is queued.
 function editsQueueLookupsSection() {
-  const items = editsQueue.lookups || [];
-  return items.length ? { title: 'MusicBrainz look ups', count: `${items.length} queued`, open: true,
+  const items = (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title]));
+  return items.length ? { title: 'MusicBrainz look ups', count: editsQueueLookupsCount(items.length), open: true,
     bodyHtml: buildEditsQueueLookupsHtml(items), attributes: { 'data-edits-queue-lookups': '1' } } : null;
 }
 
@@ -60589,17 +60604,107 @@ function buildEditsQueueCorrectionsHtml() {
   const flat = editsQueue.view === 'flat' && groups.length;
   const sections = [...(flat ? [] : kinds), ...(lookups ? [lookups] : [])];
   const listed = `${flat ? buildEditsQueueFlatHtml() : ''}${sections.length ? buildAlbumTrackSectionsHtml(sections) : ''}`;
+  // The phone page's three lines need the small switch; the same mark its styles go by.
+  const phone = Boolean(getUtilityModalElements().overlay?.classList?.contains?.('is-mobile-page'));
+  const empty = editsQueue.query ? 'No matching changes.' : 'Nothing is waiting for approval, and nothing was applied automatically.';
   return `<div class="utility-detected-actions utility-detected-actions--sticky edits-queue-controls">
-      ${groups.length ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
-    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat' }) : ''}
+      <span class="edits-queue-search" data-edits-queue-search></span>
+      ${groups.length || editsQueue.query ? ButtonComponent.renderTextSwitch({ label: 'View', attribute: 'data-edits-queue-view', choice: true, onLabel: 'Grouped',
+    offLabel: 'Flat', onValue: 'grouped', offValue: 'flat', on: editsQueue.view !== 'flat', ...(phone ? { size: 'small' } : {}) }) : ''}
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
       <span class="edits-queue-output"><span class="edits-queue-auto-submit" title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}
-    ${listed ? `<div class="edits-queue-tables">${listed}</div>`
-    : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
+    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}${buildEditsQueuePartialHtml()}
+    ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
+}
+
+// What a search says about itself: that it found more changes than it reads, so what is listed is only a part.
+function buildEditsQueuePartialHtml() {
+  const note = editsQueue.query && editsQueue.partial ? { title: 'Showing only the first matches', message: 'Type more to narrow the search.' } : null;
+  return note ? `<div data-edits-queue-partial>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', ...note })}</div>` : '';
+}
+
+// The search box is the shared search field (partials/search-input.html), taken once from the page's template and
+// kept as one node: each render puts it back in the controls, so what is being typed and its caret stay.
+const EDITS_QUEUE_SEARCH_PAUSE_MS = 250;
+const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
+const EDITS_QUEUE_SEARCH_MAX_WORDS = 8;
+// A search needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing shorter, so shorter
+// words alone would read every change. Beside a longer word they narrow what it found.
+const EDITS_QUEUE_SEARCH_WORD_MIN = 3;
+
+function editsQueueSearchBox() {
+  if (editsQueue.searchBox) return editsQueue.searchBox;
+  const box = document.getElementById?.('edits-queue-search-template')?.content?.firstElementChild?.cloneNode(true) || null;
+  const input = box?.querySelector?.('input[type="search"]');
+  if (!input) return null;
+  input.maxLength = EDITS_QUEUE_SEARCH_MAX_LENGTH;
+  // One read after a pause in typing; Enter and the search button read at once.
+  input.addEventListener('input', () => {
+    clearTimeout(editsQueue.searchTimer);
+    editsQueue.searchTimer = setTimeout(() => searchEditsQueue(input.value), EDITS_QUEUE_SEARCH_PAUSE_MS);
+  });
+  const now = (event) => {
+    event.preventDefault();
+    clearTimeout(editsQueue.searchTimer);
+    searchEditsQueue(input.value);
+  };
+  input.addEventListener('keydown', (event) => { if (event.key === 'Enter') now(event); });
+  box.querySelector?.('[data-search-submit]')?.addEventListener('click', now);
+  editsQueue.searchBox = box;
+  return box;
+}
+
+function mountEditsQueueSearch(detail, typing) {
+  const slot = detail.querySelector?.('[data-edits-queue-search]');
+  const box = slot && editsQueueSearchBox();
+  if (!box) return;
+  const input = box.querySelector('input[type="search"]');
+  if (!typing && input.value.trim().replace(/\s+/g, ' ') !== editsQueue.query) input.value = editsQueue.query;
+  slot.append(box);
+  if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
+  if (typing) {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(typing.start, typing.end);
+  }
+}
+
+// The search's key of a name, as the server stores it (musicbrainz_corrections_search.py): case, Latin accents,
+// punctuation and spacing ignored.
+const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().normalize('NFD')
+  .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
+
+// Whether the typed search finds something by these names: every word in one of them. What this device alone holds
+// (queued look ups, unsaved saves) is searched here; the stored changes are searched by the server.
+function editsQueueSearchFinds(names) {
+  const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
+  if (!words.length) return true;
+  const keys = names.map(editsQueueSearchKey).filter(Boolean);
+  return words.every((word) => keys.some((key) => key.includes(word)));
+}
+
+function searchEditsQueue(value) {
+  const words = String(value || '').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH).split(/\s+/).filter((word) => editsQueueSearchKey(word))
+    .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
+  const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
+  const query = short ? '' : words.join(' ');
+  if (query === editsQueue.query) return null;
+  editsQueue.query = query;
+  // Nothing acts on a row the search no longer shows.
+  editsQueue.selected = new Set();
+  editsQueue.searchCollapsed.clear();
+  // The list of the search before stays on screen until the read is drawn; nothing in it can be acted on meanwhile.
+  getUtilityModalElements().detail?.querySelectorAll?.('.edits-queue-top-actions, .edits-queue-tables')
+    .forEach((part) => part.setAttribute('inert', ''));
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  // One read of the found changes, drawn once when it arrives.
+  return loadUtilityEditsQueue(true, { render: false, lookups: false });
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -60631,7 +60736,10 @@ function buildEditsQueueLookupsHtml(items) {
   const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
   return `<p class="utility-detail-meta">${escapeHtml('Queued look ups start together an hour after the oldest was added. '
     + 'When you run Library → MusicBrainz sync, they go first.')}</p>
-    <div class="navigation-tree edits-queue-list">${items.map((item) => {
+    <div class="navigation-tree edits-queue-list">${items.map((item) => buildEditsQueueLookupEntryHtml(item, startsAt)).join('')}</div>`;
+}
+
+function buildEditsQueueLookupEntryHtml(item, startsAt = formatEditsQueueTime(editsQueue.queueStartsAt)) {
     const album = item.target_kind === 'album';
     const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
     const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
@@ -60648,7 +60756,44 @@ function buildEditsQueueLookupsHtml(items) {
         icon: 'delete', semantic: 'destructive', disabled: editsQueue.busy,
         attributes: { ...entry, 'data-remove-edits-queue-lookup': '1' } })}`,
     });
-  }).join('')}</div>`;
+}
+
+// The queued look ups after the first page: the next page is read when the end of their list comes into view, one
+// read at a time, and its entries are added below the ones listed. A page is 100 look ups, so a read never grows
+// with the queue. A search lists the look ups read so far: it reads no further page.
+function watchEditsQueueLookupsEnd(detail) {
+  editsQueue.lookupsEnd?.disconnect();
+  editsQueue.lookupsEnd = null;
+  const last = editsQueue.lookupsNext && !editsQueue.query
+    ? detail?.querySelector?.('[data-edits-queue-lookups] .edits-queue-list')?.lastElementChild : null;
+  if (!last || typeof IntersectionObserver !== 'function') return;
+  editsQueue.lookupsEnd = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) void readMoreEditsQueueLookups();
+  });
+  editsQueue.lookupsEnd.observe(last);
+}
+
+function readMoreEditsQueueLookups() {
+  const next = editsQueue.lookupsNext;
+  const listed = editsQueue.lookups;
+  if (!next || editsQueue.lookupsRead) return editsQueue.lookupsRead;
+  editsQueue.lookupsEnd?.disconnect();
+  editsQueue.lookupsRead = readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`).then((page) => {
+    // Read again meanwhile: the queue on screen is no longer the one this page follows.
+    if (editsQueue.lookups !== listed) return;
+    const added = Array.isArray(page.queued) ? page.queued : [];
+    editsQueue.lookups = [...listed, ...added];
+    editsQueue.lookupsNext = page.queued_next || null;
+    const detail = getUtilityModalElements().detail;
+    const section = detail?.querySelector?.('[data-edits-queue-lookups]');
+    const list = section?.querySelector?.('.edits-queue-list');
+    if (!list) return;
+    list.insertAdjacentHTML('beforeend', added.map((item) => buildEditsQueueLookupEntryHtml(item)).join(''));
+    const count = section.querySelector('.album-track-table__disc-count');
+    if (count) count.textContent = editsQueueLookupsCount(editsQueue.lookups.length);
+    watchEditsQueueLookupsEnd(detail);
+  }, () => { editsQueue.lookupsNext = null; }).finally(() => { editsQueue.lookupsRead = null; });
+  return editsQueue.lookupsRead;
 }
 
 function buildEditsQueueHtml() {
@@ -60678,7 +60823,10 @@ function renderUtilityEditsQueue() {
   editsQueue.selection?.destroy();
   editsQueue.selection = null;
   disposeEditsQueueLists();
+  const typed = editsQueue.searchBox?.querySelector('input[type="search"]');
+  const typing = typed && document.activeElement === typed ? { start: typed.selectionStart, end: typed.selectionEnd } : null;
   els.detail.innerHTML = buildEditsQueueHtml();
+  mountEditsQueueSearch(els.detail, typing);
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
   installEditsQueueSelection(tables);
@@ -60697,6 +60845,7 @@ function renderUtilityEditsQueue() {
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
   watchEditsQueueUnreadKinds(tables);
+  watchEditsQueueLookupsEnd(tables);
   flashEditsQueueFoundRow();
 }
 
@@ -60707,7 +60856,7 @@ const editsQueueUnreadKinds = () => (editsQueue.kinds || []).filter((group) => e
 // The queue opens with the kinds of its first screen. Every other open kind then fills in by itself: one read at a
 // time, in the order shown, a kind whose place is in view first. A read is one section's first page of one kind
 // (EDITS_QUEUE_PAGE_SIZE albums at most), so the whole chain grows with the number of kinds, never with the
-// queue. A collapsed kind is not read; the chain ends when the Edits Queue is left.
+// queue. A collapsed kind is not read; the chain ends when the Edits Queue is left or a search starts.
 function watchEditsQueueUnreadKinds(tables) {
   editsQueue.unread?.disconnect();
   editsQueue.unread = null;
@@ -60732,7 +60881,8 @@ async function fillEditsQueueUnreadKinds() {
   editsQueue.filling = true;
   try {
     for (;;) {
-      if (state.utility.activeTab !== 'edits-queue') return;
+      // A search lists what it found, whole: nothing more is read for it, and it ends the chain.
+      if (state.utility.activeTab !== 'edits-queue' || editsQueue.query) return;
       const unread = editsQueueUnreadKinds();
       const group = unread.find((candidate) => editsQueue.inView.has(candidate.kind)) || unread[0];
       if (!group) return;
@@ -60746,7 +60896,10 @@ async function fillEditsQueueUnreadKinds() {
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
-const editsQueueKindOpen = (kind) => !editsQueue.collapsed.has(kind);
+// During a search every kind with a match is open, whatever was closed before; one closed meanwhile stays closed for
+// that search only.
+const editsQueueClosedKinds = () => (editsQueue.query ? editsQueue.searchCollapsed : editsQueue.collapsed);
+const editsQueueKindOpen = (kind) => !editsQueueClosedKinds().has(kind);
 const editsQueueGroup = (kind) => (editsQueue.kinds || []).find((group) => group.kind === kind) || null;
 
 // A kind's next pages, in each section with more.
@@ -60838,10 +60991,10 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
 // of the next first read.
 function toggleEditsQueueKind(kind, open) {
   if (!open) {
-    editsQueue.collapsed.add(kind);
+    editsQueueClosedKinds().add(kind);
     return null;
   }
-  editsQueue.collapsed.delete(kind);
+  editsQueueClosedKinds().delete(kind);
   mountEditsQueueList(kind);
   return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind)));
 }
@@ -60854,8 +61007,12 @@ function installEditsQueueSelection(root) {
   const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
     if (editsQueue.selection !== selection) return;
     editsQueue.selected = new Set(ids);
-    const top = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-top]');
+    const detail = getUtilityModalElements().detail;
+    const top = detail?.querySelector?.('[data-edits-queue-top]');
     if (top) top.innerHTML = buildEditsQueueTopActionsHtml();
+    // During a search Write to files writes only selected changes.
+    const write = editsQueue.query ? detail?.querySelector?.('[data-edits-queue-write-slot]') : null;
+    if (write) write.outerHTML = buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections());
   } });
   selection.sync([...editsQueue.selected]);
   editsQueue.selection = selection;
@@ -60867,28 +61024,27 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
   return payload;
 });
 
-// The queued look ups, a page at a time until the last.
+// The queued look ups' first page: one read on opening and after an action, however long the queue is. The pages
+// after it are read as the list is scrolled to its end (watchEditsQueueLookupsEnd).
 async function readEditsQueueLookups() {
   const first = await readEditsQueueJson('/api/musicbrainz/lookups');
-  const queued = Array.isArray(first.queued) ? [...first.queued] : [];
-  let next = first.queued_next;
-  while (next) {
-    const page = await readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`);
-    queued.push(...(page.queued || []));
-    next = page.queued_next;
-  }
-  return { ...first, queued };
+  return { ...first, queued: Array.isArray(first.queued) ? first.queued : [] };
 }
 
-// The page's address: both sections at once; collapsed kinds' first pages wait until they are opened.
+// The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
+// brings everything it found, whichever kinds are closed.
 function editsQueueSectionUrl(collapsedKinds) {
-  const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
-  return `/api/musicbrainz/corrections/edits?section=all${collapsed}`;
+  const collapsed = collapsedKinds.length && !editsQueue.query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
+  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
 }
+
+// A read while the search box holds something asks for the changes it finds; they come whole, with no further page.
+const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
 // own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
-// the rows of the last read; every render builds and measures every open kind.
+// the rows of the last read; every render builds and measures every open kind. `lookups: false`: the look ups on
+// screen stay (a search changes none).
 async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
@@ -60898,18 +61054,23 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     return null;
   }
   if (options.render !== false) renderUtilityEditsQueue();
-  const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueue.collapsed])).then((payload) => {
+  const asked = editsQueue.query;
+  const corrections = readEditsQueueJson(editsQueueSectionUrl([...editsQueueClosedKinds()])).then((payload) => {
+    // An answer to an older search is dropped: the read after it (refreshEditsQueueAfterChange) asks the new one.
+    if (asked !== editsQueue.query) return;
     editsQueue.failed = false;
+    editsQueue.partial = payload.partial === true;
     applyEditsQueueCounts(payload);
   }, () => {
     // Nothing stored is shown without its read; only the device's own unsaved saves.
     Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
     applyEditsQueueUnsavedKind();
   });
-  const lookups = readEditsQueueLookups().then((payload) => {
+  const lookups = options.lookups === false ? null : readEditsQueueLookups().then((payload) => {
     editsQueue.lookups = payload.queued;
+    editsQueue.lookupsNext = payload.queued_next || null;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
-  }, () => { editsQueue.lookups = []; });
+  }, () => { Object.assign(editsQueue, { lookups: [], lookupsNext: null }); });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
     if (editsQueue.outdated) {
@@ -61020,7 +61181,9 @@ function editsQueueUnsavedRows(saves) {
 function applyEditsQueueUnsavedKind() {
   Object.keys(editsQueue.pages).filter((key) => key.startsWith(`${EDITS_QUEUE_DEVICE}:`)).forEach((key) => { delete editsQueue.pages[key]; });
   const byKind = new Map();
-  editsQueueUnsavedRows(editsQueueUnsavedSaves()).forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
+  editsQueueUnsavedRows(editsQueueUnsavedSaves())
+    .filter((row) => editsQueueSearchFinds([row.artist_name, row.album_title, row.track_title, row.current_value, row.proposed_value]))
+    .forEach((row) => byKind.set(row.kind, [...(byKind.get(row.kind) || []), row]));
   editsQueue.sections[EDITS_QUEUE_DEVICE] = [...byKind].map(([kind, rows]) => {
     editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${kind}`] = { rows, nextAfter: null };
     return { kind, albums: new Set(rows.map((row) => row.album_key)).size, rows: rows.length };
@@ -61094,7 +61257,9 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
   const count = editsQueue.writeCount + unsaved;
   const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
   const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
-    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
+    : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.'
+      // With nothing selected it writes the whole queue, not what a search shows.
+      : editsQueue.query && !editsQueue.selected.size ? 'Clear the search, or select the changes to write.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary', size: 'small',
     disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
@@ -61611,6 +61776,16 @@ function openEditsQueueRow(key) {
   row.track_number = Number(row.track_number);
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
+  // The row is opened in the whole queue: a search would hide it.
+  if (editsQueue.query) {
+    editsQueue.kinds = null;
+    editsQueue.query = '';
+    const input = editsQueue.searchBox?.querySelector?.('input[type="search"]');
+    if (input) {
+      input.value = '';
+      if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
+    }
+  }
   editsQueue.found = null;
   editsQueue.target = { id: editsQueueRowId(row), album_key: row.album_key, kinds };
   openEditsQueueDataCorrection();
@@ -63186,12 +63361,22 @@ function buildTagEditAlertCopy(album, editedTrackCount) {
 // EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a save that could not write some files names those tracks
 // (by title, else file name; never a path). Log History, behind View details, says why.
 const UNSAVED_TRACKS_NAMED = 5;
+function nameTracksInAlert(tracks) {
+  const names = tracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
+  const more = names.length - UNSAVED_TRACKS_NAMED;
+  return more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
+}
+
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
   const albumName = String(album?.name || '').trim() || 'this album';
-  const names = unsavedTracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
-  const more = names.length - UNSAVED_TRACKS_NAMED;
-  const named = more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
-  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
+  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
+}
+
+// Files whose write broke off: nothing says yet whether they still play.
+function buildUnfinishedTracksAlertMessage(tracks) {
+  return tracks.length === 1
+    ? `Tags were not saved. The app could not finish writing 1 file: ${nameTracksInAlert(tracks)}. Check that it still plays.`
+    : `Tags were not saved. The app could not finish writing ${tracks.length} files: ${nameTracksInAlert(tracks)}. Check that they still play.`;
 }
 
 // musicbrainzChoice: the E5 answer, 'continue' or 'unlink', when the confirm asked (rows 7-8).
@@ -63305,6 +63490,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   let failedSaveStage = '';
   let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
+  let failedUnfinishedTracks = [];
   let failedRefusalText = '';
   // A save that joins albums rated differently asks which rating to keep; Cancel saves nothing.
   let ratingChoiceCancelled = false;
@@ -63374,6 +63560,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
         }
       }
       failedSaveKeptNewTags = data.edit_outcome === 'recovery_pending';
+      failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
       // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
       // server's text, which names them by title, never by path.
       if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
@@ -63657,7 +63844,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       renderView(renderOptions);
     }
     if (!ratingChoiceCancelled) showRepairAlert(
-      failedSaveKeptNewTags
+      failedUnfinishedTracks.length ? buildUnfinishedTracksAlertMessage(failedUnfinishedTracks) : failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
         // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.
@@ -72520,8 +72707,8 @@ class VirtualArtistGrid {
 
     // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
     // taller than its estimate would push the view down. The card in view is held across such a draw.
-    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
-      ? this.captureScrollAnchor()
+    const heldCard = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureCardInView()
       : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
@@ -72547,7 +72734,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
+    if (heldCard) this.holdCardInView(heldCard);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -73269,6 +73456,38 @@ class VirtualArtistGrid {
       }
       return false;
     });
+  }
+
+  // The first card showing in the view, and where it stands on screen. After a jump (the scroll bar, End) the cards
+  // still drawn are the ones left behind, none of them in view: there is nothing to hold then.
+  captureCardInView() {
+    const view = this.scrollEl.getBoundingClientRect();
+    for (const card of this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')) {
+      const { top, bottom } = card.getBoundingClientRect();
+      if (bottom < view.top + 1) continue;
+      if (top >= view.bottom) return null;
+      return {
+        cardKey: card.getAttribute('data-gallery-card-key'),
+        sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(card, this.containerEl),
+        top,
+      };
+    }
+    return null;
+  }
+
+  // Puts that card back where it stood, by the scroll position alone. The target is kept inside the scroll range, so
+  // at the gallery's end the content settles against the end. What the browser rounds off the scroll position is
+  // the whole visual phase afterwards: an earlier remainder is taken into the target, never added to.
+  holdCardInView(held) {
+    const card = Array.from(this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')).find((candidate) => (
+      candidate.getAttribute('data-gallery-card-key') === held.cardKey
+      && this.getRenderedSectionOccurrenceKey(candidate, this.containerEl) === held.sectionOccurrenceKey
+    ));
+    const moved = card ? card.getBoundingClientRect().top - held.top : 0;
+    if (Math.abs(moved) < 1 / 64) return;
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    this.applyScrollAnchorVisualPhase(0);
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
   }
 
   getVisibleBlockRange(section, start, end) {
@@ -81151,7 +81370,7 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
+  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.display_year || album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
   // An album's length stands once on its page, under the tracks.
   return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
     titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',

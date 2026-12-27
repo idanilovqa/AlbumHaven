@@ -13,11 +13,11 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 15
-# Same version: the cover credits (0762) moved the track pairing into paired_release_tracks and added a
-# display-only read beside it; no decision changes. Joined bonus albums (0484) are set aside and put back: an album
-# without one is decided as before, and none was joined before this version.
-PINNED_FINGERPRINT = "0cd6e1d007b362db52c66c3190b13b4a5c8a369a8d5d82ff31a533a56398f020"
+PINNED_VERSION = 17
+# 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
+# 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
+# Same version: joined bonus albums (0484) are set aside and put back; an album without one is decided as before.
+PINNED_FINGERPRINT = "25bbeb691e7b0a635e6fbfa5a5dcfc76486d527885c7fe1df348f1bd1c1a3972"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
@@ -63,12 +63,12 @@ def test_the_fingerprint_ignores_docstrings_and_comments():
 
 def test_every_matcher_version_declares_what_its_sweep_re_checks():
     """A bump without a scope would leave the sweep guessing: each version from the first declared
-    one names "all", "uncertain" (everything but releases whose tracks pair in order) or "parts" (albums without a
-    release whose title names a part)."""
+    one names "all", "uncertain" (everything but releases whose tracks pair in order), "parts" (albums without a
+    release whose title names a part) or "discs" (the releases of albums of several discs)."""
     first = min(RELEASE_MATCHER_SCOPES)
     assert RELEASE_MATCHER_VERSION == max(RELEASE_MATCHER_SCOPES)
     assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
-    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain", "parts"}
+    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain", "parts", "discs"}
     assert RELEASE_MATCHER_SCOPES[first] == "all"
     # The edition rules of 12 (closest lengths, then the earliest) reach releases paired in order too.
     assert RELEASE_MATCHER_SCOPES[12] == "all"

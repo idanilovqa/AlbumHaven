@@ -68,10 +68,15 @@ with connect(database_url) as connection:
     connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit,"
                        " media, refreshed_at) values (%s, %s, %s, %s, %s, now())",
                        (release, group, album, json.dumps(credit), json.dumps(media)))
+    # The app runs with its workers on: its matcher may have stored its own decision for the new album already, and
+    # would decide the album again under an older matcher version. The fixture's decision replaces it, pinned.
+    connection.execute("delete from library.local_album_musicbrainz_releases decided using library.local_albums albums"
+                       " where albums.id = %s and decided.library_id = albums.library_id"
+                       " and decided.album_key = albums.album_key", (found["id"],))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
         " release_mbid, matcher_version, observed_at, match_quality, signals)"
-        " select library_id, album_key, 'release', %s, %s, 4, now(), 'order_exact', array['durations']"
+        " select library_id, album_key, 'release', %s, %s, 999, now(), 'order_exact', array['durations']"
         " from library.local_albums where id = %s", (group, release, found["id"]))
 MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, connect=connect).refresh(album_ids=[found["id"]])
@@ -92,13 +97,14 @@ async function runPython(script, args) {
   return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
 }
 
-// Made while the app is stopped, before the scan that indexes it.
-export async function createWriteUndoFixture() {
+// Made while the app is stopped, before the scan that indexes it. Another case names its own folder and album title
+// (`title` goes before the album's own token).
+export async function createWriteUndoFixture({ caseFolder = 'edits-queue-write-clear-undo', title = 'Lantern Quay' } = {}) {
   const token = randomUUID().replaceAll('-', '').slice(0, 8);
   const artist = `Marlow Kite E2E ${token}`;
-  const album = `Lantern Quay ${token}`;
+  const album = `${title} ${token}`;
   // This case's own copy (test-data-matrix.json).
-  const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', 'edits-queue-write-clear-undo');
+  const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', caseFolder);
   const { files } = await runPython(GENERATE, [path.join(owned, artist, album), artist, album, WRITE_UNDO_YEAR,
     JSON.stringify(WRITE_UNDO_SONGS)]);
   return { owned, artist, album, files, token };

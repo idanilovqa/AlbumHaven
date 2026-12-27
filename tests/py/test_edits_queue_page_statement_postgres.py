@@ -121,7 +121,7 @@ def _row_place(row):
 def _page(setup_url, sql, section):
     with isolatedPostgres._connect(setup_url) as connection:
         return [dict(row) for row in connection.execute(sql, {
-            "section": section, "kinds": KINDS, "now": NOW,
+            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW,
             "album_keys": [f"page::{number}" for number in range(1, PAGE_ALBUMS + 1)]}).fetchall()]
 
 
@@ -131,6 +131,7 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
 
     for section in ("review", "applied"):
         listed = [album for read in _page(setup_url, store._KIND_PAGE_SQL, section) for album in store._kind_albums(read)]
+        assert {album.pop("section") for album in listed} == {section}
         assert all(album["rows"] == sorted(album["rows"], key=_row_place) for album in listed), "rows in their order"
         # Two rows of one place and field came in either order before; they are compared in one order.
         after, before = (sorted(json.dumps({**album, "rows": sorted(album["rows"], key=_row_place)}, sort_keys=True,
@@ -150,7 +151,7 @@ def _work(setup_url, section):
     """Every row the statement's steps produced or threw away, over all their repeats: its executor work."""
     with isolatedPostgres._connect(setup_url) as connection:
         plan = connection.execute("explain (analyze, format json) " + store._KIND_PAGE_SQL, {
-            "section": section, "kinds": KINDS, "now": NOW,
+            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW,
             "album_keys": [f"page::{number}" for number in range(1, PAGE_ALBUMS + 1)]}).fetchone()
     top = next(iter(dict(plan).values()))[0]["Plan"]
 

@@ -122,9 +122,9 @@ function stepContaining(job, marker) {
   return step;
 }
 
-test('approved registry keeps 36 independently schedulable targets and 77 cases', () => {
+test('approved registry keeps 36 independently schedulable targets and 78 cases', () => {
   assert.equal(contract.targets.length, 36);
-  assert.equal(contract.targets.flatMap((target) => target.cases).length, 77);
+  assert.equal(contract.targets.flatMap((target) => target.cases).length, 78);
   assert.deepEqual(
     contract.targets.filter((target) => target.defaultMember).map((target) => target.name),
     contract.targets.map((target) => target.name),
@@ -136,7 +136,7 @@ test('approved registry keeps 36 independently schedulable targets and 77 cases'
   const scrollNavigation = contract.targets.find((target) => (
     target.name === 'artist-tree-scroll-navigation'
   ));
-  assert.equal(scrollNavigation.cases.length, 28);
+  assert.equal(scrollNavigation.cases.length, 29);
   assert.deepEqual(
     scrollNavigation.cases
       .filter((entry) => entry.test.endsWith('galleryNativeScrollStability.spec.js'))
@@ -148,6 +148,7 @@ test('approved registry keeps 36 independently schedulable targets and 77 cases'
       'FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability › desktop Cards › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
       'FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability › desktop Covers › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
       'FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › desktop Cards follow the wheel alone while rows first drawn above the view take their real height',
+      'FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before › phone Cards follow the finger alone while rows first drawn above the view take their real height',
     ],
   );
   for (const target of contract.targets) {
@@ -214,7 +215,7 @@ test('validator accepts selectable shards and rejects routing and case drift', (
 
   const missingCaseContract = structuredClone(contract);
   missingCaseContract.targets[0].cases.pop();
-  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /77 cases/);
+  assert.match(validator.validateWorkflowContract(workflow, missingCaseContract, runnerModule, testDataMatrix).join('\n'), /78 cases/);
 
   const paidCampaign = structuredClone(contract);
   paidCampaign.calibrationPolicy.separateCampaignRequired = true;

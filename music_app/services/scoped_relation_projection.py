@@ -390,12 +390,14 @@ def published_aliases(connection, library_id, names):
     # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
     # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
     # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
+    # Planned for its own names at every call (prepare=False): the plan the server keeps for a repeated statement
+    # knows neither how many names come nor which, and read 2,000 names twice as slowly.
     rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
         where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
           and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
             select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
             from unnest(%(names)s::text[]) name))""",
-        {"library_id": library_id, "names": sorted(names)}).fetchall()
+        {"library_id": library_id, "names": sorted(names)}, prepare=False).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 
 
@@ -1311,7 +1313,7 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
     preparer = partial(_prepare_compatibility_in_transaction, cancel_requested=cancel_requested, progress=step)
     connector = connect or relations._connect
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_upgrade"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if not context or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -1513,7 +1515,7 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
     # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         while True:
-            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             held_from = perf_counter()  # every save waits for these two locks: the line below says how long
             # The journal's size rides on the context read: one statement per batch.

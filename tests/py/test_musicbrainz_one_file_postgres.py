@@ -431,11 +431,16 @@ def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypat
     one_file_sheet_requests.listen(handed.append)
     try:
         repository.refresh(observed_at=NOW)  # The marked albums, a batch at a time.
+        marked = [keys for keys in handed if keys]
         _root_id, album_id = _album_ids(setup_url)
         repository.refresh(album_ids=[album_id], observed_at=NOW)  # A decision's own albums.
     finally:
         one_file_sheet_requests.listen(None)
-    assert [keys for keys in handed if keys] == [["rel-cedar"], ["rel-cedar"]]
+    # A batch holds a number of marks, not of albums: an album with more marks than one batch holds is handed over
+    # with each batch its marks fill, and the writer keeps one request per album (its request_sheets). So each
+    # refresh hands the album over, and nothing but it.
+    assert marked and all(keys == ["rel-cedar"] for keys in marked)
+    assert [keys for keys in handed if keys][len(marked):] == [["rel-cedar"]]
 
 
 def test_corrections_written_into_a_sheet_record_its_inactive_copy_for_undo(monkeypatch):

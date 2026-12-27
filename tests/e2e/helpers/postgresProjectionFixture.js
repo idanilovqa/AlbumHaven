@@ -315,7 +315,7 @@ export async function logOneLibraryChange(options = {}) {
 // The log of library changes as the hourly prune leaves it once nothing has changed for longer than it keeps
 // (library_change_events_postgres.py): no change, and the highest revision ever removed. Returns that revision.
 export async function emptyChangeLogAsAfterAQuietDay(options = {}) {
-  return Number.parseInt(await runIsolatedSetupStatement(`
+  const prunedThrough = Number.parseInt(await runIsolatedSetupStatement(`
 with removed as (
   delete from library.change_events returning revision
 )
@@ -323,4 +323,6 @@ update library.change_event_watermark
 set pruned_through = greatest(pruned_through, (select max(revision) from removed))
 returning pruned_through;
 `, options), 10);
+  if (!(prunedThrough > 0)) throw new Error('Expected the row migration 0189 seeds, to note the removed changes in.');
+  return prunedThrough;
 }

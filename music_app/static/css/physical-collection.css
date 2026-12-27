@@ -25,7 +25,9 @@
 .physical-card .cover img { width: 100%; height: 100%; object-fit: cover; }
 .physical-card div.cover { cursor: default; }
 .physical-card .album-body { display: block; min-width: 0; }
-.physical-card__status { margin: 6px 0 0; font-size: 12px; font-weight: 700; }
+.physical-card__status { margin: 6px 0 0; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+/* The phone card lays its text out in columns; these two lines take the whole width. */
+.physical-card :is(.physical-card__edition, .physical-card__status) { grid-column: 1 / -1; min-width: 0; }
 .physical-card__edition { margin: 4px 0 0; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 
 .physical-add-icon,

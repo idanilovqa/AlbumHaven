@@ -133,6 +133,16 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
     # The first request borrows a connection that already ran its reads: the one its lease wraps (owner, 12-09).
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
         assert id(first_request._connection) in {id(connection) for connection in kept[("browse",)]}
+        # The search statement's two plans are made: a first search waits for neither.
+        planned = first_request.execute("select generic_plans, custom_plans from pg_prepared_statements"
+                                        " where statement like '%search_candidate_album_ids%'").fetchall()
+        assert len(planned) == 2, planned
+        assert all(row["generic_plans"] and not row["custom_plans"] for row in planned), planned
+        # So are the plans of Album Details' two large statements.
+        for part in ("file_mixed_album_folder", "album_decision"):
+            planned = first_request.execute("select generic_plans, custom_plans from pg_prepared_statements"
+                                            " where strpos(statement, %s) > 0", (part,), prepare=False).fetchall()
+            assert [(row["generic_plans"] > 0, row["custom_plans"]) for row in planned] == [(True, 0)], (part, planned)
 
     # Idle past several idle periods: every warm pool still holds its minimum, and nothing more.
     time.sleep(1.5)

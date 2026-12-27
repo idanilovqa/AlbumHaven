@@ -137,9 +137,10 @@ class _Connection:
     def __init__(self, rows):
         self.rows, self.sql, self.params = rows, [], []
 
-    def execute(self, sql, params=None):
-        self.sql.append(sql)
-        self.params.append(params)
+    def execute(self, sql, params=None, **_options):
+        if params is not None:  # not the planner setting around a large statement
+            self.sql.append(sql)
+            self.params.append(params)
         return self
 
     def fetchall(self):

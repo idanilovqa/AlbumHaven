@@ -75,7 +75,7 @@ from music_app.services.library_roots import (
 from music_app.services.musicbrainz_album_filing import FILED, album_artist_sql
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
 from music_app.services import foreground_requests
-from music_app.services.postgres_connections import pooled_connection as _pooled_connection
+from music_app.services.postgres_connections import execute_on_one_plan, pooled_connection as _pooled_connection
 from music_app.services.opinion_read_seams import (
     build_popularity_browse_payload,
     build_viewer_opinion_preferences_payload,
@@ -4712,8 +4712,11 @@ class PostgresLibraryBrowseRepository:
                 ") as file_mixed_album_folder",
                 1,
             )
-            cursor = active_connection.execute(sql, {"album_key": album_key})
-            return list(cursor.fetchall())
+            # This statement and the MusicBrainz one after it take longer to plan than to run: one setting, which
+            # ends with the page's transaction, keeps the plan the connection makes of each (execute_on_one_plan
+            # sets and resets it around one statement).
+            active_connection.execute("set local plan_cache_mode = force_generic_plan")
+            return list(active_connection.execute(sql, {"album_key": album_key}, prepare=True).fetchall())
 
         if connection is not None:
             return load_rows(connection)
@@ -4872,7 +4875,8 @@ class PostgresLibraryBrowseRepository:
                     and self._database_url not in _SEARCH_UTF8_FALLBACK_DATABASES
                 )
             try:
-                cursor = active_connection.execute(
+                cursor = execute_on_one_plan(
+                    active_connection,
                     _search_preview_sql(
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=use_utf8_prefilter,
@@ -4904,6 +4908,24 @@ class PostgresLibraryBrowseRepository:
         with self._connect_to_database() as owned_connection:
             return load_rows(owned_connection)
 
+    def plan_search_statements(self) -> None:
+        """Makes this connection's plans of the two search statements (with and without the prefilter on whole
+        paths) before a user waits for them. Every pattern is null, so no index or row is read for a match."""
+        nothing = {
+            "query_like": None, "query_latin_like": None, "query_utf8_prefilter": None, "include_missing": True,
+            "search_artist_keys": [], **_root_sidebar_params({}),
+        }
+        with self._connect_to_database() as connection:
+            for use_path_utf8_prefilter in (False, True):
+                execute_on_one_plan(connection, _search_preview_sql(
+                    use_utf8_prefilter=True, use_path_utf8_prefilter=use_path_utf8_prefilter), nothing)
+
+    def plan_album_detail_statements(self) -> None:
+        """Makes this connection's plans of Album Details' two large statements before a user waits for them. No
+        album has this key or id, so no album is read."""
+        with self._connect_to_database() as connection:
+            self._load_album_detail_rows("", connection=connection)
+            _album_musicbrainz_detail(connection, -1)
 
     def _artist_search_projection_is_authoritative(
         self,
@@ -11583,14 +11605,16 @@ def _root_album_browse_artist_groups(rows: list[object]) -> list[dict[str, objec
     return artist_groups
 
 
-def _album_discogs_release_id_sql(album: str) -> str:
+def _album_discogs_release_id_sql(album: str, *,
+                                  decisions: str = "library.local_album_musicbrainz_releases") -> str:
     """The Discogs release that stands in for MusicBrainz for ``album`` (a local_albums alias): the
     artist fallback's, else a per-album lookup's found one, and only while MusicBrainz has no release
-    or release group for the album (the Edits Queue's own choice). Three primary-key reads."""
+    or release group for the album (the Edits Queue's own choice). Three primary-key reads; ``decisions`` names
+    the album's decision where the statement has read it already."""
     return f"""(
         select {discogs_release_id_sql(album)}
         where not exists (
-          select 1 from library.local_album_musicbrainz_releases musicbrainz
+          select 1 from {decisions} musicbrainz
           where musicbrainz.library_id = {album}.library_id and musicbrainz.album_key = {album}.album_key
             and musicbrainz.state in ('release', 'release_group')))"""
 
@@ -11598,7 +11622,16 @@ def _album_discogs_release_id_sql(album: str) -> str:
 # Album details' MusicBrainz and Discogs blocks, each a JSON column of one statement keyed by the album
 # (``_album_musicbrainz_detail``): the album's artist, its release decision, its release pages, its series
 # and its shown corrections. A column is null when the album has none, and an album with none of them
-# returns no row, so an album without MusicBrainz data costs one statement and no row.
+# returns no row, so an album without MusicBrainz data costs one statement and no row. The columns share one read of
+# the album's release decision, with whether it is out of scope.
+_ALBUM_DECISION_CTE = f"""
+        album_decision as materialized (
+          select decision.*, {out_of_scope_decision_sql("decision", "album")} as out_of_scope
+          from library.local_albums album
+          join library.local_album_musicbrainz_releases decision
+            on decision.library_id = album.library_id and decision.album_key = album.album_key
+          where album.id = %(album_id)s
+        )"""
 _ALBUM_ARTIST_COLUMN = """(
       select jsonb_build_object('mbid', identity.artist_mbid::text, 'canonical_name', artist.canonical_name,
                                 'discogs_artist_id', artist.discogs_artist_id, 'tag_differs', identity.tag_differs,
@@ -11646,12 +11679,11 @@ _ALBUM_RELEASE_COLUMN = """(
                -- Each covered track's original band, by key (0762).
                'track_covers', """ + TRACK_COVERS_SQL + """,
                'credit_artists', """ + credit_artists_sql("release.artist_credit", "album.library_id") + """)
-      from library.local_album_musicbrainz_releases decision
+      from album_decision decision
       join integration.musicbrainz_release_groups release_group
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-      where decision.library_id = album.library_id and decision.album_key = album.album_key
-        and decision.state <> 'unresolved' and not """ + out_of_scope_decision_sql("decision", "album") + """)"""
+      where decision.state <> 'unresolved' and not decision.out_of_scope)"""
 # The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
 # the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
@@ -11660,11 +11692,10 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               select unnest(%(credit_keys)s::text[])
               union
               select lower(regexp_replace(btrim(item ->> 'artist'), '\s+', ' ', 'g'))
-              from library.local_album_musicbrainz_releases decision
+              from album_decision decision
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
-              where decision.library_id = album.library_id and decision.album_key = album.album_key
-                and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+              where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -11695,9 +11726,7 @@ _ALBUM_PAGES_COLUMN = f"""(
                                                          order by ordinality), '[]'::jsonb)
                                 from jsonb_array_elements(released.media) with ordinality as media(item, ordinality))) end
       from (select) as one
-      left join library.local_album_musicbrainz_releases decision
-        on decision.library_id = album.library_id and decision.album_key = album.album_key
-       and not {out_of_scope_decision_sql("decision", "album")}
+      left join album_decision decision on not decision.out_of_scope
       -- The artist fallback's release (with its sub-sections), else the one a per-album lookup found: the one
       -- order of discogs_release_id_sql, so Album Details shows the release the Edits Queue compares.
       cross join lateral (select {discogs_release_id_sql("album")} as discogs_release_id) discogs
@@ -11733,7 +11762,7 @@ _ALBUM_PAGES_COLUMN = f"""(
 _ALBUM_DISCOGS_COLUMN = f"""(
       select jsonb_build_object('formats', discogs_release.formats, 'album_key', album.album_key)
       from integration.discogs_releases discogs_release
-      where discogs_release.id = {_album_discogs_release_id_sql("album")})"""
+      where discogs_release.id = {_album_discogs_release_id_sql("album", decisions="album_decision")})"""
 _ALBUM_SERIES_COLUMN = """(
       select jsonb_agg(jsonb_build_object(
                'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
@@ -11749,7 +11778,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
-    release's one-artist track credits), by artist key."""
+    release's one-artist track credits), by artist key. Kept on one plan by the setting ``_load_album_detail_rows``
+    makes for the page's transaction."""
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
@@ -11758,7 +11788,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
         "with " + _split_album_groups_cte_sql(
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="
-                              " (select artist_id from library.local_albums where id = %(album_id)s)") + f"""
+                              " (select artist_id from library.local_albums where id = %(album_id)s)")
+        + "," + _ALBUM_DECISION_CTE + f"""
         select detail.* from (
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
@@ -11771,6 +11802,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                        detail.credit_galleries, detail.discogs) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
+        prepare=True,
     ).fetchall()
     return {key: _json_value(value) for key, value in _row_mapping(rows[0]).items()} if rows else {}
 
@@ -13792,6 +13824,13 @@ def _album_detail_sql() -> str:
           limit 1
         ),
         __SPLIT_ALBUM_GROUPS__,
+        -- The album's genres, once: as a column of the rows they were worked out again for each song.
+        opened_album_genres as materialized (
+          select __ALBUM_GENRE__
+          from library.local_albums opened_album
+          join bootstrap_context on bootstrap_context.library_id = opened_album.library_id
+          where opened_album.album_key = %(album_key)s
+        ),
         legacy_scrobble_counts as (
           select
             integration.listen_history.track_key,
@@ -13896,7 +13935,7 @@ def _album_detail_sql() -> str:
           library.local_albums.cover_path as album_cover_path,
           library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
-          __ALBUM_GENRE__,
+          (select opened_album_genres.album_genres from opened_album_genres),
           __ARTIST_MUSICBRAINZ_COLUMNS__
           (select array_agg(release_key) from library.separate_releases
            where library_id = library.local_albums.library_id) as separate_release_keys,
@@ -14069,7 +14108,7 @@ def _album_detail_sql() -> str:
     ).replace(
         # The gallery card's genre, which the Album Details header shows too.
         "__ALBUM_GENRE__",
-        _album_genre_sql("library.local_albums.id", album="library.local_albums"),
+        _album_genre_sql("opened_album.id", album="opened_album"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),

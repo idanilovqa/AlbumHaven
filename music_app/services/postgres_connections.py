@@ -22,6 +22,7 @@ from music_app.services import foreground_requests
 try:  # Keep schema-independent tooling importable.
     from psycopg import Connection, Cursor, Error, OperationalError, ServerCursor
     from psycopg.conninfo import conninfo_to_dict
+    from psycopg.pq import TransactionStatus
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool, PoolTimeout
 except ImportError:  # pragma: no cover
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover
     ConnectionPool = None
     Cursor = ServerCursor = None
     Error = OperationalError = RuntimeError
+    TransactionStatus = None
     PoolTimeout = TimeoutError
     conninfo_to_dict = None
     dict_row = None
@@ -562,7 +564,7 @@ def _lease_connection(
 # A statement that only reads: one SELECT, WITH, VALUES, TABLE or SHOW statement naming nothing that writes, takes a
 # lock or changes what a rollback cannot restore (a sequence, a session setting, an advisory lock, a notification).
 _LEADING_COMMENTS = r"(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*"
-_READ_STATEMENT = re.compile(_LEADING_COMMENTS + r"(?:select|with|values|table|show)\b", re.IGNORECASE | re.DOTALL)
+_READ_STATEMENT = re.compile(_LEADING_COMMENTS + r"(?:select|with|values|table|show|set\s+local)\b", re.IGNORECASE | re.DOTALL)
 _MAY_CHANGE_STATE = re.compile(
     r";\s*\S|\b(?:insert|update|delete|merge|truncate|copy|call|do|lock|into|nextval|setval|set_config"
     r"|pg_advisory\w*|pg_notify|pg_terminate_backend|pg_cancel_backend|lo_\w+|dblink\w*)\b",
@@ -590,7 +592,8 @@ def _may_send_again(connection, query) -> bool:
     if not getattr(connection, "broken", False):
         return False
     # In autocommit the server may have committed the statement before the connection broke. Otherwise the server
-    # rolls back the transaction of a connection it lost, so a statement that only reads left nothing behind.
+    # rolls back the transaction of a connection it lost, so a statement that only reads left nothing behind, nor did
+    # a `set local`, whose setting is the transaction's own.
     return not connection.autocommit and _only_reads(query)
 
 
@@ -728,8 +731,27 @@ def session_connection(database_url: str) -> _LeasedConnection:
     return _LeasedConnection(database_url, _SESSION_WORKLOAD)
 
 
+def execute_on_one_plan(connection, query, params):
+    """Runs a large statement on a plan its connection makes once and keeps, for one that takes longer to plan than
+    to run. Postgres remakes it when a table it reads is altered or analyzed. The setting ends with the statement
+    (two short statements around it), or with the transaction when the statement fails."""
+    connection.execute("set local plan_cache_mode = force_generic_plan")
+    cursor = connection.execute(query, params, prepare=True)
+    connection.execute("set local plan_cache_mode to default")
+    return cursor
+
+
+def _end_warm_up_read(connection) -> None:
+    # The transaction is read-only. The driver drops a connection's prepared statements on a rollback, so a read
+    # that succeeded commits: the plans it made are what the warm-up is for.
+    if connection.pgconn.transaction_status == TransactionStatus.INTRANS:
+        connection.commit()
+    else:
+        connection.rollback()
+
+
 class _BorrowedConnection:
-    """A warm-up's connection, used like a `psycopg.connect()` one: leaving `with` or closing only rolls back."""
+    """A warm-up's connection, used like a `psycopg.connect()` one: leaving `with` or closing ends its read."""
 
     def __init__(self, connection):
         object.__setattr__(self, "_connection", connection)
@@ -744,10 +766,10 @@ class _BorrowedConnection:
         return self
 
     def __exit__(self, *_exc_info):
-        self._connection.rollback()
+        _end_warm_up_read(self._connection)
 
     def close(self) -> None:
-        self._connection.rollback()
+        _end_warm_up_read(self._connection)
 
 
 class _WarmUpYielded(Exception):
@@ -777,7 +799,7 @@ def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) 
     except Exception:
         _LOGGER.warning("Postgres connection warm-up failed", exc_info=True)
     finally:
-        connection.rollback()
+        _end_warm_up_read(connection)
         _restore_session_defaults(connection)
 
 

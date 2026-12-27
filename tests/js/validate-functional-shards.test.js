@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { jobSource, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { definitionsOf, matrixLine } = require('../../scripts/ci/ci-waves.cjs');
 const { zip } = require('./helpers/zip-archive.js');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -35,10 +36,10 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 165],
-  ['cover-providers', 74],
+  ['gallery-search-visual', 166],
+  ['cover-providers', 75],
   ['metadata-mutations', 64],
-  ['playback-utilities', 122],
+  ['playback-utilities', 123],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -187,19 +188,19 @@ function errorText(errors) {
   return errors.map((error) => String(error)).join('\n');
 }
 
+// The functional job as GitHub runs it: its copy for wave two (tests/ci/ci-waves.json) aliases every key but its id,
+// needs, if and matrix list, which validate-foundation-gates.cjs holds to the original.
 function functionalJobSource() {
   const workflow = readPrGates();
-  const start = workflow.indexOf('  e2e_functional:');
-  const end = workflow.indexOf('\n  e2e_performance_ci:', start);
-  assert.notEqual(start, -1, 'pr-gates.yml must define e2e_functional');
-  assert.notEqual(end, -1, 'e2e_functional must remain independently bounded');
+  const job = jobSource(workflow, 'e2e_functional');
+  assert.notEqual(job, '', 'pr-gates.yml must define e2e_functional');
   // P9-CI-041: the job runs its shards as lanes; each lane prepares, provisions, runs and tears down its shard.
   const jobScript = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8');
   const lane = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
-  return { workflow, job: workflow.slice(start, end), jobScript, lane };
+  return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 425 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 428 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -209,7 +210,7 @@ test('functional registry holds all 425 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 425);
+  assert.equal(cases.length, 428);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -547,6 +548,13 @@ validatorTest(name, () => {
       }
       assert.ok(call.options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE.startsWith(path.join(runnerTemp, 'blob')));
     }
+    // Each invocation's wrapper gives Playwright a TEMP of its own, where Playwright would also keep its
+    // compiled test files: the lane names one folder for them, so only its first invocation compiles.
+    const compileCaches = new Set(playwrightCalls.map((call) => call.options.env.PWTEST_CACHE_DIR));
+    assert.deepEqual([...compileCaches], [path.join(fixtureWorkRoot, 'playwright-compile-cache')]);
+    // The same for Node's own compiled modules, which the wrapper, Playwright and its worker each load.
+    const nodeCaches = new Set(playwrightCalls.map((call) => call.options.env.NODE_COMPILE_CACHE));
+    assert.deepEqual([...nodeCaches], [path.join(fixtureWorkRoot, 'node-compile-cache')]);
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }
@@ -1003,7 +1011,7 @@ validatorTest('gallery startup projections share one early app process before is
   const sharedReaderNames = waves[0].invocations
     .filter((invocation) => invocation.baselineMode === 'shared-setup')
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case));
-  assert.equal(sharedReaderNames.length, 80);
+  assert.equal(sharedReaderNames.length, 81);
   // Loose Tracks cases that need real loose tracks seed the looseTracks scenario on their own app: functional-core
   // has none, so a shared reader would find All Loose Tracks empty (CI #270).
   for (const looseCase of [
@@ -1127,6 +1135,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
     [
       'FTC-PLAYER-037 an OGG Vorbis, an Opus and an AAC track each play and seek to the middle in the browser as their own audio',
       'FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place',
+      'FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place',
       'FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms missing-album removal',
       'FTC-LIBROOTS-026 removing a root hides its albums from the gallery, search, the Artist Tree and Problematic Files until it is added back',
       'FTC-LIBROOTS-022 a deleted New Arrivals album leaves by itself while a deleted Hoard album waits for confirmed removal',
@@ -1733,7 +1742,10 @@ test('functional workflow runs every planned job at once on Windows, each lane w
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_run_json\)\s*\}\}/);
+  // The planned jobs still to run (functional_jobs_run_json), split over the job and its copy by plan-ci.cjs wave-lists.
+  for (const definition of definitionsOf('e2e_functional')) {
+    assert.ok(jobSource(workflow, definition).includes(`\n${matrixLine(definition, 'job')}\n`), definition);
+  }
   assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
   assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
   assert.match(jobScript, /run-functional-lane\.ps1/);
@@ -1832,7 +1844,7 @@ test('functional workflow pins fixture and toolchain safety before one-worker ex
   const job = `${jobStep}\n${lane}`;
   assert.match(job, new RegExp(FIXTURE_RELEASE.replaceAll('.', '\\.')));
   assert.match(job, new RegExp(FIXTURE_MANIFEST_SHA256));
-  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')17\b/);
+  assert.match(job, /ExpectedMajorVersion(?:\s+|:\s*|\s*=\s*')18\b/);
   assert.match(job, /bootstrap-windows-postgres\.ps1[\s\S]*?(?:Provision|-Mode\s+Provision)/i);
   assert.match(
     job,
@@ -2628,11 +2640,41 @@ validatorTest('a failed shared reader and a failed isolated case rerun from the 
   }
 });
 
+test('the rerun line names the artifact to open by the job a reader looks at and the run\'s attempt', () => {
+  const { rerunEvidence } = loadValidator();
+  // A job runs two lanes and is not named after either: the lane's artifact is named with the job it belongs to.
+  assert.equal(
+    rerunEvidence({ invocation: 'wave-01-03', shard: 'functional-6', job: 'functional-job-13', attempt: '2' }),
+    'wave-01-03.zip (report.jsonl) in artifact functional-blob-functional-6-2, a lane of job functional-job-13',
+  );
+  // A local run has no job and no attempt.
+  assert.equal(
+    rerunEvidence({ invocation: 'wave-01-03', shard: 'functional-6' }),
+    'wave-01-03.zip (report.jsonl) in artifact functional-blob-functional-6-<run attempt>',
+  );
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rerun-evidence-plan-'));
+  const plan = path.join(directory, 'ci-plan.json');
+  fs.writeFileSync(plan, JSON.stringify({ jobs: [
+    { suite: 'browser', name: 'browser-job-1', lanes: [{ name: 'functional-6' }] },
+    { suite: 'functional', name: 'functional-job-13', lanes: [{ name: 'functional-13' }, { name: 'functional-6' }] },
+  ] }));
+  const { planJobOf } = loadValidator();
+  assert.equal(planJobOf([`--plan=${plan}`], 'functional-6'), 'functional-job-13');
+  assert.equal(planJobOf([`--plan=${plan}`], 'functional-1'), undefined);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
 validatorTest('the media restore before a rerun charges the failed attempt its media writes', () => {
   const validator = loadValidator();
   const strayPath = 'media/Another Artist/track.mp3';
   const { output } = runImageVariantShard(validator, failingFirstAttempts(['mutates baseline A'], [strayPath]));
-  assert.deepEqual(reportLines(output, 'functional-shard-rerun').map((line) => line.cases), [['mutates baseline A']]);
+  const [rerunLine] = reportLines(output, 'functional-shard-rerun');
+  assert.deepEqual(rerunLine.cases, ['mutates baseline A']);
+  // The failed first attempt is not traced: the line says where its attachments are.
+  assert.equal(
+    rerunLine.evidence,
+    `${rerunLine.invocation}.zip (report.jsonl) in artifact functional-blob-${rerunLine.shard}-<run attempt>`,
+  );
   const charged = reportLines(output, 'functional-shard-media-ownership')
     .filter((line) => (line.unowned || []).includes(strayPath));
   assert.equal(charged.length, 1);
@@ -2646,8 +2688,8 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
 test('every trusted fixture downloader reads the base from its checkout and fetches only a lagging base, authenticated', () => {
   const workflow = readPrGates().replace(/\r\n/g, '\n');
   const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
-  // Three jobs, and the performance job's copy for wave three, which runs its steps (tests/ci/ci-waves.json).
-  assert.equal(steps.length, 4);
+  // Three jobs, and the copies of the performance and functional jobs, which run their steps (tests/ci/ci-waves.json).
+  assert.equal(steps.length, 5);
   // A step's body ends before the comment lines that introduce the next step.
   const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
   assert.equal(new Set(bodies).size, 1, 'the trusted downloaders must stay identical');

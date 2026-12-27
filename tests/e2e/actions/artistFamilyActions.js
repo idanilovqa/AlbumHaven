@@ -1,3 +1,6 @@
+import { waitForState } from '../helpers/clockScope.js';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
+
 export class ArtistFamilyActions {
   constructor(artistFamily) {
     this.artistFamily = artistFamily;
@@ -80,10 +83,12 @@ export class ArtistFamilyActions {
   // each rendered state. States before the press (hover, scrolling the row into view) are not recorded.
   async startPanelStateObservation() {
     await this.finishPanelStateObservation();
+    // parity-check: allow-read-only-measurement-evaluate -- records the distinct states of the artist-family panel (shown, chip texts) after the first press; listens only
     this.panelStateObservation = await this.artistFamily.page.evaluateHandle((selectors) => {
       const states = [];
       let pressed = false;
-      document.addEventListener('pointerdown', () => { pressed = true; }, { capture: true, once: true });
+      const onPress = () => { pressed = true; };
+      document.addEventListener('pointerdown', onPress, { capture: true, once: true });
       const read = () => {
         if (!pressed) return;
         const box = document.querySelector(selectors.boxSelector);
@@ -99,7 +104,11 @@ export class ArtistFamilyActions {
       };
       const observer = new MutationObserver(read);
       observer.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
-      return { states, read, observer };
+      const stop = () => {
+        observer.disconnect();
+        document.removeEventListener('pointerdown', onPress, { capture: true });
+      };
+      return { states, read, stop };
     }, {
       boxSelector: this.artistFamily.boxSelector,
       chipLabelSelector: `${this.artistFamily.chipSelector} ${this.artistFamily.chipLabelSelector}`,
@@ -115,7 +124,7 @@ export class ArtistFamilyActions {
     if (!this.panelStateObservation) return [];
     // parity-check: allow-read-only-measurement-evaluate -- end the read-only MutationObserver capture
     const states = await this.panelStateObservation.evaluate((observation) => {
-      observation.observer.disconnect();
+      observation.stop();
       observation.read();
       return observation.states;
     });
@@ -124,8 +133,15 @@ export class ArtistFamilyActions {
     return states;
   }
 
+  // Ends the recorder when the test never reached finishPanelStateObservation(); call it in a finally.
+  async stopPanelStateObservation() {
+    const observation = this.panelStateObservation;
+    this.panelStateObservation = null;
+    await stopPageRecorder(observation);
+  }
+
   async waitForHidden(options = {}) {
-    await this.artistFamily.box.waitFor({
+    await waitForState(this.artistFamily.box, {
       state: 'hidden',
       timeout: options.timeout || 30000,
     });
@@ -206,7 +222,7 @@ export class ArtistFamilyActions {
 
   async selectOnlyChipByName(name, options = {}) {
     await this.expand(options);
-    await this.artistFamily.chipByName(name).waitFor({
+    await waitForState(this.artistFamily.chipByName(name), {
       state: 'visible', timeout: options.timeout || 30000,
     });
     const labels = (await this.readChipTexts())

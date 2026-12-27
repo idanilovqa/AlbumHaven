@@ -22,7 +22,9 @@ or database work done per item of a loop over the whole library state
 rejects in any background entry narrower than background-batch. One rule is not
 about reachability: a structured file store (a JSON, YAML, TOML, CSV, pickle,
 shelve, dbm, marshal or SQLite file the app keeps its data in) is rejected in
-every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`).
+every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`). So is a planner fence
+around a set that is then joined: an `offset 0` subquery joined to another relation by anything but a
+lateral (`FENCED_SET_JOIN_RULE`).
 
 Background work out of the server process (design slice 1, owner 2026-12-09): the background runner's own
 threads in `music_app/worker` are `worker:lane` entrypoints, and every handler registered with `JobKind(...)`
@@ -1281,6 +1283,232 @@ def _library_sql_hazards(
         "enumeration": False,
         "library_sql": True,
     } for table, line in sorted(found.items())]
+
+
+# SQL text one module holds and another runs (a CTE constant built into a second module's statement). A hazard belongs
+# to the file that runs a statement, so a change to its text alone reached no contract. The text is followed through
+# module-level constants and the functions that return it, over any number of modules; SQL kept in a class attribute
+# or returned by a method is not.
+_SQL_STATEMENT = re.compile(
+    r"\bselect\b.*\bfrom\b|\binsert\s+into\b|\bdelete\s+from\b|\bupdate\b.*\bset\b"
+    r"|\b(?:from|join)\s+[a-z_]+\.[a-z_]+|\bwhere\s+[\w.(]+\s*(?:=|<|>|(?:in|is|not|like)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_TEXT_METHODS = frozenset({"format", "join", "replace", "strip", "lstrip", "rstrip", "dedent"})
+
+
+class SqlTextSources:
+    """Which modules' SQL text a name stands for."""
+
+    def __init__(self, index: Index):
+        self.index = index
+        self._found: dict[tuple[str, str], frozenset[str]] = {}
+        # Names put into a statement: SQL text whatever they spell (`regexp_replace(...)`, a column list).
+        self._fragments: set[tuple[str, str]] = set()
+        for module in index.modules.values():
+            for values in module.assignments.values():
+                for value in values:
+                    self._collect_fragments(value, module, None)
+        for definition in _all_definitions(list(index.modules.values())):
+            for node in _own_nodes(definition):
+                self._collect_fragments(node, index.modules[definition.module], definition)
+
+    def _collect_fragments(self, node: ast.AST, module: Module, owner: Definition | None) -> None:
+        if not isinstance(node, (ast.JoinedStr, ast.BinOp, ast.Call)):
+            return
+        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Attribute) and node.func.attr in _TEXT_METHODS):
+            return
+        literals = [part.value for part in ast.walk(node) if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+        if not _SQL_STATEMENT.search(" ".join(literals)):
+            return
+        pending = [(node, module, owner)]
+        followed: set[int] = set()
+        while pending:
+            value, module, owner = pending.pop()
+            if id(value) in followed:
+                continue
+            followed.add(id(value))
+            for part in ast.walk(value):
+                bound = _binding_values(owner, part.id) if owner is not None and isinstance(part, ast.Name) else []
+                if bound:
+                    pending.extend((item, module, owner) for item in bound)
+                    continue
+                key = self._definer(part, module)
+                if key is None or key in self._fragments:
+                    continue
+                self._fragments.add(key)
+                pending.extend((item, self.index.modules[key[0]], within) for item, within in self._values(*key))
+
+    def _definer(self, node: ast.AST, module: Module) -> tuple[str, str] | None:
+        """The module and name of the constant or function an expression names, through its imports."""
+        if isinstance(node, ast.Name):
+            key = (module.name, node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in module.imports:
+            source, member = module.imports[node.value.id]
+            key = (source if member is None else f"{source}.{member}", node.attr)
+        else:
+            return None
+        for _ in range(8):
+            source = self.index.modules.get(key[0])
+            if source is None:
+                return None
+            if key[1] in source.functions or key[1] in source.assignments:
+                return key
+            imported = source.imports.get(key[1])
+            if not imported or not imported[1]:
+                return None
+            key = (imported[0], imported[1])
+        return None
+
+    def _values(self, module_name: str, name: str) -> list[tuple[ast.AST | None, Definition | None]]:
+        """What a module-level constant is assigned, or what a function returns."""
+        module = self.index.modules[module_name]
+        if name in module.functions:
+            definition = module.functions[name]
+            return [(node.value, definition) for node in _own_nodes(definition) if isinstance(node, ast.Return) and node.value]
+        return [(value, None) for value in module.assignments[name]]
+
+    def symbol(self, module_name: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> frozenset[str]:
+        """The modules holding the SQL text of a module-level constant or of what a function returns."""
+        key = (module_name, name)
+        module = self.index.modules.get(module_name)
+        if key in self._found or module is None or key in seen:
+            return self._found.get(key, frozenset())
+        within = seen | {key}
+        if name in module.functions or name in module.assignments:
+            own = {module.path} if key in self._fragments else set()
+            found = frozenset(own).union(*(
+                self._expression(value, module, owner, within) for value, owner in self._values(module_name, name)
+            ))
+        else:
+            imported = module.imports.get(name)
+            found = self.symbol(imported[0], imported[1], within) if imported and imported[1] else frozenset()
+        # A result found inside a cycle may be partial: only a lookup that started here is final.
+        if not seen:
+            self._found[key] = found
+        return found
+
+    def _expression(self, value: ast.AST, module: Module, owner: Definition | None, seen, bound=frozenset()) -> frozenset[str]:
+        found: set[str] = set()
+        text: list[str] = []
+        pending = [value]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.Constant):
+                text.append(node.value if isinstance(node.value, str) else "")
+            elif isinstance(node, ast.Call):
+                # Only a call that hands text on: a query's rows are not its text.
+                pending.append(node.func)
+                if isinstance(node.func, ast.Attribute) and node.func.attr in _TEXT_METHODS or self.named(node.func, module, seen):
+                    pending.extend([*node.args, *(keyword.value for keyword in node.keywords)])
+            elif isinstance(node, ast.Name) and owner is not None and _binding_values(owner, node.id):
+                if node.id not in bound:
+                    for assigned in _binding_values(owner, node.id):
+                        found |= self._expression(assigned, module, owner, seen, bound | {node.id})
+            elif named := self.named(node, module, seen):
+                found |= named
+            else:
+                pending.extend(ast.iter_child_nodes(node))
+        return frozenset(found | {module.path}) if _SQL_STATEMENT.search(" ".join(reversed(text))) else frozenset(found)
+
+    def named(self, node: ast.AST, module: Module, seen=frozenset()) -> frozenset[str]:
+        if isinstance(node, ast.Name):
+            return self.symbol(module.name, node.id, seen)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in module.imports:
+            source, member = module.imports[node.value.id]
+            return self.symbol(source if member is None else f"{source}.{member}", node.attr, seen)
+        return frozenset()
+
+    def run_by(self, definition: Definition) -> frozenset[str]:
+        """The other modules whose SQL text a definition names."""
+        module = self.index.modules[definition.module]
+        local = set(_parameter_names(definition))
+        found: set[str] = set()
+        for node in _own_nodes(definition):
+            if isinstance(node, ast.Name) and (node.id in local or _binding_values(definition, node.id)):
+                continue
+            if isinstance(getattr(node, "ctx", None), ast.Load):
+                found |= self.named(node, module)
+        return frozenset(found - {definition.path})
+
+
+def _mentioned(definition: Definition, index: Index) -> tuple[list[Definition], list[Definition]]:
+    """The functions a definition hands to a constructor, and every function it names at all.
+
+    A service built from callbacks (`CombineService(publish=lambda **values: persist_moved(...))`) runs them later
+    as `self._publish(...)`, which names nothing. Work handed to a thread or executor is an entrypoint of its own.
+    """
+    resolve = _resolver(definition, index)
+    calls = [node for node in _own_nodes(definition) if isinstance(node, ast.Call)]
+    launched = {id(part) for call in calls if (work := _launched_callable(call)) for part in ast.walk(work[1])}
+
+    def named(nodes) -> list[Definition]:
+        return [
+            target for node in nodes
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load) and id(node) not in launched
+            for target in resolve(node)
+        ]
+
+    handed = [
+        part for call in calls if index._call_class(call, definition)
+        for argument in [*call.args, *(keyword.value for keyword in call.keywords)] for part in ast.walk(argument)
+    ]
+    return named(handed), named(_own_nodes(definition))
+
+
+def _change_reach(modules, index, roots, callee_cache) -> tuple[dict[str, dict[str, list[str]]], dict[str, list[str]]]:
+    """What a changed file touches beyond the hazards it hosts.
+
+    First, per module whose SQL text others run: those modules, and the entrypoints that reach them; a change to that
+    text selects their contracts. Second, per entrypoint every file it may reach: each function that a reached body
+    calls or only names, and the files whose SQL text those bodies use. That is most of the services for many routes,
+    so it selects nothing: it names what a run leaves out.
+    """
+    sources = SqlTextSources(index)
+    callers: dict[int, list[int]] = {}
+    users: dict[str, list[Definition]] = {}
+    edges: dict[int, list[int]] = {}
+    files: dict[int, set[str]] = {}
+    for definition in _all_definitions(modules):
+        node = id(definition.node)
+        if node not in callee_cache:
+            callee_cache[node] = _callees(definition, index)
+        handed, mentioned = _mentioned(definition, index)
+        # A returned inner function is called where the call graph cannot see it: what holds it reaches it.
+        run = [*(callee for callee, *_ in callee_cache[node]), *_facts(definition).nested.values(), *handed]
+        for target in run:
+            callers.setdefault(id(target.node), []).append(node)
+        edges[node] = [id(target.node) for target in [*run, *mentioned]]
+        text = sources.run_by(definition)
+        files[node] = {definition.path, *text}
+        for path in text:
+            users.setdefault(path, []).append(definition)
+    found = {}
+    for path, definitions in sorted(users.items()):
+        reached = {id(definition.node) for definition in definitions}
+        pending = list(reached)
+        while pending:
+            for caller in callers.get(pending.pop(), ()):
+                if caller not in reached:
+                    reached.add(caller)
+                    pending.append(caller)
+        # A function that only builds the text on is not what runs it.
+        runners = {item.path for item in definitions if not sources.symbol(item.module, item.qualname)}
+        found[path] = {
+            "runners": sorted(runners),
+            "entrypoints": sorted({str(entry["key"]) for entry, root in roots if id(root.node) in reached}),
+        }
+    reach: dict[str, set[str]] = {}
+    for entry, root in roots:
+        reached = {id(root.node)}
+        pending = [id(root.node)]
+        while pending:
+            for target in edges.get(pending.pop(), ()):
+                if target not in reached:
+                    reached.add(target)
+                    pending.append(target)
+        reach.setdefault(str(entry["key"]), {root.path}).update(*(files.get(node, ()) for node in reached))
+    return found, {key: sorted(paths) for key, paths in reach.items()}
 
 
 # Library-state scans. The in-memory library state holds the whole library in
@@ -2701,6 +2929,152 @@ def _structured_file_store_hazards(root: Path, overrides: dict[str, str] | None)
     return hazards
 
 
+# Fenced set join: a subquery closed by `offset 0`, which the planner can neither flatten nor size, joined as a
+# set to another relation. Such a join can turn a seconds-long statement into minutes when the planner
+# under-estimates it (measured: 2.6 s plain, cancelled at 120 s fenced, for 563 albums and 5,886 tracks). Like the
+# structured file store it is judged in every runtime module, reachable or not. A fenced subquery passes when it is
+#   - opened by `lateral`, or nested inside one: keyed by the outer row, so bounded per row;
+#   - not a FROM item (an `exists`, a scalar subquery, a member of a union), or the only item of its FROM;
+#   - a FROM item whose every join partner is a lateral.
+# It cannot see: a fence that reaches the text through an interpolation, `str.replace` or `str.format` (an
+# interpolation reads as `x`); a fence spelled otherwise than `offset 0`; whether a subquery that passes is
+# small, which only a measured contract shows; SQL outside the runtime's Python.
+FENCED_SET_JOIN_RULE = "BI-21"
+FENCED_SET_JOIN_CURES = (
+    'an "offset 0" subquery joined as a set: key it by the outer row in a lateral, '
+    "or compute it once in a materialized CTE"
+)
+_SQL_FENCE = re.compile(r"offset\s+0\s*\)", re.IGNORECASE)
+_SQL_COMMENT = re.compile(r"--[^\n]*")
+_SQL_CLAUSE = re.compile(
+    r"\b(select|from|where|having|group|order|limit|window|returning|union|intersect|except|set|values)\b",
+    re.IGNORECASE,
+)
+_SQL_FROM_END = re.compile(
+    r"\b(where|having|group|order|limit|window|returning|union|intersect|except|for)\b", re.IGNORECASE)
+_SQL_PLAIN_JOIN = re.compile(r"\bjoin\b(?!\s+lateral\b)|,", re.IGNORECASE)
+_SQL_LATERAL_BEFORE = re.compile(r"\blateral\s*$", re.IGNORECASE)
+
+
+def _sql_literal(node: ast.AST) -> str:
+    """The text a string expression spells without resolving a name: an interpolation reads as `x`."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else "x"
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_sql_literal(part) if isinstance(part, ast.Constant) else "x" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _sql_literal(node.left) + _sql_literal(node.right)
+    return "x"
+
+
+def _sql_opening(text: str, close: int) -> int:
+    """The index of the parenthesis that `close` closes, or -1."""
+    depth = 0
+    for index in range(close, -1, -1):
+        if text[index] == ")":
+            depth += 1
+        elif text[index] == "(":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _sql_same_level(text: str, start: int, step: int) -> str:
+    """The text from `start` in direction `step` at the parenthesis level of `start`, nested groups left out."""
+    kept, depth, index = [], 0, start
+    while 0 <= index < len(text):
+        char = text[index]
+        if char == ("(" if step > 0 else ")"):
+            depth += 1
+        elif char == (")" if step > 0 else "("):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0:
+            kept.append(char)
+        index += step
+    return "".join(kept if step > 0 else reversed(kept))
+
+
+def _fenced_set_joins(text: str) -> list[int]:
+    """Offsets in `text` of the `offset 0` of each fenced subquery joined as a set."""
+    text = _SQL_COMMENT.sub(lambda match: " " * len(match.group()), text)
+    found = []
+    for fence in _SQL_FENCE.finditer(text):
+        close = fence.end() - 1
+        opening = enclosing = _sql_opening(text, close)
+        keyed = False
+        while enclosing >= 0 and not keyed:
+            keyed = bool(_SQL_LATERAL_BEFORE.search(text[:enclosing]))
+            enclosing = _sql_opening(text, enclosing - 1) if enclosing > 0 else -1
+        if keyed or opening < 0:
+            continue
+        before = _sql_same_level(text, opening - 1, -1)
+        clauses = list(_SQL_CLAUSE.finditer(before))
+        if not clauses or clauses[-1].group().lower() != "from":
+            continue
+        partners_before = before[clauses[-1].end():].strip()
+        after = _sql_same_level(text, close + 1, 1)
+        end = _SQL_FROM_END.search(after)
+        if partners_before or _SQL_PLAIN_JOIN.search(after[: end.start() if end else len(after)]):
+            found.append(fence.start())
+    return found
+
+
+def _fenced_set_join_hazards(root: Path, overrides: dict[str, str] | None) -> list[dict[str, object]]:
+    hazards = []
+    for relative, source in _runtime_sources(root, overrides or {}).items():
+        if not _SQL_FENCE.search(source):
+            continue
+        tree = ast.parse(source, filename=relative)
+        lines = source.splitlines(keepends=True)
+        # Each whole string expression once: a part of an f-string or of a concatenation is read with its whole.
+        parts = {
+            id(child)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
+            for child in ast.iter_child_nodes(node)
+        }
+        owners = {
+            id(node): name
+            for name, nodes in _structured_scopes(tree)
+            for node in nodes
+        }
+        for node in ast.walk(tree):
+            if id(node) in parts or not isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+                continue
+            text = _sql_literal(node)
+            if not _SQL_FENCE.search(text):
+                continue
+            # The line is counted in the source, where the n-th fence of the expression is the n-th of its text.
+            segment = "".join([
+                lines[node.lineno - 1].encode("utf-8")[node.col_offset:].decode("utf-8", "replace"),
+                *lines[node.lineno:node.end_lineno],
+            ])
+            written = [match.start() for match in _SQL_FENCE.finditer(_SQL_COMMENT.sub(
+                lambda match: " " * len(match.group()), segment))]
+            spelled = [match.start() for match in _SQL_FENCE.finditer(_SQL_COMMENT.sub(
+                lambda match: " " * len(match.group()), text))]
+            function = owners.get(id(node), "<module>")
+            for offset in _fenced_set_joins(text):
+                place = spelled.index(offset)
+                line = node.lineno + (segment.count("\n", 0, written[place]) if place < len(written) else 0)
+                hazards.append({
+                    "rule": FENCED_SET_JOIN_RULE,
+                    "operation": "fenced-set-join",
+                    "witness": FENCED_SET_JOIN_CURES,
+                    "path": relative,
+                    "function": function,
+                    "line": line,
+                    "entrypoint": f"py:{relative}#{function}",
+                    "depth": "direct",
+                    "via": [],
+                    "reject": True,
+                })
+    return hazards
+
+
 def load_modules(root: Path, overrides: dict[str, str] | None = None) -> list[Module]:
     overrides = overrides or {}
     return [
@@ -2746,7 +3120,8 @@ def analyze_python_repository(
     event_loop.find_locks_held_across_io(modules)
     library_state = LibraryStateEvidence(modules, index, collections)
     job_handlers = {definition.key for _, definition in _job_handlers(modules, index)}
-    for entry, definition in _all_entrypoints(modules, index):
+    roots = _all_entrypoints(modules, index)
+    for entry, definition in roots:
         entrypoints.append(entry)
         interactive = entry["kind"] in {"route", "middleware"}
         pooled_entry = entry["kind"] in POOLED_ENTRY_KINDS
@@ -2923,6 +3298,8 @@ def analyze_python_repository(
             hazards.extend(_forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache))
     hazards.extend(_session_state_hazards(modules))
     hazards.extend(_structured_file_store_hazards(root, overrides))
+    hazards.extend(_fenced_set_join_hazards(root, overrides))
+    sql_text, reached_files = _change_reach(modules, index, roots, callee_cache)
     unique: dict[str, dict[str, object]] = {}
     for hazard in hazards:
         site = f"{hazard['path']}#{hazard['function']}"
@@ -2942,6 +3319,8 @@ def analyze_python_repository(
     return {
         "entrypoints": list(deduped.values()),
         "hazards": sorted(unique.values(), key=lambda item: (item["key"], item["line"])),
+        "sqlText": sql_text,
+        "reached": reached_files,
     }
 
 
@@ -3026,7 +3405,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--registry", type=Path)
-    parser.add_argument("--analysis", action="store_true", help="print entrypoints and hazards as one JSON document")
+    parser.add_argument("--analysis", action="store_true", help="print entrypoints, hazards and what each entrypoint reaches as one JSON document")
     parser.add_argument("--overrides", type=Path, help="JSON object mapping repository paths to replacement source")
     args = parser.parse_args(argv)
     overrides = json.loads(args.overrides.read_text(encoding="utf-8")) if args.overrides else None

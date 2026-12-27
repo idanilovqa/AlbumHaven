@@ -1,4 +1,4 @@
-const { MAX_GRACE_MS, minimumGraceMs } = require('./performance-times-contract.cjs');
+const { maximumGraceMs, minimumGraceMs } = require('./performance-times-contract.cjs');
 
 const PERFORMANCE_THRESHOLD_STATUS = Object.freeze({
   TARGET_MET: 'target-met',
@@ -76,8 +76,8 @@ function classifyPerformanceThreshold(contract = {}) {
     || (targetWasDeclared && (targetMaximum === null || targetMaximum > hardCeiling))
     || (units === 'ms' && graceWasDeclared && (
       graceMs === null
-      || graceMs < minimumGraceMs(contract.metricId)
-      || graceMs > MAX_GRACE_MS
+      || graceMs < minimumGraceMs(contract.metricId, contract.contractName)
+      || graceMs > maximumGraceMs(contract.contractName)
       || targetMaximum + graceMs !== hardCeiling
     ))) {
     return hardFail(false);

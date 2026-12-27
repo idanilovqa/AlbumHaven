@@ -1,0 +1,20 @@
+{
+ "purpose": "The \"ci\" contract's byte ceilings of the benchmarks: at most the rules' margin times each measure's recorded maximum (tests/ci/performance-recorded-maxima.json). problematicResponseBytes follows the fixture: a fixture release that grows it past its ceiling needs the runs recorded again. Generated; do not edit.",
+ "command": "node scripts/ci/performance-recorded-maxima.cjs lower",
+ "contract": "ci",
+ "ceilings": {
+  "all-artists-local-managed-chrome.allArtistsReturnMemoryBytes": 10088070,
+  "all-artists-local-managed-chrome.finalIdleMemoryBytes": 11181426,
+  "all-artists-local-managed-chrome.initialIdleMemoryBytes": 8423262,
+  "all-artists-local-managed-chrome.jumpScrollMemoryBytes": 10655184,
+  "artist-family-local-managed-chrome.finalIdleMemoryBytes": 13600356,
+  "artist-family-local-managed-chrome.peakIdleMemoryBytes": 13624494,
+  "search-all-artists-local-managed-chrome.finalIdleMemoryBytes": 11657754,
+  "search-all-artists-local-managed-chrome.jumpScrollMemoryBytes": 11402148,
+  "search-all-artists-local-managed-chrome.searchIdleMemoryBytes": 9620070,
+  "utility-problematic-files-isolated-postgres.finalIdleMemoryBytes": 13002336,
+  "utility-problematic-files-isolated-postgres.problematicIdleMemoryBytes": 10242960,
+  "utility-problematic-files-isolated-postgres.problematicResponseBytes": 92016,
+  "utility-rules-local-managed-chrome.peakTabMemoryBytes": 10751550
+ }
+}

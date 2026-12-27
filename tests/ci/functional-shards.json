@@ -812,6 +812,14 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/coverLookup.spec.js",
+      "case": "FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view",
+      "area": "cover-providers",
+      "suite": "cover-providers"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/coverLookup.spec.js",
       "case": "FTC-COVERS-022 cover gallery loading starts before the task list responds",
       "area": "cover-providers",
       "suite": "cover-providers",
@@ -1442,6 +1450,15 @@
       "project": "functional",
       "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
       "case": "FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual",
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/instantReturnHeldConnections.spec.js",
+      "case": "FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy",
       "area": "gallery-search",
       "suite": "gallery-search-visual",
       "runnerExclusive": true
@@ -2485,6 +2502,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
       "case": "FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place",
+      "area": "playback",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/playbackCueImageContinuity.spec.js",
+      "case": "FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place",
       "area": "playback",
       "suite": "playback-utilities"
     },

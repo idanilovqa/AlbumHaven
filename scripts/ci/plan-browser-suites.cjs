@@ -48,9 +48,13 @@ function suiteOf(unit) {
   return unit.slice(0, unit.indexOf(':'));
 }
 
-function predict(units, seconds, setup, workers) {
+// A job's time: its setup, a switch per further suite, its files spread over the workers, and then the group's
+// alone files (ci-plan-constraints.json) one after another on one worker.
+function predict(units, seconds, setup, { workers, alone }) {
   const suites = new Set(units.map(suiteOf)).size;
-  return Math.round(setup.job + Math.max(suites - 1, 0) * setup.switch + lanesSeconds(units.map((unit) => seconds[unit]), workers));
+  const shared = units.filter((unit) => !alone.has(unit)).map((unit) => seconds[unit]);
+  const serial = units.filter((unit) => alone.has(unit)).reduce((sum, unit) => sum + seconds[unit], 0);
+  return Math.round(setup.job + Math.max(suites - 1, 0) * setup.switch + lanesSeconds(shared, workers) + serial);
 }
 
 // The fewest jobs that fit, the files placed longest first on the job predicted to end first.
@@ -122,7 +126,7 @@ function planGroup(group, config, { suites, store, previousPlan, limits, listFil
     }
   }
   const setup = groupSetup(store, group);
-  const workers = config.workers || 1;
+  const workers = { workers: config.workers || 1, alone: new Set(units.filter((unit) => (config.alone || []).includes(unit.slice(unit.indexOf(':') + 1)))) };
   if (!units.length) return { jobs: [], moves: [], warnings: [`${group} has no spec files to plan`], seconds };
   if (config.fixedJobs) {
     const placeOf = (unit) => Object.entries(config.pinned || {})
@@ -202,4 +206,4 @@ function planBrowser({
   return { jobs, moves, warnings, estimated };
 }
 
-module.exports = { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, lanesSeconds, planBrowser };
+module.exports = { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, lanesSeconds, planBrowser, predict };

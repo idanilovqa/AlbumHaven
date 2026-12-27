@@ -2816,6 +2816,11 @@ def test_scan_cancelled_during_postgres_publication_rolls_back_before_rating_see
             self.rolled_back = False
             self.executed = []
             self.commit_calls = 0
+            self.cancel_requests = 0
+            self.statements_at_cancel = None
+
+        def cancel(self):
+            self.cancel_requests += 1
 
         def __enter__(self):
             return self
@@ -2839,6 +2844,7 @@ def test_scan_cancelled_during_postgres_publication_rolls_back_before_rating_see
             ):
                 self.cancelled_during_publication = True
                 assert state_module.cancel_background_refresh_for_state(library_state)
+                self.statements_at_cancel = len(self.executed)
             return CursorStub()
 
         def commit(self):
@@ -2898,6 +2904,11 @@ def test_scan_cancelled_during_postgres_publication_rolls_back_before_rating_see
     assert connection.rolled_back is True
     assert connection.commit_calls == 0
     assert library_state["scan_generation"] == 2
+    # The cancel reached the publication's own connection once, and the publication ran no further statement:
+    # it does not finish work its commit guard would throw away.
+    assert connection.cancel_requests == 1
+    assert connection.executed[connection.statements_at_cancel:] == []
+    assert state_module._SCAN_PUBLICATION_KEY not in library_state
 
 
 def test_committed_scan_generation_rejects_cancel_waiting_on_publication_lock(
@@ -6744,7 +6755,7 @@ def test_startup_republishes_only_the_albums_whose_stored_credits_lost_their_cha
         def load_lost_text_candidate_entries(self):
             return dict(candidates)
 
-        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock):
+        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock, caller):
             # Under the inventory lock the latest stored entries are re-derived, so a newer write is never undone.
             latest = {path: candidates[path] for path in active_file_entries}
             published.append((root_id, rebase_under_lock(latest)))
@@ -6786,7 +6797,7 @@ def test_startup_persistence_recovery_runs_the_credit_repair_and_survives_its_fa
                         lambda _app: None)
     monkeypatch.setattr(state_module, "_migrate_startup_album_exclusions", lambda _app: None)
 
-    def failing_repair(app):
+    def failing_repair(app, _seen=None):
         assert app is runtime
         raise RuntimeError("database unavailable")
 

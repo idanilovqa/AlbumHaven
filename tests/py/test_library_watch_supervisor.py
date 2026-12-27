@@ -322,6 +322,8 @@ def test_no_watcher_catch_up_path_starts_a_full_scan(monkeypatch, tmp_path, reas
     captured = {}
 
     class Supervisor:
+        stopping = False
+
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
@@ -432,7 +434,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
 
     monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
     monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor",
-                        lambda **_kwargs: SimpleNamespace(start=lambda: None))
+                        lambda **_kwargs: SimpleNamespace(start=lambda: None, stopping=False))
     monkeypatch.setattr(
         library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
             load_checkpoints=dict, save_checkpoint=lambda *_args: None,
@@ -454,7 +456,7 @@ def test_a_deadlocked_whole_root_catch_up_is_tried_again(monkeypatch):
 
     calls = []
 
-    def catch_up_library_roots(root_ids):
+    def catch_up_library_roots(root_ids, *, stopping):
         calls.append(root_ids)
         if len(calls) == 1:
             raise psycopg.errors.DeadlockDetected("deadlock detected")
@@ -473,7 +475,7 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
     import psycopg
     from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
 
-    def catch_up_library_roots(_root_ids):
+    def catch_up_library_roots(_root_ids, *, stopping):
         if error == "deadlock":
             raise psycopg.errors.DeadlockDetected("deadlock detected")
         if error == "roots":
@@ -484,3 +486,140 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
         _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek", "hoard"}))
 
     assert failed.value.root_ids == frozenset(marked)
+
+
+def _threaded_supervisor(catch_up, missed):
+    return LibraryWatchSupervisor(
+        watch_service=FakeWatcher(), catch_up=catch_up, automatic_recovery=lambda: True,
+        report_missed_changes=lambda root_ids=None: missed.append(root_ids), logger=LOGGER,
+    )
+
+
+def test_stop_waits_out_its_whole_join_limit_while_a_catch_up_that_never_looks_for_it_runs():
+    """Playback-media on PR Gates, 2026-12-24: the isolated app's stop took 10.2 s in every run. The supervisor's
+    thread runs the start-up catch-up itself, so a stop during it waits the whole join limit (10 s in the app)
+    and then leaves the thread running; a supervisor between its checks stops at once."""
+    from threading import Event
+    from time import perf_counter
+
+    entered, release, missed = Event(), Event(), []
+
+    def catch_up(_include_journal_less_roots):
+        entered.set()
+        release.wait(30.0)
+
+    supervisor = _threaded_supervisor(catch_up, missed)
+    supervisor.start()
+    thread = supervisor._thread
+    try:
+        assert entered.wait(5.0)
+        started = perf_counter()
+        supervisor.stop(timeout=0.4)
+        # The wait is the limit itself, less at most one 15.6 ms tick of the Windows timer.
+        assert perf_counter() - started >= 0.38
+        assert thread.is_alive()
+    finally:
+        release.set()
+        thread.join(5.0)
+    assert not thread.is_alive()
+
+    idle = _threaded_supervisor(lambda _include_journal_less_roots: entered.clear(), missed)
+    idle.start()
+    idle_thread = idle._thread
+    while entered.is_set():
+        idle_thread.join(0.01)
+    started = perf_counter()
+    idle.stop(timeout=5.0)
+    assert perf_counter() - started < 2.0
+    assert not idle_thread.is_alive()
+
+
+def test_stop_returns_as_soon_as_the_running_catch_up_reaches_its_next_stop_check():
+    from threading import Event
+    from time import perf_counter
+
+    entered, missed = Event(), []
+
+    def catch_up(_include_journal_less_roots):
+        entered.set()
+        while not supervisor.stopping:  # the catch-up's own check between its units of work
+            entered.wait(0.01)
+        raise supervision.LibraryCatchUpStopped()
+
+    supervisor = _threaded_supervisor(catch_up, missed)
+    supervisor.start()
+    thread = supervisor._thread
+    assert entered.wait(5.0)
+    started = perf_counter()
+    supervisor.stop(timeout=5.0)
+
+    assert perf_counter() - started < 2.0
+    assert not thread.is_alive()
+    # A stopped catch-up missed nothing it will not read again at the next start: no root is marked.
+    assert missed == []
+
+
+def test_a_stopped_supervisor_runs_the_whole_start_up_catch_up_again_when_started_again():
+    from threading import Event
+
+    runs, second_run, missed = [], Event(), []
+
+    def catch_up(include_journal_less_roots):
+        runs.append(include_journal_less_roots)
+        if len(runs) == 1:
+            while not supervisor.stopping:
+                second_run.wait(0.01)
+            raise supervision.LibraryCatchUpStopped()
+        second_run.set()
+
+    supervisor = _threaded_supervisor(catch_up, missed)
+    supervisor.start()
+    while not runs:
+        second_run.wait(0.01)
+    supervisor.stop(timeout=5.0)
+    supervisor.start()
+    try:
+        assert second_run.wait(5.0)
+    finally:
+        supervisor.stop(timeout=5.0)
+
+    assert runs == [True, True]
+    assert missed == []
+
+
+def test_the_whole_root_catch_up_is_told_when_the_supervisor_stops_and_its_stop_marks_no_root(monkeypatch):
+    from music_app.services import library_watch_host
+    from music_app.services import library_change_catch_up, library_watch_recovery_postgres, library_watch_supervisor
+
+    captured, flags = {}, []
+    supervisor = SimpleNamespace(start=lambda: None, stopping=False)
+
+    class CatchUp:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    def catch_up_library_roots(_root_ids, *, stopping):
+        flags.append(stopping())
+        supervisor.stopping = True
+        flags.append(stopping())
+        raise supervision.LibraryCatchUpStopped()
+
+    monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor", lambda **_kwargs: supervisor)
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=dict, save_checkpoint=lambda *_args: None,
+        ),
+    )
+    _no_folder_check_thread(monkeypatch)
+    library_watch_host.start_library_watch_supervisor(
+        SimpleNamespace(config={}, library_state={}, logger=LOGGER, library_watch_service=None),
+        targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots, persist_library_watch_problem=None,
+    )
+    supervisor.stopping = False
+
+    with pytest.raises(supervision.LibraryCatchUpStopped):
+        captured["reconcile_whole_roots"](frozenset({"soulseek"}))
+
+    assert flags == [False, True]
+    assert captured["stopping"]() is True

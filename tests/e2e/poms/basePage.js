@@ -1,3 +1,5 @@
+import { waitForState } from '../helpers/clockScope.js';
+
 const PRODUCTION_BOOTSTRAP_ASSIGNMENT_PATTERN = (
   /(?:^|[;\r\n])\s*window\.__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__\s*=\s*/u
 );
@@ -54,20 +56,15 @@ export class BasePage {
   }
 
   async waitForVisible(locator, options = {}) {
-    await locator.waitFor({
-      state: 'visible',
-      timeout: options.timeout,
-    });
+    await waitForState(locator, { state: 'visible', timeout: options.timeout });
   }
 
   async waitForHidden(locator, options = {}) {
-    await locator.waitFor({
-      state: 'hidden',
-      timeout: options.timeout,
-    });
+    await waitForState(locator, { state: 'hidden', timeout: options.timeout });
   }
 
   async waitForPageCondition(callback, options = {}, arg = null) {
+    // parity-check: allow-read-only-measurement-evaluate -- dynamic function: the caller's callback; every waitForPageCondition call is judged where it is written
     await this.page.waitForFunction(callback, arg, options);
   }
 

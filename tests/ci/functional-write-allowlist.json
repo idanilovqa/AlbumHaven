@@ -24,6 +24,10 @@
     "library.track_references": {
       "ops": ["insert"],
       "reason": "CoverReferenceBoundary mints a missing reference for any response that names a track (cover_reference_boundary.py:479-489, track_references.py:38,152); idempotent, first time only."
+    },
+    "ops.worker_instances": {
+      "ops": ["insert", "update", "delete"],
+      "reason": "Each app start registers its in-process worker, marks it ready and heartbeats it; shutdown and the stale-row prune delete it (music_app/worker/instances.py:24,36,39,51,56,96). Bookkeeping of the running process; no functional case asserts on it."
     }
   }
 }

@@ -452,7 +452,6 @@ const COVER_COMPLETION_VIEW_REFRESH_RETRY_DELAYS_MS = Object.freeze([1000, 3000]
 const BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT = 2;
 const STATUS_POLL_FOREGROUND_IDLE_RETRY_DELAY_MS = 25;
 const STATUS_POLL_FOREGROUND_IDLE_MAX_WAIT_MS = 1200;
-const STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS = 100;
 let pendingSidebarRenderFrameId = 0;
 let libraryStatusAction = null;
 let statusReadRevision = 0;
@@ -487,6 +486,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -495,6 +499,66 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
+  pollStatusForLiveChange();
+  if (!held.size) return;
+  // Two reads can answer in either order.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
+  try {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })]));
+    if (read !== oneAlbumCoverReads
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
+      return;
+    }
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -533,10 +597,8 @@ function settleLibraryStatusAction(action) {
 function currentStatusPollDelay() {
   const status = state.status || {};
   const busy = status.scan_in_progress || status.relations_in_progress || status.covers_in_progress;
-  const statusMenu = document.getElementById('status-context-menu');
-  return busy && statusMenu && !statusMenu.hidden
-    ? STATUS_POLL_VISIBLE_MENU_BUSY_DELAY_MS
-    : (busy ? 1000 : 3000);
+  // The same pace with the Library menu open: an open menu keeps its rows, so a faster read has no reader.
+  return busy ? 1000 : 3000;
 }
 
 function readViewStateRevision() {
@@ -1400,8 +1462,11 @@ function buildSidebarArtistWindowUrl(view, params) {
 
 // Ranks [from, to), or with ``artist`` the window around that artist (a selection to reveal). The latest
 // request wins: a window that arrives after a newer one was asked for is dropped. A scope not yet published
-// waits for its publication (fetchArtistTree) and then asks for the same window again.
-async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
+// waits for its publication (fetchArtistTree) and then asks for the same window again. A caller that wants
+// the window only while something still holds (``wanted``: the exact search's field) gets no request and no
+// window once it does not; ``shown`` runs after the window is in the sidebar.
+async function loadSidebarArtistWindow(from, to, { artist = '', wanted = null, shown = null } = {}) {
+  if (wanted && !wanted()) return;
   const view = state.view;
   const count = Number(view?.artist_count);
   if (!view || String(view.query || '').trim() || !Number.isSafeInteger(view.artists_sidebar_start)
@@ -1426,7 +1491,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   try {
     const response = await fetchArtistTree('window', url, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
+    }, () => { loadSidebarArtistWindow(from, to, { artist, wanted, shown }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists)) {
@@ -1441,7 +1506,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   // render the sidebar again to ask for it (FTC-GALLERY-NAV-032).
   const current = state.view;
   if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
-    || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+    || !Number.isSafeInteger(current.artists_sidebar_start) || (wanted && !wanted())) return;
   if (artist && data.artist_found === false) {
     // The tree keeps the rows it holds and the selection shows without a row: the first window is not this
     // artist's, and replacing the held rows with it would move the tree away from where it is.
@@ -1455,6 +1520,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   }));
   state.ui.sidebarArtistWindowAnswered = { url, count: current.artist_count, rows: current.artists_sidebar };
   renderSidebar();
+  shown?.();
 }
 
 // The OfflineNotice line at the end of the gallery: [message] shows it, '' hides it.
@@ -1644,6 +1710,9 @@ async function fetchAndRender(url, push = true, options = {}) {
   cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
+  // A view the user chose: its request changes the address, or asks once more for one whose answer was dropped.
+  const userNavigation = Boolean(push || requestOptions.pushViewNow || requestOptions.repeatsDroppedAnswer)
+    && !requestOptions.startupRefresh && !requestOptions.backgroundRefresh;
   if (requestOptions.pushViewNow) {
     pushBrowserViewState(requestOptions.pushViewNow);
     push = false;
@@ -1783,6 +1852,9 @@ async function fetchAndRender(url, push = true, options = {}) {
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
   state.ui.activeViewRequestController = controller;
+  state.ui.activeViewRequestRestoreShownPage = userNavigation
+    ? () => restoreShownPageAfterNavigation(requestOptions)
+    : null;
   state.ui.pendingViewRequest = null;
   // A search's Loose Tracks indicator runs alongside it, not after the gallery.
   if (typeof prefetchLibraryNonAlbumSearch === 'function') prefetchLibraryNonAlbumSearch(apiUrl);
@@ -1878,6 +1950,24 @@ async function fetchAndRender(url, push = true, options = {}) {
             : requestOptions,
           originatingViewStateRevision: requestViewStateRevision,
         };
+      } else if (userNavigation && !state.ui.pendingViewRequest) {
+        // The user chose this view: the tree and the address already name it, so it is asked once more, for the
+        // page as it is now. Over a tag edit still being saved, or when the repeat is dropped too, the page the
+        // user left is put back instead, so tree, address and gallery always agree.
+        if (
+          !requestOptions.repeatsDroppedAnswer
+          && !(typeof hasPendingTagEditViewMutations === 'function' && hasPendingTagEditViewMutations())
+        ) {
+          const { pushViewNow: _addressAlreadyNamesIt, ...repeatOptions } = requestOptions;
+          state.ui.pendingViewRequest = {
+            url: apiUrl,
+            push: state.ui.activeViewRequestPush,
+            options: { ...repeatOptions, repeatsDroppedAnswer: true },
+            originatingViewStateRevision: requestViewStateRevision,
+          };
+        } else {
+          restoreShownPageAfterNavigation(requestOptions);
+        }
       }
       return false;
     }
@@ -2220,6 +2310,12 @@ async function fetchAndRender(url, push = true, options = {}) {
       showUnreachableView(apiUrl, push);
       return false;
     }
+    // The repeat of a dropped answer was sent by the page, so nobody waits for it: the click's own failure
+    // handling runs here.
+    if (requestOptions.repeatsDroppedAnswer && typeof requestOptions.navigationFailed === 'function') {
+      requestOptions.navigationFailed();
+      return false;
+    }
     throw error;
   } finally {
     if (
@@ -2249,6 +2345,7 @@ async function fetchAndRender(url, push = true, options = {}) {
     }
     if (state.ui.activeViewRequestId === requestId) {
       state.ui.activeViewRequestController = null;
+      state.ui.activeViewRequestRestoreShownPage = null;
       state.ui.activeViewRequestTagEditMutationRevision = null;
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
@@ -2385,16 +2482,37 @@ async function triggerLibraryRefresh(fullRescan = false) {
     return false;
   }
 }
-function claimLocalViewStateNavigation() {
+// The page a navigation left is shown again when its view will not come: the tree and the address stop naming the
+// view that was asked for. A tree click brings its own way back (restoreShownPage); any other navigation had not
+// changed the address yet and only marked the tree.
+function restoreShownPageAfterNavigation(requestOptions = {}) {
+  if (typeof requestOptions.restoreShownPage === 'function') {
+    requestOptions.restoreShownPage();
+    return;
+  }
+  if (typeof clearPendingSidebarSelection === 'function') clearPendingSidebarSelection();
+  renderSidebar();
+}
+
+// restoreInterruptedNavigation: the caller takes the view for something that is not a navigation (a tag save), so
+// a view the user had asked for and is still loading will never be shown. The page goes back to the one on
+// screen. A newer navigation does not pass it: it brings its own tree row and address.
+function claimLocalViewStateNavigation({ restoreInterruptedNavigation = false } = {}) {
   cancelRootGalleryPageRequest();
   state.ui.viewStateRevision = Number(state.ui.viewStateRevision || 0) + 1;
   state.ui.pendingViewRequest = null;
+  const hadPendingTransition = Boolean(state.ui.pendingViewTransition);
   state.ui.pendingViewTransition = false;
   state.ui.pendingViewTransitionRequestId = 0;
+  const restoreShownPage = state.ui.activeViewRequestRestoreShownPage;
+  state.ui.activeViewRequestRestoreShownPage = null;
   const activeController = state.ui.activeViewRequestController;
   if (activeController && typeof activeController.abort === 'function') {
     activeController.abort();
   }
+  if (restoreInterruptedNavigation && typeof restoreShownPage === 'function') restoreShownPage();
+  // The loading state of the ended transition is taken off the page now; nothing else is due to draw it.
+  if (hadPendingTransition) renderLibraryLoader(state.status);
 }
 
 function suspendScanPageGalleryCoverLoads() {

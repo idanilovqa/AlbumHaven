@@ -1,7 +1,9 @@
+import { waitForState } from '../helpers/clockScope.js';
 import assert from 'node:assert/strict';
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 
@@ -217,10 +219,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     assert.ok(item, `Expected ${albumTitle} in the first bounded Problematic Files response.`);
     assert.ok(item.problem_reasons?.includes(problemType), `Expected ${problemType} on ${albumTitle}.`);
     await Promise.all([
-      this.utilityProblematicFilesTab.searchSection.filterOptionByValue(problemType)
-        .waitFor({ state: 'visible', timeout }),
-      this.utilityProblematicFilesTab.listItemByTitle(albumTitle)
-        .waitFor({ state: 'visible', timeout }),
+      waitForState(this.utilityProblematicFilesTab.searchSection.filterOptionByValue(problemType), { state: 'visible', timeout }),
+      waitForState(this.utilityProblematicFilesTab.listItemByTitle(albumTitle), { state: 'visible', timeout }),
     ]);
   }
 
@@ -238,7 +238,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const searchSection = this.utilityProblematicFilesTab.searchSection;
     if (await searchSection.problemFilterMenu.isVisible()) {
       await searchSection.problemFilterButton.click();
-      await searchSection.problemFilterMenu.waitFor({
+      await waitForState(searchSection.problemFilterMenu, {
         state: 'hidden',
         timeout: options.timeout || 60000,
       });
@@ -431,6 +431,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       title: ((await this.utilityProblematicFilesTab.titleForListItem(activeItem).textContent()) || '').trim(),
       meta: await this.utilityProblematicFilesTab.readListItemMeta(activeItem),
     };
+  }
+
+  // The list at rest: every page its end asked for has arrived, so nothing shows under its last row.
+  async waitForListAtRest(options = {}) {
+    await expect(this.utilityProblematicFilesTab.listFooter).toHaveCount(0, { timeout: options.timeout || 30000 });
   }
 
   // Scrolls the paged list down with the wheel until its last page has loaded (no "Loading more results…"
@@ -628,7 +633,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.waitForServerQueryAnswered();
     if (await searchSection.problemFilterMenu.isVisible()) {
       await searchSection.problemFilterButton.click();
-      await searchSection.problemFilterMenu.waitFor({ state: 'hidden', timeout: 60000 });
+      await waitForState(searchSection.problemFilterMenu, { state: 'hidden', timeout: 60000 });
     }
   }
 
@@ -662,7 +667,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await this.waitForServerQueryAnswered();
     if (await this.utilityProblematicFilesTab.searchSection.problemFilterMenu.isVisible()) {
       await this.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
-      await this.utilityProblematicFilesTab.searchSection.problemFilterMenu.waitFor({ state: 'hidden', timeout: 60000 });
+      await waitForState(this.utilityProblematicFilesTab.searchSection.problemFilterMenu, { state: 'hidden', timeout: 60000 });
     }
   }
 
@@ -671,6 +676,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const fileTypes = await this.utilityProblematicFilesTab.detailFileTypeChips.allTextContents();
     // parity-check: allow-read-only-measurement-evaluate -- expose the server summary count with the selected detail
     const issueCount = await this.utilityProblematicFilesTab.page.evaluate(() => (
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       typeof getSelectedProblematicAlbum === 'function'
         ? Number(getSelectedProblematicAlbum()?.issue_count)
         : Number.NaN
@@ -817,13 +823,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async assignSelectedMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzAssignButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzAssignedToast).toBeVisible({ timeout: 60000 });
-    await this.utilityProblematicFilesTab.listItemByTitle(artistName).waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.listItemByTitle(artistName), { state: 'detached', timeout: 60000 });
   }
 
   async keepCurrentMusicBrainzIdentity(artistName) {
     await this.utilityProblematicFilesTab.musicBrainzKeepCurrentButton.click();
     await expect(this.utilityProblematicFilesTab.musicBrainzKeptToast).toBeVisible({ timeout: 60000 });
-    await this.utilityProblematicFilesTab.listItemByTitle(artistName).waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.listItemByTitle(artistName), { state: 'detached', timeout: 60000 });
   }
 
   async selectListItemByIndex(index) {
@@ -845,6 +851,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && activeKey !== expected.key) {
         return false;
       }
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       const selectedAlbum = typeof getSelectedProblematicAlbum === 'function'
         ? getSelectedProblematicAlbum()
         : null;
@@ -950,7 +957,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async waitForTargetAlbumBelowSidebarViewport(albumTitle, options = {}) {
     const targetItem = this.utilityProblematicFilesTab.listItemByTitle(albumTitle);
-    await targetItem.waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(targetItem, { state: 'visible', timeout: options.timeout || 60000 });
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       const scroller = document.querySelector(expected.sidebarListSelector);
       const items = Array.from(document.querySelectorAll(expected.listItemSelector));
@@ -1003,7 +1010,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async waitForProblematicTrackInDetailViewport(trackPath, options = {}) {
     const targetRow = this.utilityProblematicFilesTab.problematicTrackRowByPath(trackPath);
-    await targetRow.waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(targetRow, { state: 'visible', timeout: options.timeout || 60000 });
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       const scroller = document.querySelector(expected.detailScrollerSelector);
       const target = Array.from(document.querySelectorAll(expected.problematicTrackRowSelector))
@@ -1041,7 +1048,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async waitForAlbumInSidebarList(albumTitle, options = {}) {
     const item = this.utilityProblematicFilesTab.listItemByTitle(albumTitle);
-    await item.waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(item, { state: 'visible', timeout: options.timeout || 60000 });
     return ((await this.utilityProblematicFilesTab.titleForListItem(item).textContent()) || '').trim();
   }
 
@@ -1051,7 +1058,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       timeout: options.timeout || 60000,
     });
     const item = this.utilityProblematicFilesTab.listItemByTitle(albumTitle);
-    await item.waitFor({ state: 'visible', timeout: options.timeout || 60000 });
+    await waitForState(item, { state: 'visible', timeout: options.timeout || 60000 });
     const key = String(await item.getAttribute('data-problematic-album-key') || '');
     await item.click();
     await this.waitForSelectedDetailSelection({
@@ -1067,7 +1074,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async waitForErrorToast(text) {
     const toast = this.utilityProblematicFilesTab.errorToasts.filter({ hasText: text }).last();
-    await toast.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(toast, { state: 'visible', timeout: 60000 });
     return String(await toast.textContent() || '').trim();
   }
 
@@ -1127,7 +1134,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async selectAlbumProblem(reason) {
     const pill = this.utilityProblematicFilesTab.albumProblemPill(reason);
     await pill.click();
-    await pill.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(pill, { state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
       if (pressed !== 'true') throw new Error('Expected the album problem to remain selected.');
     });
@@ -1136,7 +1143,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async unselectAlbumProblem(reason) {
     const pill = this.utilityProblematicFilesTab.albumProblemPill(reason);
     await pill.click();
-    await pill.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(pill, { state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
       if (pressed !== 'false') throw new Error('Expected the album problem to become unselected.');
     });
@@ -1145,7 +1152,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async selectFileProblem(filename, reason) {
     const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
-    await pill.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(pill, { state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
       if (pressed !== 'true') throw new Error('Expected the file problem to remain selected.');
     });
@@ -1154,7 +1161,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   async unselectFileProblem(filename, reason) {
     const pill = await this.utilityProblematicFilesTab.fileProblemPill(filename, reason);
     await pill.click();
-    await pill.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(pill, { state: 'visible', timeout: 60000 });
     await pill.getAttribute('aria-pressed').then((pressed) => {
       if (pressed !== 'false') throw new Error('Expected the file problem to become unselected.');
     });
@@ -1196,14 +1203,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async chooseFirstSuggestedEditWithoutApplying() {
     const choice = this.utilityProblematicFilesTab.suggestedEditChoices.first();
-    await choice.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(choice, { state: 'visible', timeout: 60000 });
     await choice.click();
     return this.readSelectedProblemInstances();
   }
 
   async readSuggestedEditsApplyEnabled() {
     const button = this.utilityProblematicFilesTab.suggestedEditsApplyButton;
-    await button.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(button, { state: 'visible', timeout: 60000 });
     return button.isEnabled();
   }
 
@@ -1233,7 +1240,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       throw new Error('Suggested Edits did not retain the requested strict repair subset.');
     }
     await this.utilityProblematicFilesTab.suggestedEditsApplyButton.click();
-    await this.utilityProblematicFilesTab.repairConfirmDialog.waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.repairConfirmDialog, { state: 'visible', timeout: 60000 });
     const acknowledgement = this.utilityProblematicFilesTab.page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/utilities/edit-tags');
     await this.utilityProblematicFilesTab.repairConfirmAcceptButton.click();
     const response = await acknowledgement;
@@ -1242,7 +1249,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const outcome = await response.json();
     assert.equal(outcome.ok, true);
     assert.deepEqual(outcome.proposal_outcomes.map(item => ({ id: item.id, status: item.status })), [{ id: selectedRowKey, status: 'committed' }]);
-    await this.utilityProblematicFilesTab.exclusionConfirmDialog.waitFor({ state: 'hidden', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.exclusionConfirmDialog, { state: 'hidden', timeout: 60000 });
     await this.utilityProblematicFilesTab.waitForPageCondition((selectors) => (
       !document.querySelector(selectors.overlay)
       && document.querySelector(selectors.detail)
@@ -1365,7 +1372,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
 
   async cancelExclusion() {
     await this.utilityProblematicFilesTab.exclusionCancelButton.click();
-    await this.utilityProblematicFilesTab.exclusionConfirmDialog.waitFor({ state: 'hidden', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.exclusionConfirmDialog, { state: 'hidden', timeout: 60000 });
   }
 
   async confirmExclusion() {
@@ -1374,7 +1381,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       && new URL(response.url()).pathname === '/utilities/rules/problem-ignores'
     ));
     await this.utilityProblematicFilesTab.exclusionAcceptButton.click();
-    await this.utilityProblematicFilesTab.exclusionConfirmDialog.waitFor({ state: 'hidden', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.exclusionConfirmDialog, { state: 'hidden', timeout: 60000 });
     await this.utilityProblematicFilesTab.waitForPageCondition((selectors) => (
       !document.querySelector(selectors.overlay)
       && (
@@ -1408,7 +1415,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       () => { acknowledgementSettled = true; },
     );
     await this.utilityProblematicFilesTab.exclusionAcceptButton.click();
-    await this.utilityProblematicFilesTab.exclusionConfirmDialog.waitFor({ state: 'hidden', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.exclusionConfirmDialog, { state: 'hidden', timeout: 60000 });
     this.verifyExclusionRequest(await requestStarted);
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,
@@ -1425,8 +1432,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   }
 
   async waitForOptimisticAlbumRemoval(albumTitle) {
-    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle)
-      .waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(this.utilityProblematicFilesTab.listItemByTitle(albumTitle), { state: 'detached', timeout: 60000 });
   }
 
   async readRepairProgressOverlayVisible() {
@@ -1448,6 +1454,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     }
     await this.utilityProblematicFilesTab.activeListItem.scrollIntoViewIfNeeded();
     await this.utilityProblematicFilesTab.waitForSearchProjection(await this.readSearchQuery(), { requireSettledRange: true });
+    // parity-check: allow-read-only-measurement-evaluate -- records one snapshot of the list, its later mutation count and what it showed when the overlay appeared; listens only
     this.mutationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const list = document.querySelector(selectors.listSelector);
       const active = document.querySelector(selectors.activeSelector);
@@ -1515,7 +1522,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       };
       const overlayObserver = new MutationObserver(readWhileOverlaid);
       overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
-      return Object.assign(snapshot, { observer, overlayObserver });
+      snapshot.observer = observer;
+      snapshot.overlayObserver = overlayObserver;
+      snapshot.stop = () => {
+        observer.disconnect();
+        overlayObserver.disconnect();
+      };
+      return snapshot;
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       activeSelector: this.utilityProblematicFilesTab.activeListItemSelector,
@@ -1558,14 +1571,21 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       activeCount: await tab.activeListItem.count(),
       detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
     };
-    await this.mutationObservation?.dispose();
-    this.mutationObservation = null;
+    await this.stopMutationContinuityObservation();
     return result;
+  }
+
+  // Ends the observers prepareSelectedMutationContinuity started; call it in a finally.
+  async stopMutationContinuityObservation() {
+    const observation = this.mutationObservation;
+    this.mutationObservation = null;
+    await stopPageRecorder(observation);
   }
 
   // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
   // user sees is checked even when no render follows it.
   async startNavigationRenderObservation(options = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the selection, list window, detail text and overlay at each list or detail mutation; reads the selection by the app's getter
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {
@@ -1582,6 +1602,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
             .some(row => row.getAttribute('data-problematic-album-key') === selectedKey),
           detailMutation: mutations.some(mutation => ['childList', 'characterData'].includes(mutation.type)
             && (detail === mutation.target || detail?.contains(mutation.target))),
+          // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
           runtimeKey: String(typeof getSelectedProblematicAlbum === 'function'
             ? getSelectedProblematicAlbum()?.key || '' : ''),
           detailTitle: String(detail?.querySelector(selectors.detailTitleSelector)?.textContent || '').trim(),

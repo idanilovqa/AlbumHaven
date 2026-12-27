@@ -754,6 +754,7 @@
     "js/runtime/render-markup-helpers.js": {
       "requires": [
         "js/navigation-tree.js",
+        "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/markup-format-helpers.js",
@@ -1163,6 +1164,7 @@
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-main-interactions.js",
         "js/runtime/library-live-events.js",
@@ -1496,6 +1498,7 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/preview-move-attention.js",
+        "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/track-modal-lightbox-helpers.js",
@@ -1694,6 +1697,7 @@
         "js/runtime/loop-edit-session-expiry.js",
         "js/runtime/loop-range-controls.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/playback-engine.js",
         "js/runtime/playback-ownership-helpers.js",
@@ -1715,6 +1719,7 @@
       "requires": [
         "js/runtime/compact-player-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/playback-control-cluster.js",
         "js/runtime/playback-ownership-helpers.js",
         "js/runtime/player-and-waveform.js",

@@ -1,4 +1,5 @@
 import { expect, test as performanceTest } from '../support/performanceFixtures.js';
+import { startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   expectPostgresLibraryBrowseTelemetry,
@@ -89,11 +90,19 @@ const SEARCH_BROWSE_BUDGET = Object.freeze(
 const SEARCH_POPULATED_BUDGET = Object.freeze(
   performanceTimingBudget('search-browse.searchPopulatedReadyMs'),
 );
-const SEARCH_AUTO_SELECTION_BUDGET = Object.freeze(
-  performanceTimingBudget('search-all-artists-local-managed-chrome.searchAutoSelectionMs'),
+// A first use and a repeated search are measures of their own, so the repeated one is not judged by a limit the
+// first use sets.
+const FIRST_USE_AUTO_SELECTION_BUDGET = Object.freeze(
+  performanceTimingBudget('search-browse.firstUseSearchAutoSelectionMs'),
 );
-const SEARCH_GALLERY_BUDGET = Object.freeze(
-  performanceTimingBudget('search-all-artists-local-managed-chrome.searchGalleryReadyMs'),
+const FIRST_USE_GALLERY_BUDGET = Object.freeze(
+  performanceTimingBudget('search-browse.firstUseSearchGalleryReadyMs'),
+);
+const REPEATED_AUTO_SELECTION_BUDGET = Object.freeze(
+  performanceTimingBudget('search-browse.repeatedSearchAutoSelectionMs'),
+);
+const REPEATED_GALLERY_BUDGET = Object.freeze(
+  performanceTimingBudget('search-browse.repeatedSearchGalleryReadyMs'),
 );
 
 test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
@@ -126,6 +135,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     let coldSearchCoversMs = 0;
     let coldSearchAutoSelectionPromise = null;
     let coldSearchGalleryReadyPromise = null;
+    startClock();
     const searchReadyMs = await stepLogger.step('Search from the visible UI and wait for query results', async () => {
       await searchToolbarActions.search(searchQuery, {
         recordSubmissionBoundary() {
@@ -136,6 +146,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - searchSubmittedAt);
           coldSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),
@@ -170,6 +181,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
       coldSearchCoversMs = Date.now() - searchSubmittedAt;
       return coldSearchCoversMs;
     });
+    await stopClock();
     await stepLogger.step('Clear the first-use search and restore the warm root', async () => {
       await searchToolbarActions.clearSearch({ submitWithEnter: true });
       await searchToolbarActions.waitForQuery('', { timeout: 120000 });
@@ -184,6 +196,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     let warmSearchAutoSelectionPromise = null;
     let warmSearchGalleryReadyPromise = null;
     await stepLogger.step('Repeat the exact artist search from the warm root', async () => {
+      startClock();
       await searchToolbarActions.search(searchQuery, {
         recordSubmissionBoundary() {
           warmSearchSubmittedAt = Date.now();
@@ -192,6 +205,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - warmSearchSubmittedAt);
           warmSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),
@@ -220,6 +234,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
         timeout: 120000,
       });
       warmSearchCoversMs = Date.now() - warmSearchSubmittedAt;
+      await stopClock();
     });
 
     const searchPayload = await readRuntimeView(page);
@@ -309,31 +324,6 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
       viewDataSource: searchPayload.view_data_source,
     });
 
-    expectTimingBudget(
-      expect.soft,
-      coldSearchAutoSelectionMs,
-      SEARCH_AUTO_SELECTION_BUDGET,
-      'First-use search exact tree auto-selection',
-    );
-    expectTimingBudget(
-      expect.soft,
-      coldSearchGalleryReadyMs,
-      SEARCH_GALLERY_BUDGET,
-      'First-use search structurally correct gallery readiness',
-    );
-    expectTimingBudget(
-      expect.soft,
-      warmSearchAutoSelectionMs,
-      SEARCH_AUTO_SELECTION_BUDGET,
-      'Repeated search exact tree auto-selection',
-    );
-    expectTimingBudget(
-      expect.soft,
-      warmSearchGalleryReadyMs,
-      SEARCH_GALLERY_BUDGET,
-      'Repeated search structurally correct gallery readiness',
-    );
-
     searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
       SEARCH_BROWSE_BUDGET.metricId,
       'searchBrowseReadyMs',
@@ -358,6 +348,47 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
         searchPopulatedReadyMs,
         SEARCH_POPULATED_BUDGET,
         'Search matching album and visible artwork readiness',
+      ),
+    );
+    // After the two rows above: the published page shows a report's first row.
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      FIRST_USE_AUTO_SELECTION_BUDGET.metricId,
+      'firstUseSearchAutoSelectionMs',
+      expectTimingBudget(
+        expect.soft,
+        coldSearchAutoSelectionMs,
+        FIRST_USE_AUTO_SELECTION_BUDGET,
+        'First-use search exact tree auto-selection',
+      ),
+    );
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      FIRST_USE_GALLERY_BUDGET.metricId,
+      'firstUseSearchGalleryReadyMs',
+      expectTimingBudget(
+        expect.soft,
+        coldSearchGalleryReadyMs,
+        FIRST_USE_GALLERY_BUDGET,
+        'First-use search structurally correct gallery readiness',
+      ),
+    );
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      REPEATED_AUTO_SELECTION_BUDGET.metricId,
+      'repeatedSearchAutoSelectionMs',
+      expectTimingBudget(
+        expect.soft,
+        warmSearchAutoSelectionMs,
+        REPEATED_AUTO_SELECTION_BUDGET,
+        'Repeated search exact tree auto-selection',
+      ),
+    );
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      REPEATED_GALLERY_BUDGET.metricId,
+      'repeatedSearchGalleryReadyMs',
+      expectTimingBudget(
+        expect.soft,
+        warmSearchGalleryReadyMs,
+        REPEATED_GALLERY_BUDGET,
+        'Repeated search structurally correct gallery readiness',
       ),
     );
     searchBrowseFocusedLocalReport.recordContractCompletion();

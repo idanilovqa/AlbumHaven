@@ -59,17 +59,20 @@ function matrixLine(definition, key) {
   return `        ${key}: \${{ fromJSON(${output} != '[]' && ${output} || '["none"]') }}`;
 }
 
-// A split definition's units when a file names them (unitsFile): each leg of tests/ci/android-connected-jobs.json as the
-// matrix takes it, {job, title, api}. Null for one whose units a run's input holds (unitsFrom).
+// A split definition's units as the matrix takes them, when this file or another names them: listed here (units: a
+// Python shard's number, an Android unit leg's {leg, title}), or each leg of tests/ci/android-connected-jobs.json
+// (unitsFile: {job, title, api}). Null for one whose units a run's input holds (unitsFrom).
 function unitsOf(original) {
-  const { unitsFile } = WAVES.split[original];
+  const { units, unitsFile } = WAVES.split[original];
+  if (units) return units;
   if (!unitsFile) return null;
   return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', unitsFile), 'utf8')).jobs
     .map(({ id, title, api }) => ({ job: id, title, api }));
 }
 
-// A unit as the lists carry it: a performance shard's name, an instrumentation leg's {job, title, api}.
-const unitName = (unit) => String(unit && typeof unit === 'object' ? unit.job : unit);
+// A unit as the lists carry it: a performance or phone shard's name, a Python shard's number, an instrumentation leg's
+// {job, title, api}, an Android unit leg's {leg, title}, a functional job's plan entry {name, ...}.
+const unitName = (unit) => String(unit && typeof unit === 'object' ? unit.job ?? unit.leg ?? unit.name : unit);
 
 // One split definition in a gate. lists: each definition's units from review_scope; universe: every unit the original
 // runs this run; runs: whether the original is expected to run (selected, trusted, not reused). Each unit is in exactly

@@ -393,6 +393,21 @@
       "rollback": "Revert the once-read cover and versioned-asset index with its running byte total and the in-place fill batch; each save message then lists every kept cache entry again, sums every kept cover per kept cover, and copies the whole unseen-cover backlog. No data or API change."
     },
     {
+      "id": "js:app-copy-worker.js#answeredOrKept",
+      "action": "One 10 s no-answer wait per unversioned asset or cover request, cleared at the answer and skipped while the server is known unavailable; it sends no request",
+      "entrypoints": [
+        "js:music_app/static/js/app-copy-worker.js#answeredOrKept:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/app-copy-worker.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:app-copy-worker.js#answeredOrUnreachable",
       "action": "One 10 s no-answer wait at a time per browser navigation, versioned asset the copy lacks, or library data request; each wait sends one reachability check 2 s before it ends, and only a check that fails to connect or gets no answer either gives the request up",
       "entrypoints": [
@@ -1160,6 +1175,21 @@
       "proof": "static"
     },
     {
+      "id": "js:inline/app-copy-offline-line.js#startReadOnly",
+      "action": "On a page shown from the copy, once: when the deferred scripts have run without app-copy.js, show the Offline line",
+      "entrypoints": [
+        "js:music_app/static/js/inline/app-copy-offline-line.js#startReadOnly:event:DOMContentLoaded"
+      ],
+      "owners": [
+        "music_app/static/js/inline/app-copy-offline-line.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:inline/app-copy-offline-line.js#check",
       "action": "On a copy shown after no answer, until app-copy.js runs: one /health check every 2 s, each given up after 3 s, stopping at the first answer, which hides the Offline line",
       "entrypoints": [
@@ -1588,6 +1618,28 @@
       "testIdentity": "bounded interaction: each progressive track-table frame appends one batch of rows at any table size",
       "performanceTargets": [],
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
+    },
+    {
+      "id": "js:runtime/album-track-table.js#keepAlbumTrackTableRowRevealed",
+      "action": "Hold the found loose track in view while it flashes: one row revealed again when the list's height changes; released by the user's wheel, touch, press or key, or by its timer",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:keydown",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:pointerdown",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:touchstart",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:wheel",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:observer:ResizeObserver",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "delta",
+      "proof": "static"
     },
     {
       "id": "js:runtime/album-track-table.js#renderAlbumTrackTableProgressively",
@@ -4950,7 +5002,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow",
-      "action": "Read one window of the root artist tree by rank (or around an artist) that the scrolled sidebar shows but does not hold; a scope not yet published waits for its publication",
+      "action": "Read one window of the root artist tree by rank (or around an artist: a selection to reveal, or the name an exact search typed) that the sidebar shows or needs but does not hold; a scope not yet published waits for its publication",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow:request:fetchArtistTree"
       ],
@@ -8288,6 +8340,64 @@
       ],
       "owners": [
         "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/render-markup-helpers.js#endSidebarRowPress",
+      "action": "Draw the tree rebuild that a pressed row held, on the timer the end of the press schedules",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#endSidebarRowPress:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js",
+        "music_app/static/js/runtime/core-state-and-helpers.js",
+        "music_app/static/js/navigation-tree.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 400,
+        "production": 14000
+      },
+      "budgets": {
+        "itemsVisited": 160,
+        "renderCommits": 1,
+        "domMutations": 1,
+        "markupBytes": 66500,
+        "domQueries": 2,
+        "animationFrames": 1,
+        "listeners": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/sidebar-row-press.test.js",
+      "testIdentity": "bounded interaction: a rebuild held under a pressed row renders only the tree window at 14,000 artists",
+      "performanceTargets": [
+        "artist-tree-scroll-navigation"
+      ],
+      "rollback": "Revert the press hold in render-markup-helpers.js and its redraw option in core-state-and-helpers.js; the tree then rebuilds under a pressed row again and this entry is removed with it."
+    },
+    {
+      "id": "js:runtime/render-markup-helpers.js#ensureSidebarRowPressListeners",
+      "action": "Mark a press on a tree row, and end it at pointerup, pointercancel or window blur",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:blur",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointercancel",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerdown",
+        "js:music_app/static/js/runtime/render-markup-helpers.js#ensureSidebarRowPressListeners:event:pointerup"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/render-markup-helpers.js"
       ],
       "rules": [
         "BI-03"
@@ -16843,6 +16953,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh",
+      "action": "Run refresh BulkSaveStatistics._may_refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics.refresh",
+      "action": "Run refresh BulkSaveStatistics.refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cache.py#_refresh_local_cover_inventory_after_selection",
       "action": "Run refresh _refresh_local_cover_inventory_after_selection",
       "entrypoints": [
@@ -16927,6 +17069,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/catch_up_progress.py#CatchUpProgress._watch",
+      "action": "Once a minute while one library change catch-up pass runs, log its phase, time stepped aside and its thread's innermost app frames (one thread per pass, ends with it)",
+      "entrypoints": [
+        "py:music_app/services/catch_up_progress.py#CatchUpProgress._watch:background:while"
+      ],
+      "owners": [
+        "music_app/services/catch_up_progress.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -19724,6 +19882,69 @@
       "proof": "static"
     },
     {
+      "id": "py:services/library_watch_worker.py#run_recover_job",
+      "action": "Re-arm the watching worker's watcher after a full rescan, then clear the watcher problems that scan resolved",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#run_recover_job:worker:job:job library.watch.recover"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 64,
+        "production": 2000
+      },
+      "budgets": {
+        "returned_rows": 2,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_worker_watch_recovery_postgres.py::test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "testIdentity": "test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "rollback": "The recovery reads the configured roots and re-arms one watcher; work per library track would make sql_statements grow with the library and fail this contract. Reverting the job kind removes the entry."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watcher_configured",
+      "action": "Run watcher watcher_configured",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watcher_configured:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watching_here",
+      "action": "Answer whether this process holds the running library watcher (one in-memory read, asked before each claim)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watching_here:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:services/library_watch_worker.py#web_watch_announcements",
       "action": "Apply a worker watcher publication or cover-path announcement through web's own after-commit (the event's albums and paths only)",
       "entrypoints": [
@@ -20113,6 +20334,22 @@
       "command": "python -m pytest tests/py/test_musicbrainz_artist_lists_bounded_postgres.py::test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "testIdentity": "test_live_musicbrainz_artist_lists_read_one_page_of_rows",
       "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them, probing album presence per artist by index; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
+    },
+    {
+      "id": "py:services/musicbrainz_artist_sync.py#run_wake_job",
+      "action": "A MusicBrainz sync web recorded wakes the worker process's artist sync (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_sync.py#run_wake_job:worker:job:job musicbrainz.artist_sync.wake"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_artist_sync.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
     },
     {
       "id": "py:services/musicbrainz_enrichment.py#MusicBrainzEnrichmentScheduler.schedule",
@@ -22051,7 +22288,25 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 61,
+        "open_calls": 0,
+        "media_parses": 0,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "testIdentity": "test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "rollback": "Revert the recovery that leaves files alone whose tag write broke off, with its contract."
     },
     {
       "id": "py:services/tag_edit_recovery.py#reconcile_unfinished_tag_edit_intents_on_startup",
@@ -22231,6 +22486,132 @@
       ],
       "owners": [
         "music_app/services/waveform_peaks.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#WorkerCoverControl.refresh",
+      "action": "Web queues Utilities > Fetch covers for the worker (worker mode): one keyed upsert",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#WorkerCoverControl.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#WorkerCoverControl.watcher",
+      "action": "Web queues the cover lookup for tracks a committed reconcile added (worker mode): one job per 200 paths of that commit",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#WorkerCoverControl.watcher:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#_CoverStateAnnouncer._run",
+      "action": "The worker announces its cover run fields to web when they change: one comparison in memory each second, one statement per change",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#_CoverStateAnnouncer._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#run_cancel_job",
+      "action": "Cancel from web stops the cover run on the worker's library state (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_cancel_job:worker:job:job covers.cancel"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#run_refresh_job",
+      "action": "Utilities > Fetch covers as the worker's covers-lane job (worker mode): the start web's route makes in process, on the worker's library state; the batch itself runs on the cover executor under its own entries",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_refresh_job:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "builder_calls": 1
+      },
+      "growth": {
+        "metric": "builder_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_batch_bounded_contracts.py::test_worker_fetch_covers_job_contract_only_reserves_the_batch_at_production_track_count",
+      "testIdentity": "test_worker_fetch_covers_job_contract_only_reserves_the_batch_at_production_track_count",
+      "rollback": "Revert the commit that moves cover batches to the worker; in-process mode keeps the route's own contract."
+    },
+    {
+      "id": "py:services/worker_library.py#run_watcher_job",
+      "action": "The cover lookup for a reconcile's added tracks as the worker's covers-lane job (worker mode): queues the paths of its payload (at most 200) on the worker's library state",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#run_watcher_job:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/worker_library.py#start_manual_cover_refresh_in_worker",
+      "action": "Utilities > Fetch covers in worker mode: web answers from the cover fields the worker announced and queues one row",
+      "entrypoints": [
+        "py:music_app/services/worker_library.py#start_manual_cover_refresh_in_worker:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/worker_library.py"
       ],
       "rules": [
         "BI-07",

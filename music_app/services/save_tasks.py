@@ -103,15 +103,18 @@ def structural_tag_edit_resource_keys(
 def acquire_structural_tag_edit_reservation(
     resource_keys: set[str],
     *,
+    caller: str = "unnamed",
     cancel_event: Event | None = None,
 ) -> MediaWriteReservation | None:
-    return _media_writes().acquire(resource_keys, cancel_event=cancel_event)
+    return _media_writes().acquire(resource_keys, caller=caller, cancel_event=cancel_event)
 
 
 async def acquire_structural_tag_edit_reservation_async(
     resource_keys: set[str],
+    *,
+    caller: str = "unnamed",
 ) -> MediaWriteReservation:
-    return await _media_writes().acquire_async(resource_keys)
+    return await _media_writes().acquire_async(resource_keys, caller=caller)
 
 
 def _rebase_committed_structural_entry_changes(
@@ -1153,8 +1156,8 @@ def finalize_structural_tag_edit_save_task(
         if timing_recorder is not None and callable(log_info):
             snapshot = timing_recorder.snapshot()
             log_info(
-                "Edit Tags save timings files=%d phases=%s postgres_commit_stages=%s gc_pause_ms=%s",
-                len(changed_paths), snapshot["phase_timings_ms"],
+                "Edit Tags save timings files=%d phases=%s media_write_stages=%s postgres_commit_stages=%s gc_pause_ms=%s",
+                len(changed_paths), snapshot["phase_timings_ms"], snapshot["media_write_stages_ms"],
                 snapshot["postgres_commit_stages_ms"], timing_recorder.gc_pause_report(),
             )
     finally:

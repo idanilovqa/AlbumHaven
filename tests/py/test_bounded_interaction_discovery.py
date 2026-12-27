@@ -1663,3 +1663,187 @@ def route(request):
         "library-sql:local_artists",
         "library-sql:local_tracks",
     ]
+
+
+_FENCED_SET = "select t.id from library.local_tracks t where t.album_id = any(%(ids)s) offset 0"
+
+
+@pytest.mark.parametrize("sql", [
+    # Keyed by the outer row.
+    "select 1 from songs cross join lateral (select t.id from library.local_tracks t where t.id = songs.id offset 0) t",
+    # Members of a union inside a lateral.
+    f"select 1 from songs cross join lateral (({_FENCED_SET}) union ({_FENCED_SET})) t",
+    # The only item of its FROM, and a member of a union that is.
+    f"select t.id from ({_FENCED_SET}) t where t.id > 0",
+    f"select c.id from (({_FENCED_SET}) union ({_FENCED_SET})) c order by c.id limit 1",
+    # Not a FROM item.
+    f"select 1 from songs where exists ({_FENCED_SET})",
+    # Every join partner is a lateral.
+    f"select 1 from ({_FENCED_SET}) t cross join lateral (select 1 from library.local_track_files f"
+    " where f.track_id = t.id offset 0) f where true",
+    # Only in a comment.
+    f"select 1 from songs -- join ({_FENCED_SET}) t on true\n where true",
+])
+def test_a_fenced_subquery_that_is_keyed_or_alone_is_not_a_fenced_set_join(sql):
+    assert discovery._fenced_set_joins(sql) == []
+
+
+@pytest.mark.parametrize("sql", [
+    f"select 1 from songs join ({_FENCED_SET}) t on t.id = songs.id",
+    f"select 1 from songs left join ({_FENCED_SET}) t on t.id = songs.id",
+    f"select 1 from songs, ({_FENCED_SET}) t where t.id = songs.id",
+    f"select 1 from ({_FENCED_SET}) t join songs on t.id = songs.id",
+    f"select 1 from ({_FENCED_SET}) t cross join lateral (select 1) one join songs on t.id = songs.id",
+])
+def test_a_fenced_subquery_joined_as_a_set_is_a_fenced_set_join(sql):
+    assert discovery._fenced_set_joins(sql) == [sql.index("offset 0")]
+
+
+def test_a_fenced_set_join_is_rejected_in_any_runtime_module_at_its_own_line(tmp_path: Path):
+    _write(tmp_path, "music_app/services/example.py", '''
+_TRACKS = "select t.id from library.local_tracks t where t.album_id = any(%(ids)s)"
+
+
+def held_sql():
+    return f"""
+      select other.id from songs
+      join ({_TRACKS} offset 0) other on other.id = songs.id"""
+''')
+    hazards = discovery._fenced_set_join_hazards(tmp_path, None)
+    assert [(hazard["rule"], hazard["path"], hazard["function"], hazard["line"], hazard["reject"])
+            for hazard in hazards] == [("BI-21", "music_app/services/example.py", "held_sql", 8, True)]
+    assert "lateral" in hazards[0]["witness"] and "materialized CTE" in hazards[0]["witness"]
+
+
+def test_sql_text_names_the_modules_that_run_it_and_the_entrypoints_that_reach_them(tmp_path: Path):
+    """A statement's cost changes with its text, wherever that text is kept."""
+    _write(tmp_path, "music_app/services/links.py", """
+LINK_CTES = "links as (select id from library.links)"
+MESSAGE = "Select a folder first."
+def linked_sql(kind):
+    text = f"select id from library.links where kind = {kind}"
+    return text
+def refresh_all_links(connection):
+    connection.execute("with " + LINK_CTES + " select 1")
+""")
+    # Two steps: the text is built into another module's constant, which a third module runs.
+    _write(tmp_path, "music_app/services/publication.py", """
+from music_app.services import links
+_PUBLISH_SQL = f"with {links.LINK_CTES} insert into library.published select id from links"
+""")
+    _write(tmp_path, "music_app/services/direct.py", """
+def refresh_direct(connection):
+    from music_app.services.links import LINK_CTES, MESSAGE
+    connection.execute("with " + LINK_CTES + " select 1")
+def rows(connection):
+    from music_app.services.links import linked_sql
+    return connection.execute(linked_sql("a")).fetchall()
+""")
+    _write(tmp_path, "music_app/services/runner.py", """
+from music_app.services.publication import _PUBLISH_SQL
+def _row_writer(connection):
+    def write_rows():
+        connection.execute(_PUBLISH_SQL)
+    return write_rows
+def refresh_publication(connection):
+    write = _row_writer(connection)
+    write()
+""")
+    _write(tmp_path, "music_app/services/readers.py", """
+from music_app.services.direct import rows
+from music_app.services.links import MESSAGE
+def refresh_rows(connection):
+    return rows(connection)
+def refresh_message(LINK_CTES):
+    return MESSAGE, LINK_CTES
+""")
+
+    assert discovery.analyze_python_repository(tmp_path)["sqlText"] == {
+        "music_app/services/links.py": {
+            "runners": ["music_app/services/direct.py", "music_app/services/runner.py"],
+            "entrypoints": [
+                "py:music_app/services/direct.py#refresh_direct:refresh:name",
+                "py:music_app/services/readers.py#refresh_rows:refresh:name",
+                "py:music_app/services/runner.py#refresh_publication:refresh:name",
+            ],
+        },
+        "music_app/services/publication.py": {
+            "runners": ["music_app/services/runner.py"],
+            "entrypoints": ["py:music_app/services/runner.py#refresh_publication:refresh:name"],
+        },
+    }
+
+
+def test_a_fragment_another_module_puts_into_a_statement_is_sql_text(tmp_path: Path):
+    """`regexp_replace(...)` says nothing about SQL by itself: the statement it is put into does."""
+    _write(tmp_path, "music_app/services/pattern.py", "SEPARATOR = '[/]+'\nUNRELATED = 'pages'\n")
+    _write(tmp_path, "music_app/services/folders.py", """
+from music_app.services.pattern import SEPARATOR
+def folder_sql(alias):
+    return f"regexp_replace({alias}.path, '{SEPARATOR}', '')"
+""")
+    _write(tmp_path, "music_app/services/pages.py", """
+from music_app.services.folders import folder_sql
+from music_app.services.pattern import UNRELATED
+def refresh_pages(connection):
+    folder = folder_sql("item")
+    connection.execute(f"select {folder} from library.items item")
+    return UNRELATED
+""")
+
+    used = {"runners": ["music_app/services/pages.py"], "entrypoints": ["py:music_app/services/pages.py#refresh_pages:refresh:name"]}
+    assert discovery.analyze_python_repository(tmp_path)["sqlText"] == {
+        "music_app/services/folders.py": used,
+        "music_app/services/pattern.py": used,
+    }
+
+
+def test_a_callback_handed_to_a_constructor_reaches_what_it_runs(tmp_path: Path):
+    """A route builds a service from callbacks and never calls the module that runs the statement by name."""
+    _write(tmp_path, "music_app/services/link_text.py", "LINK_CTES = 'links as (select id from library.links)'\n")
+    _write(tmp_path, "music_app/services/publication.py", """
+from music_app.services.link_text import LINK_CTES
+def write_links(connection):
+    connection.execute("with " + LINK_CTES + " select 1")
+""")
+    _write(tmp_path, "music_app/services/inventory.py", """
+from music_app.services.publication import write_links
+def persist_moved(connection):
+    write_links(connection)
+""")
+    _write(tmp_path, "music_app/services/combine.py", """
+from music_app.services.inventory import persist_moved
+class CombineService:
+    def __init__(self, *, publish):
+        self._publish = publish
+    def combine(self):
+        return self._publish(moves=())
+def combine_service(connection):
+    return CombineService(publish=lambda **values: persist_moved(connection, **values))
+""")
+    _write(tmp_path, "music_app/services/later.py", "def rebuild():\n    pass\n")
+    _write(tmp_path, "music_app/routes/albums.py", """
+import threading
+from music_app.services.combine import combine_service
+from music_app.services import later
+@router.post('/combine')
+def combine(connection):
+    hooks = {"after": persist_later}
+    threading.Thread(target=later.rebuild).start()
+    return combine_service(connection).combine(), hooks
+def persist_later():
+    pass
+@router.get('/plain')
+def plain():
+    return []
+""")
+
+    found = discovery.analyze_python_repository(tmp_path)
+    combine = "py:music_app/routes/albums.py#combine:route:POST /combine"
+    assert found["sqlText"]["music_app/services/link_text.py"]["entrypoints"] == [combine]
+    # What it may reach is wider than what selects it; work handed to a thread is an entrypoint of its own.
+    assert found["reached"][combine] == [
+        "music_app/routes/albums.py", "music_app/services/combine.py", "music_app/services/inventory.py",
+        "music_app/services/link_text.py", "music_app/services/publication.py",
+    ]
+    assert found["reached"]["py:music_app/routes/albums.py#plain:route:GET /plain"] == ["music_app/routes/albums.py"]

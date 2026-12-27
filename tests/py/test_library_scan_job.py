@@ -6,7 +6,7 @@ import threading
 import pytest
 
 import json
-from music_app.services import library_scan_job, state as state_service
+from music_app.services import library_scan_job, library_watch_worker, state as state_service
 from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY
 from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY
 
@@ -20,8 +20,8 @@ class _FakeControl:
     def scan_worker_running(self):
         return self.running
 
-    def enqueue(self, *, force, scan_mode):
-        self.enqueued.append({"force": force, "scan_mode": scan_mode})
+    def enqueue(self, *, force, scan_mode, **options):
+        self.enqueued.append({"force": force, "scan_mode": scan_mode, **options})
         return len(self.enqueued)
 
     def cancel(self):
@@ -67,6 +67,19 @@ def test_web_queues_the_scan_for_the_worker_and_runs_none_itself(web_state):
     assert state_service.start_background_refresh_for_state(library_state, {}, _Logger()) is False, (
         "a second start while one runs is refused, as in process")
     assert len(control.enqueued) == 1
+
+
+def test_what_the_user_asked_of_the_scan_goes_with_its_job_not_into_webs_memory(web_state):
+    library_state, control, _submitted = web_state
+
+    state_service.start_background_refresh_for_state(
+        library_state, {}, _Logger(), force=True, scan_mode="manual_full_rescan",
+        accepted_state_updates={"user_requested_cover_retry": True, "rescan_ignore_existing_cache": True})
+
+    assert control.enqueued == [{"force": True, "scan_mode": "manual_full_rescan",
+                                 "user_requested_cover_retry": True, "rescan_ignore_existing_cache": True}]
+    assert not library_state.get("rescan_ignore_existing_cache") and not library_state.get("user_requested_cover_retry"), (
+        "web runs no scan that would use them: left in its memory they would join a later, unrelated scan")
 
 
 def test_without_a_scan_worker_web_starts_nothing_and_says_why(web_state):
@@ -131,6 +144,31 @@ def test_a_root_change_saved_during_a_worker_scan_queues_the_forced_scan_after_i
     assert QUEUED_ROOT_CHANGE_KEY not in library_state, "the queue holds it, not web's memory"
 
 
+def test_web_keeps_no_library_copy_in_worker_mode(web_state):
+    """A save in web published its files and albums into web's copy. With the scan in the worker nothing ever
+    loads that copy, so a save left a partial one: an album with only its saved tracks, a file count of one."""
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+    from music_app.services.library_album_index import (
+        merge_file_cache_entries, publish_library_albums, replace_library_albums,
+    )
+
+    library_state, _control, _submitted = web_state
+    entry = {"path": "C:/m/a/1.flac", "album": "A", "album_artist": "X", "artist": "X", "title": "one"}
+
+    merged = merge_file_cache_entries(library_state, {"C:/m/a/1.flac": entry})
+    rebuild_affected_albums_in_state(library_state, {}, merged, {"C:/m/a/1.flac"}, set())
+    replace_library_albums(library_state, [], [object()], sort_key=id)
+    publish_library_albums(library_state, [object()])
+
+    assert merged == {"C:/m/a/1.flac": entry}, "the save still gets the entries it committed"
+    assert library_state["file_cache"] == {} and library_state["albums"] == []
+
+    own_state = state_service.empty_library_state()  # in process, and the worker's own scan state
+    merge_file_cache_entries(own_state, {"C:/m/a/1.flac": entry})
+    publish_library_albums(own_state, ["album"])
+    assert own_state["file_cache"] == {"C:/m/a/1.flac": entry} and own_state["albums"] == ["album"]
+
+
 def test_web_shutdown_leaves_the_worker_scan_running(web_state):
     from music_app.services.runtime_shutdown import _request_runtime_shutdown_for_state
 
@@ -174,10 +212,9 @@ def test_web_copies_the_announced_scan_fields_and_runs_the_owners_it_keeps():
     assert elapsed["reading"] >= 1.0
 
     handlers[library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT]({"reason": "full_scan"})
-    handlers[library_scan_job.SCAN_WATCH_RECOVERY_ANNOUNCEMENT](
-        {"scan_mode": "manual_full_rescan", "scan_started_at": 5.0, "observed_root_ids": ["a", "b"]})
     assert scheduled == ["full_scan"]
-    assert recovered == [{"scan_mode": "manual_full_rescan", "scan_started_at": 5.0, "observed_root_ids": {"a", "b"}}]
+    assert recovered == [], "the watcher's recovery is the watching worker's job, never web's"
+    assert "scan_watch_recovery" not in handlers
 
     library_state["relation_projection_rebuild_reason"] = "healthy"
     library_state["relation_projection_ready"] = True
@@ -202,20 +239,45 @@ def test_the_worker_scan_announces_its_progress_and_web_owned_callbacks(monkeypa
         library_state.update({"scan_in_progress": False, "scan_outcome": "completed", "scan_phase": "idle"})
 
     monkeypatch.setattr(state_service, "_refresh_library_worker", scan)
+    queued = []
+    monkeypatch.setattr(library_watch_worker, "recover_after_scan",
+                        lambda _config, **fields: queued.append(fields))
     context = _Context({"force": True, "scan_mode": "manual_full_rescan"})
 
     library_scan_job.run_scan_job(context)
 
     announced = database.announced
     kinds = [kind for kind, _fields in announced]
-    assert kinds[:3] == [library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT,
-                         library_scan_job.SCAN_WATCH_RECOVERY_ANNOUNCEMENT,
+    assert kinds[:2] == [library_scan_job.SCAN_MUSICBRAINZ_ANNOUNCEMENT,
                          library_scan_job.SCAN_RELATION_CATCH_UP_ANNOUNCEMENT]
+    # The watcher's recovery is queued for the worker that watches: one row, not an announcement to web.
+    assert queued == [{"scan_mode": "manual_full_rescan", "scan_started_at": 1.0, "observed_root_ids": {"root"}}]
     last = [fields["fields"] for kind, fields in announced if kind == library_scan_job.SCAN_STATE_ANNOUNCEMENT][-1]
     assert last["scan_in_progress"] is False and last["scan_outcome"] == "completed"
     assert last["scan_processed"] == 5 and "file_cache" not in last
-    assert announced[1][1]["observed_root_ids"] == ["root"]
     assert context.recorded_progress["phase"] == "idle"
+
+
+def test_the_worker_scan_runs_with_what_the_user_asked_of_it(monkeypatch):
+    database = _FakeDatabase(job_state="running")
+    monkeypatch.setattr(library_scan_job, "_connection", database.connection)
+    monkeypatch.setattr(library_scan_job, "SYNC_SECONDS", 0.01)
+    monkeypatch.setattr(library_scan_job, "_hydrated_library_state",
+                        lambda _config, _logger: state_service.empty_library_state())
+    seen = []
+
+    def scan(library_state, _config, _logger, _force, request_relation_catch_up=None):
+        seen.append((bool(library_state.get("rescan_ignore_existing_cache")),
+                     bool(library_state.get("user_requested_cover_retry"))))
+        library_state.update({"scan_in_progress": False, "scan_outcome": "completed", "scan_phase": "idle"})
+
+    monkeypatch.setattr(state_service, "_refresh_library_worker", scan)
+
+    library_scan_job.run_scan_job(_Context({"force": True, "scan_mode": "manual_full_rescan",
+                                            "rescan_ignore_existing_cache": True, "user_requested_cover_retry": True}))
+    library_scan_job.run_scan_job(_Context({"force": False, "scan_mode": "background"}))
+
+    assert seen == [(True, True), (False, False)], "a Full Rescan reads every file again; a background scan does not"
 
 
 def test_the_worker_scan_stops_when_web_cancels_its_job(monkeypatch):
@@ -285,3 +347,63 @@ class _FakeDatabase:
                 pass
 
         return Connection()
+
+
+def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(monkeypatch):
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    from music_app.worker.runner import JobStopped
+
+    database = _FakeDatabase(job_state="running")
+    monkeypatch.setattr(library_scan_job, "_connection", database.connection)
+    asked_with = []
+
+    def load(_config, _logger):
+        asked_with.append(_read_stop.get())  # the read is told whom to ask
+        raise ScanCacheReadStopped()
+
+    monkeypatch.setattr(library_scan_job, "_hydrated_library_state", load)
+    monkeypatch.setattr(state_service, "_refresh_library_worker",
+                        lambda *_a, **_k: pytest.fail("a job stopped while loading starts no scan"))
+    context = _Context({"force": True})
+
+    with pytest.raises(JobStopped):
+        library_scan_job.run_scan_job(context)
+
+    assert asked_with == [context.stop_requested]
+    assert database.announced == [], "nothing was announced for a scan that never started"
+
+
+def _library_entries(albums: int, tracks: int = 10) -> dict[str, dict[str, object]]:
+    return {
+        path: {"path": path, "filename": f"{track}.mp3", "title": f"Track {track}", "track_number": track,
+               "artist": f"Artist {album % 50}", "album_artist": f"Artist {album % 50}", "album": f"Album {album}",
+               "year": 2000}
+        for album in range(albums) for track in range(tracks)
+        for path in [f"/music/Artist {album % 50}/Album {album}/{track}.mp3"]
+    }
+
+
+def test_a_stop_during_the_grouping_of_the_loaded_library_ends_it_at_its_next_pause():
+    # A worker stopped while it grouped 160,000 loaded files answered only after the grouping, over 8 s later,
+    # and was killed.
+    from music_app.services.library import build_albums_from_file_cache
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
+
+    entries = _library_entries(200)
+    asked = []
+    with stoppable_snapshot_read(lambda: asked.append(True) or False):
+        assert len(build_albums_from_file_cache(entries)) == 200, "a grouping nobody stops is complete"
+    pauses = len(asked)
+    assert pauses >= 4 * len(entries) // 250, "every pass over the files asks"
+
+    for stop_at in range(1, pauses + 1):
+        asked.clear()
+        with pytest.raises(ScanCacheReadStopped), stoppable_snapshot_read(
+            lambda: asked.append(True) or len(asked) >= stop_at
+        ):
+            build_albums_from_file_cache(entries)
+        assert len(asked) == stop_at, "nothing goes on after the pause that saw the stop"
+
+    asked.clear()
+    build_albums_from_file_cache(entries)
+    assert asked == [], "outside the block nobody is asked"

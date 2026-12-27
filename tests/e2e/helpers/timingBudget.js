@@ -9,6 +9,7 @@ const {
   MAX_GRACE_MS,
   MIN_GRACE_MS,
   listRequiredPerformanceTimingMetricIds,
+  maximumGraceMs,
   minimumGraceMs,
   resolvePerformanceContractName,
   resolveTimingBudget,
@@ -38,7 +39,9 @@ export function defaultPerformanceGraceMs(targetMaximum) {
   return target < 1000 ? MIN_PERFORMANCE_GRACE_MS : MAX_PERFORMANCE_GRACE_MS;
 }
 
-export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeiling } = {}) {
+// A budget resolved from the "ci" contract carries its contractName and follows that contract's grace rule (its
+// ceiling comes from the recorded maximum); one defined in a spec names no contract and keeps the 200-400 ms band.
+export function defineTimingBudget({ metricId, contractName, targetMaximum, graceMs, hardCeiling } = {}) {
   const target = Number(targetMaximum);
   const grace = graceMs === undefined
     ? defaultPerformanceGraceMs(target)
@@ -47,10 +50,10 @@ export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeili
     throw new TypeError(`Timing target must be a finite non-negative number, received ${targetMaximum}.`);
   }
   if (!Number.isFinite(grace)
-    || grace < minimumGraceMs(metricId)
-    || grace > MAX_PERFORMANCE_GRACE_MS) {
+    || grace < minimumGraceMs(metricId, contractName)
+    || grace > maximumGraceMs(contractName)) {
     throw new RangeError(
-      `Timing grace must be between ${minimumGraceMs(metricId)} and ${MAX_PERFORMANCE_GRACE_MS} ms, received ${graceMs}.`,
+      `Timing grace must be between ${minimumGraceMs(metricId, contractName)} and ${maximumGraceMs(contractName)} ms, received ${graceMs}.`,
     );
   }
   return Object.freeze({
@@ -65,8 +68,8 @@ export function defineTimingBudget({ metricId, targetMaximum, graceMs, hardCeili
 // the target and the hard ceiling at once: no grace band, and anything over it is a hard fail. Its
 // metric id names the surface and `continuity` (`<surface>.continuity.<measure>Ms`), so it can never
 // stand in for a page-ready or response budget from the performance-times contract, which keep their
-// 200-400 ms grace through defineTimingBudget, except the owner-approved floors in MIN_GRACE_MS_BY_METRIC
-// (scripts/performance-times-contract.cjs).
+// grace through defineTimingBudget: 200-400 ms in the local contract, except the owner-approved floors in
+// MIN_GRACE_MS_BY_METRIC (scripts/performance-times-contract.cjs), and the rest up to the ceiling in "ci".
 export const STRICT_CONTINUITY_MODE = 'strict-continuity';
 const STRICT_CONTINUITY_METRIC_ID = /^[a-z][a-z0-9-]*\.continuity\.[a-z][A-Za-z0-9]*Ms$/;
 
@@ -113,6 +116,7 @@ export function evaluateTimingBudget(actualMs, contract) {
   const budget = strict ? strictContinuityBudget(contract) : defineTimingBudget(contract);
   const classification = classifyPerformanceThreshold({
     metricId: contract?.metricId,
+    contractName: contract?.contractName,
     units: 'ms',
     actual,
     targetMaximum: budget.targetMaximum,
@@ -133,7 +137,9 @@ export function evaluateTimingBudget(actualMs, contract) {
   };
 }
 
-export function formatTimingBudgetOutcome(label, outcome) {
+// A caller that gives no label still gets a line that names its measure, never "undefined took ...".
+export function formatTimingBudgetOutcome(givenLabel, outcome) {
+  const label = givenLabel || outcome.metricId || 'the measured interaction';
   const actualText = Number.isFinite(outcome.actualMs)
     ? `${Math.round(outcome.actualMs)} ms`
     : 'an invalid timing value';
@@ -151,6 +157,15 @@ export function formatTimingBudgetOutcome(label, outcome) {
   return `HARD FAIL: ${label} took ${actualText}, above the ${outcome.targetMaximum} ms target plus ${outcome.graceMs} ms grace (${outcome.hardCeiling} ms hard ceiling).`;
 }
 
+// The outcome a case reports for a measure it took several times: its slowest value, and a value that could not be
+// measured before any other. `timings` are [label, outcome] pairs.
+export function slowestTimingOutcome(timings, budget) {
+  const outcomes = timings.map(([, outcome]) => outcome).filter((outcome) => outcome.metricId === budget.metricId);
+  if (!outcomes.length) throw new Error(`no timing of ${budget.metricId} was measured`);
+  return outcomes.find((outcome) => !Number.isFinite(outcome.actualMs))
+    || outcomes.reduce((slowest, outcome) => (outcome.actualMs > slowest.actualMs ? outcome : slowest));
+}
+
 export function expectTimingBudget(expect, actualMs, contract, label) {
   const outcome = evaluateTimingBudget(actualMs, contract);
   return expectTimingBudgetOutcome(expect, outcome, label);
@@ -166,4 +181,30 @@ export function expectTimingBudgetOutcome(expect, outcome, label) {
     formatTimingBudgetOutcome(label, outcome),
   ).toBeLessThanOrEqual(outcome.hardCeiling);
   return outcome;
+}
+
+// The key and the contract id suffix of the longest browser main-thread task of the interaction measured as `key`.
+export const longTaskKey = (key) => key.replace(/Ms$/, 'LongTaskMs');
+
+// Judges the longest browser main-thread task of one measured interaction by its own budget; the outcome is its row.
+export function expectLongTaskBudget(expect, measurement, budget, label) {
+  const outcome = evaluateTimingBudget(measurement.maxLongTaskMs, budget);
+  expect(
+    measurement.maxLongTaskMs,
+    `${label} produced a ${measurement.maxLongTaskMs} ms browser main-thread task. `
+      + `Longest tasks: ${JSON.stringify(measurement.longTasks)}. `
+      + `Longest frames: ${JSON.stringify(measurement.longFrames)}`,
+  ).toBeLessThanOrEqual(outcome.hardCeiling);
+  return outcome;
+}
+
+// The report rows of a case that judges each timing where it measures it: [key, label, budget, timingMs] each, written
+// after the case's last judgement, and the report's contract is complete.
+export async function publishJudgedTimings(report, rows) {
+  report.setMetricsPayload(Object.fromEntries(rows.map(([key, , , timingMs]) => [key, timingMs])));
+  for (const [key, label, budget, timingMs] of rows) {
+    await report.recordTimingCheckpoint({ key, label, timingMs });
+    report.recordTerminalTimingOutcome(budget.metricId, key, evaluateTimingBudget(timingMs, budget));
+  }
+  report.recordContractCompletion();
 }

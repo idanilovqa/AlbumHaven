@@ -26,11 +26,11 @@ BATCH = 5  # so the small library takes 2 build batches and the production-size 
 def _counted_store(fixture, monkeypatch):
     """A repository whose owned connections are counted, with every pool lease and loader fallback counted."""
     from music_app.services import library_browse_postgres as browse
-    from music_app.services import loose_track_store
+    from music_app.services import loose_track_store, postgres_connections
 
     monkeypatch.setattr(loose_track_store, "BUILD_BATCH", BATCH)
     monkeypatch.setattr(loose_track_store, "DRAIN_BATCH", BATCH)
-    counted = SimpleNamespace(counts=OperationCounts(), opened=0, loads=[], drains=[])
+    counted = SimpleNamespace(counts=OperationCounts(), opened=0, held=[], loads=[], drains=[])
     repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
     owned = repository._owned_connection_context
 
@@ -47,6 +47,12 @@ def _counted_store(fixture, monkeypatch):
         counted.counts.pool_leases += 1
         with pooled(*args, **kwargs) as connection:
             yield connection
+
+    leased = postgres_connections.leased_connection
+
+    def counted_lease(database_url, *, workload="default", **options):
+        counted.held.append(workload)
+        return leased(database_url, workload=workload, **options)
 
     inventory = repository._inventory_repository
     own_inventory_connection = inventory._connect_to_database
@@ -71,6 +77,7 @@ def _counted_store(fixture, monkeypatch):
 
     monkeypatch.setattr(repository, "_owned_connection_context", counted_owned)
     monkeypatch.setattr(browse, "_pooled_connection", counted_pool)
+    monkeypatch.setattr(postgres_connections, "leased_connection", counted_lease)
     monkeypatch.setattr(inventory, "_connect_to_database", counted_inventory_connection)
     monkeypatch.setattr(loose_track_store, "_load_candidates", counted_load)
     monkeypatch.setattr(loose_track_store, "drain", counted_drain)
@@ -87,10 +94,11 @@ def _count_pass(fixture, counted, measured, run_once, *, builds=False, loose=0):
         marks = connection.execute("select count(*) as marks from library.non_album_track_marks").fetchone()
     assert state["status"] == "ready" and marks["marks"] == 0, "the pass left a ready store and drained every mark"
     drain_batches = len(counted.drains)
-    # The state read, then (a build only) its owner session, its state write and its batch connection, then one
-    # connection per drain batch, the last finding nothing.
-    expected = 1 + (3 if builds else 0) + drain_batches
+    # The state read, then (a build only) its state write and its batch connection, then one connection per drain
+    # batch, the last finding nothing. A build's lock is held on one maintenance lease, whatever its batches.
+    expected = 1 + (2 if builds else 0) + drain_batches
     assert counted.opened == expected, f"opened {counted.opened} connections, expected {expected}"
+    assert counted.held == (['maintenance'] if builds else []), counted.held
     build_loads = counted.loads[: len(counted.loads) - (drain_batches - 1)]
     build_batches = [after - before for before, after in zip(build_loads, build_loads[1:])]
     if builds:
@@ -102,7 +110,7 @@ def _count_pass(fixture, counted, measured, run_once, *, builds=False, loose=0):
 
 
 def _start_counting(counted):
-    counted.opened, counted.loads, counted.drains = 0, [], []
+    counted.opened, counted.held, counted.loads, counted.drains = 0, [], [], []
     counted.counts.sql_statements = counted.counts.pool_leases = 0
 
 
@@ -149,7 +157,7 @@ def _measure_entrypoints(fixture, monkeypatch, tracks) -> dict[str, OperationCou
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert connection.execute("select 1 from library.non_album_track_store_state").fetchone() is None, (
             "a queued drain built the store")
-    assert counted.opened == 1 and counted.loads == [], "it read the state and loaded nothing"
+    assert counted.opened == 1 and counted.held == [] and counted.loads == [], "it read the state and loaded nothing"
     _count_pass(fixture, counted, measured[OWNER], own, builds=True, loose=loose)
     for interaction_id, run_once in ((OWNER, own), (PREWARM, prewarm)):
         mark_every_track()

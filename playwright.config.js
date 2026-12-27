@@ -7,6 +7,13 @@ const {
 const { buildAndAssertProviderWriteSafeEnv } = require('./scripts/playwright-provider-safety.cjs');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
+const { MARKS_FILE_ENV, markInvocation, markProcessStart } = require('./scripts/ci/invocation-marks.cjs');
+
+// A functional invocation's diagnostic marks (scripts/ci/invocation-marks.cjs): each Playwright process loads
+// this config, the main process first and then each worker.
+const inWorker = process.env.TEST_WORKER_INDEX !== undefined;
+markProcessStart(inWorker ? 'worker-process-start' : 'playwright-process-start');
+markInvocation(inWorker ? 'worker-config-loaded' : 'playwright-config-loaded');
 
 const port = Number(process.env.PLAYWRIGHT_PORT || 4173);
 const providerPort = Number(process.env.PLAYWRIGHT_PROVIDER_PORT || port + 2);
@@ -19,6 +26,7 @@ process.env.ALBUM_HAVEN_FAKE_E2E_PROVIDER_BASE_URL = providerBaseURL;
 const pythonExe = resolvePlaywrightPython(process.env);
 const isolatedAppScript = path.join(__dirname, 'tests', 'e2e', 'support', 'isolatedLibraryApp.py');
 const performanceReporterPath = path.join(__dirname, 'scripts', 'playwright-performance-reporter.cjs');
+const invocationMarksReporterPath = path.join(__dirname, 'scripts', 'playwright-invocation-marks-reporter.cjs');
 const finalResultReporterPath = path.join(__dirname, 'scripts', 'playwright-final-result-reporter.cjs');
 const { FINAL_RESULT_NONCE_ENV } = require(finalResultReporterPath);
 const finalResultReporterOptions = { nonce: String(process.env[FINAL_RESULT_NONCE_ENV] || '') };
@@ -70,6 +78,7 @@ module.exports = defineConfig({
     [performanceReporterPath],
     [finalResultReporterPath, finalResultReporterOptions],
     ...(blobOutputFile ? [['blob', { outputFile: blobOutputFile }]] : []),
+    ...(process.env[MARKS_FILE_ENV] ? [[invocationMarksReporterPath]] : []),
   ],
   use: {
     baseURL: `http://127.0.0.1:${port}`,

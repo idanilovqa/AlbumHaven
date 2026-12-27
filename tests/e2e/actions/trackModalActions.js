@@ -1,4 +1,6 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
+import { clockIsRunning, waitAtEachFrame, waitForState } from '../helpers/clockScope.js';
+import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
 import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
@@ -174,7 +176,7 @@ export class TrackModalActions {
 
   // The notice is a short toast, so start watching before the change that triggers it.
   watchForChangedAlbumNotice(options = {}) {
-    return this.trackModal.changedAlbumNotice.waitFor({
+    return waitForState(this.trackModal.changedAlbumNotice, {
       state: 'visible',
       timeout: options.timeout || 120000,
     });
@@ -188,6 +190,78 @@ export class TrackModalActions {
     await expect(this.trackModal.subtitle).not.toHaveText(
       'This album was split—choose the current release',
     );
+  }
+
+  // Before a timed Close of Album Details: brings the dialog to rest (no picture still downloading, by the caller's
+  // watchImageRequests, and the Close button settled), then starts watching the close. Returns the click to time,
+  // and finish(metric, closeMs), which prints where a close over targetMs spent its time.
+  async prepareTimedClose(imageRequests, { targetMs }) {
+    // Again whenever a picture started downloading while the dialog was coming to rest.
+    let started;
+    do {
+      started = imageRequests.started();
+      await imageRequests.idle();
+      await this.waitForCloseControlSettled();
+    } while (imageRequests.pending() || imageRequests.started() !== started);
+    return this.watchTimedClose({ targetMs, controlSelector: this.trackModal.closeButtonSelector });
+  }
+
+  // Watches a Close of Album Details without waiting for anything or changing what is timed. Returns the click to time,
+  // and finish(metric, closeMs), called once the clock has ended, which prints where a close over targetMs spent its
+  // time: when the dialog was hidden, the longest gap between two frames, and when the app's clean-up after it ended.
+  // Without a controlSelector it only notes each frame's time: no layout is read while the close is timed.
+  async watchTimedClose({ targetMs, controlSelector = '' }) {
+    if (!Number.isFinite(targetMs)) throw new TypeError(`A watched close needs the target of the close in ms, got ${targetMs}.`);
+    const breakdown = await observeInteractionBreakdown(this.trackModal.page, {
+      hiddenSelector: this.trackModal.dialogSelector,
+      controlSelector,
+      cleanupSelector: this.trackModal.titleSelector,
+    });
+    const click = {};
+    return {
+      clickClose: async () => {
+        click.startedAt = Date.now();
+        await this.clickClose();
+        click.endedAt = Date.now();
+      },
+      async finish(metric, closeMs) {
+        const slow = closeMs > targetMs;
+        // The app cleans up two frames after the hide: a slow close is read once that has happened.
+        const timeline = await breakdown.stop({ cleanupFrames: slow ? 30 : 0 });
+        if (!slow) return;
+        console.log(`[album-close-breakdown] ${metric} ${closeMs} ms ${JSON.stringify({
+          clickStartMs: click.startedAt - timeline.startedAtEpochMs,
+          clickMs: click.endedAt - click.startedAt,
+          ...timeline,
+        })}`);
+      },
+    };
+  }
+
+  // Album Details at rest before a timed Close: every picture in it has arrived, and for six frames in a row its
+  // Close button is the same element in the same place with nothing over its centre. Playwright's click checks the
+  // same things before it presses (the element's box equal on two animation frames, then that it receives the
+  // press) and starts over when one fails, so a timed click on a dialog still settling times those checks too.
+  async waitForCloseControlSettled() {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the dialog's pictures and its Close button's box only
+    await this.trackModal.page.evaluate(async ({ pictures, close }) => {
+      let node = null;
+      let seen = '';
+      let same = 0;
+      for (let frame = 0; frame < 600 && same < 6; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const now = document.querySelector(close);
+        const box = now?.getBoundingClientRect();
+        const under = box ? document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2)) : null;
+        const picturesArrived = Array.from(document.querySelectorAll(pictures)).every((image) => image.complete);
+        const read = box ? JSON.stringify([box.left, box.top, box.width, box.height]) : '';
+        const atRest = picturesArrived && Boolean(under) && now.contains(under) && now === node && read === seen;
+        same = atRest ? same + 1 : 0;
+        node = now;
+        seen = read;
+      }
+      if (same < 6) throw new Error('Album Details never came to rest before its timed close.');
+    }, { pictures: this.trackModal.pictureSelector, close: this.trackModal.closeButtonSelector });
   }
 
   async clickClose(options = {}) {
@@ -305,13 +379,19 @@ export class TrackModalActions {
 
   async waitForInteractiveSummary(options = {}) {
     let summary;
-    await expect.poll(async () => {
+    const timeout = options.timeout || 60000;
+    const isInteractive = async () => {
       const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
       summary = snapshot.summary;
       return snapshot.visible && !snapshot.loading
         && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
         && (!options.expectedTitle || summary.title === options.expectedTitle);
-    }, { timeout: options.timeout || 60000 }).toBe(true);
+    };
+    if (clockIsRunning()) {
+      await waitAtEachFrame(this.trackModal.page, isInteractive, { timeout, message: 'Expected an interactive Album Details' });
+    } else {
+      await expect.poll(isInteractive, { timeout }).toBe(true);
+    }
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');

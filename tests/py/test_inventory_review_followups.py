@@ -330,13 +330,60 @@ def test_watcher_cleanup_removes_owned_loose_tracks_with_their_albums(watcher_re
         Path(item["path"]).unlink()
 
     assert watcherFixture.remove_watched_inventory(owned_root) == {
-        "removed_albums": 1, "removed_loose_tracks": 1, "removed_files": 2,
+        "removed_albums": 1, "removed_loose_tracks": 1, "removed_files": 2, "removed_folder_counts": 0,
     }
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         assert [row["private_path"] for row in connection.execute(
             "select private_path from library.local_track_files order by private_path").fetchall()] == [outside["path"]]
         assert connection.execute(
             "select count(*) as count from library.local_tracks where album_id is null").fetchone()["count"] == 0
+
+
+def test_watcher_cleanup_removes_the_cases_folder_and_its_counts_once_no_owner_is_left(watcher_repair_inventory):
+    """FTC-COVERS-064/070/072: the fixture media has no cases folder. The watcher fixtures create it and the
+    watcher counts it; once the last owned directory under it is gone, the folder and its counts go too."""
+    import shutil
+
+    from music_app.services.folder_file_counts import _LIBRARY_SQL, folder_key_sql
+    from tests.e2e.support import watcherFixture
+
+    fixture = watcher_repair_inventory
+    music = Path(fixture.roots[0]["path"])
+    cases = music / "cases"
+    owned_root = cases / "watcher-release-save"
+    other_owner = cases / "watcher-viewer-arrows"
+    fixture.seed(fixture.entry("cases/watcher-release-save/Owner/Album/song.flac", album="Album"),
+                 fixture.entry("Owner/Outside/song.flac", album="Outside"))
+    other_owner.mkdir()
+
+    def key(connection, folder):
+        return connection.execute(f"select {folder_key_sql('folder.path')} as folder_key from (select %s::text as path) folder", (str(folder),)).fetchone()["folder_key"]
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for folder in (cases, owned_root, other_owner, music / "Owner"):
+            connection.execute(f"""
+                with library as materialized ({_LIBRARY_SQL})
+                insert into library.local_folder_file_counts (library_id, folder_key, audio_file_count, other_file_count, counted_at)
+                select library.id, %s, 0, 0, now() from library""", (key(connection, folder),))
+        outside_key = key(connection, music / "Owner")
+        cases_keys = sorted(key(connection, folder) for folder in (cases, other_owner))
+
+    def counts():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return sorted(row["folder_key"] for row in connection.execute(
+                "select folder_key from library.local_folder_file_counts").fetchall())
+
+    shutil.rmtree(owned_root)
+
+    # Another owner's directory is still there: the cases folder and its counts stay.
+    assert watcherFixture.remove_watched_inventory(owned_root)["removed_folder_counts"] == 1
+    assert cases.is_dir()
+    assert counts() == sorted([outside_key, *cases_keys])
+
+    other_owner.rmdir()
+    assert watcherFixture.remove_watched_inventory(owned_root)["removed_folder_counts"] == 2
+    assert not cases.exists()
+    assert counts() == [outside_key]
 
 
 @pytest.mark.parametrize("owned_directory_name", [

@@ -129,10 +129,13 @@ from music_app.services.utility_rules import (
 )
 from music_app.services.edit_workflows import (
     ALBUM_IDENTITY_EDIT_FIELDS,
+    HeldFilePatience,
     handle_edit_tags_request,
     handle_repair_album_request,
     previous_tag_values,
     restore_media_tag_values,
+    track_names_for_refusal,
+    tracks_not_in_library_text,
 )
 
 
@@ -1234,6 +1237,7 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
         changed_field_names: set[str],
     ) -> None:
         failures: list[str] = []
+        restore_patience = HeldFilePatience()
         exception_rollbacks: dict[str, str] = {}
         for path in sorted(changed_paths):
             previous_entry = previous_file_entries.get(path)
@@ -1258,7 +1262,9 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
             if not reverse_repairs:
                 continue
             try:
-                restore_media_tag_values(_apply_repairs_worker, path, reverse_repairs)
+                restore_media_tag_values(
+                    _apply_repairs_worker, path, reverse_repairs, patience=restore_patience,
+                )
             except Exception as exc:
                 failures.append(f"{path}: {exc}")
         if exception_rollbacks:
@@ -1402,20 +1408,13 @@ class EditTagsTracksNotInLibrary(ValueError):
 
     def __init__(self, names: list[str]):
         # Owner (2026-11-23): "Name the songs". The failed-save alert shows this text.
-        super().__init__(
-            "These tracks are no longer in the library: " + ", ".join(names) + ". Reload the album and try again."
-        )
+        super().__init__(tracks_not_in_library_text(names))
 
 
 def _edit_tags_track_names(payload: Mapping[str, object], paths: set[str]) -> list[str]:
     """Each path's track title from the request's album, or the album's name: never the path."""
     album = payload.get("album") if isinstance(payload.get("album"), Mapping) else {}
-    titles = {
-        str(track.get("path") or "").strip(): str(track.get("title") or "").strip()
-        for track in album.get("tracks") or [] if isinstance(track, Mapping)
-    }
-    fallback = str(album.get("name") or album.get("title") or "").strip() or "this album"
-    return sorted({titles.get(path) or fallback for path in paths})
+    return track_names_for_refusal(album, paths)
 
 
 # Longer than the watcher's 0.5 s debounce, so a pass re-adding a file has started publishing.
@@ -2367,7 +2366,7 @@ async def _run_edit_tags_payload(
     }
     structural_tag_edit_reservation = (
         await acquire_structural_tag_edit_reservation_async(
-            reservation_resource_keys
+            reservation_resource_keys, caller="tag_edit",
         )
         if reservation_resource_keys
         else None
@@ -2447,6 +2446,11 @@ async def _run_edit_tags_payload(
         "narrow_tag_edit_intent": (
             lambda intent_id, unsaved_paths: PostgresTagEditIntentRepository(config).narrow_changes(
                 intent_id, unsaved_paths=unsaved_paths,
+            )
+        ),
+        "settle_failed_tag_edit_intent": (
+            lambda intent_id, left_alone: PostgresTagEditIntentRepository(config).settle_failed_save(
+                intent_id, left_alone=left_alone,
             )
         ),
         "mark_tag_edit_files_verified": (

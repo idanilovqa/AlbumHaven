@@ -53,10 +53,12 @@ function validPerformance(value) {
     && ['passed', 'failed'].includes(value.finalStatus)
     && typeof value.recoveryUsed === 'boolean'
     && value.recoveryUsed === (value.attemptCount > 1)
+    // Passed is one passing attempt: further attempts run only after a failure, which already failed the target.
+    // A failed target names its first passing attempt, when a later one passed.
     && (value.finalStatus === 'passed'
-      ? Number.isSafeInteger(value.primaryAttempt) && value.primaryAttempt >= 1
-        && value.primaryAttempt <= value.attemptCount
-      : value.primaryAttempt === null)
+      ? value.primaryAttempt === 1 && value.attemptCount === 1
+      : value.primaryAttempt === null || (Number.isSafeInteger(value.primaryAttempt)
+        && value.primaryAttempt >= 2 && value.primaryAttempt <= value.attemptCount))
   );
   return value.classification !== 'coverage-only' && validPolicy
     && Number.isFinite(value.actualValue) && value.actualValue >= 0

@@ -395,11 +395,6 @@ def _replace_artist_family_projection_sql(*, legacy: bool = False) -> str:
             family_artist_key text,
             metadata jsonb
           )
-        ),
-        artist_lookup as (
-          select library.local_artists.id, library.local_artists.artist_key
-          from library.local_artists
-          join bootstrap_context on bootstrap_context.library_id = library.local_artists.library_id
         )
         insert into library.local_artist_family_links (
           library_id,
@@ -420,8 +415,15 @@ def _replace_artist_family_projection_sql(*, legacy: bool = False) -> str:
           coalesce(input_row.metadata, '{}'::jsonb)
         from bootstrap_context
         join input_row on true
-        join artist_lookup as selected_artist on selected_artist.artist_key = input_row.artist_key
-        join artist_lookup as family_artist on family_artist.artist_key = input_row.family_artist_key
+        -- Each artist is looked up by its unique key: a join against the library's artists read all of them.
+        cross join lateral (
+          select id from library.local_artists
+          where library_id = bootstrap_context.library_id and artist_key = input_row.artist_key limit 1
+        ) as selected_artist
+        cross join lateral (
+          select id from library.local_artists
+          where library_id = bootstrap_context.library_id and artist_key = input_row.family_artist_key limit 1
+        ) as family_artist
         where selected_artist.id <> family_artist.id
         on conflict (library_id, artist_id, related_artist_id, relationship_weight, source_family) do update
           set source_ref = excluded.source_ref,
@@ -532,36 +534,30 @@ def _count_artist_family_projection_replacement_rows_sql() -> str:
             metadata jsonb
           )
         ),
-        artist_lookup as (
-          select library.local_artists.id, library.local_artists.artist_key
-          from library.local_artists
-          join bootstrap_context on bootstrap_context.library_id = library.local_artists.library_id
+        -- Each side is looked up by its unique artist key: a join against the library's artists read all of them.
+        looked_up as materialized (
+          select input_row.*, selected_artist.id as selected_id, family_artist.id as family_id
+          from input_row
+          left join bootstrap_context on true
+          left join lateral (
+            select id from library.local_artists
+            where library_id = bootstrap_context.library_id and artist_key = input_row.artist_key limit 1
+          ) as selected_artist on true
+          left join lateral (
+            select id from library.local_artists
+            where library_id = bootstrap_context.library_id and artist_key = input_row.family_artist_key limit 1
+          ) as family_artist on true
         ),
         resolved_row as (
-          select input_row.artist_key, input_row.family_artist_key
-          from input_row
-          join artist_lookup as selected_artist on selected_artist.artist_key = input_row.artist_key
-          join artist_lookup as family_artist on family_artist.artist_key = input_row.family_artist_key
-          where selected_artist.id <> family_artist.id
+          select artist_key, family_artist_key from looked_up where selected_id <> family_id
         ),
         unresolved as (
-          select
-            'selected'::text as side,
-            input_row.metadata ->> 'selected_artist' as display_name,
-            input_row.artist_key
-          from input_row
-          where not exists (
-            select 1 from artist_lookup where artist_lookup.artist_key = input_row.artist_key
-          )
+          select 'selected'::text as side, metadata ->> 'selected_artist' as display_name, artist_key
+          from looked_up where selected_id is null
           union all
-          select
-            'family'::text as side,
-            input_row.metadata ->> 'family_artist' as display_name,
-            input_row.family_artist_key as artist_key
-          from input_row
-          where not exists (
-            select 1 from artist_lookup where artist_lookup.artist_key = input_row.family_artist_key
-          )
+          select 'family'::text as side, metadata ->> 'family_artist' as display_name,
+                 family_artist_key as artist_key
+          from looked_up where family_id is null
         )
         select
           (select count(*) from resolved_row) as replacement_row_count,

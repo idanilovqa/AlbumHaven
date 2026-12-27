@@ -1,5 +1,6 @@
 """Confirmed whole-folder removal for one exact duplicate album copy."""
 
+from functools import partial
 import hmac
 from pathlib import Path
 import shutil
@@ -73,7 +74,7 @@ class DuplicateCopyRemovalService:
         )
         self._publisher = publisher or PostgresScanCacheAdapter(config)
         self._reservation_acquirer = (
-            reservation_acquirer or acquire_structural_tag_edit_reservation
+            reservation_acquirer or partial(acquire_structural_tag_edit_reservation, caller="duplicate_removal")
         )
         self._remove_tree = remove_tree or shutil.rmtree
 
@@ -164,7 +165,9 @@ class DuplicateCopyRemovalService:
                     confirmed_duplicate_removal=confirmation,
                 )
             try:
-                result = self._publisher.persist_targeted_inventory_mutation(**publication)
+                result = self._publisher.persist_targeted_inventory_mutation(
+                    **publication, caller="duplicate_removal",
+                )
             except DuplicateCopyRetirementConflict as publication_error:
                 self._restore(source, staged, publication_error)
                 _conflict()
@@ -174,7 +177,9 @@ class DuplicateCopyRemovalService:
                 raise DuplicateCopyRemovalConflict(_UNHEALTHY_ROOT_MESSAGE) from publication_error
             except Exception as publication_error:
                 try:
-                    result = self._publisher.persist_targeted_inventory_mutation(**publication)
+                    result = self._publisher.persist_targeted_inventory_mutation(
+                        **publication, caller="duplicate_removal",
+                    )
                 except DuplicateCopyRetirementConflict as retry_error:
                     self._restore(source, staged, retry_error)
                     _conflict()

@@ -41,8 +41,9 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
     }
 }
 
-# A lane server listens on localhost (::1 and 127.0.0.1) like the service: the app connects to "localhost", and
-# on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than its 1 s pool timeout.
+# A lane server listens on localhost (::1 and 127.0.0.1) like the service, so a client that connects to "localhost" is
+# answered on ::1: on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than the app's
+# 1 s pool timeout. This job itself connects to 127.0.0.1 (-HostName below).
 # Its port sits below the runner's expanded dynamic range (10000 and up), so no outgoing connection can hold it.
 $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
     if ($lane -eq 1) { [pscustomobject]@{ Port = 5432; DataDirectory = '' }; continue }
@@ -51,10 +52,10 @@ $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
 $processes = @()
 try {
     if ($Lanes.Count -gt 1) {
-        # A runner's service is disabled and stopped until a provision first needs it; the base backups need it
-        # before that. The bootstrap's own preflight enables, starts and waits for it (-Mode Ready).
+        # The base backups need the service before any provision checks it: the bootstrap's own preflight (-Mode Ready)
+        # waits for it, and enables and starts it if it is not running.
         Invoke-BoundedStep 'service-ready' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Ready', '-ExpectedMajorVersion', '17',
+            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Ready', '-ExpectedMajorVersion', '18',
             '-Pgbin', "`"$Pgbin`"", '-HostName', '127.0.0.1', '-DatabaseSuffix', $DatabaseSuffix) 180
     }
     for ($lane = 2; $lane -le $Lanes.Count; $lane++) {

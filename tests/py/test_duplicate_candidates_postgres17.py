@@ -5,7 +5,7 @@ They differ only for non-ASCII text (ß/ss, ς/σ, ligatures). The keyed candida
 Python's rule there through an arm bounded by the requested year; Python then checks every candidate.
 
 Each live case runs in two modes:
-- "native": the server as it is. Hosted CI runs PostgreSQL 17, so there the arm runs for real; on 18
+- "native": the server as it is. On PostgreSQL 17 the arm runs for real; on 18, which hosted CI runs,
   the casefold identity finds the pair by itself and the arm stays off.
 - "pg17-emulated" (PostgreSQL 18 only; on 17 it is "native"): the identity helpers get their
   PostgreSQL 17 definition (lower(), 0117b's else branch) and the arm's version check is forced on.

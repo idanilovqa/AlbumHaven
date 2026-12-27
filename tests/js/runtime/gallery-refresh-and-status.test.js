@@ -3923,7 +3923,8 @@ test('busy pollStatus is never delayed by foreground cover activity', async () =
   await statusPromise;
 });
 
-test('busy pollStatus samples quickly while the status context menu is visible', async () => {
+// An open menu keeps its rows until it closes, so a faster read would have no reader.
+test('busy pollStatus keeps the busy pace while the status context menu is visible', async () => {
   const { context, pendingRequests } = createContext();
   const scheduled = [];
   const originalGetElementById = context.document.getElementById.bind(context.document);
@@ -3948,7 +3949,7 @@ test('busy pollStatus samples quickly while the status context menu is visible',
   });
   await statusPromise;
 
-  assert.equal(scheduled.at(-1).delayMs, 100);
+  assert.equal(scheduled.at(-1).delayMs, 1000);
 });
 
 test('pollStatus does not refresh the populated root browse when cover work finishes', async () => {
@@ -9767,4 +9768,292 @@ test('pollStatus reads the artist tree once when the published headers catch up,
   for (let attempt = 0; attempt < 5; attempt += 1) await flushMicrotasks();
   assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
     ['/view-data?artist=&payload_tier=sidebar'], 'the caught-up tree reads once');
+});
+
+// An exact search for an artist outside the held window reads the window around that name once and selects
+// from its rows (bootstrap-gallery-event-handlers.js, loadExactSearchArtistWindow; FTC-SEARCH-NAV-003A).
+function exactSearchWindowContext() {
+  const created = createContext();
+  vm.runInContext(navigationTreeSource, created.context);
+  created.context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(created.context.state.view, {
+    query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  const search = { field: 'Artist 5000', shown: 0 };
+  const ask = () => created.context.loadSidebarArtistWindow(0, 0, {
+    artist: 'Artist 5000', wanted: () => search.field === 'Artist 5000', shown: () => { search.shown += 1; },
+  });
+  return { ...created, search, ask };
+}
+
+const EXACT_SEARCH_WINDOW_URL =
+  '/library/artist-tree?artist=Artist+5000&before=100&size=200&gallery_scope=all&category=main_library';
+
+test('an exact search reads the window around its artist once, also while it is on its way, then shows it', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+
+  const first = ask();
+  await ask();
+  assert.deepEqual(pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL],
+    'one request; a second submit while it is on its way asks nothing');
+  assert.equal(search.shown, 0);
+
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await first;
+  assert.equal(context.state.view.artists_sidebar_start, 4900);
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(search.shown, 1, 'the caller checks the returned rows once they are the sidebar\'s');
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'the window now held is not asked for again');
+});
+
+test('an exact search window that arrives after the search field changed is dropped', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  search.field = 'Artist 50';
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows, 'the tree stays where it was');
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0);
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a search field that no longer names the artist asks nothing');
+});
+
+test('an exact search whose name the tree does not list in that letter case shows nothing', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  pendingRequests[0].resolveWith({ artists: [], start: null, artist_count: 6344, artist_rank: null,
+    artist_found: false, tree_behind: false, artist_tree_revision: '41' });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows);
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0, 'nothing is selected early: the search answer selects');
+
+  // The same text submitted again (an album or track search names no artist either) asks nothing more while
+  // the tree is at the revision that answered.
+  await ask();
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a name the tree does not list is asked for once');
+});
+
+test('an exact search window that waited for a publication is asked again only while the field still names it', async () => {
+  const pending = { status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '4' };
+  const changed = exactSearchWindowContext();
+  let asked = changed.ask();
+  changed.pendingRequests[0].resolveWith(pending);
+  await asked;
+  changed.search.field = '';
+  changed.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.equal(changed.pendingRequests.length, 1, 'the changed field asks nothing at the publication');
+
+  const kept = exactSearchWindowContext();
+  asked = kept.ask();
+  kept.pendingRequests[0].resolveWith(pending);
+  await asked;
+  kept.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.deepEqual(kept.pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL, EXACT_SEARCH_WINDOW_URL]);
+  kept.pendingRequests[1].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344,
+    artist_rank: 5000, artist_found: true });
+  for (let attempt = 0; attempt < 5 && !kept.search.shown; attempt += 1) await flushMicrotasks();
+  assert.equal(kept.context.state.view.artists_sidebar_start, 4900);
+  assert.equal(kept.search.shown, 1);
+});
+
+test('request capture: an exact search outside the held window reads the window around its artist once, however often it is submitted', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(submits) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      const capture = createRequestCapture(() => jsonResponse({
+        artists: treeRows(4900, 200), start: 4900, artist_count: 20000, artist_rank: 5000, artist_found: true,
+      }));
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, submits, shown: 0 };
+    },
+    async act(run, pass) {
+      const { capture, context, submits } = run;
+      const before = capture.requests.length;
+      // Each submit asks, as the search form does, only when the rows held do not list the typed name.
+      const reads = Array.from({ length: submits }, () => (
+        context.state.view.artists_sidebar.some(item => item.artist === 'Artist 5000')
+          ? null
+          : context.loadSidebarArtistWindow(0, 0, {
+            artist: 'Artist 5000', wanted: () => true, shown: () => { run.shown += 1; },
+          })));
+      await Promise.all(reads);
+      const requests = capture.urls().slice(before);
+      assert.deepEqual(requests, pass === 1 ? ['/library/artist-tree?artist=Artist+5000&before=100&size=200'] : []);
+      assert.equal(run.shown, 1);
+      return { requests };
+    },
+  });
+});
+
+// A saved cover's named event: the gallery holds `size` albums, one of them saved.
+function coverSaveGallery(size, { open = false } = {}) {
+  const { context } = createContext();
+  const albums = Array.from({ length: size }, (_unused, index) => ({ key: `album-${index}`, album_id: index + 1 }));
+  const calls = { reads: [], viewReloads: 0, shown: [], polls: 0, dropped: [] };
+  context.state.view.artist_groups = [{ artist: 'Artist', albums }];
+  context.state.utility.loaded = false;
+  context.state.ui.pendingInventoryMutationViewRefresh = false;
+  context.state.modalReleases = open ? [albums[0]] : [];
+  context.state.modalReleaseIndex = 0;
+  Object.assign(context, {
+    scheduleBrowserTimeout: () => { calls.polls += 1; return calls.polls; },
+    getAlbumRequestKey: (album) => String(album?.key || ''),
+    getTrackModalElements: () => ({ overlay: { hidden: !open } }),
+    listHeldAlbums: () => new Set(context.state.view.artist_groups.flatMap((group) => group.albums)),
+    albumRequiresHydration: () => false,
+    hasPendingTagEditViewMutations: () => false,
+    albumDetailsAnswerIsComplete: (album) => album?.tracks?.length > 0,
+    invalidateAllHydratedTrackModalAlbumDetails: (revision, keys = []) => { calls.dropped.push([revision, [...keys]]); },
+    loadTrackModalAlbumDetails: async (key, options) => {
+      calls.reads.push([key, options.albumId, options.canonicalRefresh]);
+      return { key, cover_ref: 'new', tracks: [{}] };
+    },
+    showSavedAlbumCover: (key, album) => calls.shown.push([key, album.cover_ref]),
+  });
+  const reloads = () => context.state.ui.pendingInventoryMutationViewRefresh === true;
+  return { context, calls, reloads };
+}
+
+test('a saved cover costs one album read whatever the gallery holds, open or not', async () => {
+  for (const size of [3, 30000]) {
+    for (const open of [false, true]) {
+      const { context, calls, reloads } = coverSaveGallery(size, { open });
+      await context.refreshAlbumsAfterCoverSave(['album-0']);
+      assert.deepEqual(calls.reads, [['album-0', 1, true]], `${size} albums, open=${open}`);
+      assert.deepEqual(calls.shown, [['album-0', 'new']]);
+      assert.deepEqual(calls.dropped, [[0, ['album-0', 'album-0']]], 'other albums keep their loaded details');
+      assert.equal(calls.polls, 1, 'Problematic Files still follows with the status');
+      assert.equal(reloads(), false);
+    }
+  }
+});
+
+test('a saved cover of an album the page does not hold reads nothing, and its kept details go', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  assert.deepEqual([calls.reads, calls.dropped, reloads()], [[], [[0, ['elsewhere']]], false]);
+});
+
+for (const [name, arrange, keys = ['album-0']] of [
+  ['more albums than the reload would read', () => {}, ['album-0', 'album-1']],
+  ['a scan', (context) => { context.state.status = { scan_in_progress: true }; }],
+  ['a cover run', (context) => { context.state.status = { covers_in_progress: true }; }],
+  ['a view still loading', (context) => { context.state.busy = true; }],
+  ['a tag edit still saving', (context) => { context.hasPendingTagEditViewMutations = () => true; }],
+  ['a custom collection', (context) => { context.state.ui.nonAlbumCollectionName = 'Night'; }],
+  ['an artist about to open', (context) => { context.state.ui.pendingSidebarSelectedArtist = 'Other'; }],
+]) {
+  test(`${name}: a saved cover loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    arrange(context);
+    await context.refreshAlbumsAfterCoverSave(keys);
+    assert.deepEqual([calls.reads, calls.shown, reloads()], [[], [], true]);
+  });
+}
+
+for (const [name, answer] of [
+  ['fails', async () => { throw new Error('unreachable'); }],
+  ['comes from the device copy', async (key) => ({ key, tracks: [{}], fromDeviceCopy: true })],
+  ['holds no tracks yet', async (key) => ({ key, tracks: [] })],
+]) {
+  test(`a saved cover whose album read ${name} loads the whole view as before`, async () => {
+    const { context, calls, reloads } = coverSaveGallery(3);
+    context.loadTrackModalAlbumDetails = answer;
+    await context.refreshAlbumsAfterCoverSave(['album-0']);
+    assert.deepEqual([calls.shown, reloads()], [[], true]);
+  });
+}
+
+test('an album whose page key carries its year is found by its stored key, and its siblings load the view', async () => {
+  const one = coverSaveGallery(3);
+  one.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  await one.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([one.calls.shown, one.reloads()], [[['album-0::year::1999', 'new']], false]);
+
+  const two = coverSaveGallery(3);
+  two.context.state.view.artist_groups[0].albums[0].key = 'album-0::year::1999';
+  two.context.state.view.artist_groups[0].albums[1].key = 'album-0::year::2004';
+  await two.context.refreshAlbumsAfterCoverSave(['album-0']);
+  assert.deepEqual([two.calls.reads, two.reloads()], [[], true]);
+});
+
+// Holds each album read until the test answers it.
+function heldAlbumReads(context) {
+  const answers = [];
+  context.loadTrackModalAlbumDetails = (key) => new Promise((resolve) => {
+    answers.push((cover) => resolve({ key, cover_ref: cover, tracks: [{}] }));
+  });
+  return answers;
+}
+
+test('an album read that a later one overtook never shows its older cover: the view is loaded', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const first = context.refreshAlbumsAfterCoverSave(['album-0']);
+  const second = context.refreshAlbumsAfterCoverSave(['album-0']);
+  answers[1]('newer');
+  await second;
+  answers[0]('older');
+  await first;
+  assert.deepEqual(calls.shown, [['album-0', 'newer']]);
+  assert.equal(reloads(), true);
+});
+
+test('a cover drawn on this page during the read is asked for once more, without loading the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  context.state.ui.albumCoverMutationRevision = 1;
+  answers[0]('older');
+  await flushMicrotasks();
+  assert.deepEqual(calls.shown, []);
+  answers[1]('newer');
+  await refresh;
+  assert.deepEqual([calls.shown, answers.length, reloads()], [[['album-0', 'newer']], 2, false]);
+});
+
+test('a save of an album this page does not hold leaves another album\'s read alone', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const answers = heldAlbumReads(context);
+  const refresh = context.refreshAlbumsAfterCoverSave(['album-0']);
+  await context.refreshAlbumsAfterCoverSave(['elsewhere']);
+  answers[0]('new');
+  await refresh;
+  assert.deepEqual([calls.shown, reloads()], [[['album-0', 'new']], false]);
+});
+
+test('a release held under exactly the named key is read alone, beside its sibling of another year', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split::year::1999';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split::year::2004']);
+  assert.deepEqual([calls.shown, reloads()], [[['split::year::2004', 'new']], false]);
+});
+
+test('an album named without a year and held with and without one loads the view', async () => {
+  const { context, calls, reloads } = coverSaveGallery(3);
+  const { albums } = context.state.view.artist_groups[0];
+  albums[0].key = 'split';
+  albums[1].key = 'split::year::2004';
+  await context.refreshAlbumsAfterCoverSave(['split']);
+  assert.deepEqual([calls.shown, reloads()], [[], true]);
 });

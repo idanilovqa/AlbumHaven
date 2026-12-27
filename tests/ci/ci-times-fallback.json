@@ -5,7 +5,8 @@
     "measuredFrom": "pr-gates runs 51022548035, 51035660632, 51058187926, 51068145093, 51074597324, 51077114128, 51135583709, 51138201776 (2026-12-22)",
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
-    "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept"
+    "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075"
   },
   "units": {
     "performance:album-title-search": [
@@ -252,6 +253,13 @@
       18.9,
       15.6,
       18.9
+    ],
+    "performance:presses-during-scan-worker": [
+      34.2,
+      16.8,
+      22.7,
+      22.6,
+      22.3
     ],
     "performance:search-during-scan": [
       34.2,
@@ -1020,6 +1028,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-012 fake-album fast cover search appears in the drawer and can be canceled and cleared": [
       15.1
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-075 a saved cover reaches another tab's gallery without either tab loading its whole view": [
+      20.9
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-074 Cancel on a cover search that has already finished shows how it ended": [
       13.2
     ],
@@ -1234,6 +1245,9 @@
       22.9
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W31 when the server holds every connection open and the browser has dropped its cached files, the saved library finishes loading, its icon answered by the copy": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnOfflineData.spec.js|FTC-IAR-W20 after browsing online, an offline reload still opens every artist and album already seen, by the tree and by scrolling, and their details": [
@@ -1612,6 +1626,9 @@
       49.3
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-038 Play on a restored CUE track before it has opened plays it from its saved place": [
+      59.2
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-039 a CUE track reloaded while its pause gives playback back shows Play, and plays on from its place": [
       59.2
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/playbackCueImageContinuity.spec.js|FTC-PLAYER-032 a CUE album in one WAV image plays across every track boundary without stalling": [

@@ -3,6 +3,8 @@
 import asyncio
 import re
 
+import pytest
+
 from music_app.routes import playback_control_asgi, playback_stream_asgi
 from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_websocket_testing import websocket_session
@@ -164,3 +166,103 @@ def test_reference_batches_log_their_time_and_size_without_naming_a_track(playba
     assert re.fullmatch(r"Playback refs timing status=404 elapsed_ms=\d+ tracks=1 cue_tracks=1", missing)
     assert "cue-track-key" not in caplog.text and "gone-cue-track" not in caplog.text
     assert "/private/library" not in caplog.text
+
+
+ARTWORK_LINE = (
+    r"Playback artwork timing status={status} elapsed_ms=\d+ lookup_wait_ms={n} lookup_ms={n} "
+    r"image_wait_ms={image} read_ms={image} scale_ms={image}"
+)
+
+
+def artwork_references(cover):
+    from music_app.services.playback_references import PlaybackContractError
+
+    class References:
+        def __init__(self, _config):
+            pass
+
+        def resolve_artwork(self, _actor, _token):
+            if cover is None:
+                raise PlaybackContractError(404)
+            return cover
+
+    return References
+
+
+def test_a_slow_artwork_answer_logs_where_its_time_went_and_names_nothing(playback_app, tmp_path, monkeypatch, caplog):
+    from PIL import Image
+
+    cover = tmp_path / "made-up-album" / "cover.png"
+    cover.parent.mkdir()
+    Image.new("RGB", (1000, 600)).save(cover)
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", artwork_references(cover))
+    monkeypatch.setattr(playback_control_asgi, "_QUIET_STEP_LOG_MS", 0)
+
+    with caplog.at_level("INFO", logger=CONTROL_LOGGER):
+        status, headers, body = run_asgi_request(playback_app, "GET", "/playback/artwork/secret.token")
+        assert status == 200 and headers["content-type"] == "image/jpeg" and body
+        monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", artwork_references(None))
+        assert run_asgi_request(playback_app, "GET", "/playback/artwork/secret.token")[0] == 404
+
+    answered, refused = control_lines(caplog, "artwork")
+    assert re.fullmatch(ARTWORK_LINE.format(status=200, n=r"\d+", image=r"\d+"), answered)
+    assert re.fullmatch(ARTWORK_LINE.format(status=404, n=r"\d+", image="-"), refused)
+    assert "secret" not in caplog.text and "made-up-album" not in caplog.text
+
+
+def test_an_artwork_look_up_that_fails_slowly_is_logged_as_a_failure(playback_app, monkeypatch, caplog):
+    class References:
+        def __init__(self, _config):
+            pass
+
+        def resolve_artwork(self, _actor, _token):
+            raise RuntimeError("made up")
+
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
+    monkeypatch.setattr(playback_control_asgi, "_QUIET_STEP_LOG_MS", 0)
+    with caplog.at_level("INFO", logger=CONTROL_LOGGER):
+        try:
+            run_asgi_request(playback_app, "GET", "/playback/artwork/secret.token")
+        except RuntimeError:
+            pass  # the test client may pass an unhandled failure on
+
+    [line] = control_lines(caplog, "artwork")
+    assert re.fullmatch(ARTWORK_LINE.format(status=500, n=r"\d+", image="-"), line)
+
+
+@pytest.mark.parametrize("failing, read_ms, scale_ms", [("read_artwork", "[0-9]+", "-"), ("scaled_artwork", "[0-9]+", "[0-9]+")])
+def test_an_artwork_step_that_fails_slowly_is_named(playback_app, monkeypatch, caplog, failing, read_ms, scale_ms):
+    class References:
+        def __init__(self, _config):
+            pass
+
+        def resolve_artwork(self, _actor, _token):
+            return "made-up-cover"
+
+    def fail(*_args, **_kwargs):
+        raise playback_control_asgi.HTTPException(404, "made up")
+
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", References)
+    monkeypatch.setattr(playback_control_asgi, "read_artwork", lambda _path: b"picture")
+    monkeypatch.setattr(playback_control_asgi, failing, fail)
+    monkeypatch.setattr(playback_control_asgi, "_QUIET_STEP_LOG_MS", 0)
+    with caplog.at_level("INFO", logger=CONTROL_LOGGER):
+        run_asgi_request(playback_app, "GET", "/playback/artwork/secret.token")
+
+    [line] = control_lines(caplog, "artwork")
+    assert re.search(f" read_ms={read_ms} scale_ms={scale_ms}$", line)
+
+
+def test_an_artwork_answer_within_the_limit_logs_nothing(playback_app, tmp_path, monkeypatch, caplog):
+    from PIL import Image
+
+    cover = tmp_path / "cover.png"
+    Image.new("RGB", (10, 10)).save(cover)
+    monkeypatch.setattr(playback_control_asgi, "PlaybackReferenceService", artwork_references(cover))
+    # A first image load or a busy computer must not decide this test.
+    monkeypatch.setattr(playback_control_asgi, "_QUIET_STEP_LOG_MS", 60_000)
+
+    with caplog.at_level("INFO", logger=CONTROL_LOGGER):
+        assert run_asgi_request(playback_app, "GET", "/playback/artwork/secret.token")[0] == 200
+
+    assert control_lines(caplog, "artwork") == []

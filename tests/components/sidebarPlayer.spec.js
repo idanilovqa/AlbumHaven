@@ -18,7 +18,7 @@ async function mount(page, {
 } = {}) {
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-  if (visual) await page.route('**/cover/component-artwork', route => route.fulfill({
+  if (visual) await page.route(/\/cover\/component-artwork\?size=480&v=/, route => route.fulfill({
     contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240"><rect width="240" height="240" fill="#19394e"/><circle cx="160" cy="72" r="48" fill="#f5b953"/><path d="M0 210 88 70 170 210ZM70 240 184 100 240 180V240Z" fill="#55b5a1"/><path d="M0 212H240V240H0Z" fill="#17303e"/></svg>',
   }));
@@ -53,6 +53,7 @@ async function mount(page, {
   }
   await page.evaluate(() => {
     window.state = {
+      coverRefreshTokens: {},
       view: { shell_layout: { slots: { navigation_rail: { content_kind: 'artists_sidebar' } } } },
       ui: { artistsDrawerOpen: false, artistTreeFolded: null },
       gallery: { combineSimilarArtistsByArtist: {} },
@@ -83,7 +84,7 @@ async function mount(page, {
     });
     await page.evaluate(() => { window.state.player.current.coverRef = 'component-artwork'; });
   }
-  for (const file of ['client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
+  for (const file of ['modal-and-overlay-helpers.js', 'client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
     'compact-player-controller.js', 'shell-navigation-drawer.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
   }
@@ -320,7 +321,7 @@ test('overlay-detached rail play artwork double click opens Album Details withou
   await page.evaluate(() => document.body.classList.add('modal-open'));
   await play(page).hover();
   await expect(player(page)).toHaveClass(/is-compact-art-revealed/);
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
 
   await cover(page).dblclick();
@@ -544,7 +545,7 @@ test('A reveals metadata 700ms after artwork motion and reabsorbs it on exit', a
   await mount(page);
   await fold(page, 'rail_play');
   await settle(page);
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
   await play(page).hover();
   await expect(player(page)).toHaveClass(/is-compact-art-revealed/);
@@ -676,7 +677,7 @@ test('C positions art and play over the lower-right corner; single click waits 3
   expect(button.x).toBeLessThan(art.x + art.width);
   expect(button.y).toBeLessThan(art.y + art.height);
   expect(button.y + button.height).toBeGreaterThan(art.y + art.height);
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
   await cover(page).click();
   await page.clock.runFor(299);
@@ -690,7 +691,7 @@ test('C reveals metadata after 700ms to the right of its edge play button', asyn
   await mount(page, { behavior: 'artbox' });
   await fold(page, 'rail_artbox');
   await settle(page);
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
   await play(page).hover();
   await page.clock.runFor(699);
@@ -706,7 +707,7 @@ test('C double click opens details without expanded-player flash', async ({ page
   await mount(page, { behavior: 'artbox' });
   await fold(page, 'rail_artbox');
   await settle(page);
-  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
   await page.evaluate(() => {
     window.presentations = [];
@@ -726,7 +727,7 @@ for (const key of ['Enter', 'Space', 'ArrowUp']) {
     await mount(page, { behavior: 'artbox' });
     await fold(page, 'rail_artbox');
     await settle(page);
-    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
     await cover(page).focus();
     await cover(page).press(key);
@@ -758,7 +759,7 @@ for (const gesture of ['single', 'double']) {
   test('tree-wide dock ' + gesture + ' cover gesture preserves expanded vs album semantics', async ({ page }) => {
     await mount(page);
     await settle(page);
-    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.clock.install({ time: new Date('2025-12-31T23:59:00Z') });
     await page.clock.pauseAt(new Date('2026-01-01T00:00:00Z'));
     if (gesture === 'double') await cover(page).dblclick();
     else await cover(page).click();

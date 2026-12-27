@@ -1,3 +1,4 @@
+import byteCeilings from '../../../scripts/performance-byte-ceilings.cjs';
 import thresholdClassification from '../../../scripts/performance-threshold-classification.cjs';
 import {
   evaluateTimingBudget,
@@ -20,6 +21,17 @@ function defineBenchmark(benchmark) {
   return {
     ...benchmark,
     expectations: benchmark.expectations.map((expectation) => {
+      if (expectation.units === 'bytes') {
+        // The ceiling written below is the "local" one; the "ci" contract has its own, never above it. The written
+        // one stays readable as approvedMaxAllowed, for a check that judges some other size by the approved budget.
+        return {
+          ...expectation,
+          approvedMaxAllowed: expectation.maxAllowed,
+          maxAllowed: byteCeilings.performanceByteCeiling(
+            `${benchmark.id}.${expectation.key}`, selectedPerformanceContractName(), expectation.maxAllowed,
+          ),
+        };
+      }
       if (expectation.units !== 'ms') {
         return expectation;
       }
@@ -36,7 +48,8 @@ function defineBenchmark(benchmark) {
 }
 
 function formatMilliseconds(value) {
-  return Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
+  // A value that was never taken (null) is unavailable, not 0 ms.
+  return value !== null && Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
 }
 
 function formatBytes(value) {
@@ -326,7 +339,7 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'startup-full-sidebar',
       metricPath: 'startupSidebarHydration.fullSidebarMs',
       units: 'ms',
-      description: 'The complete Artist Tree source should arrive before the initial sidebar preview can become a visible boundary.',
+      description: 'The complete Artist Tree source should arrive before the initial sidebar preview can become a visible boundary. Timed on the page\'s clock from the start-up entry; 0 means it was already complete when the start-up entry was seen.',
       observedBaseline: 4254,
       observedRange: { min: 3675, max: 5808 },
       maxAllowed: 1200,
@@ -336,7 +349,7 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'startup-full-all-artists-count',
       metricPath: 'startupSidebarHydration.fullCountSynchronizedMs',
       units: 'ms',
-      description: 'The All artists badge should reach the real hydrated sidebar total before the initial preview becomes a visible boundary.',
+      description: 'The All artists badge should reach the real hydrated sidebar total before the initial preview becomes a visible boundary. Timed on the page\'s clock from the start-up entry; 0 means it was already complete when the start-up entry was seen.',
       observedBaseline: 4850,
       observedRange: { min: 4349, max: 5090 },
       maxAllowed: 1200,
@@ -469,6 +482,28 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       description: 'Opening one visible album details modal should stay inside the current warm real-data latency envelope.',
       observedBaseline: 400,
       observedRange: { min: 427, max: 1609 },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsShellMs',
+      checkpointKey: 'album-details-shell',
+      metricPath: 'albumDetailsShellMs',
+      units: 'ms',
+      description: 'The album details shell should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsCoverMs',
+      checkpointKey: 'album-details-cover',
+      metricPath: 'albumDetailsCoverMs',
+      units: 'ms',
+      description: 'The album details decoded cover should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
       maxAllowed: 800,
     },
     {
@@ -871,7 +906,7 @@ export const APP_OPEN_ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'app-open-visible-ui-ready',
       metricPath: 'visibleUiReadyMs',
       units: 'ms',
-      description: 'Opening the app on the default route should reach the rendered Postgres sidebar preview, first gallery paint, and decoded same-origin covers within the 2100 ms target plus the owner-approved 400 ms grace.',
+      description: 'Opening the app on the default route should reach the rendered Postgres sidebar preview, first gallery paint, and decoded same-origin covers within its approved target and grace.',
       observedBaseline: 1500,
       observedRange: { min: 1505, max: 2038 },
       maxAllowed: 2100,
@@ -1011,7 +1046,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-enter',
       metricPath: 'problematicCachedEnterMs',
       units: 'ms',
-      description: 'Cached Rules to Problematic Files transition stays within the 175 ms target plus 200 ms grace.',
+      description: 'Cached Rules to Problematic Files transition stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,
@@ -1023,7 +1058,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-exit',
       metricPath: 'problematicCachedExitMs',
       units: 'ms',
-      description: 'Cached Problematic Files to Rules transition stays within the approved one-second target plus 200 ms grace.',
+      description: 'Cached Problematic Files to Rules transition stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,
@@ -1035,7 +1070,7 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       checkpointKey: 'problematic-files-cached-reenter',
       metricPath: 'problematicCachedReenterMs',
       units: 'ms',
-      description: 'Repeated cached entry to Problematic Files stays within the approved one-second target plus 200 ms grace.',
+      description: 'Repeated cached entry to Problematic Files stays within its approved target and grace.',
       observedBaseline: null,
       observedRange: { min: null, max: null },
       targetMaximum: 1000,

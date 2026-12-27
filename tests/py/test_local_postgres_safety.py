@@ -30,7 +30,7 @@ def _run_bootstrap(tmp_path: Path, *, mode: str, port: int, actions: bool) -> su
             "-File", str(BOOTSTRAP),
             "-Mode", mode,
             # No executables here: provisioning stops before it could connect.
-            "-Pgbin", str(tmp_path / "17" / "bin"),
+            "-Pgbin", str(tmp_path / "18" / "bin"),
             "-RepositoryRoot", str(ROOT),
             "-DatabaseSuffix", "safety_contract",
             "-RunnerTemp", str(tmp_path / "runner"),

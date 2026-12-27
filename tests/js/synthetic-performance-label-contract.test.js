@@ -183,5 +183,10 @@ test('populated search readiness is required by the report and uses the unchange
   const report = fixtures.slice(fixtures.indexOf('searchBrowseFocusedLocalReport:'), fixtures.indexOf('rootAlbumBrowseFocusedLocalReport:'));
   assert.ok(report.includes("'search-browse.searchPopulatedReadyMs'"));
   const times = JSON.parse(readRepositoryFile('tests', 'ci', 'performance-times.json'));
-  assert.deepEqual(times['search-browse.searchPopulatedReadyMs'], times['search-browse.searchBrowseReadyMs']);
+  // The "ci" budgets follow each measure's recorded maximum (tests/js/performance-recorded-maxima.test.js): the
+  // populated one is never more than the unchanged local ceiling.
+  const populated = times['search-browse.searchPopulatedReadyMs'];
+  assert.deepEqual(populated.local, times['search-browse.searchBrowseReadyMs'].local);
+  assert.ok(populated.ci.targetMs <= populated.local.targetMs);
+  assert.ok(populated.ci.hardCeilingMs <= populated.local.hardCeilingMs);
 });

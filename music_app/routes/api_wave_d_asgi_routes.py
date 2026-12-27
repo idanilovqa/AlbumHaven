@@ -2969,7 +2969,7 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
     write_backs: list[user_cover_choice.WriteBack] = []
 
     def prepare(connection) -> None:
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="cover_write"))
         guard(connection)
         write_backs.extend(
             write_back for image in chosen_images
@@ -2977,7 +2977,11 @@ def _save_local_second_artbox(config, get_library_state, repository, chosen_imag
         )
         if write_backs:
             connection.execute(_increment_cover_mutation_revision_sql())  # a prepared scan holds the replaced revision
-            record_album_cover_changes(connection, {album_id for write_back in write_backs for album_id in write_back.album_ids})
+            # The second artbox's own album is not among the albums whose files are put back.
+            record_album_cover_changes(
+                connection, {album_id for write_back in write_backs for album_id in write_back.album_ids},
+                names_every_change=False,
+            )
 
     def commit(commit_action) -> object:
         # Each written-back file is replaced before the commit and put back if anything after it fails.
@@ -4027,4 +4031,8 @@ async def utilities_fetch_covers_unsuccessful(request: Request) -> JSONResponse:
 
 @router.post("/utilities/cancel-cover-scan")
 async def utilities_cancel_cover_scan(request: Request) -> JSONResponse:
-    return JSONResponse({"ok": True, **cancel_cover_refresh_status(get_state=lambda: _library_state(request), cache_lock=state_service._CACHE_LOCK)})
+    # Off the event loop: the lock may be held, and in worker mode the cancel is queued for the worker.
+    status = await run_in_threadpool(
+        cancel_cover_refresh_status, get_state=lambda: _library_state(request), cache_lock=state_service._CACHE_LOCK,
+    )
+    return JSONResponse({"ok": True, **status})

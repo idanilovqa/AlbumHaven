@@ -683,6 +683,8 @@ function renderSidebar() {
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
     treeBuilding,
+    // A rebuild held under a pressed row is drawn by this render once the press ends.
+    redraw: renderSidebar,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(artistList, sidebarRenderOptions);
@@ -690,7 +692,9 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    renderSidebarListMarkup(el, v, artistList, sidebarRenderOptions);
+    // Rows under a press stay as drawn, with everything recorded about them; this render runs again when the
+    // press ends.
+    if (renderSidebarListMarkup(el, v, artistList, sidebarRenderOptions) === false) return;
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }

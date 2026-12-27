@@ -21,6 +21,7 @@ const {
 } = require('./performance-threshold-classification.cjs');
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
+const { appStartWitness } = require('./ci/app-start-witness.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -135,6 +136,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-source-switch',
     'loose-tracks-open',
     'search-during-scan',
+    'presses-during-scan-worker',
   ],
   'library-browse': [
     'all-artists',
@@ -445,6 +447,9 @@ const PERFORMANCE_TARGETS = {
     specPath: 'tests/e2e/syntheticLargeLibrary',
     grep: '(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
+    // No reportId: the runner expects no measurement of the target and judges no attempt evidence for it. Its cases
+    // publish the timings they judge as small runs of their own; these folders are carried with the target's results.
+    extraReportIds: ['artistTreeJumpsLocal', 'artistTreeContinuationLocal', 'artistTreeWindowsLocal'],
     casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     // Where the CI planner may cut this target into parts, each part in its own job with its own app
     // start (scripts/ci/pack-performance-shards.cjs planPerformance). Groups run in this order and a group is never cut.
@@ -806,6 +811,26 @@ PERFORMANCE_TARGETS['search-during-scan'] = {
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+  },
+};
+
+// Presses during a scan: the same full rescan with the server in worker mode. The managed
+// app starts its worker process itself (tests/e2e/support/isolatedLibraryApp.py) and stops it with its own stop.
+PERFORMANCE_TARGETS['presses-during-scan-worker'] = {
+  kind: 'synthetic',
+  fixtureProfile: 'synthetic-large-library',
+  fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+  coverageClass: 'real-app-library-browse-load',
+  coverageDescription: 'A trivial signed-in read sampled at a fixed interval, and the same visible searches, while the worker process runs a full rescan started from the status menu.',
+  specPath: 'tests/e2e/syntheticLargeLibrary/pressesDuringScanWorkerPerformance.spec.js',
+  grep: 'FTC-SCAN-PRESSES-001P',
+  aliasNames: ['presses-during-scan-worker'],
+  reportId: 'pressesDuringScanWorkerLocal',
+  casePattern: 'FTC-SCAN-PRESSES-001P',
+  env: {
+    ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+    ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
+    ALBUM_HAVEN_BACKGROUND_MODE: 'worker',
   },
 };
 
@@ -1836,11 +1861,14 @@ function announceInJobSummary(lines) {
 }
 
 // Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
+// A hard-ceiling failure that a later attempt did not repeat: the target has failed, and the summary says which
+// attempt passed, so a reader can tell a value that comes and goes from one that stays.
 function announceHardCeilingRecovery(policyResult, attemptRecords) {
-  if (policyResult.finalStatus !== 'passed' || !policyResult.recoveryUsed) return;
-  announceInJobSummary(attemptRecords.slice(0, -1).map((record) => (
+  if (!policyResult.recoveryUsed || policyResult.primaryAttempt === null) return;
+  announceInJobSummary(attemptRecords.slice(0, policyResult.primaryAttempt - 1).map((record) => (
     `[performance-recovery] ${policyResult.target}: attempt ${record.attemptNumber} failed `
-    + `(${hardCeilingFailures(record.validationResults)}); passed on recovery attempt ${policyResult.attemptCount}`
+    + `(${hardCeilingFailures(record.validationResults)}); attempt ${policyResult.primaryAttempt} passed, `
+    + 'which is diagnosis only: the first attempt decides, and the target failed'
   )));
 }
 
@@ -2114,6 +2142,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const entry = resultMap.get(result.key) || {
         key: result.key,
         ...(result.metricId !== undefined ? { metricId: result.metricId } : {}),
+        ...(result.contractName !== undefined ? { contractName: result.contractName } : {}),
         checkpointKey: result.checkpointKey || '',
         description: result.description || '',
         units: result.units || '',
@@ -2137,6 +2166,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const effectiveCeiling = resolveEffectiveCeiling(result);
       entry.contractConsistent = entry.contractConsistent
         && entry.metricId === result.metricId
+        && entry.contractName === result.contractName
         && entry.units === (result.units || '')
         && entry.targetMaximum === resultTargetMaximum
         && entry.graceMs === resultGraceMs
@@ -2157,6 +2187,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       }
       const rawClassification = classifyPerformanceThreshold({
         metricId: result.metricId,
+        contractName: result.contractName,
         units: result.units,
         actual,
         targetMaximum: result.targetMaximum,
@@ -2190,6 +2221,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
     const meanActual = mean(entry.actuals);
     const medianClassification = classifyPerformanceThreshold({
       metricId: entry.metricId,
+      contractName: entry.contractName,
       units: entry.units,
       actual: medianActual,
       targetMaximum: entry.targetMaximum,
@@ -2490,6 +2522,10 @@ function runPerformanceAttempt(
     throw error;
   }
   const combinedOutput = `${result.stdout || ''}${result.stderr || ''}`;
+  if (artifactDir) {
+    fs.mkdirSync(artifactDir, { recursive: true });
+    fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
+  }
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir
@@ -2910,6 +2946,7 @@ function runSharedAppBatch(targets, options) {
     const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
     const casePatterns = listTargetCasePatterns(target);
     fs.mkdirSync(targetArtifactDir, { recursive: true });
+    fs.copyFileSync(path.join(batchArtifactDir, 'app-start-witness.json'), path.join(targetArtifactDir, 'app-start-witness.json'));
     if (result.structuredJsonReport) {
       fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
         sharedAppBatch.filterJsonReportForTarget(
@@ -2920,7 +2957,7 @@ function runSharedAppBatch(targets, options) {
         2,
       )}\n`, 'utf8');
     }
-    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, target.reportId);
+    sharedAppBatch.relocateTargetHistory(path.join(batchRoot, 'history'), targetRoot, [target.reportId, ...(target.extraReportIds || [])]);
     // A member fails on any of its own failed cases; with none listed, the batch process decides.
     const memberTests = filterParsedTestsForTarget(target, parsedTests);
     const status = memberTests.some((entry) => entry.status === 'failed') ? 1
@@ -2975,7 +3012,8 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       && shouldAutoRetryThresholdFailure(target, verificationGroup, attemptRecords.at(-1))
     ) {
       const attemptNumber = attemptRecords.length + 1;
-      console.log(`=== Performance recovery run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
+      // The target has already failed; this run only shows whether the failure repeats.
+      console.log(`=== Performance diagnosis run ${attemptNumber}/${verificationGroup.maxAttempts} for ${targetName} ===`);
       attemptRecords.push(runSinglePerformanceAttempt(
         target, options, verificationGroup, attemptNumber, targetPorts,
       ));
@@ -2987,9 +3025,9 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
     classifyPerformanceAttempt(record, verificationGroup.selectedContract)
   ));
   const firstPassingIndex = classifications.findIndex((entry) => entry.outcome === 'passed');
-  const passed = forcedAttempts
-    ? classifications.every((entry) => entry.outcome === 'passed')
-    : classifications.at(-1).outcome === 'passed';
+  // The first attempt decides: a target passes only when every attempt passed. An attempt after a hard-ceiling
+  // failure is diagnosis, and its pass never turns the target green.
+  const passed = classifications.every((entry) => entry.outcome === 'passed');
   const policyResult = {
     schemaVersion: 1,
     target: targetName,

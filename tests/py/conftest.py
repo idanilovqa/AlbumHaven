@@ -588,6 +588,30 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
             raise AssertionError(f"Pytest runtime safety expected {key}={expected!r}, got {actual!r}.")
 
 
+# Application modules that cannot be imported in a test process, each with its reason. None today.
+_APP_MODULES_NOT_IMPORTED_FIRST: dict[str, str] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _import_every_app_module_first():
+    """Imports every music_app module before the first test.
+
+    A module that binds a function by name at import (``from x import name``) keeps what the name held then. If
+    its first import happens while a test has that function replaced, it keeps the replacement after monkeypatch
+    is undone, and later tests call it (run 51551783736). With every module imported here, no first import
+    happens under a patch. A module that fails to import fails the session: add it to the list above with its
+    reason, never catch the error here. tests/py/test_app_modules_preimported.py holds this.
+    """
+    import importlib
+    import pkgutil
+
+    import music_app
+
+    for module in pkgutil.walk_packages(music_app.__path__, "music_app."):
+        if module.name not in _APP_MODULES_NOT_IMPORTED_FIRST:
+            importlib.import_module(module.name)
+
+
 @pytest.fixture(autouse=True)
 def _restore_dropped_isolated_database_after_each_test():
     """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline
@@ -707,6 +731,28 @@ def _unpaced_cover_provider_requests(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(cover_provider_http, "_SERVICE_REQUEST_INTERVAL_SECONDS", {})
     monkeypatch.setattr(cover_provider_http, "_SERVICE_NEXT_ALLOWED_AT", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_library_outlives_its_test(monkeypatch: pytest.MonkeyPatch):
+    """A scan or cover job handler starts the worker's cover announcer, a thread that keeps a database connection
+    and retries a lost one. Left running, it logs its retries into whichever test runs next (PR Gates
+    51556371762, Python 4/8). The worker's library state is this process's too, so it ends with the test.
+
+    ``monkeypatch`` is unused but required: taking it sets it up first, so this teardown runs before its undo.
+    Tests patch ``_ANNOUNCER`` to None; an undo that ran first would put None back over a running announcer,
+    and nothing would stop it."""
+    import sys
+
+    try:
+        yield
+    finally:
+        worker_library = sys.modules.get("music_app.services.worker_library")
+        if worker_library is not None:
+            with worker_library._LOCK:
+                announcer, worker_library._ANNOUNCER, worker_library._STATE = worker_library._ANNOUNCER, None, None
+            if announcer is not None:
+                announcer.stop()
 
 
 @pytest.fixture(autouse=True)

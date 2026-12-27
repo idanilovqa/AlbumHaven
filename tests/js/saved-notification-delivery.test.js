@@ -279,3 +279,19 @@ test('a timed saved toast shown off screen, over a control, unrendered or with a
     assert.equal(events.includes('dismiss'), false);
   }
 });
+
+test('the presentation recorder measures an alert exactly as the overlap read does', async () => {
+  const { inspectRepairAlert, measureRepairAlert } = await import('../e2e/poms/tagEditor.js');
+  const packed = (text) => text.replace(/\s+/gu, ' ');
+  const source = measureRepairAlert.toString();
+  const body = packed(source.slice(source.indexOf('{') + 1, source.lastIndexOf('}'))).trim();
+
+  assert.ok(body.length > 500, 'the overlap read has a body to compare');
+  assert.ok(
+    packed(inspectRepairAlert.toString()).includes(`const measure = () => { ${body} };`),
+    'the recorder travels to the page alone, so it repeats the overlap read; the two must stay the same text',
+  );
+  const pom = fs.readFileSync(path.join(__dirname, '..', 'e2e', 'poms', 'tagEditor.js'), 'utf8');
+  assert.match(pom, /repairAlert\.evaluate\(measureRepairAlert\)/u, 'the read by value sends the function that keeps no record');
+  assert.match(pom, /repairAlert\.evaluateHandle\(inspectRepairAlert,/u);
+});

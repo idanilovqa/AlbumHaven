@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import traceback
+from itertools import islice
 from time import perf_counter
 
 import anyio.to_thread
@@ -30,10 +31,15 @@ _RECOVERY_SECONDS = 60.0
 
 
 def _stacks() -> str:
+    """Every thread's innermost frames, without source lines: reading the source files on a cold disk took 7 seconds,
+    and the watch then reported its own delay as the stall's."""
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     return "\n".join(
-        f"--- {names.get(ident, '?')}\n" + "".join(traceback.format_list(traceback.extract_stack(frame)[-_STACK_DEPTH:]))
-        for ident, frame in sys._current_frames().items()
+        f"--- {names.get(ident, '?')}\n" + "".join(reversed([
+            f'  File "{frame.f_code.co_filename}", line {line}, in {frame.f_code.co_name}\n'
+            for frame, line in islice(traceback.walk_stack(top), _STACK_DEPTH)
+        ]))
+        for ident, top in sys._current_frames().items()
     )
 
 

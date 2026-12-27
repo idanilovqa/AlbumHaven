@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+from music_app.services.folder_file_counts import _LIBRARY_SQL, at_or_below_sql, folder_key_sql
 from tests.e2e.support import isolatedPostgres
 
 
@@ -15,6 +16,25 @@ class WatcherCleanupRefused(RuntimeError):
         self.counts = counts
         detail = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
         super().__init__(f"{message} [{reason}: {detail}]")
+
+
+def _remove_owned_folder_counts(connection, owned_root: Path) -> int:
+    """The watcher's count rows of the owned directory, which the fixture has deleted. The fixture media has
+    no ``cases`` folder either: the watcher fixtures create it, and the watcher counts it as a folder that
+    appeared. Once no owned directory is left under it, the folder and its count rows go too, so the next
+    case finds the image's folders. The old watcher has exited, so nothing records these removals twice,
+    and the replacement app reads the counts afresh."""
+    if owned_root.exists():
+        return 0
+    cases = owned_root.parent
+    if cases.is_dir() and not any(cases.iterdir()):
+        cases.rmdir()
+    return connection.execute(f"""
+        with library as materialized ({_LIBRARY_SQL}), removed as (select %s::text as path),
+        folder as (select {folder_key_sql("removed.path")} as folder_key from removed)
+        delete from library.local_folder_file_counts counts using library, folder
+        where counts.library_id = library.id and {at_or_below_sql("counts.folder_key", "folder.folder_key")}
+    """, (str(owned_root if cases.exists() else cases),)).rowcount
 
 
 def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
@@ -41,7 +61,8 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
             for update of file
         """, (prefix, prefix)).fetchall()
         if not files:
-            return {"removed_albums": 0, "removed_loose_tracks": 0, "removed_files": 0}
+            return {"removed_albums": 0, "removed_loose_tracks": 0, "removed_files": 0,
+                    "removed_folder_counts": _remove_owned_folder_counts(connection, owned_root)}
         present_files = sum(1 for row in files if Path(row["private_path"]).exists())
         if present_files:
             raise WatcherCleanupRefused(
@@ -97,7 +118,8 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
                     owned_albums=len(album_ids), locked_album_rows=len(album_keys),
                     owned_files=len(files),
                 )
-        return {"removed_albums": len(album_keys), "removed_loose_tracks": len(loose_track_ids), "removed_files": len(files)}
+        return {"removed_albums": len(album_keys), "removed_loose_tracks": len(loose_track_ids), "removed_files": len(files),
+                "removed_folder_counts": _remove_owned_folder_counts(connection, owned_root)}
 
 
 def cleanup_failure_report(error: BaseException) -> dict[str, object]:

@@ -2,3 +2,4 @@
 # line-coverage tool of its own.
 -r requirements.txt
 coverage==7.16.2
+pytest-cov==7.1.0

@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
+import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
 import {
   readAuthenticatedStartupRelationProjectionReadiness,
   warmFunctionalBrowser,
@@ -173,7 +175,8 @@ function createAttachmentCollector(testInfo) {
   };
 }
 
-function createStepLogger(testInfo) {
+function createStepLogger(testInfo, onFirstFailure = null) {
+  let failedBefore = false;
   const testHeader = `[TEST] ${testInfo.title}`;
   const transcript = [testHeader];
   const events = [];
@@ -215,6 +218,14 @@ function createStepLogger(testInfo) {
         message,
         recordedAt: new Date().toISOString(),
       });
+      // The first step to fail, innermost first, and only that one: the pages as they are now, before the error
+      // reaches any cleanup of the test's own. The capture never throws; the step fails with its own error.
+      if (!failedBefore && onFirstFailure) {
+        failedBefore = true;
+        const captureStartedAt = Date.now();
+        const outcome = await onFirstFailure({ label, recordedAt: new Date().toISOString() });
+        transcript.push(formatStepLine(level, '[NOTE]', `first-error evidence ${outcome} (${Date.now() - captureStartedAt} ms)`));
+      }
       throw error;
     }
   }
@@ -256,15 +267,154 @@ function formatRuntimeLogEntry(entry) {
   return `[${entry.timestamp}] ${entry.kind}/${entry.type}: ${entry.text}${location}`;
 }
 
+// An attached log is read outside this machine (a CI artifact): every query keeps its parameters' names and loses
+// their values, so no session, download or stream token and no searched name is written. Only the text attached is
+// cut; the entries a spec reads keep their full addresses. A stack frame's line and column after an address stay.
+function withoutQueryValues(text) {
+  return text.replace(/([?&][^=&#\s"'<>]+)=[^&#\s"'<>)]*?(?=(?::\d+){1,2}(?:[\s)"']|$)|[&#\s"'<>)]|$)/gm, '$1');
+}
+
 function formatRuntimeLogs(entries) {
   if (!entries.length) {
     return 'No runtime logs captured.';
   }
-  return entries.map(formatRuntimeLogEntry).join('\n');
+  return withoutQueryValues(entries.map(formatRuntimeLogEntry).join('\n'));
 }
 
-function observePageRuntimeLogs(page, configuredOrigin = '') {
+// State-changing routes whose path carries an album key, a path of names: everything between the prefix and the
+// last segment is cut. tests/js/e2e-failure-evidence.test.js holds this list against the app's route table.
+const NAME_PATH_PREFIXES = ['/api/library/albums/'];
+
+// A state-changing request's path for the attached log: its route words, never a query, and a short hash in place
+// of each segment that is not a plain lower-case word (an id, a reference) or that sits where a route carries names.
+// The same target hashes the same, so a repeated action on it shows.
+function stateChangePath(url) {
+  const { pathname } = new URL(url);
+  const segments = pathname.split('/');
+  const prefix = NAME_PATH_PREFIXES.find((candidate) => pathname.startsWith(candidate));
+  const namesFrom = prefix ? prefix.split('/').length - 1 : segments.length;
+  return segments.map((segment, index) => {
+    const named = index >= namesFrom && index < segments.length - 1;
+    if (!segment || (!named && /^[a-z][a-z-]*$/.test(segment))) return segment;
+    return `~${createHash('sha256').update(segment).digest('hex').slice(0, 8)}`;
+  }).join('/');
+}
+
+function formatStateChanges(changes) {
+  if (!changes.length) return 'No state-changing requests recorded.';
+  return changes.map((change) => `[${change.timestamp}] ${change.method} ${change.status} ${change.path}`).join('\n');
+}
+
+const LONG_TASK_LIMIT = 100;
+const LONG_TASK_DOCUMENT_LIMIT = 10;
+const LONG_TASK_READ_MS = 2000;
+
+function within(ms, promise) {
+  let timer = null;
+  const late = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new RangeError(`no answer in ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+// One tab's long main-thread tasks (50 ms or more, as the browser reports them), for a failing attempt's evidence:
+// a page that does not answer an action shows the task that held it. Each document gets an observer once its DOM is
+// parsed, held by a handle, so nothing is written to the page's window; the record is read only when the test fails.
+// The install is fired and never awaited, so it cannot slow or fail a test: one that loses to a navigation or a
+// closed page is a line in the evidence. The observer asks for buffered entries; what the browser then delivers
+// from before the install shows in the record itself, each document's install time beside it. Measured performance
+// targets run without it (longTaskEvidence): an observer in a measured page is a changed measurement.
+function observeLongTasks(page) {
+  const documents = [];
+  let earlier = 0;
+  const described = (error) => {
+    const message = withoutQueryValues(String(error?.message || '').split('\n')[0]).slice(0, 160);
+    return `${error?.name || 'Error'}${message ? ` (${message})` : ''}`;
+  };
+  const onDocument = () => {
+    const record = { held: null, failure: '' };
+    documents.push(record);
+    if (documents.length > LONG_TASK_DOCUMENT_LIMIT) {
+      documents.shift();
+      earlier += 1;
+    }
+    Promise.resolve()
+      // parity-check: allow-read-only-measurement-evaluate -- observe long tasks without changing application or window state
+      .then(() => page.evaluateHandle((limit) => {
+        const tasks = [];
+        const installedAt = performance.timeOrigin + performance.now();
+        if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
+          return { tasks, installedAt, observer: null };
+        }
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            tasks.push({
+              startedAt: performance.timeOrigin + entry.startTime,
+              durationMs: Math.round(entry.duration),
+              attribution: String(entry.attribution?.[0]?.name || ''),
+            });
+            if (tasks.length > limit) tasks.shift();
+          }
+        });
+        observer.observe({ type: 'longtask', buffered: true });
+        return { tasks, installedAt, observer };
+      }, LONG_TASK_LIMIT))
+      .then((held) => { record.held = held; }, (error) => { record.failure = described(error); });
+  };
+  page.on('domcontentloaded', onDocument);
+  const at = (epochMs) => new Date(epochMs).toISOString();
+  return {
+    stop() {
+      page.off('domcontentloaded', onDocument);
+    },
+    async text() {
+      const lines = [
+        `Main-thread tasks of 50 ms or more, the last ${LONG_TASK_LIMIT} a document, on the step timeline's clock. A document's`
+          + ' record is valid from its install time; a task dated before it came from the browser\'s buffer.',
+      ];
+      if (!documents.length) lines.push('No document finished parsing while this tab was observed.');
+      if (earlier) lines.push(`${earlier} earlier documents are not kept: only the last ${LONG_TASK_DOCUMENT_LIMIT} are.`);
+      for (const [index, record] of documents.entries()) {
+        let failure = record.failure || (record.held ? '' : 'the install had not answered');
+        let read = null;
+        if (!failure) {
+          try {
+            // parity-check: allow-read-only-measurement-evaluate -- read the recorded long tasks without changing application or window state
+            read = await within(LONG_TASK_READ_MS, record.held.evaluate((held) => ({
+              installedAt: held.installedAt, tasks: held.tasks, reported: Boolean(held.observer),
+            })));
+          } catch (error) {
+            failure = described(error);
+          }
+        }
+        const name = `Document ${earlier + index + 1}`;
+        if (failure) {
+          lines.push(`${name}: no long-task record for this document: ${failure}`);
+          continue;
+        }
+        lines.push(`${name}: observer installed at ${at(read.installedAt)}`);
+        if (!read.reported) lines.push('  this browser does not report long tasks');
+        else if (!read.tasks.length) lines.push('  no long task recorded');
+        for (const task of read.tasks) {
+          lines.push(`  [${at(task.startedAt)}] ${task.durationMs} ms${task.attribution ? ` ${task.attribution}` : ''}`);
+        }
+      }
+      return lines.join('\n');
+    },
+  };
+}
+
+async function queueLongTasks(collector, observer, name) {
+  const text = await observer.longTasks();
+  if (text) collector.queueTextAttachment(name, text);
+}
+
+function observePageRuntimeLogs(page, configuredOrigin = '', longTaskEvidence = false) {
+  const longTasks = longTaskEvidence ? observeLongTasks(page) : null;
   const entries = [];
+  // Every same-origin response to a request that is not a read, successful ones too: a second start of an action
+  // answers 200 and is in no error log. A ring of its own, so console lines cannot push a request out.
+  const stateChanges = [];
   const push = (entry) => {
     entries.push({
       ...entry,
@@ -299,11 +449,20 @@ function observePageRuntimeLogs(page, configuredOrigin = '') {
     });
   };
   const onResponse = (response) => {
-    if (response.status() < 400) return;
+    const method = response.request().method();
+    const changesState = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+    if (response.status() < 400 && !changesState) return;
     const responseUrl = new URL(response.url());
     const pageUrl = page.url();
     const currentOrigin = pageUrl.startsWith('http') ? new URL(pageUrl).origin : configuredOrigin;
     if (!currentOrigin || responseUrl.origin !== currentOrigin) return;
+    if (changesState) {
+      stateChanges.push({
+        timestamp: new Date().toISOString(), method, status: response.status(), path: stateChangePath(response.url()),
+      });
+      if (stateChanges.length > 200) stateChanges.shift();
+    }
+    if (response.status() < 400) return;
     push({
       kind: 'httpresponse',
       type: String(response.status()),
@@ -320,13 +479,81 @@ function observePageRuntimeLogs(page, configuredOrigin = '') {
     snapshot() {
       return [...entries];
     },
+    stateChanges() {
+      return [...stateChanges];
+    },
+    // Null when the tab is not observed for long tasks.
+    longTasks() {
+      return longTasks ? longTasks.text() : null;
+    },
     stop() {
+      longTasks?.stop();
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
       page.off('requestfailed', onRequestFailed);
       page.off('response', onResponse);
     },
   };
+}
+
+const OTHER_TAB_LIMIT = 4;
+
+// The other tabs a test opens in its context (a second tab, a popup), each with the page log above. Tabs past the
+// limit are counted, not recorded.
+function observeOtherTabs(context, ownPage, configuredOrigin, longTaskEvidence) {
+  const observed = {
+    tabs: [],
+    notRecorded: 0,
+    stop() {
+      context.off('page', onPage);
+      for (const tab of observed.tabs) tab.observer.stop();
+    },
+  };
+  const onPage = (page) => {
+    if (page === ownPage) return;
+    if (observed.tabs.length >= OTHER_TAB_LIMIT) {
+      observed.notRecorded += 1;
+      return;
+    }
+    observed.tabs.push({ page, observer: observePageRuntimeLogs(page, configuredOrigin, longTaskEvidence) });
+  };
+  context.on('page', onPage);
+  return observed;
+}
+
+async function queueFailureScreenshot(collector, page, prefix = '') {
+  try {
+    collector.queueAttachment({
+      name: `${prefix}failure-screenshot.png`,
+      body: await page.screenshot({ fullPage: true }),
+      contentType: 'image/png',
+    });
+  } catch (error) {
+    collector.queueTextAttachment(`${prefix}screenshot-error.txt`, `Failed to capture screenshot: ${error?.message || error}`);
+  }
+}
+
+const FIRST_ERROR_CAPTURE_MS = 5000;
+
+// One page at the first failed step: its screenshot and its accessibility tree as text (what the late page snapshot
+// would have shown, had the test not cleaned up first). Each is bounded and a failure of either is a text file.
+async function firstErrorPage(page, prefix = '') {
+  const [screenshot, tree] = await Promise.allSettled([
+    page.screenshot({ fullPage: true, timeout: FIRST_ERROR_CAPTURE_MS }),
+    Promise.resolve().then(() => page.locator('body').ariaSnapshot({ timeout: FIRST_ERROR_CAPTURE_MS })),
+  ]);
+  const failed = (name, result) => ({
+    name: `${prefix}first-error-${name}-error.txt`, contentType: 'text/plain',
+    body: `Failed to capture: ${result.reason?.message || result.reason}`,
+  });
+  return [
+    screenshot.status === 'fulfilled'
+      ? { name: `${prefix}first-error-screenshot.png`, body: screenshot.value, contentType: 'image/png' }
+      : failed('screenshot', screenshot),
+    tree.status === 'fulfilled'
+      ? { name: `${prefix}first-error-page.txt`, body: withoutQueryValues(tree.value), contentType: 'text/plain' }
+      : failed('page', tree),
+  ];
 }
 
 function formatStacktrace(errors) {
@@ -362,6 +589,13 @@ const functionalBrowserWarmupFixtures = (
     : {}
 );
 
+// A functional invocation's diagnostic marks (scripts/ci/invocation-marks.cjs): the worker loads this module with
+// its first spec, and the worker's exit comes after its browser has closed.
+if (process.env.TEST_WORKER_INDEX !== undefined) {
+  invocationMarks.markInvocation('worker-spec-loaded');
+  process.once('exit', () => invocationMarks.markInvocation('worker-exit'));
+}
+
 export const test = base.extend({
   // First, and with no dependencies, so it captures before anything acts and restores after every
   // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
@@ -373,6 +607,20 @@ export const test = base.extend({
       if (reset) process.stdout.write(`[worker-account-reset] ${JSON.stringify(reset.restore())}\n`);
     }
   }, { auto: true }],
+  // Diagnostics only: when the worker's fixtures start and end. A worker fixture is set up before any test
+  // fixture, wherever it is declared.
+  invocationWorkerMarks: [async ({}, use) => {
+    invocationMarks.markInvocation('worker-fixtures-begin');
+    await use();
+    invocationMarks.markInvocation('worker-fixtures-end');
+  }, { scope: 'worker', auto: true }],
+  // The built-in browser, marked when it is launched (at worker start: the auto readiness fixture below needs it)
+  // and when its last user releases it (Playwright closes it next). The override changes nothing about either.
+  browser: [async ({ browser }, use) => {
+    invocationMarks.markInvocation('browser-launched');
+    await use(browser);
+    invocationMarks.markInvocation('browser-released');
+  }, { scope: 'worker' }],
   layoutPreferenceIsolation: async ({ page }, use, testInfo) => {
     const isolation = createLayoutPreferenceIsolation(page);
     try { await use(isolation); } finally {
@@ -389,6 +637,8 @@ export const test = base.extend({
   // Authenticated layout belongs to account bootstrap. Anonymous contexts may
   // explicitly seed their disposable browser preference; null leaves it untouched.
   initialArtistTreeFolded: [null, { option: true }],
+  // A failing attempt keeps each tab's long main-thread tasks (observeLongTasks). Off wherever time is measured.
+  longTaskEvidence: [true, { option: true }],
 
   workerAuthentication: [async ({ browser }, use, workerInfo) => {
     await use(createWorkerAuthentication({
@@ -417,6 +667,7 @@ export const test = base.extend({
     authenticateFreshBrowserSession,
     storageState,
     initialArtistTreeFolded,
+    longTaskEvidence,
   }, use, testInfo) => {
     const sessions = [];
     const fixtureBrowser = browser;
@@ -447,7 +698,7 @@ export const test = base.extend({
             productionViewObserver = getProductionViewObserver(page);
             await productionViewObserver.initialize();
             const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
-            const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin);
+            const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin, longTaskEvidence);
             const session = {
               context,
               ownsContext: !tabOf,
@@ -485,6 +736,11 @@ export const test = base.extend({
               `${artifactPrefix}-runtime-log.txt`,
               formatRuntimeLogs(session.runtimeLogObserver.snapshot()),
             );
+            testArtifacts.queueTextAttachment(
+              `${artifactPrefix}-requests.txt`,
+              formatStateChanges(session.runtimeLogObserver.stateChanges()),
+            );
+            await queueLongTasks(testArtifacts, session.runtimeLogObserver, `${artifactPrefix}-long-tasks.txt`);
             try {
               const screenshot = await session.page.screenshot({ fullPage: true });
               testArtifacts.queueAttachment({
@@ -823,74 +1079,52 @@ export const test = base.extend({
     await use(new TrackModalActions(new TrackModal(page, testInfo)));
   },
 
-  testArtifacts: async ({ page }, use, testInfo) => {
+  // For every test, asked for or not: a failing first attempt is never traced, so this is what it keeps. The page's
+  // own log is the one specs read (getRuntimeLogs); another tab of the test's context keeps a log of its own.
+  // Evidence written on a developer's machine can hold that machine's folder paths: never paste or upload it into a
+  // pull request or an issue.
+  testArtifacts: [async ({ context, page, longTaskEvidence }, use, testInfo) => {
     const collector = createAttachmentCollector(testInfo);
-    const runtimeLogs = [];
     const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
     const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
-
-    const pushRuntimeLog = (entry) => {
-      runtimeLogs.push({
-        ...entry,
-        timestamp: new Date().toISOString(),
+    const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin, longTaskEvidence);
+    const otherTabs = observeOtherTabs(context, page, configuredOrigin, longTaskEvidence);
+    collector.getRuntimeLogs = () => runtimeLogObserver.snapshot();
+    // What the step logger captures at the first failed step; attached only if the test then fails. The capture
+    // spends the failing test's own time, so with little of it left there is none: a failure must not turn into
+    // a timeout.
+    const startedAt = Date.now();
+    const firstError = [];
+    collector.captureFirstError = async ({ label, recordedAt }) => {
+      const note = (text) => firstError.push({
+        name: 'first-error.txt', contentType: 'text/plain', body: `First failed step: ${label}\nAt: ${recordedAt}\n${text}`,
       });
-      if (runtimeLogs.length > 200) {
-        runtimeLogs.shift();
+      if (testInfo.timeout && testInfo.timeout - (Date.now() - startedAt) < 8000) {
+        note("The pages were not captured: less than 8000 ms of the test's time was left.");
+        return 'not captured';
+      }
+      note('The first-error files show the pages at this moment. The failure-screenshot files were taken after the '
+        + 'test ended, after any cleanup of its own.\nThe failing action\'s own start and duration are in the run\'s '
+        + 'report (the step that ended with an error), and each tab\'s long-tasks file shows what held its page.');
+      const pages = [[page, ''], ...otherTabs.tabs.map((tab, index) => [tab.page, `tab-${index + 2}-`])]
+        .filter(([candidate]) => !candidate.isClosed());
+      try {
+        const captured = await Promise.all(pages.map(([candidate, prefix]) => firstErrorPage(candidate, prefix)));
+        firstError.push(...captured.flat());
+        return 'captured';
+      } catch (error) {
+        // Kept as a file: the step still fails with its own error, never with the capture's.
+        firstError.push({
+          name: 'first-error-capture-error.txt', contentType: 'text/plain', body: `Failed to capture: ${error?.message || error}`,
+        });
+        return 'not captured';
       }
     };
 
-    const onConsole = (message) => {
-      pushRuntimeLog({
-        kind: 'console',
-        type: message.type(),
-        text: message.text(),
-        location: message.location(),
-      });
-    };
-    const onPageError = (error) => {
-      pushRuntimeLog({
-        kind: 'pageerror',
-        type: 'error',
-        text: error?.stack || error?.message || String(error),
-      });
-    };
-    const onRequestFailed = (request) => {
-      const headers = request.headers();
-      pushRuntimeLog({
-        kind: 'requestfailed',
-        type: request.failure()?.errorText || 'requestfailed',
-        method: request.method(),
-        url: request.url(),
-        coverRequestId: String(headers['x-album-haven-cover-request-id'] || ''),
-        text: `${request.method()} ${request.url()}`,
-      });
-    };
-    const onResponse = (response) => {
-      if (response.status() < 400) return;
-      const responseUrl = new URL(response.url());
-      const pageUrl = page.url();
-      const currentOrigin = pageUrl.startsWith('http') ? new URL(pageUrl).origin : configuredOrigin;
-      if (!currentOrigin || responseUrl.origin !== currentOrigin) return;
-      pushRuntimeLog({
-        kind: 'httpresponse',
-        type: String(response.status()),
-        text: `${response.request().method()} ${response.status()} ${response.url()}`,
-      });
-    };
-
-    page.on('console', onConsole);
-    page.on('pageerror', onPageError);
-    page.on('requestfailed', onRequestFailed);
-    page.on('response', onResponse);
-
-    collector.getRuntimeLogs = () => [...runtimeLogs];
-
     await use(collector);
 
-    page.off('console', onConsole);
-    page.off('pageerror', onPageError);
-    page.off('requestfailed', onRequestFailed);
-    page.off('response', onResponse);
+    runtimeLogObserver.stop();
+    otherTabs.stop();
 
     if (didTestFail(testInfo)) {
       const stepLoggerState = collector.getStepLoggerState();
@@ -901,25 +1135,36 @@ export const test = base.extend({
         collector.queueJsonAttachment('step-events', stepLoggerState.events);
       }
       collector.queueTextAttachment('stacktrace.txt', formatStacktrace(testInfo.errors));
-      collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogs));
-
-      try {
-        const screenshot = await page.screenshot({ fullPage: true });
-        collector.queueAttachment({
-          name: 'failure-screenshot.png',
-          body: screenshot,
-          contentType: 'image/png',
-        });
-      } catch (error) {
-        collector.queueTextAttachment('screenshot-error.txt', `Failed to capture screenshot: ${error?.message || error}`);
+      for (const attachment of firstError) collector.queueAttachment(attachment);
+      collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogObserver.snapshot()));
+      collector.queueTextAttachment('requests.txt', formatStateChanges(runtimeLogObserver.stateChanges()));
+      await queueLongTasks(collector, runtimeLogObserver, 'long-tasks.txt');
+      await queueFailureScreenshot(collector, page);
+      for (const [index, tab] of otherTabs.tabs.entries()) {
+        const prefix = `tab-${index + 2}-`;
+        const closed = tab.page.isClosed();
+        collector.queueTextAttachment(
+          `${prefix}runtime-log.txt`,
+          `Tab${closed ? ' (closed)' : ''}: ${withoutQueryValues(tab.page.url())}\n`
+            + formatRuntimeLogs(tab.observer.snapshot()),
+        );
+        collector.queueTextAttachment(`${prefix}requests.txt`, formatStateChanges(tab.observer.stateChanges()));
+        await queueLongTasks(collector, tab.observer, `${prefix}long-tasks.txt`);
+        if (!closed) await queueFailureScreenshot(collector, tab.page, prefix);
+      }
+      if (otherTabs.notRecorded) {
+        collector.queueTextAttachment(
+          'tabs-not-recorded.txt',
+          `${otherTabs.notRecorded} more tabs were opened: only the first ${OTHER_TAB_LIMIT} keep a log.`,
+        );
       }
     }
 
     await collector.flush();
-  },
+  }, { auto: true }],
 
   stepLogger: async ({ testArtifacts }, use, testInfo) => {
-    const logger = createStepLogger(testInfo);
+    const logger = createStepLogger(testInfo, (failure) => testArtifacts.captureFirstError(failure));
     await use(logger);
     testArtifacts.setStepLoggerState(logger);
   },

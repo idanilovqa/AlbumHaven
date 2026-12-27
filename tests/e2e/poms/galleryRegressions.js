@@ -1,3 +1,4 @@
+import { waitForState } from '../helpers/clockScope.js';
 import { NavigationPanel } from './navigationPanel.js';
 
 export function keepWheelActiveUntilResponseBoundary(
@@ -330,6 +331,7 @@ export class GalleryRegressions {
     });
   }
   async startArtistJumpPlacementObservation(artist) {
+    // parity-check: allow-read-only-measurement-evaluate -- records on each frame whether the target artist's section is rendered, named in the gallery bar, aligned and uncut; reads only
     const handle = await this.page.evaluateHandle(observeArtistPlacement, {
       targetArtist: artist, headingSelector: this.artistHeadingSelector, observe: true,
     });
@@ -481,10 +483,10 @@ export class GalleryRegressions {
           if (list.ownerDocument.querySelector(selector)) done();
         }), `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(normalizedArtist)}]`);
       }
-      await row.waitFor({ state: 'attached', timeout: 1000 });
+      await waitForState(row, { state: 'attached', timeout: 1000 });
     }
     await row.scrollIntoViewIfNeeded();
-    await row.waitFor({ state: 'visible', timeout: 1000 });
+    await waitForState(row, { state: 'visible', timeout: 1000 });
     return row;
   }
   async openArtistTreeContextMenu(artist) {

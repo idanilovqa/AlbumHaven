@@ -44,6 +44,9 @@ def _shutdown_timing(step: str) -> None:
     print(f"[isolated-app-shutdown] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
 
 ROOT = Path(__file__).resolve().parents[3]
+# This process's exit code when its background worker did not exit by itself within its stop time and was
+# killed (scripts/run-playwright.cjs reads it after a clean stop).
+WORKER_KILLED_EXIT_CODE = 87
 PROVIDER_FIXTURE_POLL_SECONDS = 0.05
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
 APPROVED_COVER_METADATA_PATH = ROOT / "tests" / "e2e" / "fixtures" / "approvedCoverFixtures.json"
@@ -3003,12 +3006,10 @@ def seed_functional_cover_search_cache(
     from music_app.services.cover_provider_cache import cover_query_key
 
     seed_time = time.time() if updated_at is None else float(updated_at)
-    seeded_keys: list[str] = []
-    for artist, album, year, edition in cache_rows:
-        cache_key = cover_query_key(artist, album, edition or None, year)
-        if cache_key in seeded_keys:
-            raise RuntimeError(f"functional cover-cache seed key is duplicated: {cache_key}")
-        seeded_keys.append(cache_key)
+    # Two albums can share one cover query, and so one key: the key folds accents and case, and a case may leave
+    # twins behind (FTC-TAGS-033). One miss answers both; in first-seen order, so the write stays deterministic.
+    seeded_keys = list(dict.fromkeys(
+        cover_query_key(artist, album, edition or None, year) for artist, album, year, edition in cache_rows))
     # A fresh entry is left as it is, so a start on a settled image rewrites nothing (P9-CI-033) and a
     # restart keeps what a case recorded (rememberRecentCoverMissesExcept). Only a plain miss for
     # another edge than this start's automatic pass honours, or one the app recorded itself (its row's
@@ -3250,12 +3251,16 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
     if root is None:
         raise RuntimeError("Canonical cover fixture must resolve to an album root before startup")
     repository = LocalCoverInventoryRepository(inventory_config)
-    candidates = discover_local_cover_inventory(root, inventory_config)
     published = repository.get(root)
-    if (
+    current = (
         published and published["available"] and published["complete"] and not published["error"]
-        and published["candidates"] == candidates and repository.root_for_tracks(paths) == root
-    ):
+        and repository.root_for_tracks(paths) == root
+    )
+    if current and _published_cover_files_unchanged(published["candidates"], root, inventory_config):
+        # An earlier start of this image published this inventory, and its files are byte for byte the same.
+        return
+    candidates = discover_local_cover_inventory(root, inventory_config)
+    if current and published["candidates"] == candidates:
         # An earlier start of this image published exactly this inventory (P9-CI-033).
         return
     pending_before = _pending_relation_marks(database_url)
@@ -3273,6 +3278,35 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
         ensure_pending_relation_projection_ready({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, keyed_only=True)
         if _pending_relation_marks(database_url):
             raise RuntimeError("The cover inventory seed left pending relation marks after its keyed replay")
+
+
+def _published_cover_files_unchanged(candidates, root, config):
+    """Whether the album folder holds exactly the published cover files, each with its published hash.
+
+    Discovering them again decodes every picture for its signature, about 1.4 s of each start (P9-CI-031). A
+    candidate's dimensions and signature derive only from its bytes and the app code, and the app code is part of
+    the image's key (functional-golden-image.py, appSha256), so the same bytes keep what the earlier start stored.
+    The folder is listed by the app's own lister, from its real spelling as discovery lists it. A disc folder,
+    whose listing also takes in its parent's art, always goes the complete way.
+    """
+    from music_app.services.cover_state import _file_sha256, _iter_local_image_paths
+    from music_app.services.cover_workflow import is_disc_like_folder
+    from music_app.services.local_cover_inventory import root_key
+
+    real = os.path.realpath(str(root))
+    folder = Path(real if root_key(real) == root_key(root) else root)
+    if is_disc_like_folder(folder):
+        return False
+    try:
+        listed = {str(path) for path in _iter_local_image_paths(folder, set(config["IMAGE_EXTENSIONS"]))}
+        return (
+            listed == {str(candidate["path"]) for candidate in candidates}
+            and len(listed) == len(candidates)
+            and all("picture_signature" in candidate for candidate in candidates)
+            and all(_file_sha256(Path(candidate["path"])) == candidate["sha256"] for candidate in candidates)
+        )
+    except OSError:
+        return False
 
 
 def _pending_relation_marks(database_url):
@@ -5292,13 +5326,34 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError):
             self.send_error(400)
             return
-        if not isinstance(payload, dict) or payload.get("action") != "shutdown":
+        action = payload.get("action") if isinstance(payload, dict) else None
+        if action == "reset-playback-handover":
+            self._serve_playback_handover_reset(payload)
+            return
+        if action != "shutdown":
             self.send_error(400)
             return
         global _shutdown_requested_at
         _shutdown_requested_at = time.perf_counter()
         self._send_json({"shutdown": "requested"}, include_body=True)
         signal.raise_signal(signal.SIGTERM)
+
+    def _serve_playback_handover_reset(self, payload: dict[str, Any]) -> None:
+        """Between two cases (worker_account_reset.py, before it restores app.playback_claims): forgets what
+        the handover hub remembers of the account. 409 while the account still has a socket or a press."""
+        from tests.e2e.support.playback_handover_reset import HandoverBusy
+
+        reset = getattr(self.server, "playback_handover_reset", None)
+        account_id = payload.get("account_id")
+        if reset is None or not isinstance(account_id, int) or isinstance(account_id, bool):
+            self.send_error(400)
+            return
+        try:
+            result = reset.reset(account_id)
+        except HandoverBusy as error:
+            self._send_json({"error": str(error)}, include_body=True, status=409)
+            return
+        self._send_json(result, include_body=True)
 
     def _serve_lastfm_request(self) -> None:
         try:
@@ -5978,15 +6033,16 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         self._send_payload(image_path.read_bytes(), "image/jpeg", include_body=include_body)
 
-    def _send_json(self, payload: dict[str, Any], *, include_body: bool) -> None:
+    def _send_json(self, payload: dict[str, Any], *, include_body: bool, status: int = 200) -> None:
         self._send_payload(
             json.dumps(payload, ensure_ascii=True).encode("utf-8"),
             "application/json",
             include_body=include_body,
+            status=status,
         )
 
-    def _send_payload(self, payload: bytes, content_type: str, *, include_body: bool) -> None:
-        self.send_response(200)
+    def _send_payload(self, payload: bytes, content_type: str, *, include_body: bool, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
@@ -6027,6 +6083,9 @@ class ProviderFixtureService:
 
     def start(self) -> None:
         self._thread.start()
+
+    def attach_playback_handover_reset(self, reset: Any) -> None:
+        self._server.playback_handover_reset = reset
 
     def gate_pasted_cover_saves(self) -> None:
         # The real save still runs and writes the file; it only starts once the test releases the gate. Released
@@ -6212,6 +6271,21 @@ def assert_production_runtime_configuration(
         )
 
 
+def end_stop(original_failure: BaseException | None, cleanup_failure: BaseException | None, *,
+             worker_killed: bool) -> None:
+    """The last step of this process's stop, inside the `finally` of `main`. A requested shutdown arrives as
+    SystemExit(0) (`install_shutdown_handlers`), so that is a stop without a failure; any other exception is
+    the failure and keeps propagating. Without one, a failed cleanup is raised, and otherwise a worker that
+    had to be killed ends the process with WORKER_KILLED_EXIT_CODE, on which the runner fails the run."""
+    requested = isinstance(original_failure, SystemExit) and original_failure.code in (0, None)
+    if original_failure is not None and not requested:
+        return
+    if cleanup_failure is not None and original_failure is None:
+        raise cleanup_failure
+    if worker_killed:
+        sys.exit(WORKER_KILLED_EXIT_CODE)
+
+
 def install_shutdown_handlers() -> None:
     def handle_shutdown(_signum: int, _frame: Any) -> None:
         raise SystemExit(0)
@@ -6297,6 +6371,8 @@ def main() -> None:
     provider_service: ProviderFixtureService | None = None
     original_failure: BaseException | None = None
     cleanup_failure: Exception | None = None
+    worker_supervisor = None
+    worker_killed = False
     database_preparation_started = False
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url)
     try:
@@ -6405,6 +6481,10 @@ def main() -> None:
         )
         app = create_asgi_app()
         _prepare_timing("app-created")
+        from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset
+
+        handover_reset = PlaybackHandoverReset(app.state.playback_pcm_registry.handover)
+        provider_service.attach_playback_handover_reset(handover_reset)
         assert_production_runtime_configuration(
             app.state.config, temp_root, fixture_media_root=fixture_media_root
         )
@@ -6425,14 +6505,40 @@ def main() -> None:
             f"and provider fixtures on http://127.0.0.1:{provider_port}",
             flush=True,
         )
+        # Worker mode (ALBUM_HAVEN_BACKGROUND_MODE=worker): the worker runs beside web as it would under a
+        # production launcher, on this process's environment. It is this process's child in a kill-on-close
+        # job, so the runner's stop and its survivor check cover it. None in the default in-process mode.
+        from music_app.worker.supervisor import start_worker_supervisor
+
+        worker_log_path = temp_root / "background-worker.log"
+        worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)
         import uvicorn
 
-        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+        uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc
         raise
     finally:
         _shutdown_timing("server-stopped")
+        if worker_supervisor is not None:
+            try:
+                # The runner allows this whole process 15 s to stop, so the worker gets 8 s. A worker still inside
+                # a full rescan may not exit in that time; the supervisor then kills it and its log is printed.
+                worker_exit = worker_supervisor.stop(timeout_seconds=8.0)
+                # One line in every run's log: whether the worker exited by itself (0) or had to be killed.
+                worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
+                print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
+                worker_killed = worker_exit != 0
+                # The worker's own log names why it was killed, or at which step a clean stop met it; the temp root
+                # is removed below.
+                log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = log_tail[-40:] if worker_killed else log_tail[-8:]
+                print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+            except Exception as cleanup_exc:
+                cleanup_failure = cleanup_exc
+                if original_failure is not None:
+                    print(f"Background worker cleanup failed: {cleanup_exc}", file=sys.stderr)
+            _shutdown_timing("worker-stopped")
         if provider_service is not None:
             try:
                 provider_service.stop()
@@ -6460,8 +6566,7 @@ def main() -> None:
             if original_failure is not None:
                 print(f"Isolated database lock cleanup failed: {cleanup_exc}", file=sys.stderr)
         _shutdown_timing("lock-released")
-        if original_failure is None and cleanup_failure is not None:
-            raise cleanup_failure
+        end_stop(original_failure, cleanup_failure, worker_killed=worker_killed)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,12 @@ if [ -n "$qemu" ]; then
 fi
 trap 'kill "$logcat" "$memory" "$devicetop" "$audio" 2>/dev/null || true; sudo pkill -INT -x strace 2>/dev/null || true; sudo dmesg -T 2>/dev/null | grep -iE "killed process|out of memory|oom" > "$reports/host-kills.txt" || true' EXIT
 { adb devices -l; adb shell getprop | grep -iE "adb|qemu"; adb shell ip -br addr; } > "$reports/device-before.txt" 2>&1 || true
+# A probe, never a failure: whether this image's logcat stamps lines with the monotonic clock beside threadtime,
+# and how its runtime words a collection, before a filtered collector log on the tests' clock is built on both.
+{ adb logcat -d -t 200 -v threadtime -v monotonic -v usec; echo "logcat exit $?"; adb shell cat /proc/uptime; } \
+  > "$reports/logcat-monotonic-probe.txt" 2>&1 || true
+{ adb logcat -d -v threadtime | grep -iE " GC |WaitForGc|OutOfMemory|lowmemorykiller" | tail -n 40; } \
+  > "$reports/logcat-collector-probe.txt" 2>&1 || true
 
 run_phone() {
   local class="$1" status=0

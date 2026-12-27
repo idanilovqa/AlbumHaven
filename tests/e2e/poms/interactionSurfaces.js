@@ -1,5 +1,5 @@
 import { readNavigationSelectionPaint } from './components/navigationTree.js';
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 
 // All evaluations below observe rendered state; interactions use native Playwright input.
 export async function expectStableButtonHover(page, button) {

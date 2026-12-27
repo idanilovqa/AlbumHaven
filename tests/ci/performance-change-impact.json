@@ -22,6 +22,8 @@
     "migrations/postgres/0312_retire_library_relation_views_copy.sql",
     "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
     "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
+    "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
+    "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
     "migrations/postgres/0374_page_gallery_artist_tree.sql",
     "music_app/services/gallery_artist_tree.py",
     "music_app/services/runtime_asset_versions.py",
@@ -32,6 +34,7 @@
     "music_app/static/js/app-copy-worker.js",
     "music_app/services/client_layout_preferences.py",
     "music_app/services/scan_cache_persistence.py",
+    "music_app/services/bulk_save_statistics.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
@@ -108,6 +111,11 @@
     "tests/e2e/poms/utilityProblematicFilesTab.js",
     "music_app/services/album_local_membership.py",
     "tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js",
+    "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+    "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js",
+    "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js",
+    "tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js",
+    "tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js",
     "music_app/services/local_cover_inventory.py",
     "music_app/services/cover_workflow.py",
     "music_app/services/cache.py",
@@ -181,6 +189,8 @@
         "migrations/postgres/0312_retire_library_relation_views_copy.sql",
         "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
         "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
+        "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
+        "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
         "music_app/services/gallery_artist_tree.py",
         "music_app/services/gallery_projection_postgres.py"
@@ -236,6 +246,7 @@
     {
       "paths": [
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/empty_local_album_retirement.py",
         "music_app/services/missing_album_auto_removal.py",
         "music_app/services/deferred_missing_marks.py",
@@ -474,6 +485,7 @@
         "music_app/static/js/runtime/compact-data-table.js",
         "music_app/static/css/runtime/compact-data-table.css",
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
@@ -670,16 +682,39 @@
     {
       "paths": [
         "music_app/services/scan_cache_persistence.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/scan_state.py",
         "music_app/services/progressive_scan_publication.py",
         "music_app/services/view_search.py",
         "music_app/services/private_track_search.py",
         "music_app/services/library_browse_postgres.py",
         "music_app/static/js/runtime/gallery-refresh-and-status.js",
-        "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js"
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanPerformance.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanSteps.js",
+        "tests/e2e/helpers/pressSampler.js"
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "music_app/worker/__init__.py",
+        "music_app/worker/__main__.py",
+        "music_app/worker/kinds.py",
+        "music_app/worker/runner.py",
+        "music_app/worker/jobs.py",
+        "music_app/worker/status.py",
+        "music_app/worker/supervisor.py",
+        "music_app/services/library_scan_job.py",
+        "music_app/services/worker_library.py",
+        "tests/e2e/syntheticLargeLibrary/pressesDuringScanWorkerPerformance.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchDuringScanSteps.js",
+        "tests/e2e/helpers/pressSampler.js",
+        "tests/e2e/helpers/backgroundWorkStatus.js"
+      ],
+      "targets": [
+        "presses-during-scan-worker"
       ]
     },
     {
@@ -729,7 +764,49 @@
         "edit-tags-api-consecutive",
         "cold-start",
         "loose-tracks-open",
-        "search-during-scan"
+        "search-during-scan",
+        "presses-during-scan-worker"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js"
+      ],
+      "targets": [
+        "artist-tree-scroll-navigation"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js"
+      ],
+      "targets": [
+        "notification-history"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js"
+      ],
+      "targets": [
+        "selected-artist"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js"
+      ],
+      "targets": [
+        "all-artists",
+        "search-all-artists"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js"
+      ],
+      "targets": [
+        "edit-tags-post-edit"
       ]
     }
   ]

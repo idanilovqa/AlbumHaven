@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,9 @@ from PIL import Image
 
 from music_app.services import foreground_requests, library_reachability, library_roots
 from music_app.services.library import build_albums_from_file_cache
+from music_app.services.library_watch_health import (
+    LibraryWatchHealthProblem, LibraryWatchHealthService, PostgresLibraryWatchHealthStore,
+)
 from music_app.services.library_watch_host import LibraryWatchHost
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
@@ -32,7 +36,9 @@ class Library:
     def __init__(self, fixture, monkeypatch):
         self.fixture = fixture
         fixture.config["IMAGE_EXTENSIONS"] = {".png"}
-        self.root = Path(fixture.roots[0]["path"])
+        self.root, self.root_id = Path(fixture.roots[0]["path"]), _ROOT_ID
+        self.health_store = PostgresLibraryWatchHealthStore(fixture.config, connect=isolatedPostgres._connect)
+        self.health = LibraryWatchHealthService(self.health_store)
         self.tags: dict[str, dict[str, object]] = {}
         self.read: list[str] = []
         self.built: list[int] = []
@@ -77,11 +83,11 @@ class Library:
         host = LibraryWatchHost(
             SimpleNamespace(
                 config=self.fixture.config, logger=logging.getLogger("test-catch-up"), library_state={},
-                library_watch_health_service=SimpleNamespace(recovery_publication_guard=lambda _started_at: None)),
+                library_watch_health_service=self.health),
             after_commit=None, invalidate_cover_paths=None, scan_in_progress=lambda: False)
         host.targeted_reconciler = self.reconciler
         self.built.clear()
-        host.catch_up_library_roots(frozenset({_ROOT_ID}))
+        host.catch_up_library_roots(frozenset({self.root_id}))
 
     def hand_over_everything(self) -> None:
         result = self.reconciler.reconcile(
@@ -92,10 +98,12 @@ class Library:
     def rows(self) -> dict[str, list]:
         with isolatedPostgres._connect(self.fixture.setup_url) as connection:
             return {name: [dict(row) for row in connection.execute(sql).fetchall()] for name, sql in {
-                "albums": """select albums.album_key, albums.title, albums.release_year, albums.cover_path, artists.name
+                "albums": """select albums.album_key, albums.title, albums.release_year, albums.cover_path,
+                      albums.metadata ->> 'cover_revision' as cover_revision, artists.name
                     from library.local_albums albums left join library.local_artists artists on artists.id = albums.artist_id
                     order by albums.album_key""",
-                "files": """select files.private_path, files.metadata #>> '{scan_cache,file_entry,cover_path}' as cover_path, files.scan_cache_stale, tracks.title, tracks.disc_number,
+                "files": """select files.private_path, files.metadata #>> '{scan_cache,file_entry,cover_path}' as cover_path,
+                      files.metadata #>> '{scan_cache,file_entry,cover_revision}' as cover_revision, files.scan_cache_stale, tracks.title, tracks.disc_number,
                       albums.album_key, files.metadata #>> '{scan_cache,missing_reason}' as missing_reason
                     from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
                     left join library.local_albums albums on albums.id = tracks.album_id order by files.private_path""",
@@ -210,6 +218,100 @@ def test_a_file_that_returns_is_found_again(library):
     library.catch_up()
     assert [row["private_path"] for row in library.rows()["files"] if row["scan_cache_stale"]] == []
     assert library.rows()["albums"] == before["albums"]
+
+
+@pytest.fixture
+def arrivals(library, tmp_path, monkeypatch):
+    """The library's root is a New Arrivals root: an album there leaves no trace once its files are deleted, unless
+    the user touched it."""
+    from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
+
+    root = {"id": "repair-arrivals", "path": str(tmp_path / "New Arrivals"), "category": "new_arrivals_roots"}
+    Path(root["path"]).mkdir()
+    main, hoard = library.fixture.roots
+    PostgresLibraryRootSettingsStore(library.fixture.config).save_settings({
+        "main_library_roots": [main], "hoarding_library_roots": [hoard], "new_arrivals_roots": [root]})
+    library.fixture.roots.append(root)
+    library.reconciler.replace_roots(library.fixture.roots)
+    library.root, library.root_id = Path(root["path"]), root["id"]
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [root])
+
+    def add(relative, **tags):
+        source = Path(library.add(relative, **tags))
+        path = library.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        source.replace(path)
+        library.tags[str(path)] = {**library.tags.pop(str(source)), "path": str(path), "library_root_id": root["id"],
+                                   "library_root_category": "new_arrivals"}
+        return str(path)
+
+    library.add_arrival = add
+    return library
+
+
+def test_a_deleted_arrival_the_warning_kept_is_removed_by_the_next_catch_up(arrivals):
+    """A catch-up mostly runs because of a warning, and the removal refuses while one stands."""
+    gone = arrivals.add_arrival("Owner/By Mistake/01.flac", album="By Mistake")
+    touched = arrivals.add_arrival("Owner/Kept/01.flac", album="Kept")
+    stays = arrivals.add_arrival("Owner/Stays/01.flac", album="Stays")
+    arrivals.scan()
+    with isolatedPostgres._connect(arrivals.fixture.setup_url) as connection:
+        connection.execute("""update library.local_albums set metadata = metadata || '{"missing_kept_at": "now"}'
+                              where album_key = 'owner::kept'""")
+    for path in (gone, touched):
+        Path(path).unlink()
+    long_ago = "2026-01-01T10:00:00+00:00"
+    arrivals.health_store.upsert(LibraryWatchHealthProblem(arrivals.root_id, "overflow", long_ago, "warning", long_ago))
+    arrivals.catch_up()
+    marked = {row["private_path"]: row["missing_reason"] for row in arrivals.rows()["files"] if row["scan_cache_stale"]}
+    assert marked == {gone: "deleted", touched: "deleted"}
+
+    arrivals.health.clear_after_reconciliation(
+        observed_root_ids={arrivals.root_id}, reconciliation_started_at=datetime.now(timezone.utc).isoformat())
+    assert arrivals.health.load_problems() == []
+    arrivals.catch_up()
+
+    assert {row["private_path"] for row in arrivals.rows()["files"]} == {touched, stays}
+    assert {row["album_key"] for row in arrivals.rows()["albums"]} == {"owner::kept", "owner::stays"}
+    # What stays missing is not published again.
+    revision = arrivals.revision()
+    arrivals.catch_up()
+    assert (arrivals.revision(), arrivals.built) == (revision, [])
+
+
+def test_an_unreachable_root_removes_nothing(arrivals):
+    from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
+
+    paths = {arrivals.add_arrival(f"Owner/Album {number}/01.flac", album=f"Album {number}") for number in range(2)}
+    arrivals.scan()
+    away = arrivals.root.with_name("Unplugged")
+    arrivals.root.rename(away)
+    for _pass in range(2):
+        with pytest.raises(LibraryCatchUpRootsFailedError):
+            arrivals.catch_up()
+    assert {row["private_path"]: row["missing_reason"] for row in arrivals.rows()["files"]} == dict.fromkeys(
+        paths, "unreachable")
+
+    away.rename(arrivals.root)
+    arrivals.catch_up()
+    assert [row["scan_cache_stale"] for row in arrivals.rows()["files"]] == [False, False]
+
+
+def test_a_placeholder_album_its_track_leaves_is_retired(library):
+    path = library.add("Owner/Tagged Later/01.flac", album="Tagged Later")
+    library.add("Owner/Other/01.flac", album="Other")
+    library.scan()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("""with placeholder as (
+            insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, artist_id, 'owner::', '' from library.local_albums where album_key = 'owner::tagged later'
+            returning id)
+          update library.local_tracks set album_id = placeholder.id from placeholder where local_tracks.id = (
+            select track_id from library.local_track_files where private_path = %s)""", (path,))
+    library.retag(path, title="Tagged")
+    library.catch_up()
+    assert {row["private_path"]: row["album_key"] for row in library.rows()["files"]}[path] == "owner::tagged later"
+    assert {row["album_key"] for row in library.rows()["albums"]} == {"owner::tagged later", "owner::other"}
 
 
 def test_a_file_that_comes_back_before_the_publication_stays(library, monkeypatch):

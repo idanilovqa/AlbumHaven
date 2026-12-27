@@ -475,6 +475,51 @@ def test_the_changed_songs_of_one_album_mark_it_once(library):
     assert (calls["calls"], calls["albums"]) == (1, 1)
 
 
+@pytest.mark.parametrize("songs", [2, 40])
+def test_songs_moved_in_one_statement_look_at_each_album_once(library, songs):
+    """The album the songs left and the one they joined, however many songs moved."""
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        connection.execute(_MANY_ALBUMS, {"count": 8})
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, id, artist_id, album_key || '-' || number, 'Song', 1, number,"
+            " '{}'::jsonb from library.local_albums, generate_series(1, %s) number where album_key = 'many-7'", (songs,))
+        connection.execute("create temporary table called (album_id bigint) on commit drop")
+        connection.execute("alter table library.local_tracks disable trigger user")
+        connection.execute("alter table library.local_tracks enable trigger local_tracks_other_edition_moved")
+        clear = "truncate library.musicbrainz_correction_refresh_marks"
+        move = ("update library.local_tracks set album_id = (select id from library.local_albums where album_key = %s)"
+                " where track_key like 'many-7-%%'")
+        connection.execute(clear)
+        connection.execute(move, ("many-1",))
+        # many-1 has another edition here, many-2; the album left behind has none.
+        assert _marked(connection) == ["many-1"]
+        connection.execute(clear)
+        connection.execute("update library.local_tracks set title = 'Sung' where track_key like 'many-7-%%'")
+        assert _marked(connection) == []
+        connection.execute(
+            "create or replace function library.mark_local_album_editions(p_album_id bigint) returns void language sql"
+            " security definer set search_path = pg_catalog as $$ insert into pg_temp.called values (p_album_id) $$")
+        connection.execute(move, ("many-3",))
+        looked = [row["album_key"] for row in connection.execute(
+            "select albums.album_key from pg_temp.called join library.local_albums albums on albums.id = called.album_id"
+            " order by 1").fetchall()]
+    assert looked == ["many-1", "many-3"]
+
+
+def test_an_albums_new_key_asks_nothing_for_the_tables_that_hold_nothing_of_it(library):
+    """The key's cascades reach every table of the album; those without a row of it run no query of their own."""
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        connection.execute(_MANY_ALBUMS, {"count": 1})
+        connection.execute("alter table library.local_albums disable trigger user")
+        connection.execute("update library.local_albums set album_key = 'many-renamed' where album_key = 'many-1'")
+        read = {row["name"] for row in connection.execute(
+            "select relation::regclass::text as name from pg_locks where pid = pg_backend_pid()"
+            " and locktype = 'relation'").fetchall()}
+    assert "library.local_album_artist_identities" in read  # the cascade itself
+    assert "library.local_artist_musicbrainz_matches" not in read
+
+
 @pytest.mark.parametrize("write", [
     "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",

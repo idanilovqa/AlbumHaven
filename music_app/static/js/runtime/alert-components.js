@@ -39,7 +39,10 @@ function buildSmallAlertHtml(config = {}) {
   const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
   // presentation: 'badge' is the framed icon marker; 'glyph' is that badge without its frame (D2 rows 38/39).
   const presentationClass = { badge: ' small-alert--badge', glyph: ' small-alert--badge small-alert--glyph' }[config.presentation] || '';
-  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}`;
+  // hoverOpens: a glyph that, where a pointer hovers, grows its frame and name under it. 'start': its host anchors it
+  // at its end, so the name comes before the glyph and the glyph keeps its place; 'end': the name follows the glyph.
+  const hoverOpensClass = { end: ' small-alert--hover-opens', start: ' small-alert--hover-opens small-alert--opens-to-start' }[config.hoverOpens] || '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}${hoverOpensClass}`;
   const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
   const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
@@ -152,6 +155,8 @@ function toggleSmallAlertBadge(event) {
   document.querySelectorAll('.small-alert--badge.is-expanded').forEach((node) => { if (node !== badge) node.classList.remove('is-expanded'); });
   if (!badge || badge.closest('[data-badges-fixed]')) return;
   if (event.type === 'keydown') event.preventDefault();
+  // Where a pointer hovers, such a glyph opens under the pointer or with focus (alert-components.css), not by a press.
+  if (badge.classList.contains('small-alert--hover-opens') && window.matchMedia?.('(hover: hover)').matches) return;
   badge.classList.toggle('is-expanded');
 }
 

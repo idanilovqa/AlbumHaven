@@ -123991,14 +123991,29 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "desktop cards keep the framed SmallAlert badge, shown on hover",
+    "case": "on the web the cover warning is its glyph alone at rest and grows its frame, fill and name under the pointer",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "desktop cards keep the framed SmallAlert badge, shown on hover"
+      "web-cover-warning-glyph-grows-its-frame-in-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "on the web a press does not pin a glyph open, keyboard focus on the card opens it, and reduced motion keeps both states without animation",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-glyph-focus-press-and-reduced-motion"
     ],
     "ownerApproval": "approved"
   },

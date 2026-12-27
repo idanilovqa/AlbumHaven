@@ -35,8 +35,8 @@ from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
-    CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
-    SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
+    CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
+    SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -297,12 +297,6 @@ _BONUS_DISCS_SQL = f"""(select json_agg(json_build_object(
 _BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')}"
                            f" is not null and not {_kept_apart_sql('albums')})")
 
-# A track row of the album that is not left behind: no file at all (as a CUE sheet's song), or a live one. A row
-# whose only files are stale (moved away long ago) is none of the album's files, as the matcher counts them.
-_NOT_LEFT_BEHIND_SQL = """(not exists (select 1 from library.local_track_files left_file
-                                where left_file.track_id = every_track.id)
-         or exists (select 1 from library.local_track_files live_file
-                    where live_file.track_id = every_track.id and live_file.scan_cache_stale is false))"""
 # Each compared track's file's folder and that folder's stored audio count (0362), read by key.
 _TRACK_FOLDER_JOINS = """
     left join lateral (
@@ -383,7 +377,7 @@ _ONE_FILE_INPUT_SQL = f"""(
     where tracks.album_id = albums.id and decision.state = 'release'
       and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
       and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id
-             and {_NOT_LEFT_BEHIND_SQL}) = 1
+             and {NOT_LEFT_BEHIND_SQL}) = 1
     order by file.id limit 1)"""
 # An album held as several files, each a run of its decided release's tracks (musicbrainz_one_file.file_parts): the
 # decision's runs in file order (its MusicBrainz release's, else the Discogs release's it is compared against), each
@@ -1436,7 +1430,7 @@ _CONVERSION_PLAN_SQL = _active_library_cte() + f"""
 _HELD_AS_SQL = _active_library_cte() + f"""
     select coalesce(decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
              and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id
-                    and {_NOT_LEFT_BEHIND_SQL}) = 1, false) as one_file,
+                    and {NOT_LEFT_BEHIND_SQL}) = 1, false) as one_file,
            jsonb_array_length(coalesce(({_FILE_RUNS_SQL})::jsonb, '[]'::jsonb)) as parts
     from library.local_albums albums
     left join library.local_album_musicbrainz_releases decision

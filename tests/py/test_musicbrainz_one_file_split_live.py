@@ -362,7 +362,10 @@ def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the
     # Its Write to files still writes a sheet first, then cuts at its songs: one sheet entry, one split entry.
     before = len(_history(fixture, library_id))
     assert _write_to_files(fixture, _album(fixture)["album_key"], _listener(fixture, library_id), monkeypatch) == 1
-    assert not source.exists()
+    parts = [str(fixture.folder / f"{number:02} - {song}.mp3") for number, song in enumerate(SONGS, start=1)]
+    assert [track["file"] for track in _tracks(fixture, int(_album(fixture)["id"]))] == parts
+    # The original, in use, waits in its folder for the Recycle Bin; it is no song of the album.
+    assert [(row["path"], row["kind"], row["state"]) for row in _replaced(fixture)] == [(str(source), "split", "not_moved")]
     assert [entry[0] for entry in _history(fixture, library_id)[before:]
             if entry[0] in ("cue_sheet_write", "file_split")] == ["cue_sheet_write", "file_split"]
 

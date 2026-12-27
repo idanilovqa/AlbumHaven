@@ -12373,7 +12373,7 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
 def _bonus_disc_title(song: Mapping[str, object]) -> str:
     from music_app.services.album_bonus_joins import own_disc_name
 
-    return own_disc_name(song.get("bonus_title"), song.get("main_title")) \
+    return own_disc_name(song.get("bonus_title"), song.get("main_title"), song.get("edition")) \
         or str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE
 
 

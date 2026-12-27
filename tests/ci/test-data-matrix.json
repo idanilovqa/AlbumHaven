@@ -46453,6 +46453,28 @@
   {
     "config": "playwright.utility-problematic-files.config.cjs",
     "project": "utility-problematic-files",
+    "test": "tests/e2e/utilityProblematicFiles/editsQueueLongAlbums.spec.js",
+    "case": "FTC-MBID-044 production-path Edits Queue of long albums › the Edits Queue opens in time with 85,000 changes in albums of 10 to 20 songs",
+    "profile": "utility-problematic-files",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "databaseScenarios": [
+      "utility-problematic-files:musicbrainz-long-albums-85k-changes"
+    ],
+    "filesystemScenarios": [
+      "media:utility-problematic-files"
+    ],
+    "expectedContracts": [
+      "edits-queue-long-albums-usable"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "utility-problematic-files:musicbrainz-long-albums"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.utility-problematic-files.config.cjs",
+    "project": "utility-problematic-files",
     "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
     "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files and the Edits Queue stay ready with 64,000 stored MusicBrainz data corrections",
     "profile": "utility-problematic-files",

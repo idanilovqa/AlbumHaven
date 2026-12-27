@@ -477,6 +477,23 @@
     },
     {
       "paths": [
+        "music_app/routes/musicbrainz_corrections_asgi.py",
+        "music_app/services/musicbrainz_corrections.py",
+        "music_app/services/musicbrainz_corrections_postgres.py",
+        "music_app/services/musicbrainz_corrections_search.py",
+        "music_app/static/js/runtime/musicbrainz-corrections.js",
+        "music_app/static/js/runtime/compact-data-table.js",
+        "tests/e2e/actions/utilityEditsQueueActions.js",
+        "tests/e2e/poms/utilityEditsQueueTab.js",
+        "tests/e2e/helpers/musicbrainzLongAlbumCorrectionsFixture.js",
+        "tests/e2e/utilityProblematicFiles/editsQueueLongAlbums.spec.js"
+      ],
+      "targets": [
+        "edits-queue-long-albums"
+      ]
+    },
+    {
+      "paths": [
         "music_app/services/library_browse_postgres.py",
         "music_app/services/album_release_candidates.py",
         "music_app/services/http_compression.py",

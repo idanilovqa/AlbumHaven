@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services import artist_family_postgres, relation_projection_postgres as projection
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
+from tests.py.fake_server_cursor import NamedCursors
 
 
 def test_relation_projection_cancels_active_source_query_without_persisting_failure():
@@ -155,7 +156,7 @@ def _published_relation_views(connection):
     return views
 
 
-class _ProjectionConnection:
+class _ProjectionConnection(NamedCursors):
     def __init__(self, database):
         self.database = database
         database.transaction_number += 1
@@ -209,11 +210,10 @@ class _ProjectionConnection:
             return _Cursor([{'id': album_id, 'album_key': str(album_id)}
                             for album_id in sorted({row['album_id'] for row in self.database.source_rows})])
         stored = next((name for table, name in _DIFFED_TABLES.items() if table in sql), None)
-        if stored and sql.startswith('select ') and 'order by' in sql:  # the stored keys, a page in key order
+        if stored and sql.startswith('select ') and 'order by' in sql:  # the stored keys, in key order
             columns = sql.removeprefix('select ').split(' from ')[0].split(',')
-            after = tuple(params[name] for name in columns) if ') > (' in sql else None
             keys = sorted(key if isinstance(key, tuple) else (key,) for key in getattr(self, stored))
-            return _Cursor([dict(zip(columns, key)) for key in keys if after is None or key > after][:params['page_rows']])
+            return _Cursor([dict(zip(columns, key)) for key in keys])
         if stored and sql.startswith('delete from ') and 'unnest(' in sql:
             columns = sql.split(' as undesired(')[1].split(')')[0].split(',')
             for key in zip(*(params[name] for name in columns)):

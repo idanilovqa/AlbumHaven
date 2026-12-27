@@ -117,7 +117,7 @@ def _common_end(one: tuple[str, ...], other: tuple[str, ...]) -> int:
 
 
 def _agrees(entry: PlaylistEntry, file: _File) -> bool:
-    if not entry.title:
+    if not entry.title or entry.title == file.title:
         return True
     return name_key(entry.title) == name_key(file.title) or bool(
         entry.album and name_key(entry.album) == name_key(file.album))

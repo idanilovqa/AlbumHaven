@@ -859,3 +859,227 @@ def test_manual_pasted_bandcamp_album_url_expands_to_candidate():
     assert candidates[0].debug_payload["query_mode"] == "manual-url"
     assert candidates[0].debug_payload["variant"] == "manual-url"
     assert candidates[0].debug_payload["album_url"] == "https://testartist.bandcamp.com/album/test-album?from=search"
+
+
+_BAND_PAGE = "https://examplestrings.bandcamp.com"
+
+
+def _album_link(slug: str, title: str) -> str:
+    return f'<a href="/album/{slug}"><div class="art"></div><p class="title">{title}</p></a>'
+
+
+def _album_page(title: str, artist: str = "Example Strings", year: int = 2010) -> str:
+    return (
+        f'<meta property="og:title" content="{title} | {artist}">'
+        f'<meta property="og:description" content="{title} by {artist}">'
+        '<meta property="og:image" content="https://f4.bcbits.com/img/a123_5.jpg">'
+        f"released January 1, {year}"
+    )
+
+
+_EIGHT_ALBUMS = "".join(_album_link(f"record-{word}", f"Record {word.title()}") for word in (
+    "one", "two", "three", "four", "five", "six", "seven", "eight",
+))
+
+
+def _search_known_account(pages, album="Harbour Lights", *, edition=None, label=False, account_albums=None, on_request=None, **options):
+    """The automatic lookup with one account MusicBrainz links; returns its candidate and the addresses requested."""
+    from music_app.services import cover_provider_bandcamp as bandcamp
+    from music_app.services.cover_provider_deadline import automatic_cover_budget
+
+    requested = []
+
+    def get_text(url, *_args, **_kwargs):
+        requested.append(url.removeprefix(_BAND_PAGE))
+        if on_request is not None:
+            on_request(requested[-1])
+        return pages.get(requested[-1])
+
+    def select(**kwargs):
+        return next(iter(_probe_from_matches(**kwargs)), None)
+
+    accounts = {"label_account_urls" if label else "artist_account_urls": [f"{_BAND_PAGE}/"]}
+    with automatic_cover_budget(5.0):
+        candidate = bandcamp.search_bandcamp_cover(
+            "Example Strings", album, edition, 2010, "AlbumHavenTests/1.0",
+            http_get_text=get_text,
+            match_score=cover_provider_matching.match_score,
+            similarity=cover_provider_matching.similarity,
+            normalize=cover_provider_matching.normalize,
+            parse_year=cover_provider_matching.parse_year,
+            extract_og_image=cover_provider_fallback_web.extract_og_image,
+            extract_meta_content=cover_provider_apple.extract_apple_meta_content,
+            probe_match_candidates=_probe_from_matches,
+            select_largest_candidate=select,
+            fetch_musicbrainz_bandcamp_context=lambda *_args, **_kwargs: accounts,
+            canonical_album_title=cover_provider_matching.canonical_album_title,
+            account_albums=account_albums,
+            log_event=None,
+            logger=_logger(),
+            **options,
+        )
+    return candidate, requested
+
+
+def test_a_known_account_without_the_album_costs_one_request():
+    candidate, requested = _search_known_account({"/": _EIGHT_ALBUMS})
+    assert candidate is None
+    assert requested == ["/"]
+
+
+@pytest.mark.parametrize("slug, listed", [("harbour-lights", "Harbour Lights"), ("album-9", "Harbour Lights")])
+def test_a_known_account_with_the_album_costs_two_requests(slug, listed):
+    candidate, requested = _search_known_account({
+        "/": _EIGHT_ALBUMS + _album_link(slug, listed) + _album_link("harbour-lights-tour", "Harbour Lights Tour"),
+        f"/album/{slug}": _album_page("Harbour Lights"),
+    })
+    assert candidate.matched_album == "Harbour Lights"
+    assert requested == ["/", f"/album/{slug}"]
+
+
+def test_a_title_without_latin_letters_is_chosen_by_its_listed_title():
+    candidate, requested = _search_known_account({
+        "/": _EIGHT_ALBUMS + _album_link("--7", "Гавань"), "/album/--7": _album_page("Гавань"),
+    }, album="Гавань")
+    assert candidate is not None
+    assert requested == ["/", "/album/--7"]
+
+
+@pytest.mark.parametrize("label, roster_link, asks_roster", [
+    (True, "", True), (False, '<a href="/artists">artists</a>', True), (False, "", False),
+])
+def test_the_roster_is_asked_only_where_one_can_exist(label, roster_link, asks_roster):
+    candidate, requested = _search_known_account({
+        "/": roster_link + _album_link("harbour-lights", "Harbour Lights"),
+        "/artists": '<li><a href="/x">Example Strings</a></li>',
+        "/album/harbour-lights": _album_page("Harbour Lights"),
+    }, label=label)
+    assert candidate is not None
+    assert ("/artists" in requested) is asks_roster
+
+
+def test_an_accounts_page_is_read_once_for_all_its_albums_in_a_run():
+    titles = {"harbour-lights": "Harbour Lights", "winter-roads": "Winter Roads", "paper-boats": "Paper Boats"}
+    pages = {"/": "".join(_album_link(slug, title) for slug, title in titles.items())}
+    pages |= {f"/album/{slug}": _album_page(title) for slug, title in titles.items()}
+    account_albums, requested = {}, []
+    for title in titles.values():
+        candidate, requests = _search_known_account(pages, album=title, account_albums=account_albums)
+        assert candidate.matched_album == title
+        requested += requests
+    assert requested == ["/", *(f"/album/{slug}" for slug in titles)]
+
+
+def test_the_album_list_keeps_every_address_and_the_title_its_link_shows():
+    from music_app.services import cover_provider_bandcamp as bandcamp
+
+    page = (
+        '<link rel="next" href="/album/first">'
+        '<a href="/album/second"><img src="x.jpg"></a>'
+        '<a href="/album/second?from=grid"><p class="title">Second &amp; Last<br>'
+        '<span class="artist-override">Someone Else</span></p></a>'
+        '<a href="https://label.bandcamp.com/album/third">Third</a>'
+    )
+    assert bandcamp._extract_bandcamp_albums_from_account_html(page, _BAND_PAGE) == {
+        f"{_BAND_PAGE}/album/first": "",
+        f"{_BAND_PAGE}/album/second": "Second & Last",
+        "https://label.bandcamp.com/album/third": "Third",
+    }
+
+
+def test_the_accounts_kept_for_a_run_are_bounded(monkeypatch):
+    from music_app.services import cover_provider_bandcamp as bandcamp
+
+    monkeypatch.setattr(bandcamp, "_MAX_ACCOUNTS_KEPT", 2)
+    account_albums = {"https://a.example": ({}, False), "https://b.example": ({}, False)}
+    _search_known_account({"/": _EIGHT_ALBUMS}, account_albums=account_albums)
+    assert list(account_albums) == ["https://b.example", _BAND_PAGE]
+
+
+@pytest.mark.parametrize("ending", ["time", "failure"])
+def test_a_found_cover_survives_the_end_of_the_search(ending):
+    from music_app.services.cover_provider_deadline import AutomaticCoverSearchFailed
+
+    ended = Event()
+
+    def on_request(path):
+        if path == "/album/harbour-lights-ii":
+            ended.set()
+            if ending == "failure":
+                raise AutomaticCoverSearchFailed()
+            time.sleep(0.3)
+
+    # The first page is a fit but not the exact title, so the search goes on to the second.
+    candidate, requested = _search_known_account({
+        "/": _album_link("harbour-lights-deluxe", "Harbour Lights Deluxe") + _album_link("harbour-lights-ii", "Harbour Lights II"),
+        "/album/harbour-lights-deluxe": _album_page("Harbour Lights Deluxe"),
+        "/album/harbour-lights-ii": _album_page("Harbour Lights II"),
+    }, on_request=on_request, should_cancel=(ended.is_set if ending == "time" else None))
+    assert ended.is_set()
+    assert candidate.matched_album == "Harbour Lights Deluxe"
+
+
+def test_a_refused_account_page_is_a_failed_search():
+    from music_app.services.cover_provider_deadline import AutomaticCoverSearchFailed
+
+    with pytest.raises(AutomaticCoverSearchFailed):
+        _search_known_account({"/": "<title>Client Challenge</title>"})
+
+
+def test_a_page_under_the_bare_title_counts_only_when_asked_for():
+    pages = {
+        "/": _EIGHT_ALBUMS + _album_link("harbour-lights", "Harbour Lights"),
+        "/album/harbour-lights": _album_page("Harbour Lights"),
+    }
+    title = "Harbour Lights [Limited Digipack Edition]"
+    candidate, requested = _search_known_account(
+        pages, album=title, bare_album="Harbour Lights", bare_match_score=cover_provider_matching.bare_title_match_score,
+    )
+    assert candidate.matched_album == "Harbour Lights"
+    assert requested == ["/", "/album/harbour-lights"]
+    assert _search_known_account(pages, album=title) == (None, ["/"])
+
+
+@pytest.mark.parametrize("listed, found", [
+    (["Harbour Lights"], "Harbour Lights"),
+    (["Harbour Lights", "Harbour Lights (2011 Remaster)"], "Harbour Lights (2011 Remaster)"),
+    (["Harbour Lights (2011 Remaster)", "Harbour Lights"], "Harbour Lights (2011 Remaster)"),
+])
+def test_a_page_of_the_plain_album_counts_when_no_page_has_the_tagged_edition(listed, found):
+    slugs = {"Harbour Lights": "harbour-lights", "Harbour Lights (2011 Remaster)": "harbour-lights-2011-remaster"}
+    pages = {"/": "".join(_album_link(slugs[title], title) for title in listed)}
+    pages.update({f"/album/{slugs[title]}": _album_page(title) for title in listed})
+    candidate, requested = _search_known_account(
+        pages, edition="2011 Remaster", bare_album="Harbour Lights",
+        bare_match_score=cover_provider_matching.bare_title_match_score,
+    )
+    assert candidate.matched_album == found
+    assert len(requested) == len(set(requested)) <= 3
+
+
+@pytest.mark.parametrize("edition, album", [(None, "Harbour Lights [Limited Digipack Edition]"), ("Digipack", "Harbour Lights")])
+def test_a_manual_lookup_takes_the_bare_title_from_the_accounts_own_list(monkeypatch, album, edition):
+    from music_app.services import cover_provider_registry, cover_provider_runtime
+
+    home = "https://examplestring.bandcamp.com"
+    pages = {
+        f"{home}/": _EIGHT_ALBUMS + _album_link("harbour-lights", "Harbour Lights"),
+        f"{home}/album/harbour-lights": _album_page("Harbour Lights", artist="Example String"),
+    }
+    requested = []
+
+    def get_text(url, *_args, **_kwargs):
+        requested.append(url)
+        return pages.get(url)
+
+    monkeypatch.setattr(cover_provider_runtime, "http_get_text", get_text)
+    monkeypatch.setattr(cover_provider_runtime, "fetch_musicbrainz_bandcamp_context", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(cover_provider_runtime, "probe_match_candidates", _probe_from_matches)
+    matches = cover_provider_registry.CoverLookupProviderRegistry().search_bandcamp_matches(
+        cover_provider_registry.CoverLookupProviderQuery(
+            artist="Example String", album=album, edition=edition, year=2010, user_agent="AlbumHavenTests/1.0",
+        ),
+    )
+    assert len(matches) == 1
+    # One page more than before: the page of the album its own list shows.
+    assert requested.count(f"{home}/") == requested.count(f"{home}/album/harbour-lights") == 1

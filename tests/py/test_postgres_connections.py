@@ -652,7 +652,9 @@ def test_a_start_warms_what_its_first_page_needs_before_everything_else(driver):
         "cover-references", "track-references", "browse", "default", "cover_inventory"]
 
 
-def test_a_gallery_answers_added_reads_take_the_pages_idle_connection_and_never_wait_for_a_lent_one(driver):
+def test_a_gallery_answers_added_reads_take_the_pages_idle_connection_and_never_wait_for_a_lent_one(
+    driver, monkeypatch,
+):
     with postgres_connections.pooled_connection(_URL, workload="browse"):
         pass  # the page is read and its connection is back
     with postgres_connections.gallery_addition_connection(_URL):
@@ -675,6 +677,13 @@ def test_a_gallery_answers_added_reads_take_the_pages_idle_connection_and_never_
         with postgres_connections.gallery_addition_connection(_URL):
             assert not done.is_set()
         assert (_URL, "default") in postgres_connections._pools
+
+        # Another page took the last one just after it was seen idle: no wait for its return either.
+        monkeypatch.setattr(postgres_connections._pools[(_URL, "browse")], "get_stats", lambda: {"pool_available": 1})
+        asked = time.perf_counter()
+        with postgres_connections.gallery_addition_connection(_URL):
+            assert not done.is_set()
+        assert time.perf_counter() - asked < 5, "the pool's own wait is 30 seconds"
     finally:
         done.set()
         for thread in pages:

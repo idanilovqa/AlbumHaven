@@ -365,13 +365,27 @@ def pooled_connection(
     )
 
 
+# How long a gallery answer's added read tries for a connection seen idle. The pool has no lease without a wait, and
+# its clock may step 16 ms at a time on Windows: a shorter try gives up beside an idle connection.
+_GALLERY_ADDITION_WAIT_SECONDS = 0.05
+
+
+@contextmanager
 def gallery_addition_connection(database_url: str):
     """For the short reads a gallery answer adds once its page is built and the page's connection is returned. An idle
     gallery connection serves them, mostly the page's own. When all are lent they take a request connection, so many
     pages at once never wait on each other for these reads."""
     pool = _pools.get(_pool_key(database_url, "browse", _held.get(get_ident(), 0)))
     idle = pool is not None and pool.get_stats().get("pool_available", 0)
-    return pooled_connection(database_url, workload="browse" if idle else "default")
+    with ExitStack() as lease:
+        connection = None
+        if idle:
+            try:
+                connection = lease.enter_context(pooled_connection(
+                    database_url, workload="browse", checkout_timeout_seconds=_GALLERY_ADDITION_WAIT_SECONDS))
+            except PoolTimeout:  # another page took it since
+                pass
+        yield connection if connection is not None else lease.enter_context(pooled_connection(database_url))
 
 
 def tcp_keepalives(database_url: str) -> dict:

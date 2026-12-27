@@ -95,24 +95,6 @@ function artistAlbums({ page, galleryActions }) {
   };
 }
 
-// Album Details' track list as it reads from top to bottom: each disc heading, subsection heading, song (its
-// shown number and title) and length line. Read from the open page.
-async function trackList(page) {
-  return page.locator('#track-modal').evaluate((modal) => [...modal.querySelectorAll([
-    '.album-track-table__disc-title', '.album-track-table__section-title', '.album-track-table__row',
-    '.album-track-table__main-total', '.album-track-table__disc-total', '.album-track-table__bonus-total',
-    '.album-track-table__aggregate-total'].join(', '))].map((node) => {
-    const text = (element) => String(element?.textContent || '').replace(/\s+/gu, ' ').trim();
-    if (node.matches('.album-track-table__disc-title')) return `disc: ${text(node)}`;
-    if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
-    if (node.matches('.album-track-table__row')) {
-      const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';
-      return `song: ${number} ${text(node.querySelector('.album-track-table__title-text'))}`;
-    }
-    return `length: ${text(node)}`;
-  }));
-}
-
 // Opens the joined album's Album Details at PC width and at 390 px and gives each width's track list.
 async function trackListsAtBothWidths({ page, galleryActions }, title) {
   const mobile = new MobileLayoutPage(page);
@@ -125,7 +107,7 @@ async function trackListsAtBothWidths({ page, galleryActions }, title) {
     await mobile.galleryCards.getByRole('button', { name: title, exact: true }).click();
     await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
     await expect(mobile.albumRows).toHaveCount(fixture.main.songs.length + fixture.bonus.songs.length, { timeout: 60000 });
-    lists[name] = await trackList(page);
+    lists[name] = await mobile.albumTrackList();
     await page.keyboard.press('Escape');
     await expect(mobile.albumDetails).toBeHidden();
   }

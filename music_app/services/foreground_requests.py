@@ -46,6 +46,7 @@ _aside_seconds: dict[int, float] = {}
 STEP_ASIDE_MAX_SECONDS = 0.25
 # `give_way` waits this long: a small request during a scan ends in 15 to 40 ms.
 GIVE_WAY_MAX_SECONDS = 0.05
+GIVE_WAY_WORK_RATIO = 4
 # Inside `giving_the_interpreter_up` a pause point also does that for YIELD_SECONDS, when its thread last did so
 # this long ago. A request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
 # without a change, and a release that is taken back at once (sleep(0)) starts those 5 ms again. With one after every
@@ -195,21 +196,22 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
 
 def give_way() -> None:
     """`pause` for a scan's work in a transaction, which holds locks a request in flight could be waiting for. It
-    waits GIVE_WAY_MAX_SECONDS at most, and after a wait no request ended in, nine times as long passes before the
-    next: whoever waits for the locks waits a tenth longer at most. A request passes between threads many times, and
-    each time it waited while such work computed: 0.3 to 1.1 s in all while a full rescan saved the relations."""
+    waits GIVE_WAY_MAX_SECONDS at most and works GIVE_WAY_WORK_RATIO times as long before the next wait, so its waits
+    add a quarter to its work at most; after a wait the requests did not end in, nine times as long. A request passes
+    between threads many times, and each time it waited while such work computed: 0.3 to 1.1 s in all while a full
+    rescan saved the relations."""
     if not _gives_up.get() or _handling_request.get():
         return
     now = perf_counter()
     if busy() and now >= getattr(_yielded, "wait_at", 0.0):
         idle = wait_until_idle(GIVE_WAY_MAX_SECONDS)
         woke = perf_counter()
-        # After a wait that did end, the work runs as long as it waited: requests without a gap halve its speed at most.
-        _yielded.wait_at = woke + (woke - now) * (1 if idle else YIELD_WORK_RATIO)
+        _yielded.wait_at = woke + (woke - now) * (GIVE_WAY_WORK_RATIO if idle else YIELD_WORK_RATIO)
         _yielded.next_at = woke + YIELD_EVERY_SECONDS
     elif now >= getattr(_yielded, "next_at", 0.0):
         sleep(YIELD_SECONDS)
         woke = perf_counter()
+        _yielded.wait_at = getattr(_yielded, "wait_at", 0.0) + woke - now  # a break is no work
         _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
 
 

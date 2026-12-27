@@ -276,16 +276,19 @@ test('FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a s
       }).toBeGreaterThanOrEqual(WAITING_POLLS);
     }
     await expect(new GalleryPage(search.tab, testInfo).albumCard.detailsButtonByArtistAndAlbum(ARTIST, ALBUM)).toBeVisible();
+    // Until then the library lists its preview's artists, which this one is not among, and the artist page itself alone.
+    expect(await library.actions.readSidebarArtistNames()).not.toContain(ARTIST);
+    expect(await artist.actions.readSidebarArtistNames()).toEqual([ARTIST]);
   });
 
   await stepLogger.step('Full Rescan publishes the gallery: the library and the artist show the tree', async () => {
     await page.bringToFront();
     await appBarActions.triggerFullRescan();
     for (const { actions } of [library, artist]) {
-      await expect.poll(async () => (await actions.readSidebarArtistNames()).length, {
-        timeout: PUBLICATION_BOUND_MS, message: 'Expected the published tree',
-      }).toBeGreaterThan(1);
-      expect(await actions.readSidebarArtistNames()).toContain(ARTIST);
+      await expect.poll(async () => {
+        const names = await actions.readSidebarArtistNames();
+        return names.length > 1 && names.includes(ARTIST);
+      }, { timeout: PUBLICATION_BOUND_MS, message: 'Expected the published tree' }).toBe(true);
     }
     await artist.actions.waitForSidebarSelection(ARTIST);
     await appBarActions.waitForIncrementalScanComplete();

@@ -1,6 +1,7 @@
 """The one-time grouping passes' start (one_time_grouping_passes): a library whose passes are all ready at their
 current versions costs one keyed read and queues nothing; a pass of an older version, or not yet run, is pending,
-in the order regroup, carry, copy labels; switched off, the start reads nothing."""
+in the order regroup, carry, copy labels, bonus joins; switched off, the start reads nothing. The bonus joins pass
+(album_bonus_join_queue_pass) queues the joins stored before a stored join queued itself, in keyed batches."""
 from __future__ import annotations
 
 import pytest
@@ -105,7 +106,7 @@ def test_every_batch_of_a_pass_steps_aside_for_a_request_in_flight(monkeypatch):
 def test_a_pass_of_an_older_version_or_not_yet_run_is_pending_in_order():
     versions = dict(_current())
     connection = Connection([("regroup", versions["regroup"] - 1), ("copy_labels", versions["copy_labels"])])
-    assert passes.pending_passes(connection) == ["regroup", "carry"]
+    assert passes.pending_passes(connection) == ["regroup", "carry", "bonus_joins"]
 
 
 def test_switched_off_the_start_reads_nothing():
@@ -150,3 +151,92 @@ def test_each_finished_pass_is_reported_with_its_duration_and_result(monkeypatch
         ("regroup", {"ready": True, "changed": 2}), ("carry", {"ready": True, "changed": 0})
     ], "a pass that stopped has not finished"
     assert all(seconds >= 0 for _name, seconds, _result in finished)
+
+
+class _JoinRows:
+    """The pass's statements over stored joins with ids 1..``stored``, every third one joined and not applied."""
+
+    def __init__(self, stored, state=None):
+        self.stored, self.state, self.batches, self.commits = stored, state, [], 0
+
+    def execute(self, sql, params=None):
+        text = " ".join(sql.split())
+        if "from app.bootstrap_owners" in text:
+            rows = [{"library_id": 7}]
+        elif text.startswith("select * from library.one_time_grouping_passes"):
+            rows = [self.state] if self.state else []
+        elif text.startswith("insert into library.one_time_grouping_passes"):
+            self.state = {"version": params["version"], "status": "building", "resume_after": 0, "done": 0,
+                          "changed": 0, "total": params["total"]}
+            rows = [self.state]
+        elif "count(*) as total from library.album_bonus_joins" in text:
+            rows = [{"total": self.stored}]
+        elif "library.queue_stored_album_bonus_joins" in text:
+            ids = [i for i in range(1, self.stored + 1) if i > params["after"]][:params["limit"]]
+            self.batches.append(ids)
+            rows = [{"last_id": ids[-1] if ids else None, "seen": len(ids),
+                     "queued": sum(i % 3 == 0 for i in ids)}]
+        elif text.startswith("update library.one_time_grouping_passes set resume_after"):
+            self.state.update(resume_after=params["resume_after"], done=self.state["done"] + params["done"],
+                              changed=self.state["changed"] + params["changed"])
+            rows = [self.state]
+        elif text.startswith("update library.one_time_grouping_passes set status = 'ready'"):
+            self.state["status"] = "ready"
+            rows = []
+        else:
+            raise AssertionError(text)
+        return type("Rows", (), {"fetchone": lambda _self: rows[0] if rows else None,
+                                 "fetchall": lambda _self: list(rows)})()
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+
+def test_the_bonus_joins_pass_queues_stored_joins_in_keyed_batches_and_wakes_the_separation_pass_once(monkeypatch):
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    woken, lines = [], []
+    monkeypatch.setattr(album_separation_drain, "queue_drain", woken.append)
+    connection = _JoinRows(stored=7)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "x"}
+
+    result = queue_pass.apply(connection, config, report=lines.append, batch_joins=3)
+
+    assert result == {"ready": True, "done": 7, "total": 7, "queued": 2}
+    assert connection.batches == [[1, 2, 3], [4, 5, 6], [7], []], "by id after the last batch, never from the start"
+    assert connection.commits == 4, "each batch commits with its resume point"
+    assert woken == [config], "the separation pass is woken once, when the pass is ready"
+    assert lines[0] == "Checked 3 of 7 stored bonus joins (1 queued in this batch)"
+    # Ready at this version: one read, nothing queued, nothing woken.
+    again = _JoinRows(stored=7, state=connection.state)
+    assert queue_pass.apply(again, config, report=lines.append)["ready"] is True
+    assert again.batches == [] and woken == [config]
+
+
+def test_the_bonus_joins_pass_stopped_resumes_after_its_last_committed_batch(monkeypatch):
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    monkeypatch.setattr(album_separation_drain, "queue_drain", lambda _config: None)
+    connection = _JoinRows(stored=7)
+    stops = iter([False, True])
+    assert queue_pass.apply(connection, {}, report=lambda _line: None, batch_joins=3,
+                            stopped=lambda: next(stops))["ready"] is False
+    assert connection.batches == [[1, 2, 3]]
+    assert queue_pass.apply(connection, {}, report=lambda _line: None, batch_joins=3)["ready"] is True
+    assert connection.batches == [[1, 2, 3], [4, 5, 6], [7], []]
+
+
+def test_a_library_without_stored_joins_makes_the_pass_ready_in_one_batch_and_wakes_nothing(monkeypatch):
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    monkeypatch.setattr(album_separation_drain, "queue_drain", lambda _config: pytest.fail("nothing queued"))
+    connection = _JoinRows(stored=0)
+    assert queue_pass.apply(connection, {}, report=lambda _line: None) == {
+        "ready": True, "done": 0, "total": 0, "queued": 0}
+    assert connection.batches == [[]]

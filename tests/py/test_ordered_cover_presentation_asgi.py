@@ -397,7 +397,7 @@ def root_browse_api(api, monkeypatch):
     from music_app.services import gallery_projection_postgres
     from music_app.services import library_browse_postgres as browse
 
-    page_rows_sql = browse._root_gallery_page_rows_sql()
+    page_rows_sql = browse._root_gallery_page_rows_sql(facts=frozenset())
 
     class PageConnection:
         """The root page reads its published page, then its albums' rows by id; no other read reaches it."""

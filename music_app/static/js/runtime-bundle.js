@@ -23500,7 +23500,7 @@ function openVersionPickerModal(album) {
     && [...selected].every((key) => pickerState.current.has(key));
   return showAppFormDialog({
     title: 'Mark As A Version',
-    description: `Select the albums that are versions of ${String(album.name || 'this album')}.`,
+    description: `Select the albums that are versions of ${String(album.display_title || album.name || 'this album')}.`,
     submitLabel: 'Save',
     submitEnabled: false,
     contentHtml: '<nav class="navigation-tree navigation-tree--choice" data-version-picker-list aria-label="Album versions" aria-busy="true"><div class="version-picker-empty">Finding versions…</div></nav>',
@@ -25002,7 +25002,7 @@ function getAlbumMoveActionLabel(actionConfig) {
 }
 
 function buildAlbumMoveConfirmMessage(album, actionConfig) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   const destinationFolder = String(actionConfig?.destinationFolderName || '').trim();
   const targetLabel = String(actionConfig?.targetLabel || 'Library').trim() || 'Library';
   if (destinationFolder) {
@@ -25666,7 +25666,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
       previewSrc: slot.unavailable
         ? '' : `${slot.imageUrl}${slot.imageUrl.includes('?') ? '&' : '?'}size=480`,
       remoteSrc: '',
-      alt: `Album cover ${index + 1} of ${slots.length} for ${album.name || 'Album'}`,
+      alt: `Album cover ${index + 1} of ${slots.length} for ${album.display_title || album.name || 'Album'}`,
       album,
       selectedCoverIndex: index,
       unavailable: slot.unavailable,
@@ -25682,7 +25682,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
     remoteSrc: String(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '').trim()
       ? buildAlbumRemoteCoverUrl(album, { preferThumbnail: false })
       : '',
-    alt: `Album cover for ${album.name || 'Album'}`,
+    alt: `Album cover for ${album.display_title || album.name || 'Album'}`,
     album,
   }];
 }
@@ -26860,7 +26860,7 @@ function renderTrackModalLoadingState(album) {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
     els = getTrackModalElements();
   } else {
-    els.title.textContent = [album.display_artist || album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+    els.title.textContent = [album.display_artist || album.album_artist || '', album.display_title || album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
   }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
@@ -26894,7 +26894,7 @@ function renderTrackModalLoadingState(album) {
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
-      label: `Album cover for ${album.name || 'Album'}`,
+      label: `Album cover for ${album.display_title || album.name || 'Album'}`,
       coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
@@ -46414,7 +46414,7 @@ function chooseRatingToKeep(payload, { album = null } = {}) {
   if (!copies.length || !ratingsRef || typeof window.NavigationTree?.renderItem !== 'function') return Promise.resolve(null);
   // Copies and folders of one album share its cover. An edition's albums each carry their own (cover_ref), and
   // one without a cover shows the missing-cover box.
-  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.name || ''}` }) : '';
+  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.display_title || album.name || ''}` }) : '';
   const artworkFor = copy => {
     if (!Object.prototype.hasOwnProperty.call(copy, 'cover_ref')) return shared;
     const label = `Cover of ${copy.album || ''}`;
@@ -49434,7 +49434,24 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
       updates[path] = changedFields;
     }
   });
-  return updates;
+  return keepJoinedBonusAlbumTags(album, updates);
+}
+
+// The bonus songs of a joined album (track_rows marked joined_bonus) are listed with the album's own, in files
+// tagged with the bonus album's title. A new Album typed over the album's own songs and the bonus songs together
+// renames the album: it is not written to the bonus files, which would make them plain songs of the album. An
+// Album given to bonus songs only is the user's own move and is written.
+function keepJoinedBonusAlbumTags(album, updates) {
+  const bonus = new Set((Array.isArray(album?.track_rows) ? album.track_rows : [])
+    .filter((row) => row?.joined_bonus).map((row) => String(row.path || '')));
+  const renamesOwnSong = Object.entries(updates).some(([path, fields]) => (
+    !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, 'album')));
+  if (!bonus.size || !renamesOwnSong) return updates;
+  return Object.fromEntries(Object.entries(updates).flatMap(([path, fields]) => {
+    if (!bonus.has(path)) return [[path, fields]];
+    const { album: _album, ...kept } = fields;
+    return Object.keys(kept).length ? [[path, kept]] : [];
+  }));
 }
 
 function applyTagEditsToNonAlbumView(album, updates) {
@@ -51335,11 +51352,12 @@ function getCoverLookupDeleteConfirmElements() {
 function buildCoverLookupAlbumSubtitleHtml(album) {
   if (!album) return '';
   const artist = album.display_artist || album.album_artist;
+  const title = album.display_title || album.name;
   return [
     artist
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(artist)}</span>` : '',
-    album.name
-      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
+    title
+      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(title)}</button>` : '',
     album.year
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.year)}</span>` : '',
   ].filter(Boolean).join('<span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> · </span>');
@@ -56936,7 +56954,7 @@ function handleCoverLookupSplitResponse(releases) {
 function buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute = 'data-cover-lookup-split-release') {
   return releases.map((release) => {
     const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
-    const label = String(release.name || album.name || 'Album');
+    const label = String(album.display_title || release.name || album.name || 'Album');
     return window.NavigationTree.renderItem({
       variant: 'wide',
       action: true,
@@ -63339,7 +63357,7 @@ function scheduleTagEditSaveTaskWatch(taskId, options) {
 function buildTagEditAlertCopy(album, editedTrackCount) {
   const trackCount = Math.max(1, Number(editedTrackCount) || 0);
   const trackLabel = trackCount === 1 ? 'track' : 'tracks';
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return {
     savingMessage: `Updating ${trackCount} ${trackLabel} in “${albumName}”.`,
     completionMessage: `Saved changes to ${trackCount} ${trackLabel} in “${albumName}”.`,
@@ -63356,7 +63374,7 @@ function nameTracksInAlert(tracks) {
 }
 
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
 }
 
@@ -64636,7 +64654,7 @@ function canConfirmMissingAlbumRemoval(album) {
 }
 
 function buildMissingAlbumRemovalConfirmation(album) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   return {
     title: 'Remove album?',
     message: `Remove “${albumName}” from Album Haven? Its local files are already missing. This removes the album and its Album Haven data. It does not delete files from disk.`,
@@ -65252,8 +65270,8 @@ function renderTrackModalRelease(album) {
       : ' data-lightbox-gallery="visible"';
     const frontCoverHtml = renderAlbumArtbox({
       state: 'ready',
-      label: `Album cover for ${album.name}`,
-      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
+      label: `Album cover for ${album.display_title || album.name}`,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.display_title || album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -65305,7 +65323,7 @@ function renderTrackModalRelease(album) {
           else mountedCoverImage.removeAttribute('data-cover-ref');
           if (remoteCoverUrlRaw) mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
           else mountedCoverImage.removeAttribute('data-remote-cover-url');
-          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
+          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.display_title || album?.name || '')}`);
         }
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
@@ -65358,8 +65376,8 @@ function renderTrackModalRelease(album) {
     const emptyCoverHtml = renderAlbumArtbox({
       state: activeSelectedCover ? 'missing' : 'empty',
       label: activeSelectedCover
-        ? `Selected cover ${selectedCoverIndex + 1} for ${album.name || 'Album'} is unavailable`
-        : `${album.name || 'Album'} has no cover art`,
+        ? `Selected cover ${selectedCoverIndex + 1} for ${album.display_title || album.name || 'Album'} is unavailable`
+        : `${album.display_title || album.name || 'Album'} has no cover art`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -65633,11 +65651,14 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
 // a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
 // The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
+// The bonus songs of a joined album (joined_bonus) stand in their edition's order (joined_position), whatever
+// numbers their own files carry: on a bonus disc they are numbered by it.
 function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
   const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const joinedPosition = (track) => Number(rowOf(track)?.joined_position) || 0;
   const tracks = groups.flatMap((group) => group.tracks);
   if (!tracks.some(moved)) return groups;
   let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
@@ -65651,6 +65672,11 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     }
     editionDiscs.get(number).tracks.push(track);
   });
+  editionDiscs.forEach((disc) => {
+    if (!disc.tracks.every(joinedPosition)) return;
+    disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
+      .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
+  });
   [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
@@ -65662,7 +65688,8 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     const heading = row.local_extra ? '' : String(row.section || '');
     if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
     return { track, rank: headingRank.get(heading), index };
-  }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
+  }).sort((left, right) => left.rank - right.rank || joinedPosition(left.track) - joinedPosition(right.track)
+    || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
   const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
   const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));
@@ -80606,7 +80633,9 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && (Array.isArray(matchedSelectedArtistGroup?.albums)
       ? matchedSelectedArtistGroup.albums
       : []
-    ).some((album) => String(album?.name || '').toLocaleLowerCase().includes(normalizedQuery))
+    // By either title, as the server's search matches: the tag's, or the applied correction's the card shows.
+    ).some((album) => [album?.name, album?.display_title]
+      .some((title) => String(title || '').toLocaleLowerCase().includes(normalizedQuery)))
   );
   // Clicking the artist already shown, who has no family to resolve, reuses the mounted gallery:
   // it is what the fetch would return (owner, 11-18: navigation never reloads the view on screen).
@@ -81349,7 +81378,7 @@ function currentClientProfile() { return window.AlbumHavenDevicePreferences?.pro
 function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
 function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
-  const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.display_artist || album.album_artist || album.artist, album.display_year || album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
+  const subtitle = album ? [kind === 'cover-lookup' ? album.display_title || album.name : '', album.display_artist || album.album_artist || album.artist, album.display_year || album.year, kind === 'album' ? '' : album.total_duration_display].filter(Boolean).join(' · ') : '';
   // An album's length stands once on its page, under the tracks.
   return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.display_title || album?.display_name || album?.name || 'Album'),
     titleEdition: kind === 'album' && album && typeof albumTitleEdition === 'function' ? albumTitleEdition(album) : '',

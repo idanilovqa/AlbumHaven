@@ -121,6 +121,35 @@ export async function seedSeriesTreeSeries({ albums = SERIES_TREE_ALBUMS, series
   };
 }
 
+// Puts a seeded series' albums in a known order of their own and returns their album keys in the order the series
+// gallery lists them: by year first, then by their number in the series. One album is the earliest year; the rest
+// share a later year and are numbered against their titles, so neither the title nor the year alone gives the order.
+export async function orderSeriesAlbums(seriesMbid) {
+  const keys = await executeFixtureSql(`
+    with members as (
+      select links.release_group_mbid, albums.album_key,
+             row_number() over (order by albums.title desc, albums.album_key desc) as position,
+             count(*) over () as size
+      from integration.musicbrainz_release_group_series links
+      join library.local_album_musicbrainz_releases decisions on decisions.release_group_mbid = links.release_group_mbid
+      join library.local_albums albums on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+      where links.series_mbid = '${seriesMbid}'::uuid and decisions.library_id = (${FIXTURE_LIBRARY_SQL})
+    ), numbered as (
+      update integration.musicbrainz_release_group_series links
+      set ordering_key = members.position, ordering_number = members.position::text
+      from members where links.release_group_mbid = members.release_group_mbid and links.series_mbid = '${seriesMbid}'::uuid
+      returning 1
+    ), dated as (
+      update integration.musicbrainz_release_groups groups
+      set first_release_date = case when members.position = members.size then '1970' else '1985' end
+      from members where groups.mbid = members.release_group_mbid
+      returning 1
+    )
+    select string_agg(album_key, E'\\n' order by (position <> size), position) from members
+    where (select count(*) from numbered) > 0 and (select count(*) from dated) > 0`);
+  return String(keys || '').split('\n').filter(Boolean);
+}
+
 // Whether the Series tree projection is complete for the seeded rows: its backfill finished and no
 // marked album waits.
 export async function seriesTreeProjectionSettled() {

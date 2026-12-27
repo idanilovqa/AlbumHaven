@@ -72,6 +72,9 @@ def test_root_page_hydrates_only_selected_album_ids_in_one_snapshot(monkeypatch)
             result = [row for row in rows if row["album_id"] in params["gallery_album_ids"]] if params and "gallery_album_ids" in params else rows
             if "incremental_membership" in str(sql):
                 result = []  # no gallery projection state: the page is built from the rows, which is under test
+            if sql == browse._PAGE_ARTIST_FACTS_SQL:
+                assert len(params["facts_album_ids"]) == 2, "only the page's own albums are asked for"
+                result = []
             return type("Cursor", (), {"fetchall": lambda self: result})()
         def rollback(self): calls.append(("rollback", None))
         def close(self): calls.append(("close", None))

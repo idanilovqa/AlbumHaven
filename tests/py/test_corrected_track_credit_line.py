@@ -104,3 +104,18 @@ def test_a_credit_without_the_album_artist_names_everyone_and_one_no_release_tra
 
     assert rows[0]["secondary_credit"] == [{"name": "Other Band", "join": " & "}, {"name": "Oren Vale", "join": ""}]
     assert rows[1]["secondary_credit"] == [{"lead": "feat. ", "name": "Mira Halden", "join": ""}], "the tag's splitting"
+
+
+def test_a_correction_taken_from_a_tracks_recording_names_each_artist_of_the_recordings_credit():
+    # A track credited to the release's band but recorded by others is corrected to its recording's credit.
+    recording = _credit(("Other Band", " & "), ("Oren Vale", ""))
+    band = _credit(("Halden & Vale", ""))
+    media = [{"position": 1, "tracks": [
+        {"position": 1, "artist_credit": _credit(("Stonewake", "")), "recording_artist_credit": recording},
+        {"position": 2, "artist_credit": _credit(("Stonewake", "")), "recording_artist_credit": band}]}]
+    album = _album(_track(1, display_artist="Other Band & Oren Vale"), _track(2, display_artist="Halden & Vale"))
+
+    rows = _apply_corrected_track_credits(album, media)["track_rows"]
+
+    assert rows[0]["secondary_credit"] == [{"name": "Other Band", "join": " & "}, {"name": "Oren Vale", "join": ""}]
+    assert rows[1]["secondary_credit"] == [{"name": "Halden & Vale", "join": ""}], "a band's own name stays whole"

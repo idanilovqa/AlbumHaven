@@ -2958,7 +2958,24 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
       updates[path] = changedFields;
     }
   });
-  return updates;
+  return keepJoinedBonusAlbumTags(album, updates);
+}
+
+// The bonus songs of a joined album (track_rows marked joined_bonus) are listed with the album's own, in files
+// tagged with the bonus album's title. A new Album typed over the album's own songs and the bonus songs together
+// renames the album: it is not written to the bonus files, which would make them plain songs of the album. An
+// Album given to bonus songs only is the user's own move and is written.
+function keepJoinedBonusAlbumTags(album, updates) {
+  const bonus = new Set((Array.isArray(album?.track_rows) ? album.track_rows : [])
+    .filter((row) => row?.joined_bonus).map((row) => String(row.path || '')));
+  const renamesOwnSong = Object.entries(updates).some(([path, fields]) => (
+    !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, 'album')));
+  if (!bonus.size || !renamesOwnSong) return updates;
+  return Object.fromEntries(Object.entries(updates).flatMap(([path, fields]) => {
+    if (!bonus.has(path)) return [[path, fields]];
+    const { album: _album, ...kept } = fields;
+    return Object.keys(kept).length ? [[path, kept]] : [];
+  }));
 }
 
 function applyTagEditsToNonAlbumView(album, updates) {

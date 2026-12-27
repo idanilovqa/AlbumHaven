@@ -4678,14 +4678,14 @@ test('mobile Loose Tracks retires before artist or All Artists tree navigation',
 
   context.setNonAlbumPagePresentation(overlay, true);
   assert.equal(listeners.length, 1);
-  for (const targetSelector of ['[data-sidebar-artist]', '[data-sidebar-all-artists]']) {
+  for (const targetSelector of ['[data-sidebar-artist]', '[data-sidebar-all-artists]', '[data-sidebar-series]']) {
     listeners[0]({
       target: {
         closest: selector => selector.includes(targetSelector) ? {} : null,
       },
     });
   }
-  assert.deepEqual(leaves, ['leave', 'leave']);
+  assert.deepEqual(leaves, ['leave', 'leave', 'leave']);
 });
 
 test('Loose Tracks remains a non-modal page across mobile and desktop presentation', () => {
@@ -5680,6 +5680,22 @@ test('a list that does not scroll holds nothing', () => {
 });
 
 for (const mobile of [false, true]) {
+  test(`${mobile ? 'phone' : 'desktop'}: a series chosen in the tree closes Loose Tracks in place, as an artist does`, () => {
+    const { context } = loadHelper();
+    const overlay = new FakeElement('non-album-modal');
+    overlay.classList.add(mobile ? 'is-mobile-page' : 'non-album-modal--page');
+    const calls = [];
+    context.document.querySelector = selector => (selector === '#non-album-modal:not([hidden])' ? overlay : null);
+    context.prepareMobileGalleryNavigation = () => { calls.push('in-place'); return true; };
+    context.closeNonAlbumModal = () => calls.push('history');
+    // A series row, and a Featured In row, carry the series they open; nothing else of an artist's row.
+    const seriesLink = { closest: selector => (selector.includes('#sidebar-list [data-sidebar-series]') ? seriesLink : null) };
+
+    context.closeNonAlbumPageOnTreeNavigation({ target: seriesLink });
+
+    assert.deepEqual(calls, ['in-place']);
+  });
+
   test(`${mobile ? 'phone' : 'desktop'}: an artist clicked in the tree closes Loose Tracks in place, never by a Back step`, () => {
     // Owner 2026-11-15: after the collections, clicking an artist dropped its load and showed
     // All Artists; the desktop close stepped history back over the artist's request.

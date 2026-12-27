@@ -115,6 +115,12 @@ _UNDONE_CUE_SQL = f"""
     with {APPEND_CTE}, {UNDONE_MARK_CTE}, forgotten as (
       delete from library.musicbrainz_written_cue_sheets
       where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
+    ), listed_again as (
+      -- Cleared from the Edits Queue once written: undone, it is listed again.
+      update library.local_album_musicbrainz_correction_clears
+      set cleared_at = '-infinity', cleared_by_account_id = null
+      where library_id = %(library_id)s and album_key = %(album_key)s and field = %(field)s and disc_number = 0
+        and track_number = %(part)s and current_value = %(current)s and proposed_value = %(proposed)s
     )
     insert into library.local_album_musicbrainz_correction_decisions
       (library_id, album_key, field, track_number, current_value, proposed_value, decision, decided_by_account_id,

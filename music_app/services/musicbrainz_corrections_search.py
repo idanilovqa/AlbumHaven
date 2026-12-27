@@ -91,16 +91,19 @@ _NUMBERED_SONG_SQL = """(select tracks.title from library.local_tracks tracks
 _SONG_SQL = ("coalesce((select tracks.title from library.local_tracks tracks where tracks.id = correction.local_track_id), "
              + _NUMBERED_SONG_SQL.format(row="correction") + ", '')")
 # Once per library, before its fill starts: how many of its albums have a change without a text. This one count reads
-# the library's changes, so it runs before the corrections lock is taken; every batch after it reads by key.
+# the library's changes, so it runs before the corrections lock is taken; every batch after it reads by key. The
+# libraries still to start are found first: joined as one query, Postgres counted before it looked whether to.
 _COUNT_FILLS_SQL = f"""
-    select libraries.id as library_id, waiting.albums
-    from library.libraries
+    with unopened as materialized (
+      select libraries.id from library.libraries
+      where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
+                        where earlier.library_id = libraries.id and earlier.reason = '{FILL_REASON}'))
+    select unopened.id as library_id, waiting.albums
+    from unopened
     cross join lateral (
       select count(*) as albums from (
         select distinct correction.album_key from library.local_album_musicbrainz_correction_rows correction
-        where correction.library_id = libraries.id and correction.search_text is null) album) waiting
-    where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
-                      where earlier.library_id = libraries.id and earlier.reason = '{FILL_REASON}');
+        where correction.library_id = unopened.id and correction.search_text is null) album) waiting;
 """
 _OPEN_FILL_SQL = f"""
     insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums)

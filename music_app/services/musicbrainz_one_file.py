@@ -22,6 +22,15 @@ from dataclasses import dataclass
 
 from music_app.services.cue_program import parse_cue_program
 
+# A track row of an album (``every_track``) that is not left behind: a song an active CUE sheet plays, or one with a
+# live file, or with no file at all. Left behind are a row whose only files are stale (moved away long ago) and a song
+# kept for what the user gave it after its sheet went: neither is one of the album's songs, as the matcher counts them.
+NOT_LEFT_BEHIND_SQL = """((not exists (select 1 from library.local_track_files left_file
+                                 where left_file.track_id = every_track.id)
+          and (every_track.evidence_source is distinct from 'cue_program'
+               or exists (select 1 from library.cue_track_segments segment where segment.track_id = every_track.id)))
+         or exists (select 1 from library.local_track_files live_file
+                    where live_file.track_id = every_track.id and live_file.scan_cache_stale is false))"""
 # The matcher's signal on an album decided as one file holding its whole release, under the release's exact title.
 WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
 # The matcher's signal on an album decided as several files, each holding a run of the release's tracks, its

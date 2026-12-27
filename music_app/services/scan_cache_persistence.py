@@ -26,8 +26,8 @@ from music_app.services.album_local_membership import physical_album_folder, phy
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
-from music_app.services.library_reachability import missing_reasons
-from music_app.services.missing_album_auto_removal import remove_untouched_deleted
+from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
+from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1298,7 +1298,8 @@ class PostgresScanCacheAdapter:
         self, subtrees_by_root: dict[str, set[str]], present_paths: set[str],
     ) -> tuple[str, ...]:
         """The folders' stored files a pass did not find on disk, without those already marked missing for the reason
-        that holds now: their albums need no publication."""
+        that holds now: their albums need no publication. An untouched New Arrivals album already marked deleted is
+        named again, for its removal: that refuses while the root has a warning, which a catch-up mostly runs for."""
         subtrees = [(root_id, path) for root_id, paths in subtrees_by_root.items() for path in sorted(paths)]
         if not subtrees:
             return ()
@@ -1309,10 +1310,21 @@ class PostgresScanCacheAdapter:
             ).fetchall()]
         reasons = missing_reasons(
             (str(row["private_path"]), str(row["root_id"]), str(row["root_path"] or "")) for row in rows)
-        return tuple(
-            str(row["private_path"]) for row, reason in zip(rows, reasons)
-            if not row["scan_cache_stale"] or row["missing_reason"] != reason
-        )
+        to_mark, marked_arrivals = [], []
+        for row, reason in zip(rows, reasons):
+            if not row["scan_cache_stale"] or row["missing_reason"] != reason:
+                to_mark.append(str(row["private_path"]))
+            elif reason == MISSING_DELETED and row["root_kind"] == "new_arrivals":
+                marked_arrivals.append(row)
+        if marked_arrivals:
+            with self._connect_to_database() as connection:
+                removable = untouched_deleted(connection, (int(row["file_id"]) for row in marked_arrivals))
+            album_keys, track_ids = set(removable.album_keys), set(removable.loose_track_ids)
+            to_mark += [
+                str(row["private_path"]) for row in marked_arrivals
+                if row["album_key"] in album_keys or row["track_id"] in track_ids
+            ]
+        return tuple(to_mark)
 
     def persist_moved_album_inventory(
         self,
@@ -11619,7 +11631,9 @@ def _subtree_track_paths_params(subtrees: Iterable[tuple[str, str]]) -> dict[str
 def _load_targeted_subtree_track_paths_sql(*, absent: bool = False) -> str:
     """The stored files of the folders; ``absent``: only those not in %(present_paths)s, with how they are marked."""
     marks = """, file.scan_cache_stale, file.metadata #>> '{scan_cache,missing_reason}' as missing_reason,
-          subtree.root_id, root.root_path""" if absent else ""
+          subtree.root_id, root.root_path, root.root_kind, file.id as file_id, track.id as track_id,
+          (select album.album_key from library.local_albums as album where album.id = track.album_id) as album_key""" \
+        if absent else ""
     return """
         select distinct file.private_path""" + marks + """
         from unnest(%(root_ids)s::text[], %(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2049,13 +2050,16 @@ def test_a_catch_up_interrupted_during_its_root_walk_never_publishes_the_root_as
 
 
 @pytest.mark.skipif(os.name != "nt", reason="A junction is a Windows mount of another folder.")
-def _walk_while_a_folder_goes(root, monkeypatch, gone, error=FileNotFoundError):
-    """A root catch-up whose walk has listed ``gone`` and finds it removed when it opens it."""
+def _walk_while_a_folder_goes(root, monkeypatch, gone, *, error=None):
+    """A root catch-up whose walk has listed ``gone`` and opens it when it was just removed (or ``error`` holds)."""
     original_scandir = os.scandir
 
     def scandir(path):
         if Path(path) == gone:
-            raise error("folder went")
+            if error is not None:
+                raise error("folder not readable")
+            monkeypatch.setattr(os, "scandir", original_scandir)  # rmtree lists folders with it too
+            shutil.rmtree(gone)
         return original_scandir(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
@@ -2063,37 +2067,66 @@ def _walk_while_a_folder_goes(root, monkeypatch, gone, error=FileNotFoundError):
     return reconciler, lambda: reconciler.reconcile(_request(paths=(root,), deleted_subtrees=(root,)))
 
 
-@pytest.mark.parametrize("cache", ["cover_variants", "v1/cover_variants"])
-def test_a_preview_folder_the_preview_move_removed_does_not_fail_the_catch_up(tmp_path, monkeypatch, cache):
-    """The preview move removes each preview folder it empties, also while a catch-up walks the library. The
-    failed catch-up marked the root unhealthy, which holds back every deletion (run 52073130299)."""
+@pytest.mark.parametrize("gone", ["", "cover_variants", "cover_variants/65", "v1", "v1/cover_variants/65"])
+def test_an_app_folder_the_preview_move_removed_does_not_fail_the_catch_up(tmp_path, monkeypatch, gone):
+    """The preview move removes each preview folder it empties and their parents, also while a catch-up walks the
+    library. The failed catch-up marked the root unhealthy, which holds back every deletion (run 52073130299)."""
     root = tmp_path / "Music"
     tracks = _catch_up_root(root, 2)
-    gone = tracks[0].parent / ".album-haven" / cache / "65"
-    gone.mkdir(parents=True)
-    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, gone)
+    app_folder = tracks[0].parent / ".album-haven"
+    for cache in ("cover_variants", "v1/cover_variants"):
+        (app_folder / cache / "65").mkdir(parents=True)
+        (app_folder / cache / "65" / "preview.webp").write_bytes(b"preview")
+    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, app_folder / gone)
+    readings = []
+    reconciler._folder_file_counts = SimpleNamespace(
+        available=True, record_request=lambda _request, reading=None: readings.append(reading),
+    )
 
     result = catch_up()
 
+    assert not (app_folder / gone).exists()
     assert result.health == "healthy"
     assert sorted(result.active_track_paths) == sorted(str(track) for track in tracks)
     assert len(reconciler._repository.calls) == 1
+    # Only what is still there is counted, and the root's older rows (the removed folder's too) are replaced.
+    assert set(readings[0].counts) == {str(root), *(str(folder) for folder in root.rglob("*") if folder.is_dir())}
+    assert set(readings[0].replaced) == {str(root)}
 
 
 @pytest.mark.parametrize("folder, error", [
-    ("Album Extra", FileNotFoundError),  # may hold media: a drive that went away looks the same
-    (".album-haven/cover_variants/65", PermissionError),
+    ("Album 00", None),  # an album's own folder: a drive that went away looks the same
+    ("Album 00/.album-haven-extra", None),
+    ("Album 00/.album-haven", PermissionError),
+    ("Album 00/.album-haven/cover_variants/65", PermissionError),
 ])
-def test_any_other_folder_the_walk_cannot_open_still_fails_the_catch_up(tmp_path, monkeypatch, folder, error):
+def test_any_other_folder_the_walk_cannot_open_marks_the_root_unhealthy(tmp_path, monkeypatch, caplog, folder, error):
+    from music_app.services.targeted_reconciliation_scheduler import TargetedReconciliationScheduler
+
     root = tmp_path / "Music"
-    unopened = _catch_up_root(root, 1)[0].parent / folder
-    unopened.mkdir(parents=True)
-    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, unopened, error)
+    tracks = _catch_up_root(root, 2)
+    unopened = root / "Catch Up" / folder
+    unopened.mkdir(parents=True, exist_ok=True)
+    # Another album's app folder is there throughout; it changes nothing.
+    (tracks[-1].parent / ".album-haven" / "cover_variants" / "65").mkdir(parents=True)
+    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, unopened, error=error)
+    problems = []
+    recovered = []
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=reconciler.reconcile, catch_up=lambda _root_ids: catch_up(),
+        record_problem=lambda problem: problems.append((problem.code, problem.root_id)),
+        clear_recovered=recovered.append,
+    )
+    try:
+        scheduler.request_catch_up(frozenset({"main"}))
+        assert scheduler.wait_for_idle(timeout=30)
+    finally:
+        scheduler.shutdown(wait=True, timeout=30)
 
-    with pytest.raises(error, match="folder went"):
-        catch_up()
-
-    assert reconciler._repository.calls == []
+    assert [record.exc_info[0] for record in caplog.records if record.exc_info] == [error or FileNotFoundError]
+    assert problems == [("reconciliation_failed", "main")]
+    assert recovered == []
+    assert reconciler._repository.calls == [], "an incomplete walk published deletions"
 
 
 def test_an_album_folder_that_is_a_junction_onto_another_drive_is_read_at_its_library_path(tmp_path):

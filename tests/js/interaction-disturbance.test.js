@@ -187,9 +187,10 @@ test('a case that checks no cover bytes reads none, and says so when asked for t
   assert.equal(page.listenerCount('response'), 0);
   await assert.rejects(actions.readDisplayedImageEvidence(null, 'cover'), /reads no cover bytes/u);
   assert.match(read('tests/e2e/support/baseFixtures.js'), /new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)/u);
-  for (const name of ['selectedArtist', 'editTagsPostEditPerformance']) {
+  assert.match(read('tests/e2e/support/baseFixtures.js'), /coverLookupActions: new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)/u);
+  for (const name of ['selectedArtist', 'editTagsPostEditPerformance', 'looseTracksOpenPerformance', 'longSessionGalleryMemory']) {
     const spec = read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`);
-    assert.match(spec, /test\.use\(\{ readsCoverBytes: false \}\);/u, name);
+    assert.match(spec, /test\.use\(\{ (?:longTaskEvidence: false, )?readsCoverBytes: false \}\);/u, name);
     assert.doesNotMatch(spec, /read(?:DisplayedImage|RemoteCandidate|LocalCoverCard)Evidence/u, name);
   }
 });

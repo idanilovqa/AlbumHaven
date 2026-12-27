@@ -19,7 +19,7 @@ import {
   summarizeProblematicFilesDiagnostics,
   UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK,
 } from '../helpers/index.js';
-import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js';
+import { requirePostgresRuntimeEnv, waitForStartupWarmupComplete } from '../helpers/realAppBenchmarkHelpers.js';
 
 const PROBLEMATIC_CASE_ID = 'FTC-UTIL-PROBLEMS-009';
 const PROBLEMATIC_FILES_PATHNAME = '/utilities/problematic-files';
@@ -45,6 +45,8 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
 
       await galleryActions.goto();
       await utilityProblematicFilesActions.waitForIndexReady();
+      // The cold read must not compete with the end of the start-up warm-up, or it is slow in a run where they meet.
+      await waitForStartupWarmupComplete(galleryActions.galleryPage);
 
       const {
         coldProblematicApiMs,

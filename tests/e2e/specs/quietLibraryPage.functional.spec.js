@@ -1,5 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
-import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { authenticatedPageGet, authenticatedPageGetRequest } from '../helpers/authenticatedPageRequest.js';
 import { emptyChangeLogAsAfterAQuietDay, logOneLibraryChange } from '../helpers/postgresProjectionFixture.js';
 import { isSourceTotalsUrl } from '../helpers/productionViewObserver.js';
 
@@ -53,12 +53,9 @@ async function twoStatusAnswers(page) {
 // What a second reader of the change stream is sent, up to its first keepalive or event. The page opened its own
 // stream before, so its keepalive came before this one.
 async function readStreamToItsKeepalive(page, since) {
-  const cookies = await page.context().cookies(page.url());
+  const { target, options } = await authenticatedPageGetRequest(page, `${STREAM_PATH}?since=${since}`);
   const controller = new AbortController();
-  const response = await fetch(new URL(`${STREAM_PATH}?since=${since}`, page.url()), {
-    headers: { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; ') },
-    signal: controller.signal,
-  });
+  const response = await fetch(target, { ...options, signal: controller.signal });
   expect(response.status).toBe(200);
   const decoder = new TextDecoder();
   let text = '';

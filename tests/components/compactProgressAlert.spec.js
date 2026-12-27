@@ -73,3 +73,33 @@ test('a compact alert with progress is as wide as the table below it, its label 
   expect(brightness[0]).toBeGreaterThan(brightness[1] + 100);
   expect(brightness[2]).toBe(brightness[1]);
 });
+
+for (const [name, width] of [['a phone', 390], ['desktop', 1100]]) {
+  test(`a compact alert on ${name} can hold its progress label at the right edge, the title at the left and the bar below both`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 200 });
+    await page.setContent(`<!doctype html><html><body style="margin:0;padding:16px;background:#000;color:#eee;
+      --muted:#aaa;--text:#eee;font-family:system-ui,sans-serif"><div id="host"></div></body></html>`);
+    await page.addStyleTag({ path: path.join(staticRoot, 'css/runtime/alert-components.css') });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/alert-components.js') });
+    await page.evaluate(() => {
+      document.getElementById('host').innerHTML = AlertComponent.buildOnPageAlertHtml({
+        severity: 'info', role: 'status', flat: true, className: 'on-page-alert--compact',
+        title: 'Approving changes', progress: { label: '1,000 out of 4,000', value: 25, labelAtEnd: true } });
+    });
+    const { title, label, bar, inner } = await page.locator('.on-page-alert').evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('.on-page-alert__progress').firstChild);
+      const style = getComputedStyle(node);
+      return { title: node.querySelector('.on-page-alert__title').getBoundingClientRect(), label: range.getBoundingClientRect(),
+        bar: node.querySelector('progress').getBoundingClientRect(),
+        inner: node.getBoundingClientRect().right - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth) };
+    });
+    await expect(page.locator('.on-page-alert__progress')).toHaveText('1,000 out of 4,000');
+    expect(Math.abs(title.top - label.top)).toBeLessThanOrEqual(2);
+    expect(Math.abs(label.right - inner)).toBeLessThanOrEqual(0.5);
+    expect(label.left).toBeGreaterThan(title.right);
+    expect(bar.top).toBeGreaterThanOrEqual(Math.max(title.bottom, label.bottom) - 0.5);
+    expect(Math.abs(bar.left - title.left)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(bar.right - inner)).toBeLessThanOrEqual(0.5);
+  });
+}

@@ -101,12 +101,13 @@ function buildAlertLabelChangeHtml(config = {}) {
       attributes: { title: String(config.to ?? '').trim() } })}</span>`;
 }
 
-// Optional determinate progress below the actions: `{ value: 0-100, label }`.
+// Optional determinate progress below the actions: `{ value: 0-100, label, labelAtEnd }`; a compact alert with
+// `labelAtEnd` holds the label at its right edge, the title staying at the left.
 function buildAlertProgressHtml(progress) {
   if (!progress) return '';
   const value = Math.max(0, Math.min(100, Math.round(Number(progress.value) || 0)));
   const label = escapeAlertHtml(String(progress.label || ''));
-  return `<label class="on-page-alert__progress">${label}<progress max="100" value="${value}" aria-label="${label}"></progress></label>`;
+  return `<label class="on-page-alert__progress${progress.labelAtEnd ? ' on-page-alert__progress--label-end' : ''}">${label}<progress max="100" value="${value}" aria-label="${label}"></progress></label>`;
 }
 
 function buildOnPageAlertHtml(config = {}) {

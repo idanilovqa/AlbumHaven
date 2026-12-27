@@ -812,7 +812,8 @@ function buildEditsQueueDecidingHtml() {
   const checked = Math.min(total, Number(run.checked || 0));
   return `<div data-edits-queue-deciding>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', title: EDITS_QUEUE_RUN_TITLES[run.action],
-    progress: { label: `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`, value: (checked / total) * 100 } })}</div>`;
+    progress: { label: `${checked.toLocaleString('en-US')} out of ${total.toLocaleString('en-US')}`, value: (checked / total) * 100,
+      labelAtEnd: true } })}</div>`;
 }
 
 // The run as the server last said it; while it goes the page asks again.

@@ -1054,14 +1054,14 @@ test('Undo all runs in the background: every button waits, only the progress rep
 
   await context.decideEditsQueueTop('undo');
 
-  assert.match(text(detail.innerHTML), /Undoing changes 0 of 4,300 0%/);
+  assert.match(text(detail.innerHTML), /Undoing changes 0 out of 4,300 0%/);
   assert.ok(buttons().length > 3 && buttons().every((tag) => / disabled/.test(tag)), 'no button acts while it runs');
   const reads = requests.length;
   const place = { outerHTML: '' };
   detail.querySelector = (selector) => (selector === '[data-edits-queue-deciding]' ? place : null);
   const listed = detail.innerHTML;
   await context.timers.pop()();
-  assert.match(text(place.outerHTML), /Undoing changes 1,200 of 4,300 28%/);
+  assert.match(text(place.outerHTML), /Undoing changes 1,200 out of 4,300 28%/);
   assert.equal(detail.innerHTML, listed, 'the listed rows stay as they are');
   assert.deepEqual(requests.slice(reads).map(([, url]) => url), ['/api/musicbrainz/corrections/rows/run']);
 

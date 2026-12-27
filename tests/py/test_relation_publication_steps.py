@@ -6,6 +6,7 @@ import json
 import pytest
 
 from music_app.services import foreground_requests, relation_projection_postgres as relations
+from music_app.services import gallery_projection_postgres as gallery, library_browse_postgres as browse
 from music_app.services import scoped_relation_projection as scoped
 
 
@@ -77,3 +78,25 @@ def test_the_save_can_let_others_have_the_interpreter_at_every_album(monkeypatch
     assert count(lambda: relations.build_relation_views_from_postgres_rows({}, _rows(albums))) >= 13 * albums
     views = {"artists": [f"Artist {number}" for number in range(albums)]}
     assert count(lambda: scoped._view_entries(views)) == 2 * albums
+
+
+@pytest.mark.parametrize("albums", [3, 300])
+def test_a_gallery_republish_gives_way_at_every_album_and_keeps_its_revision(monkeypatch, albums):
+    rows = [{"artist_name": f"Artist {number % 7}", "album_key": f"album-{number}", "album_id": number,
+             "album_title": f"Tïtle \"{number}\"", "album_release_year": 1990 + number % 5 or None}
+            for number in range(1, albums + 1)]
+    state = {"gallery_scope": "albums", "visible_library_categories": ["main", "ünsorted"]}
+    calls = []
+    monkeypatch.setattr(foreground_requests, "give_way", lambda: calls.append(True))
+    plain = browse._prepare_root_gallery_snapshot(rows, [], {}, state)
+    assert calls == [], "outside a scan nothing gives way"
+    entries = [[row["artist_id"], row["artist_name"], row["artist_sort_name"], row["album_key"],
+                str(row["album_release_year"]), row["album_title"], browse._album_artist_relationship([row])]
+               for row in plain["ordered"]]
+    whole = json.dumps([state, entries], sort_keys=True, ensure_ascii=False, default=str)
+    assert plain["revision"] == hashlib.sha256(whole.encode()).hexdigest()
+    with foreground_requests.giving_the_interpreter_up():
+        assert browse._prepare_root_gallery_snapshot(rows, [], {}, state) == plain
+        assert len(calls) == 6 * albums
+        assert len(gallery.membership_rows(plain)) == albums
+    assert len(calls) == 7 * albums

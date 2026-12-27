@@ -11,6 +11,7 @@ from threading import Lock
 
 from psycopg.types.json import Jsonb
 
+from music_app.services import foreground_requests
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.library_roots import library_category_slugs
 
@@ -75,7 +76,7 @@ def membership_rows(snapshot):
         "album_year": int(row.get("album_release_year") or 9999),
         "album_sort": str(row.get("album_title") or "").casefold(),
         "payload": row,
-    } for row in projection_occurrences(snapshot)]
+    } for row in foreground_requests.giving_way(projection_occurrences(snapshot))]
 
 
 def _membership_installed(connection):

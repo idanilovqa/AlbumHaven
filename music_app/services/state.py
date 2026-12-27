@@ -680,7 +680,7 @@ def _refresh_scan_cover_page(
             # Overtaken before planning (a run read from the stopped state must not search): once stale, never current.
             return jobs
         for _key, paths in albums:
-            foreground_requests.give_way()
+            foreground_requests.pause()
             own = {path: file_cache[path] for path in sorted(paths) if path in file_cache}
             if own:
                 owned = {

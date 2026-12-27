@@ -163,6 +163,24 @@ test('a save asks for the look ups at once, so the look up an unlinked album sta
   assert.equal(context.getMusicBrainzLookupBatches()[0].batch_id, 4);
 });
 
+test('emptying the ID says that the look up it starts runs, and nothing says so while none can run', async () => {
+  for (const [available, expected] of [
+    [true, [['success', 'MusicBrainz Info saved.'],
+      ['info', 'Searching MusicBrainz for the album. The result appears in notifications.']]],
+    [false, [['success', 'MusicBrainz Info saved.']]],
+  ]) {
+    const { context, requests, toasts } = loadContext({ responses: {
+      'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info({ identity: IDENTITY, release: RELEASE_ROW }) },
+      'PUT /api/musicbrainz/albums/identity': { status: 200, body: { status: 'saved' } } } });
+    vm.runInContext(`musicBrainzLookups.lookupsAvailable = ${available};`, context);
+    context.wireMusicBrainzAlbumInfo = () => () => ({ clear: true });
+    context.showAppFormDialog = async (options) => { options.onMount({}, {}); return options.onSubmit(); };
+    assert.equal(await context.openMusicBrainzAlbumInfo('k1'), 'saved');
+    assert.deepEqual(toasts, expected);
+    assert.equal(requests.at(-1)[1], '/api/musicbrainz/lookups', 'the card is read either way');
+  }
+});
+
 test('save sends the album, its revision and the typed reference, and a stale album reads as a refusal', async () => {
   const path = '/api/musicbrainz/albums/identity';
   const { context, requests } = loadContext({ responses: { [`PUT ${path}`]: { status: 409, body: {

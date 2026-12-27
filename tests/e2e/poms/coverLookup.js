@@ -59,6 +59,8 @@ export class CoverLookup extends BasePage {
     this.deleteConfirmButton = this.deleteConfirm.getByRole('button', { name: 'Delete', exact: true });
     this.deleteFailureAlerts = page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i });
     this.errorToasts = page.locator('#toast-layer .toast.is-error');
+    this.musicBrainzAlbumLookupToast = page.locator('#toast-layer .toast')
+      .filter({ hasText: 'Searching MusicBrainz for the album. The result appears in notifications.' });
     this.activeLocalCoverCard = this.modalBody
       .locator('[data-select-local-cover][data-cover-lookup-local-active]')
       .first();

@@ -200,12 +200,17 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
 
   await stepLogger.step('Row 7.3: Continue & Unlink writes the tags and records no tag exception', async () => {
     await tagEditorActions.setAlbumArtist(changed);
-    await tagEditorActions.applyAndWaitForSavedFiles({ confirmButton: editor.musicbrainzConfirmUnlink });
+    // The message that the look up runs shows over the open Album Details, beside the save's own.
+    await Promise.all([
+      expect(coverLookupActions.coverLookup.musicBrainzAlbumLookupToast).toBeVisible({ timeout: 60000 }),
+      tagEditorActions.applyAndWaitForSavedFiles({ confirmButton: editor.musicbrainzConfirmUnlink }),
+    ]);
     everyFile(await fileTags(ALBUM), { album: ALBUM, albumArtist: changed });
     expectUnlinked(await readMatchAndExceptions({ artist: changed, album: ALBUM }));
   });
 
   await stepLogger.step('Row 7.3: the album\'s MusicBrainz look up has started: its card is in the notification drawer', async () => {
+    await trackModalActions.close();
     await coverLookupActions.openDrawer();
     await expect(coverLookupActions.coverLookup.musicBrainzLookupCard(ALBUM).root).toHaveCount(1);
     await coverLookupActions.closeDrawer();

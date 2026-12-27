@@ -39098,6 +39098,7 @@ async function watchSaveTask(taskId, context = {}) {
             showRepairAlert(completion.message, completion.severity,
               completion.severity === 'warning' ? 8000 : 2000, { title: completion.title });
           }
+          if (context.musicBrainzUnlinked) announceMusicBrainzLookup('album');
         }
         viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);
@@ -59433,6 +59434,15 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
   return musicBrainzLookups.promise;
 }
 
+// A look up runs, asked for or started by an unlink: the toast says so above whatever page is open, and its card
+// appears now. While no look up can run it only waits, and nothing says it is searching.
+function announceMusicBrainzLookup(subject) {
+  if (canRequestMusicBrainzLookups()) {
+    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
+  }
+  void refreshMusicBrainzLookupNotifications({ force: true });
+}
+
 async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtistId = null }) {
   const target = albumKey ? { album_key: String(albumKey) } : { local_artist_id: Number(localArtistId) };
   try {
@@ -59443,9 +59453,7 @@ async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtist
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz lookup failed. Try again shortly.');
-    const subject = targetKind === 'artist' ? 'artist' : 'album';
-    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
-    void refreshMusicBrainzLookupNotifications({ force: true });
+    announceMusicBrainzLookup(targetKind === 'artist' ? 'artist' : 'album');
     return payload;
   } catch (error) {
     showToast(error?.message || 'MusicBrainz lookup failed. Try again shortly.', 'error', 3200);
@@ -59906,16 +59914,21 @@ async function openMusicBrainzAlbumInfo(albumKey) {
     return null;
   }
   let readChange = () => null;
+  let change = null;
   const saved = await showAppFormDialog({
     title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
-    onSubmit: async () => saveMusicBrainzAlbumInfo(albumKey, info.revision, readChange()),
+    onSubmit: async () => {
+      change = readChange();
+      return saveMusicBrainzAlbumInfo(albumKey, info.revision, change);
+    },
   });
   if (saved === 'saved') {
     showToast('MusicBrainz Info saved.', 'success', 2400);
-    // An emptied field unlinks the album, which starts its lookup: show that card now.
-    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+    // An emptied field unlinks the album, which starts its look up.
+    if (change?.clear) announceMusicBrainzLookup('album');
+    else void refreshMusicBrainzLookupNotifications({ force: true });
   }
   return saved;
 }
@@ -63575,6 +63588,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert: completionAlert,
+      musicBrainzUnlinked: !responseIsTerminal && musicbrainzChoice === 'unlink',
       coverLookupOptimisticSplit,
     };
     if (
@@ -63632,10 +63646,8 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }
-    // Unlinking the album started its MusicBrainz lookup: show that card now.
-    if (responseIsTerminal && musicbrainzChoice === 'unlink' && typeof refreshMusicBrainzLookupNotifications === 'function') {
-      void refreshMusicBrainzLookupNotifications({ force: true });
-    }
+    // Unlinking the album started its MusicBrainz look up; a save still at work says so once it completes.
+    if (responseIsTerminal && musicbrainzChoice === 'unlink') announceMusicBrainzLookup('album');
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
       pendingProblematicEntry.settle();

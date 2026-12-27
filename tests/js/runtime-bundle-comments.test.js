@@ -1,6 +1,8 @@
 // The served bundle carries no comments: the same program as its sources, on the same lines.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const acorn = require('acorn');
@@ -69,4 +71,22 @@ test('line breaks, the parting of two words and licence notices outlive the comm
   for (const notice of ['/*! Example 1.0, MIT */', '/** @license MIT */', '// @preserve this']) {
     assert.equal(withoutComments(`${notice}\nlet a;`), `${notice}\nlet a;`);
   }
+});
+
+test('without the parser the build says in one sentence what to install, and writes nothing', t => {
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-bundle-'));
+  t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const script = path.join(checkout, 'scripts', 'build-runtime-bundle.cjs');
+  const js = path.join(checkout, 'music_app', 'static', 'js');
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.mkdirSync(js, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '../../scripts/build-runtime-bundle.cjs'), script);
+  fs.writeFileSync(path.join(js, 'one.js'), 'let a;\n');
+  fs.writeFileSync(path.join(js, 'component-manifest.json'), JSON.stringify({ bundle: { modules: ['js/one.js'] } }));
+
+  const run = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } });
+
+  assert.equal(run.status, 1);
+  assert.equal(run.stderr.trim(), 'The runtime bundle needs the package acorn, which is not installed: run npm ci.');
+  assert.equal(fs.existsSync(path.join(js, 'runtime-bundle.js')), false);
 });

@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const acorn = require('acorn');
 
 const repoRoot = path.join(__dirname, '..');
 const outputPath = path.join(repoRoot, 'music_app', 'static', 'js', 'runtime-bundle.js');
@@ -13,10 +12,21 @@ const RUNTIME_SCRIPT_PATHS = manifest.bundle.modules;
 // notice stays too.
 const KEPT_COMMENT = /^!|@(?:license|preserve)\b/u;
 
+const PARSER_MISSING = 'The runtime bundle needs the package acorn, which is not installed: run npm ci.';
+
+function loadParser() {
+  try {
+    return require('acorn');
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    throw new Error(PARSER_MISSING);
+  }
+}
+
 /** `source` without its comments. Every line break stays, so line numbers match the source's. */
 function withoutComments(source) {
   const comments = [];
-  acorn.parse(source, {
+  loadParser().parse(source, {
     ecmaVersion: 'latest',
     onComment: (_block, text, start, end) => { if (!KEPT_COMMENT.test(text)) comments.push({ start, end }); },
   });
@@ -56,8 +66,14 @@ function writeRuntimeBundle() {
 }
 
 if (require.main === module) {
-  writeRuntimeBundle();
-  console.log(`Wrote ${path.relative(repoRoot, outputPath)} from ${RUNTIME_SCRIPT_PATHS.length} runtime modules.`);
+  try {
+    writeRuntimeBundle();
+    console.log(`Wrote ${path.relative(repoRoot, outputPath)} from ${RUNTIME_SCRIPT_PATHS.length} runtime modules.`);
+  } catch (error) {
+    if (error.message !== PARSER_MISSING) throw error;
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
 
 module.exports = {

@@ -144,7 +144,7 @@
   "Android Instrumentation (API 36 real server return)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    8.5
+    8.07
    ],
    "unit": "api36-real-server-return"
   },
@@ -297,7 +297,7 @@
    "Android Instrumentation (API 29 playback)": 8.42,
    "Android Instrumentation (API 36 battery)": 7.1,
    "Android Instrumentation (API 36 real server)": 11.77,
-   "Android Instrumentation (API 36 real server return)": 8.5,
+   "Android Instrumentation (API 36 real server return)": 8.07,
    "Android Instrumentation (API 36 shell and update)": 9.88,
    "Android Sandbox Unit Tests": 5.35,
    "CI Ownership Check": 1.17,

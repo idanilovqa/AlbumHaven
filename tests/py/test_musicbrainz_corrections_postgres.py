@@ -420,6 +420,81 @@ def test_redo_applies_an_automatic_change_and_approves_one_that_waited_also_afte
     assert decide_album(service, "redo", "rel-cedar", "applied") == 0
 
 
+def _release_titles(connection, first, second="Song 2"):
+    connection.execute("update integration.musicbrainz_releases set media = %s, refreshed_at = %s where mbid = %s",
+                       (json.dumps([_medium(1, (first, "Amberline"), (second, "Amberline", "Guest Singer"))]),
+                        NOW + timedelta(minutes=1), RELEASE))
+
+
+def _titles(repository):
+    return sorted((row["track_number"], row["proposed_value"], row["mode"], row["state"])
+                  for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "title")
+
+
+def _shown_titles(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {row["track_key"]: row["corrected_title"] for row in connection.execute(
+            "select track_key, corrected_title from library.local_tracks where track_key like 'rel-cedar-%'")}
+
+
+def test_after_an_undo_another_value_for_the_same_title_waits_and_is_not_shown_until_approved(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    assert _titles(repository) == [(1, "Don’t Wander", "auto", "applied")]
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _release_titles(connection, "Don’t WANDER")
+    repository.refresh(observed_at=NOW + timedelta(minutes=2))
+
+    assert _titles(repository) == [(1, "Don’t WANDER", "review", "pending")], "it never applies by itself"
+    assert _shown_titles(setup_url)["rel-cedar-1"] is None, "nor is it shown in place of the tag the user kept"
+    decide_album(service, "approve", "rel-cedar", "review")
+    assert _shown_titles(setup_url)["rel-cedar-1"] == "Don’t WANDER"
+
+    # The value first undone, proposed again: still undone.
+    with isolatedPostgres._connect(setup_url) as connection:
+        _release_titles(connection, "Don’t Wander")
+    repository.refresh(observed_at=NOW + timedelta(minutes=3))
+    assert _titles(repository) == [(1, "Don’t Wander", "auto", "undone")]
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_an_undo_follows_its_song_when_the_albums_songs_change_places(monkeypatch, named):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+    repository.refresh(observed_at=NOW)
+    assert _titles(repository) == [(1, "Don’t Wander", "auto", "applied"), (2, "Song 2", "auto", "applied")]
+    first = next(row for row in repository.album_rows(album_key="rel-cedar")
+                 if row["field"] == "title" and row["track_number"] == 1)
+    assert service.decide_rows([{"album_key": "rel-cedar", **{field: first[field] for field in (
+        "field", "disc_number", "track_number", "current_value", "proposed_value")}}],
+        action="undo", section="applied", actor_account_id=None) == 1
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        track = connection.execute("select id from library.local_tracks where track_key = 'rel-cedar-1'").fetchone()["id"]
+        stored = connection.execute("select local_track_id from library.local_album_musicbrainz_correction_decisions"
+                                    " where field = 'title'").fetchone()
+        assert stored["local_track_id"] == track, "kept with the decision"
+        if not named:
+            # Decided before decisions kept their track: named at a comparison before the songs change places.
+            connection.execute("update library.local_album_musicbrainz_correction_decisions set local_track_id = null")
+            _release_titles(connection, "Don’t Wander")
+            connection.commit()
+            repository.refresh(observed_at=NOW + timedelta(minutes=1))
+        # The two songs change places, on the release too.
+        connection.execute("update library.local_tracks set track_number = 3 - track_number"
+                           " where track_key in ('rel-cedar-1', 'rel-cedar-2')")
+        _release_titles(connection, "Song 2", "Don’t Wander")
+    repository.refresh(observed_at=NOW + timedelta(minutes=2))
+
+    assert _titles(repository) == [(1, "Song 2", "auto", "applied"), (2, "Don’t Wander", "auto", "undone")]
+    assert _shown_titles(setup_url) == {"rel-cedar-1": None, "rel-cedar-2": "Song 2"}
+
+
 def test_an_undo_from_log_history_sticks_through_the_next_comparison_and_write(monkeypatch):
     # A write of an automatic change, then its undo from Log History: the file holds the old value again, and the
     # next lookup and Write to files leave it, as after the Edits Queue's own Undo.

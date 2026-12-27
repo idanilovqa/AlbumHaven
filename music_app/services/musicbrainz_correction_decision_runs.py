@@ -17,7 +17,7 @@ from music_app.services.musicbrainz_corrections import ROW_ACTIONS
 from music_app.services.musicbrainz_corrections_postgres import (
     _APPROVED_PLAN_KEYS, _ALBUM_OWN_FIELDS_SQL, _CHOSEN_COLUMNS_SQL, _CLEAR_DECISION_SQL, _CLEARED_SQL,
     _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LISTED_SQL, _LOCK_SQL, _QUEUE_STATE_SQL,
-    _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql, _row_mapping, _transaction)
+    _NAME_DECISIONS_SQL, _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql, _row_mapping, _transaction)
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
@@ -220,6 +220,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
             return 0, ()
         if decision == "undone":
             connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": now})
+        connection.execute(_NAME_DECISIONS_SQL, {"album_keys": decided_keys})
         return int(result["decided"]), self._store_derived(connection, decided_keys)
 
     def latest(self) -> dict[str, object] | None:

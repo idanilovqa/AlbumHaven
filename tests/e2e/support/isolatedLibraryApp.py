@@ -6151,9 +6151,10 @@ class ProviderFixtureService:
         # with fail-pasted-cover-save, its cover.jpg write fails inside the save's own transaction, so the save
         # rolls back and answers its own error exactly as a real write failure does.
         from music_app.routes import api_wave_d_asgi_routes
+        from music_app.services import user_cover_save
 
         save = api_wave_d_asgi_routes._save_pasted_cover
-        write = api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion
+        write = user_cover_save.begin_prepared_remote_cover_promotion
         failing = threading.local()
 
         def gated_save(*args, **kwargs):
@@ -6169,7 +6170,7 @@ class ProviderFixtureService:
             return write(*args, **kwargs)
 
         api_wave_d_asgi_routes._save_pasted_cover = gated_save
-        api_wave_d_asgi_routes.begin_prepared_remote_cover_promotion = gated_write
+        user_cover_save.begin_prepared_remote_cover_promotion = gated_write
 
     def gate_problematic_complete_list(self) -> None:
         # The real complete list is still built and returned; it only starts once the test releases it.

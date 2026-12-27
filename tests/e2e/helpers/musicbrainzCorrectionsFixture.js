@@ -41,6 +41,14 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " join library.local_artists artists on artists.library_id = %(library)s"
         "  and artists.artist_key = 's4-correction-artist-' || (1 + n %% 100)"
         " on conflict (library_id, album_key) do nothing", {"library": library_id, "count": synthetic_count})
+    # One song each, without a file: an album that holds no song is never compared.
+    connection.execute(
+        "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+        " track_number, metadata)"
+        " select albums.library_id, albums.id, albums.artist_id, albums.album_key, 'track 1', 1, 1, '{}'::jsonb"
+        " from library.local_albums albums"
+        " where albums.library_id = %s and albums.album_key like 's4-correction::%%'"
+        "   and not exists (select 1 from library.local_tracks held where held.album_id = albums.id)", (library_id,))
     albums = connection.execute(
         "(select album_key, title from library.local_albums where library_id = %(library)s"
         "  and album_key not like 's4-correction::%%' order by album_key limit %(listed)s)"
@@ -102,7 +110,7 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         "delete from library.musicbrainz_correction_refresh_marks where album_id = any(%s)", (matched_ids,))
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     # About 91,000 stored rows, about 75,000 applied and 16,000 waiting. Song rows are written directly (anew on a
-    # reused fixture; no tracks or files added): an applied album gets five automatic track-title case changes (one more for most),
+    # reused fixture; no further tracks and no files added): an applied album gets five automatic track-title case changes (one more for most),
     # a waiting album four track titles to review (a fifth for some).
     song_rows = (
         "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
@@ -145,12 +153,12 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " where stored.library_id = counted.library_id and stored.album_key = counted.album_key")
     synthetic_ids = [row["id"] for row in connection.execute(
         "select id from library.local_albums where album_key like 's4-correction::%%'").fetchall()]
-# Rows written directly: store those albums' Edits Queue groups and totals (0260). This one call covers every
-# synthetic album, far more than the application ever refreshes at once (a job's albums, or 200 marks), so the rows
-# just written are analysed first: unanalysed, the groups statement rescans its whole list once per album.
+# Rows written directly: store those albums' Edits Queue groups and totals (0260), 500 albums a call as above. The
+# rows just written are analysed first: unanalysed, the groups statement rescans its whole list once per album.
 with psycopg.connect(database_url, autocommit=True) as connection:
     connection.execute("analyze")
-repository.refresh(album_ids=synthetic_ids)
+for start in range(0, len(synthetic_ids), 500):
+    repository.refresh(album_ids=synthetic_ids[start:start + 500])
 with psycopg.connect(database_url, row_factory=dict_row) as connection:
     connection.execute("analyze")
     stored = connection.execute(

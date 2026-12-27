@@ -106,7 +106,7 @@ def _tracks(fixture, album_id: int) -> list[dict]:
             left join library.cue_track_segments segments on segments.track_id = tracks.id
             left join library.cue_media_sources sources on sources.id = segments.media_source_id
             where tracks.album_id = %s
-              and (files.id is not null or segments.id is not null
+              and (files.id is not null or segments.track_id is not null
                    or not exists (select 1 from library.local_track_files gone where gone.track_id = tracks.id))
             order by coalesce(tracks.track_number, 0), tracks.id
             """, (album_id,)).fetchall()]

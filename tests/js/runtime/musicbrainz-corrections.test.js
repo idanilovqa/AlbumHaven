@@ -88,6 +88,16 @@ test('a correction shows its label, what was applied and what waits, with no Add
   assert.doesNotMatch(html, /Add to queue|Apply changes|data-queue-musicbrainz-correction/);
 });
 
+test('the cover of an album listed for a correction opens in the cover lightbox', () => {
+  const { context } = loadContext();
+  context.buildAlbumDisplayCoverUrl = () => '/covers/lumor?size=thumb';
+  context.buildAlbumLightboxCoverUrl = () => '/covers/lumor';
+  vm.runInContext(read('music_app/static/js/runtime/album-artbox.js'), context);
+  const html = context.buildMusicBrainzCorrectionProblemDetail(correctionItem());
+
+  assert.match(html, /<div class="utility-detail-cover"><button type="button" class="utility-artbox-trigger" data-open-lightbox="1" data-cover-src="\/covers\/lumor"/);
+});
+
 test('with Write in tags, the automatic changes say they wait to be written to the files', () => {
   const { context } = loadContext();
   const item = correctionItem();

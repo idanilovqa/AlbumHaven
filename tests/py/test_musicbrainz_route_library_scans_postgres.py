@@ -361,12 +361,11 @@ def _approve(library) -> None:
 
 
 def _applied_again(library) -> None:
-    """The queue as before anything was decided: the rows an earlier Clear applied took out are listed again, and the
-    row an earlier request approved waits again."""
+    """The applied rows an earlier Clear applied took out of the queue are listed again."""
     with isolatedPostgres._connect(library.fixture.setup_url) as connection, connection.transaction():
-        changed = {row["album_key"] for table in ("clears", "decisions") for row in connection.execute(
-            f"delete from library.local_album_musicbrainz_correction_{table} returning album_key").fetchall()}
-        library.corrections()._store_derived(connection, sorted(changed))
+        cleared = {row["album_key"] for row in connection.execute(
+            "delete from library.local_album_musicbrainz_correction_clears returning album_key").fetchall()}
+        library.corrections()._store_derived(connection, sorted(cleared))
 
 
 def _clear(library) -> None:

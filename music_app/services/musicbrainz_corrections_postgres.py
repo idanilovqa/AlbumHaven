@@ -102,13 +102,14 @@ DECISIONS = frozenset({"undone", "approved"})
 COMPARE_RULES_VERSION = 17
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
-# from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again.
-_CLEARED_SQL = """exists (
-      select 1 from library.local_album_musicbrainz_correction_clears cleared
+# from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a value: as an EXISTS
+# test the planner may read every clear instead.
+_CLEARED_SQL = """coalesce((
+      select cleared.cleared_at > '-infinity' from library.local_album_musicbrainz_correction_clears cleared
       where cleared.library_id = correction.library_id and cleared.album_key = correction.album_key
         and cleared.field = correction.field and cleared.disc_number = correction.disc_number
         and cleared.track_number = correction.track_number and cleared.current_value = correction.current_value
-        and cleared.proposed_value = correction.proposed_value and cleared.cleared_at > '-infinity')"""
+        and cleared.proposed_value = correction.proposed_value), false)"""
 # A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
 # hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
 # length follows the session's time zone.
@@ -1610,8 +1611,10 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
       where groups.section = %(section)s
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from queued
-      join library.local_album_musicbrainz_correction_rows correction
-        on correction.library_id = queued.library_id and correction.album_key = queued.album_key
+      cross join lateral (
+        select * from library.local_album_musicbrainz_correction_rows
+        where library_id = queued.library_id and album_key = queued.album_key offset 0
+      ) correction
       cross join lateral (select {_QUEUE_STATE_SQL} as state offset 0) queue
       where queue.state = any(%(from_states)s::text[]) and not {_CLEARED_SQL}
         and {_leaves_at_sql("queue.state", _DECIDED_AT_SQL)} > %(now)s
@@ -1622,15 +1625,12 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 # In _SYNC_SQL: which match of an album that shows an edition is to be read for its placement, MusicBrainz' (0765) where
 # it has a release there, else Discogs' (0777). Each album's match is looked up by its key; only those whose mark
 # changes, hardly any, are joined to the table: joined as whole lists, every album was compared with every other.
+# ``editions`` has read the MusicBrainz match already.
 _EDITION_READS_SQL = "".join(f"""
     , {table}_due as materialized (
       select editions.library_id, editions.album_key, found.due
       from editions
-      cross join lateral (
-        select matched.edition_read_due, editions.shown and {condition} as due
-        from library.{table} matched
-        where matched.library_id = editions.library_id and matched.album_key = editions.album_key offset 0
-      ) found
+      {found}
       where found.edition_read_due <> found.due
     ), {table}_to_read as (
       update library.{table} matched
@@ -1640,14 +1640,17 @@ _EDITION_READS_SQL = "".join(f"""
         and matched.album_key = any(array(select album_key from {table}_due))
         and matched.library_id = changed.library_id and matched.album_key = changed.album_key
         and matched.edition_read_due <> changed.due
-    )""" for table, condition in (
+    )""" for table, found in (
         ("local_album_musicbrainz_releases",
-         "editions.on_musicbrainz and matched.edition_placement is null"
-         " and coalesce(matched.match_quality, 'ambiguous') <> 'ambiguous'"
-         " and matched.edition_unplaced_release_mbid is distinct from matched.release_mbid"),
-        ("local_album_discogs_lookups",
-         "not editions.on_musicbrainz and matched.state = 'found' and not matched.edition_checked"),
-        ("local_album_discogs_releases", "not editions.on_musicbrainz and not matched.edition_checked")))
+         "cross join lateral (select editions.edition_read_due, editions.shown and editions.on_musicbrainz"
+         " and editions.unplaced as due) found"),
+        *((table, f"""cross join lateral (
+        select matched.edition_read_due, editions.shown and not editions.on_musicbrainz and {condition} as due
+        from library.{table} matched
+        where matched.library_id = editions.library_id and matched.album_key = editions.album_key offset 0
+      ) found""") for table, condition in (
+            ("local_album_discogs_lookups", "matched.state = 'found' and not matched.edition_checked"),
+            ("local_album_discogs_releases", "not matched.edition_checked")))))
 # Write the shown values (_SHOWN_SQL) beside the tag-derived ones
 # (local_albums.corrected_title and corrected_album_artist, local_tracks.corrected_title, corrected_artist and
 # corrected_track_number) for the given albums; null where nothing is shown. A row naming its track
@@ -1655,11 +1658,14 @@ _EDITION_READS_SQL = "".join(f"""
 # on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
 # edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
-    , {_KEYS_CTE}, scope as (
-      select albums.id, keys.library_id, keys.album_key
+    , {_KEYS_CTE}, scope as materialized (
+      -- With the values stored now: only the albums and tracks (below) whose values change are met again.
+      select albums.*, keys.library_id, keys.album_key
       from keys
       cross join lateral (
-        select id from library.local_albums
+        select id, metadata ->> 'edition' as tagged_edition, corrected_title, corrected_album_artist,
+               corrected_release_year, corrected_edition
+        from library.local_albums
         where library_id = keys.library_id and album_key = keys.album_key offset 0
       ) albums
     ), applied as materialized (
@@ -1682,38 +1688,46 @@ _SYNC_SQL = _active_library_cte() + f"""
       left join applied
         on applied.album_key = scope.album_key and applied.field in ('album', 'edition', 'album_artist', 'year')
       group by scope.id
+    ), albums_changing as materialized (
+      select album_values.*
+      from album_values
+      join scope on scope.id = album_values.id
+      where scope.corrected_title is distinct from album_values.title
+         or scope.corrected_album_artist is distinct from album_values.album_artist
+         or scope.corrected_release_year is distinct from album_values.release_year
+         or scope.corrected_edition is distinct from album_values.edition
     ), albums_changed as (
       update library.local_albums albums
       set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist,
           corrected_release_year = album_values.release_year, corrected_edition = album_values.edition
-      from album_values
+      from albums_changing album_values
       -- The array has the rows found by their ids, never by reading the table (likewise the tracks below).
-      where albums.id = any(array(select id from scope)) and albums.id = album_values.id
-        and (albums.corrected_title is distinct from album_values.title
-             or albums.corrected_album_artist is distinct from album_values.album_artist
-             or albums.corrected_release_year is distinct from album_values.release_year
-             or albums.corrected_edition is distinct from album_values.edition)
+      where albums.id = any(array(select id from albums_changing)) and albums.id = album_values.id
       returning albums.album_key
     ), editions as materialized (
       select scope.library_id, scope.album_key, coalesce(decision.state = 'release', false) as on_musicbrainz,
-             btrim(coalesce(album_values.edition, albums.metadata ->> 'edition', '')) <> '' as shown
+             btrim(coalesce(album_values.edition, scope.tagged_edition, '')) <> '' as shown,
+             decision.edition_read_due,
+             decision.edition_placement is null and coalesce(decision.match_quality, 'ambiguous') <> 'ambiguous'
+             and decision.edition_unplaced_release_mbid is distinct from decision.release_mbid as unplaced
       from scope
       join album_values on album_values.id = scope.id
-      cross join lateral (select metadata from library.local_albums where id = scope.id offset 0) albums
       left join lateral (
-        select state from library.local_album_musicbrainz_releases
+        select * from library.local_album_musicbrainz_releases
         where library_id = scope.library_id and album_key = scope.album_key offset 0
       ) decision on true
     ){_EDITION_READS_SQL}
     , scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
       select tracks.id, tracks.track_number, scope.album_key, track_artist.name as artist_name,
+             tracks.corrected_title, tracks.corrected_artist, tracks.corrected_track_number,
              case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                   when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by scope.id) then 0
                   else 1 end as disc_number
       from scope
       cross join lateral (
-        select id, disc_number, track_number, artist_id from library.local_tracks where album_id = scope.id offset 0
+        select id, disc_number, track_number, artist_id, corrected_title, corrected_artist, corrected_track_number
+        from library.local_tracks where album_id = scope.id offset 0
       ) tracks
       left join lateral (
         select name from library.local_artists where id = tracks.artist_id offset 0
@@ -1736,15 +1750,19 @@ _SYNC_SQL = _active_library_cte() + f"""
         on renamed.album_key = tracks.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
        and lower(tracks.artist_name) = lower(renamed.current_value)
       group by tracks.id, tracks.album_key
+    ), tracks_changing as materialized (
+      select track_values.*
+      from track_values
+      join scope_tracks on scope_tracks.id = track_values.id
+      where scope_tracks.corrected_title is distinct from track_values.title
+         or scope_tracks.corrected_artist is distinct from track_values.artist
+         or scope_tracks.corrected_track_number is distinct from track_values.track_number
     ), tracks_changed as (
       update library.local_tracks tracks
       set corrected_title = track_values.title, corrected_artist = track_values.artist,
           corrected_track_number = track_values.track_number
-      from track_values
-      where tracks.id = any(array(select id from scope_tracks)) and tracks.id = track_values.id
-        and (tracks.corrected_title is distinct from track_values.title
-             or tracks.corrected_artist is distinct from track_values.artist
-             or tracks.corrected_track_number is distinct from track_values.track_number)
+      from tracks_changing track_values
+      where tracks.id = any(array(select id from tracks_changing)) and tracks.id = track_values.id
       returning track_values.album_key
     )
     select album_key from albums_changed union select album_key from tracks_changed;

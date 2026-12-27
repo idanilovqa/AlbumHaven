@@ -67,6 +67,14 @@ test('a failed case is named, because it can end before its values are written',
   assert.doesNotMatch(formatComparison('3', compare(before, [before]), ['1'], before.failed), /Failed cases/u);
 });
 
+test('what a failed case measured before it ended is compared as well', (t) => {
+  const before = valuesOfRun(runWith(t, { rows: [row('scrollMs', 209)] }));
+  const run = valuesOfRun(runWith(t, { status: 'failed', raw: { timingsBeforeFailure: [row('openMs', 90), row('scrollMs', 376)] } }));
+  const { outliers, unknown } = compare(run, [before]);
+  assert.deepEqual(outliers.map(({ id, value, judged }) => [id, value, judged]), [['target.scrollMs', 376, true]]);
+  assert.deepEqual(unknown, [{ id: 'target.openMs', value: 90 }]);
+});
+
 test('the entries of single albums count together, whatever the album is called in a run', (t) => {
   const run = valuesOfRun(runWith(t, { raw: { loads: { 'artist x1::album x1': { totalMs: 57 }, 'artist x1::album x2': { totalMs: 68 } } } }));
   assert.deepEqual([...run.values], [['targetLocal: loads.{album}.totalMs', 68]]);

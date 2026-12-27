@@ -3398,6 +3398,12 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
   });
+  // Before a joined bonus disc shown as CD 2, the album's songs without a disc number are CD 1.
+  const [first] = placed;
+  if (first && !first.discLabel && !first.discNumber && !placed.some((group) => group.discNumber === 1)
+    && placed.some((group) => group.isJoinedBonus && group.discNumber === 2)) {
+    placed = [{ ...first, discLabel: 'CD1' }, ...placed.slice(1)];
+  }
   // Release sets first, each release's songs together in its first song's place; LOCAL EXTRAS last.
   const headingRank = new Map();
   const extras = tracks.filter(isLocalExtra).map((track, index) => {

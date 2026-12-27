@@ -7,7 +7,8 @@ Between two questions this program sleeps. It answers each line on stdin with on
     between <n> <m> <port> <runner>  -> {"wallMs", "processors", "machineMs", "idleMs", "byRole": {...}, "others": [...]}
 
 The roles are the server (who listens on <port>), its worker processes, the database, the browser by process, the test
-runner (<runner>) and this program. A process that ended in between is missing, and so is time the system spent on
+runner (<runner>) and this program. "others" names the largest programs beside them, on a GitHub runner only: anywhere
+else they are somebody's own programs, and a record may end up in a public report. A process that ended in between is missing, and so is time the system spent on
 interrupts, so the parts add up to a little less than the machine's time.
 """
 from __future__ import annotations
@@ -104,8 +105,9 @@ def role(pid: int, reading: Reading, *, server: int | None, runner: int, own: in
     return None
 
 
-def between(before: Reading, after: Reading, *, server: int | None, runner: int, own: int, per_ms: float) -> dict:
-    """Processor ms by role, the browser by process too, and the largest others by name."""
+def between(before: Reading, after: Reading, *, server: int | None, runner: int, own: int, per_ms: float,
+            named: bool) -> dict:
+    """Processor ms by role, the browser by process too, and the largest others by name when they may be `named`."""
     by_role: dict[str, float] = {}
     browser: dict[int, float] = {}
     others: dict[str, float] = {}
@@ -128,12 +130,13 @@ def between(before: Reading, after: Reading, *, server: int | None, runner: int,
         "idleMs": round(max(0, after[0][0] - before[0][0]) / per_ms, 1) if 0 in after and 0 in before else None,
         "byRole": {name: round(used, 1) for name, used in by_role.items()},
         "browserByPid": {str(pid): round(used, 1) for pid, used in browser.items()},
-        "others": [[name, round(used, 1)] for name, used in largest],
+        "others": [[name, round(used, 1)] for name, used in largest] if named else [],
     }
 
 
 def main() -> None:
     totals, per_ms, processors = ProcessCycles(), cycles_per_ms(), os.cpu_count() or 1
+    named = os.environ.get("GITHUB_ACTIONS") == "true"
     readings: OrderedDict[int, tuple[float, Reading]] = OrderedDict()
     count = 0
     for line in sys.stdin:
@@ -151,7 +154,7 @@ def main() -> None:
                 wall = (ended - began) * 1000
                 answer = {
                     "wallMs": round(wall, 1), "processors": processors, "machineMs": round(wall * processors, 1),
-                    **between(before, after, server=listener(port), runner=runner, own=os.getpid(), per_ms=per_ms),
+                    **between(before, after, server=listener(port), runner=runner, own=os.getpid(), per_ms=per_ms, named=named),
                 }
             else:
                 answer = {}

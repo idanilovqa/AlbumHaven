@@ -178,7 +178,9 @@ export function inWords({ ms, page, frames, runnerShare, machine }) {
     const used = Object.values(byRole).reduce((sum, part) => sum + part, 0);
     if (used >= machineMs * FULL) {
       const [largest, largestMs] = Object.entries(byRole).sort((a, b) => b[1] - a[1])[0];
-      const whose = largest === 'others' ? `programs beside the test, first of them ${others[0]?.[0]}` : `the ${largest}`;
+      // The reader names them on a hosted runner only.
+      const first = others.length ? `, first of them ${others[0][0]}` : '';
+      const whose = largest === 'others' ? `programs beside the test${first}` : `the ${largest}`;
       said.push(`the processors were full, most of it ${whose} (${largestMs} ms in all)`);
     }
     for (const role of ['server', 'worker', 'database']) {

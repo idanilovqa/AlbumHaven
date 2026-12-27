@@ -143,6 +143,7 @@ test('the words name whose work it was, and say so when nothing explains it', as
     [{}, /^not explained$/u],
     [{ page: { workMs: 90 }, frames: { longest: [{ script }] } }, /^the page's own work took 90 ms, longest script draw in a\.js:7$/u],
     [{ machine: machine({ server: 40, others: 340 }, { others: [['scanner.exe', 300]] }) }, /^the processors were full, most of it programs beside the test, first of them scanner\.exe \(340 ms in all\)$/u],
+    [{ machine: machine({ server: 40, others: 340 }, { others: [] }) }, /^the processors were full, most of it programs beside the test \(340 ms in all\)$/u],
     [{ page: { workMs: 90 }, machine: { ...machine({ browser: 20 }, { idleMs: 380 }), browser: { renderer: 20 } } },
       /^the page's tasks lasted 90 ms, but it had a processor for only 20 ms$/u],
     // Totals that fall short name nobody: a machine that was held up cannot be told from them.

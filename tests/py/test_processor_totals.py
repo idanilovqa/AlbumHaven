@@ -38,7 +38,7 @@ def test_each_process_counts_for_its_role() -> None:
         51: (1, "b.exe", 50),
     }
 
-    seen = between(before, after, server=SERVER, runner=RUNNER, own=READER, per_ms=1.0)
+    seen = between(before, after, server=SERVER, runner=RUNNER, own=READER, per_ms=1.0, named=True)
 
     assert seen["idleMs"] == 300
     assert seen["byRole"] == {
@@ -46,13 +46,18 @@ def test_each_process_counts_for_its_role() -> None:
     }
     assert seen["browserByPid"] == {"31": 4}
     assert seen["others"][0] == ["scanner.exe", 63]
+    unnamed = between(before, after, server=SERVER, runner=RUNNER, own=READER, per_ms=1.0, named=False)
+    assert unnamed == {**seen, "others": []}
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the totals come from a Windows system call")
-def test_the_reader_answers_each_line_and_ends_with_its_input() -> None:
+@pytest.mark.parametrize("hosted", ["true", "false", None])
+def test_the_reader_answers_each_line_and_names_other_programs_on_a_hosted_runner_only(hosted: str | None) -> None:
+    environment = {name: value for name, value in os.environ.items() if name != "GITHUB_ACTIONS"}
     reader = subprocess.Popen(
         [sys.executable, "-I", str(ROOT / "scripts" / "ci" / "processor_totals.py")],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env=environment if hosted is None else {**environment, "GITHUB_ACTIONS": hosted},
     )
 
     def ask(line: str) -> dict:
@@ -68,6 +73,7 @@ def test_the_reader_answers_each_line_and_ends_with_its_input() -> None:
         last = ask("read")["id"]
         seen = ask(f"between {first} {last} 1 {os.getpid()}")
         assert seen["byRole"]["runner"] >= 150
+        assert bool(seen["others"]) == (hosted == "true" and seen["byRole"]["others"] > 0)
         assert seen["machineMs"] == pytest.approx(seen["wallMs"] * seen["processors"], rel=0.01)
         assert ask(f"between {first} 99 1 1") == {}
         reader.stdin.close()

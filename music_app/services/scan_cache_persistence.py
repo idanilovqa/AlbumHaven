@@ -109,7 +109,7 @@ _SNAPSHOT_PAGE_ROWS = 5_000
 
 
 class ScanCacheReadStopped(RuntimeError):
-    """The whole read of the scan cache was asked to stop between two pages; it returns nothing."""
+    """The read of the whole scan cache, or the grouping of what it read, was asked to stop; it returns nothing."""
 
 
 # Whom the read asks, on the thread that set it (`stoppable_snapshot_read`); None: nobody, it reads to the end.
@@ -118,12 +118,18 @@ _read_stop: ContextVar[Callable[[], bool] | None] = ContextVar("scan_cache_read_
 
 @contextmanager
 def stoppable_snapshot_read(stop_requested: Callable[[], bool]) -> Iterator[None]:
-    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page
-    (one call, no statement) and raises `ScanCacheReadStopped` once it answers True. A scan uses it so that a
-    stop or a Cancel does not wait for the rest of a read whose result is thrown away."""
+    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page,
+    and the grouping of its entries into albums at each pause point (one call, no statement); both raise
+    `ScanCacheReadStopped` once it answers True. A scan uses it so that a stop or a Cancel does not wait for the
+    rest of work whose result is thrown away."""
+    def end_if_stopped() -> None:
+        if stop_requested():
+            raise ScanCacheReadStopped()
+
     token = _read_stop.set(stop_requested)
     try:
-        yield
+        with foreground_requests.checking_at_pauses(end_if_stopped):
+            yield
     finally:
         _read_stop.reset(token)
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [

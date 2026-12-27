@@ -247,7 +247,8 @@ def run_scan_job(context: Any) -> None:
     from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
 
     try:
-        # The load reads the whole scan cache in pages; a stopping worker does not wait for the rest of them.
+        # The load reads the whole scan cache in pages and groups it into albums; a stopping worker waits for
+        # the rest of neither.
         with stoppable_snapshot_read(context.stop_requested):
             library_state = _hydrated_library_state(config, logger)
     except ScanCacheReadStopped:

@@ -80,6 +80,7 @@ for (const [name, width] of [['a phone', 390], ['desktop', 1100]]) {
     await page.setContent(`<!doctype html><html><body style="margin:0;padding:16px;background:#000;color:#eee;
       --muted:#aaa;--text:#eee;font-family:system-ui,sans-serif"><div id="host"></div></body></html>`);
     await page.addStyleTag({ path: path.join(staticRoot, 'css/runtime/alert-components.css') });
+    await page.addScriptTag({ content: 'window.escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\\"", "&quot;");' });
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/alert-components.js') });
     await page.evaluate(() => {
       document.getElementById('host').innerHTML = AlertComponent.buildOnPageAlertHtml({

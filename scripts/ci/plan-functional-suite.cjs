@@ -46,7 +46,8 @@ function readRegistry() {
 }
 
 // The packer's weights from the store: each case's planned seconds (its own, else its file's median, else the
-// suite's), and the measured job and invocation setups. A case without its own time is named in `estimated`.
+// suite's), and the measured job and invocation setups: `shared` for lanes that run two to a job, `exclusive` for a
+// lane that is a job of its own. A case without its own time is named in `estimated`.
 function weightsFrom(store, cases, estimated) {
   const measured = Object.keys(store.units).filter((key) => key.startsWith('functional:'));
   const byFile = new Map();
@@ -54,25 +55,37 @@ function weightsFrom(store, cases, estimated) {
     const file = key.split('|').slice(0, 3).join('|');
     byFile.set(file, [...(byFile.get(file) || []), key]);
   }
-  const weights = {
-    jobSetupSeconds: ciTimes.setupSeconds(store, 'functional:job') ?? 0,
-    invocationSetupSeconds: ciTimes.setupSeconds(store, 'functional:invocation') ?? 0,
-    cases: {},
-  };
+  const caseSeconds = {};
   for (const ownedCase of cases) {
     const unit = functionalUnit(ownedCase);
     const own = ciTimes.unitSeconds(store, unit, { siblings: byFile.get(unit.split('|').slice(0, 3).join('|')) || [], suite: measured });
-    weights.cases[pack.weightKey(ownedCase)] = own.seconds;
+    caseSeconds[pack.weightKey(ownedCase)] = own.seconds;
     if (own.source !== 'measured') estimated.push({ unit, source: own.source });
   }
-  return weights;
+  const withSetups = (oneLane) => ({
+    jobSetupSeconds: ciTimes.functionalSetupSeconds(store, 'job', oneLane),
+    invocationSetupSeconds: ciTimes.functionalSetupSeconds(store, 'invocation', oneLane),
+    cases: caseSeconds,
+  });
+  return { shared: withSetups(false), exclusive: withSetups(true) };
+}
+
+function weightsOf(weights, exclusive) {
+  return exclusive ? weights.exclusive : weights.shared;
+}
+
+// The cases as the packer's items, each weighed as the kind of lane it runs in.
+function itemsOf(cases, matrixRows, weights) {
+  return [false, true].flatMap((exclusive) => pack.assignmentItems(cases, matrixRows, weightsOf(weights, exclusive))
+    .filter((item) => Boolean(item.exclusive) === exclusive));
 }
 
 // Lanes for these items, `count` of them, or null when the items cannot keep their wave ownership in so few.
 function packLanes(items, count, exclusive, weights) {
-  const bins = Array.from({ length: count }, () => ({ ...pack.emptyBin(weights), exclusive }));
+  const own = weightsOf(weights, exclusive);
+  const bins = Array.from({ length: count }, () => ({ ...pack.emptyBin(own), exclusive }));
   try {
-    pack.placeItems(items, bins, weights);
+    pack.placeItems(items, bins, own);
   } catch {
     return null;
   }
@@ -123,10 +136,13 @@ function keptLanes(previousLanes, items, cases, matrixRows, weights) {
     for (const lane of previousLanes) {
       const own = pack.laneCases([lane]).map(functionalUnit).filter((unit) => selected.has(unit));
       if (!own.length) continue;
-      bins.push({ ...pack.binOf(own.map((unit) => selected.get(unit)), matrixRows, weights), exclusive: pack.isExclusiveLane(lane), name: lane.name });
+      const exclusive = pack.isExclusiveLane(lane);
+      bins.push({ ...pack.binOf(own.map((unit) => selected.get(unit)), matrixRows, weightsOf(weights, exclusive)), exclusive, name: lane.name });
     }
     const fresh = items.filter((item) => !laneOf.has(functionalUnit(item.cases[0])));
-    pack.placeItems(fresh, bins, weights);
+    for (const exclusive of [false, true]) {
+      pack.placeItems(fresh.filter((item) => Boolean(item.exclusive) === exclusive), bins, weightsOf(weights, exclusive));
+    }
   } catch {
     return null;
   }
@@ -200,7 +216,7 @@ function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL
   if (!cases.length) return { jobs: [], moves: [], warnings, estimated };
   const { matrixRows, suitePrerequisites } = registry;
   const weights = weightsFrom(store, cases, estimated);
-  const items = pack.assignmentItems(cases, matrixRows, weights);
+  const items = itemsOf(cases, matrixRows, weights);
   const oversized = oversizedItems(items, weights, limits);
   const shared = fewestLanes(items.filter((item) => !item.exclusive), false, weights, limits, oversized);
   const exclusive = fewestLanes(items.filter((item) => item.exclusive), true, weights, limits, oversized);
@@ -237,7 +253,7 @@ function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL
   const order = new Map(cases.map((ownedCase, index) => [functionalUnit(ownedCase), index]));
   const lanes = chosen.map((bin, index) => pack.formatLane(names[index],
     [...bin.cases].sort((left, right) => order.get(functionalUnit(left)) - order.get(functionalUnit(right))),
-    matrixRows, weights, suitePrerequisites));
+    matrixRows, weightsOf(weights, bin.exclusive), suitePrerequisites));
   for (const lane of lanes) executionWavesForShard(lane, matrixRows);
   const planned = pack.laneCases(lanes).map(functionalUnit);
   if (planned.length !== cases.length || new Set(planned).size !== cases.length) {

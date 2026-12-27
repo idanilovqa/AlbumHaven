@@ -1403,9 +1403,9 @@ def test_large_album_projection_has_exact_yield_cadence_without_changing_output_
     monkeypatch.setattr(library.foreground_requests, "sleep", lambda seconds: sleeps.append(seconds))
     albums = library.build_albums_from_file_cache(file_cache)
 
-    # Every 250 items of each whole-build pass, the grouping, bucket, classification and duplicate passes too
-    # (measured 2026-12-02: a gallery read waited seconds behind an 11 s pass without a pause).
-    assert sleeps == [0] * 96
+    # Every 100 files or 10 albums of each whole-build pass, the grouping, bucket, classification and duplicate
+    # passes too: a gallery read waited seconds behind an 11 s pass without a pause.
+    assert sleeps == [0] * 703
     assert len(albums) == 1000
     assert [album.name for album in albums[:3]] == ["Album 0000", "Album 0001", "Album 0002"]
     assert [track.title for track in albums[0].tracks] == ["Track 1", "Track 2", "Track 3"]
@@ -1450,7 +1450,7 @@ def test_filtered_large_projection_still_yields_by_source_input_cadence(monkeypa
     albums = library.build_albums_from_file_cache(file_cache)
 
     assert albums == []
-    assert sleeps == [0] * 24
+    assert sleeps == [0] * 48
 
 
 def test_scan_library_file_cache_bounds_projection_rebuilds_and_keeps_exact_final_state(

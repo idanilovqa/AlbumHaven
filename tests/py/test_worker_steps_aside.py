@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from music_app.services import foreground_requests
+from music_app.services import foreground_requests, scan_cache_persistence
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -122,9 +122,9 @@ from music_app.services import foreground_requests, scan_cache_persistence
 foreground_requests.follow_server(sys.argv[1])
 scan_cache_persistence._SNAPSHOT_PAGE_ROWS = 1
 step_aside, pauses = foreground_requests.step_aside, []
-def measured():
+def measured(max_wait_seconds):
     print("page", flush=True)
-    pauses.append(step_aside())
+    pauses.append(step_aside(max_wait_seconds))
     return pauses[-1]
 foreground_requests.step_aside = measured
 adapter = scan_cache_persistence.PostgresScanCacheAdapter({"ALBUM_HAVEN_APP_DATABASE_URL": os.environ["READER_DATABASE_URL"]})
@@ -148,16 +148,18 @@ def test_live_the_scans_next_page_waits_for_the_servers_request(watcher_repair_i
 
     assert read() == [3, [0.0, 0.0, 0.0]], "with nobody browsing no page waits"
 
-    def one_request_until_after_the_first_page(reader):
-        with foreground_requests.foreground_request():
-            assert reader.stdout.readline().strip() == "page"
-            time.sleep(0.1)
+    a_whole_wait = scan_cache_persistence._SNAPSHOT_STEP_WAIT_SECONDS * 0.8
 
-    count, pauses = read(one_request_until_after_the_first_page)
+    def one_request_until_the_second_page(reader):
+        with foreground_requests.foreground_request():
+            for _page in range(2):
+                assert reader.stdout.readline().strip() == "page"
+
+    count, pauses = read(one_request_until_the_second_page)
     assert count == 3
-    assert 0.05 < pauses[0] <= 2 and pauses[1:] == [0.0, 0.0], "the page waited until the request ended, no other did"
+    assert a_whole_wait < pauses[0] < 2 and pauses[2] == 0.0, "a page waits while the request is there, not after it"
 
     with foreground_requests.foreground_request():
         count, pauses = read()
     assert count == 3, "a request that stays open slows the read and never stops it"
-    assert all(foreground_requests.STEP_ASIDE_MAX_SECONDS * 0.8 < pause < 2 for pause in pauses)
+    assert all(a_whole_wait < pause < 2 for pause in pauses)

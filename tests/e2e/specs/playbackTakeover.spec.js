@@ -1,6 +1,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
 
@@ -719,10 +722,28 @@ test('FTC-PLAYBACK-TAKEOVER-005 while another browser really plays, a press on a
 function setServerPriority(page, level) {
   const port = Number(new URL(page.url()).port);
   const script = `$p = Get-Process -Id (Get-NetTCPConnection -LocalPort ${port} -State Listen)[0].OwningProcess; `
-    + `$p.PriorityClass = '${level}'; $p.Refresh(); "$($p.ProcessName) $($p.PriorityClass)"`;
+    + `$p.PriorityClass = '${level}'; $p.Refresh(); "$($p.ProcessName) $($p.PriorityClass) pid=$($p.Id)"`;
   const answer = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' });
   process.stderr.write(`[trial] ${new Date().toISOString()} server ${answer.trim()}\n`);
   expect(answer).toContain(level);
+  return Number(answer.match(/pid=(\d+)/)[1]);
+}
+// Who has the processor and who waits for it, read by a process of its own; printed when the load has stopped.
+function readThreads(serverPid) {
+  const stopFile = path.join(os.tmpdir(), `trial-threads-${process.pid}-${Date.now()}.stop`);
+  const reader = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/e2e/helpers/trialThreads.ps1'),
+    '-ServerPid', String(serverPid), '-LoadPid', String(process.pid), '-StopFile', stopFile], { windowsHide: true });
+  let text = '';
+  reader.stdout.on('data', (chunk) => { text += chunk; });
+  reader.stderr.on('data', (chunk) => { text += chunk; });
+  const closed = new Promise((resolve) => { reader.on('close', resolve); reader.on('error', resolve); });
+  return async () => {
+    fs.writeFileSync(stopFile, '');
+    await closed;
+    fs.unlinkSync(stopFile);
+    process.stderr.write(text.split(/\r?\n/).filter(Boolean).map((line) => `[trial] threads ${line}\n`).join(''));
+  };
 }
 for (const [id, serverPriority] of [['006', 'Normal'], ['906', 'AboveNormal']]) {
 test(`FTC-PLAYBACK-TAKEOVER-${id} Play here continues the exact song and place the other browser was sounding, right after a seek, after next, after previous, during a switch and while paused, under full CPU load, with never both browsers sounding at once and without a glitch`, {
@@ -739,6 +760,7 @@ test(`FTC-PLAYBACK-TAKEOVER-${id} Play here continues the exact song and place t
   const SEEK_TO_SECONDS = 30;
   let paths = {};
   let load = null;
+  let stopReading = null;
   const handOver = (options) => playHereAndExpectContinuity({ titles, paths, ...options });
 
   try {
@@ -756,7 +778,7 @@ test(`FTC-PLAYBACK-TAKEOVER-${id} Play here continues the exact song and place t
       await first.trackModalActions.close();
       await second.trackModalActions.close();
       await second.globalPlayerActions.expectPlayingElsewhereOverlay({ artist: ARTIST, album: ALBUM, title: SONG });
-      setServerPriority(first.page, serverPriority);
+      stopReading = readThreads(setServerPriority(first.page, serverPriority));
       load = await startCpuLoad([first.page, second.page]);
     });
 
@@ -845,6 +867,7 @@ test(`FTC-PLAYBACK-TAKEOVER-${id} Play here continues the exact song and place t
     });
   } finally {
     await load?.stop();
+    await stopReading?.();
   }
   await second.globalPlayerActions.pauseToReleasePlaybackClaim();
 });

@@ -12,20 +12,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from music_app.services.musicbrainz_correction_kinds import classify, edit_distance, one_tag_change, plain_letters
 from music_app.services.musicbrainz_evidence import _misspelt_with_its_length, title_agreement, version_kinds
+from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_track_order import same_track_title
 
 # Seconds a file and a recording may differ: up to the first the match is certain, up to the second it waits for a
 # person, beyond it nothing is proposed.
 CERTAIN_SECONDS, REVIEW_SECONDS = 3, 15
-_NOTHING = {"state": "none", "title": None, "album": None}
+# ``year``: the first-release year of the album found; ``group``: the release group to read it from where it is not
+# known yet; ``credited``: whether every song found is the track's artist's alone.
+_NOTHING = {"state": "none", "title": None, "album": None, "year": None, "group": None, "credited": False}
 
 
 def decide_loose_track(track: Mapping[str, object], *, recordings: Iterable[Mapping[str, object]] = (),
                        editions: Iterable[Mapping[str, object]] = ()) -> dict[str, object]:
     """The ``state`` of one loose track ("certain", "review" or "none") with the ``title`` and the ``album`` to
     write, each None where the tag stays. ``editions``: those of the album the file names, each with its ``tracks``
-    (title, length in ms), and ``near``, the album's title, where the tag spells it otherwise; ``recordings``: the
+    (title, length in ms), ``near``, the album's title, where the tag spells it otherwise, its first-release ``year``
+    and the artists ``credited`` with it; ``recordings``: the
     artist's recordings of the title, each with its ``length`` and the ``releases`` it is on. The named album decides
     where it holds the song; a file naming none, or one that does not, is its artist's recording."""
     album = str(track.get("album") or "").strip()
@@ -38,13 +43,22 @@ def decide_loose_track(track: Mapping[str, object], *, recordings: Iterable[Mapp
         return dict(_NOTHING)
     certain = [recording for apart, recording in fitting if apart <= CERTAIN_SECONDS]
     chosen = certain or [recording for _apart, recording in fitting]
-    filled = _one_album(chosen) if not album else None
     if album:
-        named = [(recording, title, how) for recording in chosen for title, how in _named_groups(album, recording)]
-        chosen = [recording for recording, _title, _how in named] or chosen
-        filled = _one_text(title for _recording, title, _how in named) \
-            if certain and named and all(how != "exact" for _recording, _title, how in named) else None
-    return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen), "album": filled}
+        named = [(recording, group, how) for recording in chosen for group, how in _named_groups(album, recording)]
+        chosen = [recording for recording, _group, _how in named] or chosen
+        near = bool(named) and all(how != "exact" for _recording, _group, how in named)
+        filled = _one_text(group["title"] for _recording, group, _how in named) if certain and near else None
+        found = _one_text(group["id"] for _recording, group, _how in named) if filled or not near else None
+    else:
+        group = _one_album(chosen) or {}
+        filled, found = group.get("title"), group.get("id")
+    return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen), "album": filled,
+            "year": None, "group": found,
+            "credited": all(_credited_alone(track, recording.get("artist_mbids")) for recording in chosen)}
+
+
+def _credited_alone(track: Mapping[str, object], artists: Iterable[object] | None) -> bool:
+    return bool(track.get("artist_mbid")) and list(artists or ()) == [track["artist_mbid"]]
 
 
 def _of_its_album(track: Mapping[str, object], editions: Iterable[Mapping[str, object]]) -> dict[str, object] | None:
@@ -57,21 +71,53 @@ def _of_its_album(track: Mapping[str, object], editions: Iterable[Mapping[str, o
         if len(close) > 1 or not close and len(held) > 1:
             return dict(_NOTHING)  # Two songs of one edition fit: which one the file is, is not known.
         if close:
-            certain.append((edition.get("near"), close[0]))
+            certain.append((edition, close[0]))
         elif held and not edition.get("near"):
-            waiting.append((None, held[0][1]))
+            waiting.append((edition, held[0][1]))
     songs = certain or waiting
     if not songs:
         return None
-    names = [near for near, _song in songs]
-    return {"state": "certain" if certain else "review", "title": _one_spelling(track, [song for _near, song in songs]),
-            "album": _one_text(names) if all(names) else None}
+    near = all(edition.get("near") for edition, _song in songs)
+    named = _one_text(edition["near"] for edition, _song in songs) if near else None
+    years = {edition.get("year") for edition, _song in songs}
+    return {"state": "certain" if certain else "review",
+            "title": _one_spelling(track, [song for _edition, song in songs]), "album": named,
+            "year": next(iter(years)) if len(years) == 1 and (named or not near) else None, "group": None,
+            "credited": all(_credited_alone(track, edition.get("credited")) for edition, _song in songs)}
 
 
-def _named_groups(album: str, recording: Mapping[str, object]) -> list[tuple[str, str]]:
-    """The release groups a recording is on that the album tag names, each title with how it agrees."""
-    titles = {str((release.get("release_group") or {}).get("title") or "") for release in recording.get("releases") or []}
-    return [(title, how) for title in sorted(titles) if title and (how := _names_album(album, title))]
+def _named_groups(album: str, recording: Mapping[str, object]) -> list[tuple[Mapping[str, object], str]]:
+    """The release groups a recording is on that the album tag names, each with how its title agrees."""
+    groups = {str(group["id"]): group for release in recording.get("releases") or []
+              for group in [release.get("release_group") or {}] if group.get("id") and group.get("title")}
+    return [(group, how) for group in groups.values() if (how := _names_album(album, group["title"]))]
+
+
+# How far a misspelt artist may be from the name matched, and the letters it takes for that to mean anything.
+_ARTIST_EDITS, _ARTIST_LETTERS = 2, 6
+_SPELLINGS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "leading_the"})
+
+
+def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> list[dict[str, object]]:
+    """The tags ``decision`` corrects, each with its ``field``, ``current_value``, ``proposed_value`` and ``state``.
+    An artist is corrected in its spelling alone (one misspelt waits for a person), and only where the song is that
+    artist's own: another name of the act, or a tag that names others too, stays."""
+    state = decision["state"]
+    if state == "none":
+        return []
+    proposed = {field: (decision[field], state) for field in ("title", "album", "year")}
+    if decision["year"] and str(track.get("year") or "").startswith(str(decision["year"])):
+        del proposed["year"]  # A full date of that year.
+    name = track.get("artist_name")
+    if decision["credited"] and name:
+        if classify("artist", track.get("artist"), name) in _SPELLINGS:
+            proposed["artist"] = (name, state)
+        elif len(letters := plain_letters(str(name))) >= _ARTIST_LETTERS and edit_distance(
+                plain_letters(str(track.get("artist") or "")), letters, limit=_ARTIST_EDITS) <= _ARTIST_EDITS:
+            proposed["artist"] = (name, "review")
+    return [{"field": field, "current_value": str(track.get(field) or ""), "proposed_value": value, "state": how}
+            for field, (found, how) in proposed.items()
+            if (value := one_tag_change(field, track.get(field), found)) is not None]
 
 
 def _names_album(album: str, title: object) -> str | None:
@@ -106,7 +152,7 @@ def _one_spelling(track: Mapping[str, object], songs: Iterable[Mapping[str, obje
     return title if title and title != " ".join(str(track.get("title") or "").split()) else None
 
 
-def _one_album(recordings: Iterable[Mapping[str, object]]) -> str | None:
+def _one_album(recordings: Iterable[Mapping[str, object]]) -> Mapping[str, object] | None:
     """The one official album the recordings are on, else the one official single or EP; a compilation, a live album
     or any other secondary type never, and of several candidates none."""
     groups = {str(group.get("id")): group
@@ -117,7 +163,7 @@ def _one_album(recordings: Iterable[Mapping[str, object]]) -> str | None:
     for kinds in (("Album",), ("Single", "EP")):
         found = [group for group in groups.values() if group.get("type") in kinds]
         if found:
-            return str(found[0]["title"]) if len(found) == 1 else None
+            return found[0] if len(found) == 1 else None
     return None
 
 
@@ -144,7 +190,19 @@ def match_loose_track(track: Mapping[str, object], client) -> tuple[str, dict[st
     found = client.search_recordings(track.get("title"), [track.get("artist_mbid")])
     if found.get("classification") not in _ANSWERED and not found.get("recordings"):
         return str(found.get("classification")), dict(_NOTHING)
-    return "complete", decide_loose_track(track, recordings=found.get("recordings") or [])
+    decision = decide_loose_track(track, recordings=found.get("recordings") or [])
+    if decision["group"]:
+        # A recording's releases do not say when the album first came out: one read of the album found.
+        read = client.lookup_release_group(decision["group"])
+        if read.get("classification") not in _ANSWERED:
+            return str(read.get("classification")), dict(_NOTHING)
+        decision["year"] = _first_year(read.get("release_group") or {}, decision["album"] or track.get("album"))
+    return "complete", decision
+
+
+def _first_year(group: Mapping[str, object], album: object) -> str | None:
+    year = album_years(group, None, album_title=album)[0]
+    return str(year) if year else None
 
 
 def _named_editions(track: Mapping[str, object], client) -> tuple[str, list[dict[str, object]]]:
@@ -163,8 +221,10 @@ def _named_editions(track: Mapping[str, object], client) -> tuple[str, list[dict
         listing = client.release_group_editions(group["id"])
         if listing.get("classification") not in _ANSWERED:
             return str(listing.get("classification")), []
-        editions.extend({"near": near, "tracks": [song for medium in release.get("media") or []
-                                                  for song in medium.get("tracks") or []]}
+        editions.extend({"near": near, "year": _first_year(group, group.get("title")),
+                         "credited": [part.get("artist_mbid") for part in release.get("artist_credit") or []],
+                         "tracks": [song for medium in release.get("media") or []
+                                    for song in medium.get("tracks") or []]}
                         for release in listing.get("releases") or [])
     return "complete", editions
 
@@ -218,7 +278,7 @@ class LooseTrackProcessor:
             return finish("succeeded", "unchanged")
         reason = skipped_reason(track)
         if reason:
-            self._jobs.store(track, dict(_NOTHING), reason=reason, observed_at=self._now())
+            self._jobs.store(track, dict(_NOTHING), [], reason=reason, observed_at=self._now())
             return finish("succeeded", reason)
         classification, decision = match_loose_track(track, self._client)
         if classification != "complete":
@@ -227,6 +287,6 @@ class LooseTrackProcessor:
                 self._jobs.asked(track, observed_at=self._now())
                 return finish("exhausted", classification)
             return finish("retry_wait", classification, retry_at=self._now() + delay)
-        self._jobs.store(track, decision, reason="matched" if decision["state"] != "none" else "no_certain_song",
-                         observed_at=self._now())
+        self._jobs.store(track, decision, tag_changes(track, decision), observed_at=self._now(),
+                         reason="matched" if decision["state"] != "none" else "no_certain_song")
         return finish("succeeded", str(decision["state"]))

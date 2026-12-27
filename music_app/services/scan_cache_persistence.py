@@ -1641,6 +1641,7 @@ class PostgresScanCacheAdapter:
                 file_cache,
                 membership_context,
             )
+            file_cache = _with_kept_loose_albums(file_cache, membership_context)
             incoming_entries = dict(file_cache)
             file_cache = {**membership_context, **file_cache}
             existing_memberships = [
@@ -6039,6 +6040,16 @@ def _load_selected_file_entries(connection, paths, *, include_siblings=False):
                 hydrated = dict(entry)
             entries[path] = {**hydrated, "path": path}
     return entries
+
+
+def _with_kept_loose_albums(
+    file_cache: dict[str, dict[str, object]], stored: Mapping[str, Mapping[str, object]],
+) -> dict[str, dict[str, object]]:
+    """The incoming entries, each read again with the album the app wrote into it as a loose track
+    (``keeps_loose_album``): no tag of the file says that, the stored entry of its path does."""
+    kept = {path: album for path in file_cache if (album := (stored.get(path) or {}).get("kept_loose_album"))}
+    return {path: {**entry, "kept_loose_album": kept[path]} if path in kept else entry
+            for path, entry in file_cache.items()} if kept else file_cache
 
 
 def _partition_edited_physical_copies(connection, paths, previous, updated, *, apply):

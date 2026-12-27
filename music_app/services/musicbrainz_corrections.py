@@ -135,8 +135,8 @@ class MusicBrainzCorrectionService:
         from music_app.services.musicbrainz_loose_track_edits import KIND
 
         counts, due = self._loose_tracks.counts(now=self._now())
-        tracks = int(counts.get(section) or 0)
-        return ([*kinds, {"kind": KIND, "albums": tracks, "rows": tracks}] if tracks else kinds), write_count + int(due)
+        tracks, rows = counts.get(section) or (0, 0)
+        return ([*kinds, {"kind": KIND, "albums": tracks, "rows": rows}] if tracks else kinds), write_count + int(due)
 
     def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset(), query: str = "") -> dict[str, object]:
         """The one-page Edits Queue as it opens: both sections' kinds with their counts (waiting for approval

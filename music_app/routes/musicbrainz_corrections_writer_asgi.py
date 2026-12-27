@@ -35,7 +35,7 @@ from music_app.services.musicbrainz_corrections_write import (
     folder_moves, row_identity, with_edition_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
-from music_app.services.musicbrainz_loose_track_edits import history_entry, part_picked, tag_updates
+from music_app.services.musicbrainz_loose_track_edits import history_entries, part_picked, tag_updates
 from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
@@ -384,8 +384,7 @@ class MusicBrainzCorrectionsWriter:
                     run["written"] += written
                     run["albums"] += 1
             if file_writes_enabled(self._config) and (loose is None or loose):
-                await self._write_loose_tracks(
-                    run, actor_account_id, None if loose is None else [row["track_id"] for row in loose])
+                await self._write_loose_tracks(run, actor_account_id, loose)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -394,17 +393,17 @@ class MusicBrainzCorrectionsWriter:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
 
-    async def _write_loose_tracks(self, run, actor_account_id: int, track_ids: list[int] | None, *,
+    async def _write_loose_tracks(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None, *,
                                   put_backs_only: bool = False) -> None:
-        """Save the title each loose track's file is owed (musicbrainz_loose_track_edits): of ``track_ids`` alone
-        when given, else of every due track, a page at a time by track. One Edit Tags save a file, as its own
-        album of one; its Log History entry follows, then the stored row says it is written. A file that cannot
+        """Save the tags each loose track's file is owed (musicbrainz_loose_track_edits): the ``picked`` changes alone
+        when given, else every due track's, a page at a time by track. One Edit Tags save a file, as its own
+        album of one; its Log History entries follow, then the stored rows say they are written. A file that cannot
         be saved stays owed, for the next run."""
         from music_app.services.log_history import append_log_history
 
         edits, after = _loose_edits(self._config), 0
         while True:
-            page = await run_in_threadpool(edits.due, after=after, limit=_PAGE, track_ids=track_ids,
+            page = await run_in_threadpool(edits.due, after=after, limit=_PAGE, picked=picked,
                                            put_backs_only=put_backs_only)
             for due in page:
                 after = int(due["track_id"])
@@ -412,13 +411,16 @@ class MusicBrainzCorrectionsWriter:
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)
                 if not file_writes_enabled(self._config):
                     return
+                if due["path"]:
+                    await run_in_threadpool(edits.keep_loose, due)
                 saved = bool(due["path"]) and await self._write_tags(due, "", tag_updates(due), [], actor_account_id)
                 if saved:
-                    await run_in_threadpool(append_log_history, self._config, history_entry(due), scope=scope(
-                        library_id=int(due["library_id"]), account_id=actor_account_id))
+                    for entry in history_entries(due):
+                        await run_in_threadpool(append_log_history, self._config, entry, scope=scope(
+                            library_id=int(due["library_id"]), account_id=actor_account_id))
                     await run_in_threadpool(edits.written, due, now=self._now())
                 if run is not None:
-                    run["written" if saved else "failed"] += 1
+                    run["written" if saved else "failed"] += len(due["changes"]) if saved else 1
             if len(page) < _PAGE:
                 return
 

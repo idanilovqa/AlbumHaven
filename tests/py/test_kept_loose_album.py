@@ -71,3 +71,16 @@ def test_problematic_files_lists_no_problem_for_a_filled_track():
     label = rejected_local_album_paths([entry]).get(entry["path"])
     assert label, "the filled track is labelled"
     assert list(_physical_file_problem_reasons({**entry, "local_album_membership_problem": label})) == []
+
+
+def test_a_watched_change_read_again_from_the_file_keeps_the_filled_album():
+    from music_app.services.scan_cache_persistence import _with_kept_loose_albums
+
+    filled = _file("songs", "Harbour Glass", album="Salt Roads", filled=True)
+    path, read_again = filled["path"], _file("songs", "Harbour Glass", album="Salt Roads")
+    other = _file("songs", "Low Water", album="Second Tide")
+
+    entries = _with_kept_loose_albums({path: read_again, other["path"]: other}, {path: filled, other["path"]: other})
+
+    assert _albums(entries.values()) == {"Second Tide": ["Low Water"]}
+    assert "kept_loose_album" not in entries[other["path"]]

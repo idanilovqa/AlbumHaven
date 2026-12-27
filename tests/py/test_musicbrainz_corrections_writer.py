@@ -292,16 +292,20 @@ class LooseEdits:
     """The stored loose-track titles the writer is owed, and those it reported written."""
 
     def __init__(self, *due):
-        self.owed, self.marked, self.reads = list(due), [], []
+        self.owed, self.marked, self.reads, self.steps = list(due), [], [], []
 
-    def due(self, *, after, limit, track_ids, put_backs_only):
-        self.reads.append((after, track_ids, put_backs_only))
+    def due(self, *, after, limit, picked, put_backs_only):
+        self.reads.append((after, picked, put_backs_only))
         return [row for row in self.owed if row["track_id"] > after
-                and (track_ids is None or row["track_id"] in track_ids)
-                and (row["put_back"] or not put_backs_only)][:limit]
+                and (picked is None or row["track_id"] in {change["track_id"] for change in picked})
+                and (row["changes"][0]["put_back"] or not put_backs_only)][:limit]
+
+    def keep_loose(self, due):
+        self.steps.append(("keep loose", due["track_id"]))
 
     def written(self, due, *, now):
-        self.marked.append((due["track_id"], due["put_back"]))
+        self.steps.append(("written", due["track_id"]))
+        self.marked.append((due["track_id"], due["changes"][0]["put_back"]))
 
 
 @pytest.fixture(autouse=True)
@@ -1343,7 +1347,9 @@ def test_an_album_that_would_take_another_editions_place_is_not_written(monkeypa
 
 def _loose_due(track_id=7, *, put_back=False, path="/fixture/loose/Harbuor Glass.mp3"):
     return {"library_id": 1, "track_id": track_id, "compared_title": "Harbuor Glass", "compared_artist": "Copper Tide",
-            "compared_album": "", "proposed_title": "Harbour Glass", "put_back": put_back, "path": path}
+            "compared_album": "", "file_id": track_id, "path": path, "changes": [
+                {"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass",
+                 "put_back": put_back}]}
 
 
 @pytest.fixture
@@ -1374,6 +1380,27 @@ def test_a_run_saves_each_loose_tracks_title_to_its_one_file_records_it_and_mark
     assert writer.progress()["written"] == 1 and writer.progress()["failed"] == 0
 
 
+def test_a_loose_tracks_tags_are_saved_together_and_its_album_is_kept_loose_first(
+        monkeypatch, loose_edits, loose_history):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def save(request, payload, *, history_scope, **_kwargs):
+        loose_edits.steps.append(payload["updates"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    due = _loose_due()
+    due["changes"].append({"field": "album", "current_value": "", "proposed_value": "Salt Roads", "put_back": False})
+    loose_edits.owed.append(due)
+    writer = _writer(monkeypatch, Repository({}))
+
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    assert loose_edits.steps == [
+        ("keep loose", 7), {due["path"]: {"title": "Harbour Glass", "album": "Salt Roads"}}, ("written", 7)]
+    assert writer.progress()["written"] == 2
+
+
 def test_picked_loose_rows_alone_are_written_and_no_album_is_looked_for(monkeypatch, saves, loose_edits, loose_history):
     loose_edits.owed.extend([_loose_due(7), _loose_due(8, path="/fixture/loose/Other.mp3")])
     repository = Repository({})
@@ -1384,7 +1411,7 @@ def test_picked_loose_rows_alone_are_written_and_no_album_is_looked_for(monkeypa
 
     assert [list(payload["updates"]) for payload, _scope in saves] == [["/fixture/loose/Other.mp3"]]
     assert loose_edits.marked == [(8, False)]
-    assert loose_edits.reads[0][1] == [8]
+    assert [(change["track_id"], change["field"]) for change in loose_edits.reads[0][1]] == [(8, "title")]
 
 
 def test_a_run_of_picked_album_rows_reads_no_loose_track(monkeypatch, saves, loose_edits):

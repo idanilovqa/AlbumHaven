@@ -161,7 +161,7 @@ def test_a_recording_search_keeps_lengths_and_what_its_releases_are(monkeypatch)
 # -- the lane -----------------------------------------------------------------------------------------------------------
 class _Jobs:
     def __init__(self, track):
-        self.track, self.stored, self.finished, self.steps = track, [], [], []
+        self.track, self.stored, self.finished, self.steps, self.changes = track, [], [], [], {}
         self.queued, self.due = True, False
 
     def claim_due_job(self, **_claim):
@@ -179,7 +179,8 @@ class _Jobs:
     def load(self, **_job):
         return self.track
 
-    def store(self, track, decision, *, reason, observed_at):
+    def store(self, track, decision, changes, *, reason, observed_at):
+        self.changes.update({change["field"]: change["proposed_value"] for change in changes})
         self.stored.append((decision["state"], decision["title"], decision["album"], reason))
 
     def finish(self, **finished):
@@ -188,7 +189,8 @@ class _Jobs:
 
 class _Client:
     def __init__(self, **answers):
-        self.answers, self.asked = answers, []
+        self.answers = {"lookup_release_group": {"classification": "complete", "release_group": {}}, **answers}
+        self.asked = []
 
     def __getattr__(self, method):
         def call(*args, **_options):
@@ -220,7 +222,7 @@ def test_a_track_without_an_album_is_asked_by_its_artists_recordings_and_its_mat
     stored, finished, asked = _process(_stored_track(), search_recordings={
         "classification": "complete", "recordings": [_recording()]})
     assert stored == [("certain", "Harbour Glass", "Salt Roads", "matched")]
-    assert finished == [("succeeded", "certain")] and asked == ["search_recordings"]
+    assert finished == [("succeeded", "certain")] and asked == ["search_recordings", "lookup_release_group"]
 
 
 def test_a_track_naming_its_album_is_asked_by_that_albums_one_release_group():
@@ -324,3 +326,77 @@ def test_a_track_whose_match_is_not_stored_again_still_counts_as_asked(changes, 
     LooseTrackProcessor(jobs=jobs, client=_Client(search_recordings=answer),
                         now=lambda: datetime(2026, 12, 26, tzinfo=timezone.utc)).process_next(worker_id="w")
     assert jobs.steps == ["claim", "asked"] and jobs.stored == []
+
+
+# -- the tags a match corrects -----------------------------------------------------------------------------------------
+MBID = "11111111-1111-4111-8111-111111111111"
+
+
+def _changes(track, **evidence):
+    from music_app.services.musicbrainz_loose_tracks import decide_loose_track, tag_changes
+
+    track = {**_track(), "artist_mbid": MBID, "artist_name": "Copper Tide", "year": "2001", **track}
+    return {change["field"]: (change["proposed_value"], change["state"])
+            for change in tag_changes(track, decide_loose_track(track, **evidence))}
+
+
+def _dated(*songs, year="1998", **changes):
+    return {**_edition(*songs), "year": year, "credited": [MBID], **changes}
+
+
+def test_every_wrong_tag_of_a_track_is_corrected_from_the_album_it_names():
+    near = _dated(("Harbour Glass", 200), near="Salt Roads")
+    assert _changes({"title": "Harbuor Glass", "album": "Salt Raods", "artist": "copper tide"}, editions=[near]) == {
+        "title": ("Harbour Glass", "certain"), "album": ("Salt Roads", "certain"), "year": ("1998", "certain"),
+        "artist": ("Copper Tide", "certain")}
+
+
+def test_right_tags_are_left_alone_and_an_empty_year_is_filled():
+    edition = _dated(("Harbour Glass", 200))
+    assert _changes({"album": "Salt Roads", "year": "1998"}, editions=[edition]) == {}
+    assert _changes({"album": "Salt Roads", "year": ""}, editions=[edition]) == {"year": ("1998", "certain")}
+
+
+def test_an_album_and_its_single_of_other_years_correct_no_year():
+    held = [_dated(("Harbour Glass", 200)), _dated(("Harbour Glass", 200), year="1997")]
+    assert _changes({"album": "Salt Roads"}, editions=held) == {}
+
+
+def test_a_song_some_seconds_off_waits_with_every_change():
+    assert _changes({"title": "Harbuor Glass", "album": "Salt Roads", "duration_seconds": 210},
+                    editions=[_dated(("Harbour Glass", 200))]) == {
+        "title": ("Harbour Glass", "review"), "year": ("1998", "review")}
+
+
+@pytest.mark.parametrize(("artist", "credited", "change"), [
+    ("Coper Tide", [MBID], ("Copper Tide", "review")),       # misspelt: a person looks
+    ("Tide of Copper", [MBID], None),                        # another name of the act stays
+    ("Copper Tide & Mira Vale", [MBID], None),
+    ("copper tide", [MBID, "someone else"], None),           # the song is not theirs alone
+    ("Copper Tidé", [MBID], None),                           # no tag loses an accent
+])
+def test_an_artist_is_corrected_only_in_its_spelling(artist, credited, change):
+    edition = _dated(("Harbour Glass", 200), year=None, credited=credited)
+    assert _changes({"album": "Salt Roads", "artist": artist}, editions=[edition]).get("artist") == change
+
+
+def test_the_year_of_the_one_album_a_recording_is_on_is_read_once():
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    jobs = _Jobs(_stored_track(year=""))
+    client = _Client(search_recordings={"classification": "complete", "recordings": [_recording()]},
+                     lookup_release_group={"classification": "complete", "release_group": {
+                         "title": "Salt Roads", "first_release_date": "1998-04-01"}})
+    LooseTrackProcessor(jobs=jobs, client=client, now=lambda: datetime(2026, 12, 26, tzinfo=timezone.utc)
+                        ).process_next(worker_id="w")
+    assert client.asked == ["search_recordings", "lookup_release_group"]
+    assert jobs.changes == {"title": "Harbour Glass", "album": "Salt Roads", "year": "1998"}
+
+
+def test_a_year_that_cannot_be_read_now_is_asked_again():
+    stored, finished, _asked = _process(
+        _stored_track(), search_recordings={"classification": "complete", "recordings": [_recording()]},
+        lookup_release_group={"classification": "provider_unavailable"})
+    assert stored == [] and finished[0][0] == "retry_wait"

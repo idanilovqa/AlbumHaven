@@ -10,10 +10,15 @@ from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionServ
 NOW = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 
 
-def _stored(track_id=7, state="applied", **changes):
+def _change(field="title", current="Harbuor Glass", proposed="Harbour Glass", **changes):
+    return {"field": field, "current_value": current, "proposed_value": proposed, "certain": True, "state": "applied",
+            "put_back": False, **changes}
+
+
+def _stored(track_id=7, state="applied", *more, **changes):
     return {"library_id": 1, "track_id": track_id, "compared_title": "Harbuor Glass", "compared_artist": "Copper Tide",
-            "compared_album": "", "proposed_title": "Harbour Glass", "sort_title": "copper tide harbuor glass",
-            "state": state, "certain": True, **changes}
+            "compared_album": "", "sort_title": "copper tide harbuor glass",
+            "changes": [_change(state=state, certain=state != "pending"), *more], **changes}
 
 
 def test_a_loose_track_is_one_queue_item_named_by_its_track():
@@ -27,8 +32,17 @@ def test_a_loose_track_is_one_queue_item_named_by_its_track():
         "source": "musicbrainz", "track_title": "Harbuor Glass", "local_track_id": 7}]
 
 
+def test_each_corrected_tag_is_a_row_of_its_own_in_one_order():
+    item = edits.queue_item(_stored(7, "applied", _change("year", "2001", "1998"), _change("album", "", "Salt Roads"),
+                                    _change("artist", "Coper Tide", "Copper Tide", state="pending", certain=False)))
+
+    assert [(row["field"], row["proposed_value"], row["mode"]) for row in item["rows"]] == [
+        ("title", "Harbour Glass", "auto"), ("album", "Salt Roads", "auto"), ("artist", "Copper Tide", "review"),
+        ("year", "1998", "auto")]
+
+
 def test_a_title_that_waits_for_a_person_is_a_review_row():
-    row = edits.queue_item(_stored(state="pending", certain=False))["rows"][0]
+    row = edits.queue_item(_stored(state="pending"))["rows"][0]
 
     assert (row["mode"], row["state"]) == ("review", "pending")
 
@@ -47,29 +61,45 @@ def test_picked_rows_part_into_album_rows_and_loose_tracks():
     albums, loose = edits.part_picked([album_row, loose_row])
 
     assert albums == [album_row]
-    assert loose == [{"track_id": 7, "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}]
+    assert loose == [{"track_id": 7, "field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}]
 
 
-def test_a_write_saves_the_new_title_and_a_put_back_the_old_one():
-    due = {"path": "D:/music/loose/Harbuor Glass.mp3", "compared_title": "Harbuor Glass",
-           "proposed_title": "Harbour Glass", "put_back": False}
-
-    assert edits.tag_updates(due) == {"D:/music/loose/Harbuor Glass.mp3": {"title": "Harbour Glass"}}
-    assert edits.tag_updates({**due, "put_back": True}) == {"D:/music/loose/Harbuor Glass.mp3": {"title": "Harbuor Glass"}}
+def _due(*changes, compared_album=""):
+    return {"path": "D:/music/loose/Harbuor Glass.mp3", "compared_title": "Harbuor Glass",
+            "compared_artist": "Copper Tide", "compared_album": compared_album, "changes": list(changes)}
 
 
-def test_the_log_history_entry_names_the_track_its_file_and_both_values_but_no_folder():
-    due = {"path": "D:/music/loose/Harbuor Glass.mp3", "compared_title": "Harbuor Glass",
-           "compared_artist": "Copper Tide", "compared_album": "", "proposed_title": "Harbour Glass", "put_back": False}
+def test_one_save_writes_every_new_tag_and_puts_an_undone_one_back():
+    due = _due(_change(), _change("album", "", "Salt Roads"), _change("year", "2001", "1998", put_back=True))
 
-    written = edits.history_entry(due)
-    put_back = edits.history_entry({**due, "put_back": True})
+    assert edits.tag_updates(due) == {"D:/music/loose/Harbuor Glass.mp3": {
+        "title": "Harbour Glass", "album": "Salt Roads", "year": "2001"}}
+
+
+def test_only_an_album_that_is_written_or_put_back_changes_what_keeps_the_file_loose():
+    written, undone = _change("album", "", "Salt Roads"), _change("album", "", "Salt Roads", put_back=True)
+
+    assert edits.album_written(_due(_change(), written), put_back=False) == "Salt Roads"
+    assert edits.album_written(_due(undone), put_back=False) is None
+    assert edits.album_written(_due(undone), put_back=True) == "Salt Roads"
+    assert edits.album_written(_due(_change()), put_back=False) is None
+
+
+def test_the_log_history_names_the_track_its_file_and_each_tags_values_but_no_folder():
+    [written] = edits.history_entries(_due(_change("year", "2001", "1998"), _change()))
+    [put_back] = edits.history_entries(_due(_change(put_back=True)))
 
     assert (written["event_type"], put_back["event_type"]) == ("musicbrainz_correction", "musicbrainz_correction_undo")
-    assert written["message"] == "Title: Harbuor Glass → Harbour Glass"
+    assert written["message"] == "Title: Harbuor Glass → Harbour Glass; Year: 2001 → 1998"
     assert put_back["message"] == "Title: Harbour Glass → Harbuor Glass"
     assert written["file_names"] == ["Harbuor Glass.mp3"] and written["artist"] == "Copper Tide"
     assert "D:/music" not in str(written)
+
+
+def test_a_save_that_writes_and_puts_back_is_logged_as_both():
+    entries = edits.history_entries(_due(_change(), _change("year", "2001", "1998", put_back=True)))
+
+    assert [entry["event_type"] for entry in entries] == ["musicbrainz_correction", "musicbrainz_correction_undo"]
 
 
 class _Albums:
@@ -97,12 +127,16 @@ class _Loose:
         self.stored, self.calls = list(stored), []
 
     def counts(self, *, now):
-        applied = [row for row in self.stored if row["state"] != "pending"]
-        return {"applied": len(applied), "review": len(self.stored) - len(applied)}, 1
+        counted = {}
+        for row in self.stored:
+            for change in row["changes"]:
+                tracks, rows = counted.get(section := "review" if change["state"] == "pending" else "applied", (set(), 0))
+                counted[section] = (tracks | {row["track_id"]}, rows + 1)
+        return {section: (len(tracks), rows) for section, (tracks, rows) in counted.items()}, 1
 
     def page(self, *, section, after, limit, now):
         self.calls.append(("page", section, after, limit))
-        rows = [row for row in self.stored if (row["state"] == "pending") == (section == "review")]
+        rows = [row for row in self.stored if (row["changes"][0]["state"] == "pending") == (section == "review")]
         return rows[:limit], len(rows) > limit
 
     def decide(self, **call):
@@ -115,12 +149,19 @@ def _service(loose, albums=None):
 
 
 def test_the_queue_lists_loose_tracks_as_a_kind_of_their_own_after_the_album_kinds():
-    queue = _service(_Loose([_stored(), _stored(8, state="pending", certain=False)])).edits_queue(section="applied")
+    queue = _service(_Loose([_stored(), _stored(8, state="pending")])).edits_queue(section="applied")
 
     assert queue["kinds"] == [{"kind": "case", "albums": 2, "rows": 3}, {"kind": "loose_track", "albums": 1, "rows": 1}]
     assert [album["album_key"] for album in queue["pages"]["loose_track"]["albums"]] == ["loose-track:7"]
     assert queue["pages"]["loose_track"]["albums"][0]["rows"][0]["label"] == "Title"
     assert queue["write_count"] == 5
+
+
+def test_a_track_with_several_changes_is_counted_once_with_all_its_rows():
+    queue = _service(_Loose([_stored(7, "applied", _change("year", "2001", "1998"))])).edits_queue(section="applied")
+
+    assert {"kind": "loose_track", "albums": 1, "rows": 2} in queue["kinds"]
+    assert [row["label"] for row in queue["pages"]["loose_track"]["albums"][0]["rows"]] == ["Title", "Year"]
 
 
 def test_a_section_without_loose_tracks_lists_no_such_kind_and_reads_no_page():
@@ -164,13 +205,14 @@ def test_a_decision_goes_to_each_side_with_its_own_rows():
     assert decided == 2
     assert albums.decided[0]["rows"] == [album_row]
     assert loose.calls == [("decide", {"decision": "undone", "from_states": ("applied",), "section": None,
-                                        "picked": [{"track_id": 7, "current_value": "Harbuor Glass",
+                                        "picked": [{"track_id": 7, "field": "title",
+                                                    "current_value": "Harbuor Glass",
                                                     "proposed_value": "Harbour Glass"}],
                                         "actor_account_id": 3, "now": NOW})]
 
 
 def test_only_loose_rows_picked_leave_the_album_side_alone():
-    albums, loose = _Albums(), _Loose([_stored(state="pending", certain=False)])
+    albums, loose = _Albums(), _Loose([_stored(state="pending")])
     loose_row = {"album_key": "loose-track:7", "field": "title", "disc_number": 0, "track_number": 0,
                  "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}
 
@@ -180,7 +222,7 @@ def test_only_loose_rows_picked_leave_the_album_side_alone():
 
 
 def test_a_whole_section_is_decided_on_both_sides():
-    albums, loose = _Albums(), _Loose([_stored(state="pending", certain=False)])
+    albums, loose = _Albums(), _Loose([_stored(state="pending")])
 
     _service(loose, albums).decide_rows(action="approve", section="review", rows=None, actor_account_id=3)
 

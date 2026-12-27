@@ -1,12 +1,11 @@
-"""The Edits Queue's Loose Tracks rows (Delivery 2, 0761): pure helpers, nothing read or written here.
+"""The Edits Queue's Loose Tracks rows (Delivery 2, 0761, 0939): pure helpers, nothing read or written here.
 
-A loose track has no album to hang its change on, so the queue lists it by the track: one item per track under the
-kind ``loose_track``, keyed "loose-track:<track id>", with one row for its corrected title. The stored match
-(library.local_track_musicbrainz_matches) holds the change, its decision and whether it was written; the title the
-file had before is its ``compared_title``, which an Undo puts back.
+A loose track has no album to hang its changes on, so the queue lists it by the track: one item per track under the
+kind ``loose_track``, keyed "loose-track:<track id>", with one row for each tag corrected: its title, album, artist
+and year. Each row is stored with its decision and whether it was written
+(library.local_track_musicbrainz_corrections); its ``current_value`` is what an Undo puts back.
 
-Only the title is written. A filled album tag is not offered yet: a file whose album the app filled must stay a
-loose track through every scan first.
+A file whose album the app writes stays a loose track (``album_local_membership.keeps_loose_album``).
 """
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from music_app.services.musicbrainz_history import change_text, entry
 
 KIND = "loose_track"
 KEY_PREFIX = "loose-track:"
-FIELD = "title"
+FIELDS = ("title", "album", "artist", "year")
 
 
 def loose_key(track_id: object) -> str:
@@ -33,16 +32,17 @@ def track_id_of(key: object) -> int | None:
 
 
 def queue_item(stored: Mapping[str, object]) -> dict[str, object]:
-    """One stored match as the queue lists it: the track in an album's place, with its title row."""
+    """One track as the queue lists it: in an album's place, with a row for each change of the section."""
     track_id = int(stored["track_id"])
+    changes = sorted(stored["changes"], key=lambda change: FIELDS.index(change["field"]))
     return {"album_key": loose_key(track_id), "album_title": str(stored.get("compared_album") or ""),
             "artist_name": str(stored.get("compared_artist") or ""), "sort_title": str(stored.get("sort_title") or ""),
             "source": "musicbrainz", "track_count": 1,
-            "rows": [{"field": FIELD, "disc_number": 0, "track_number": 0,
-                      "current_value": str(stored["compared_title"]), "proposed_value": str(stored["proposed_title"]),
-                      "kind": KIND, "mode": "auto" if stored.get("certain") else "review",
-                      "state": str(stored["state"]), "source": "musicbrainz",
-                      "track_title": str(stored["compared_title"]), "local_track_id": track_id}]}
+            "rows": [{"field": change["field"], "disc_number": 0, "track_number": 0,
+                      "current_value": change["current_value"], "proposed_value": change["proposed_value"],
+                      "kind": KIND, "mode": "auto" if change["certain"] else "review", "state": change["state"],
+                      "source": "musicbrainz", "track_title": str(stored["compared_title"]),
+                      "local_track_id": track_id} for change in changes]}
 
 
 def part_picked(rows: Iterable[Mapping[str, object]]) -> tuple[list[Mapping[str, object]], list[dict[str, object]]]:
@@ -52,28 +52,39 @@ def part_picked(rows: Iterable[Mapping[str, object]]) -> tuple[list[Mapping[str,
         track_id = track_id_of(row.get("album_key"))
         if track_id is None:
             albums.append(row)
-        elif row.get("field") == FIELD:
-            loose.append({"track_id": track_id, "current_value": str(row.get("current_value") or ""),
+        elif row.get("field") in FIELDS:
+            loose.append({"track_id": track_id, "field": str(row["field"]),
+                          "current_value": str(row.get("current_value") or ""),
                           "proposed_value": str(row.get("proposed_value") or "")})
     return albums, loose
 
 
-def _change(due: Mapping[str, object]) -> tuple[str, str]:
-    """The title the file has and the one it gets: a put-back runs the change the other way."""
-    old, new = str(due["compared_title"]), str(due["proposed_title"])
-    return (new, old) if due.get("put_back") else (old, new)
+def _written(change: Mapping[str, object]) -> tuple[str, str]:
+    """The value the file has and the one it gets: a put-back runs the change the other way."""
+    old, new = str(change["current_value"]), str(change["proposed_value"])
+    return (new, old) if change["put_back"] else (old, new)
 
 
 def tag_updates(due: Mapping[str, object]) -> dict[str, dict[str, str]]:
-    """The Edit Tags updates of one due track: its file's title alone."""
-    return {str(due["path"]): {FIELD: _change(due)[1]}}
+    """The Edit Tags updates of one due track: its one file, with every tag it is owed."""
+    return {str(due["path"]): {change["field"]: _written(change)[1] for change in due["changes"]}}
 
 
-def history_entry(due: Mapping[str, object]) -> dict[str, object]:
-    """The Log History entry of one written or put-back title: the track's artist and album as its tags name them,
-    the file by its name only, and both values."""
-    current, proposed = _change(due)
-    return entry("musicbrainz_correction_undo" if due.get("put_back") else "musicbrainz_correction",
-                 album={"album_title": due.get("compared_album"), "artist_name": due.get("compared_artist")},
-                 files=[due["path"]],
-                 message=change_text([{"field": FIELD, "current_value": current, "proposed_value": proposed}]))
+def album_written(due: Mapping[str, object], *, put_back: bool) -> str | None:
+    """The album the app writes into the track (``put_back``: takes out of it), None where it does not."""
+    return next((str(change["proposed_value"]) for change in due["changes"]
+                 if change["field"] == "album" and bool(change["put_back"]) is put_back), None)
+
+
+def history_entries(due: Mapping[str, object]) -> list[dict[str, object]]:
+    """The Log History entries of one saved track, one for what was written and one for what was put back: the
+    track's artist and album as its tags name them, the file by its name only, and each tag's two values."""
+    entries = []
+    for event, put_back in (("musicbrainz_correction", False), ("musicbrainz_correction_undo", True)):
+        rows = [{"field": change["field"], "current_value": current, "proposed_value": proposed}
+                for change in sorted(due["changes"], key=lambda change: FIELDS.index(change["field"]))
+                if bool(change["put_back"]) is put_back for current, proposed in [_written(change)]]
+        if rows:
+            entries.append(entry(event, files=[due["path"]], message=change_text(rows), album={
+                "album_title": due.get("compared_album"), "artist_name": due.get("compared_artist")}))
+    return entries

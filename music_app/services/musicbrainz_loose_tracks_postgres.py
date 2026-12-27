@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 
-from music_app.services.album_local_membership import KEPT_LOOSE_LABEL
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
@@ -12,10 +11,11 @@ from music_app.services.musicbrainz_loose_tracks import JOB_KIND, LOOSE_TRACK_MA
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
 
 _ENTRY = "files.metadata #>> '{scan_cache,file_entry,%s}'"
-_TITLE, _ARTIST, _ALBUM, _LABEL, _SET_APART = (_ENTRY % key for key in (
-    "title", "artist", "album", "local_album_membership_problem", "exception_type"))
-# The album the track is asked with: none while the tag holds what the app itself filled in.
-_ASKED_ALBUM = f"case when {_LABEL} = '{KEPT_LOOSE_LABEL}' then '' else coalesce(btrim({_ALBUM}), '') end"
+_TITLE, _ARTIST, _ALBUM, _YEAR, _LABEL, _SET_APART = (_ENTRY % key for key in (
+    "title", "artist", "album", "year", "local_album_membership_problem", "exception_type"))
+# The tag values a track is asked with, as its stored match keeps them.
+_ASKED = f"""(coalesce(nullif(btrim({_TITLE}), ''), tracks.title), coalesce(btrim({_ARTIST}), ''),
+                  coalesce(btrim({_ALBUM}), ''), coalesce(btrim({_YEAR}), ''), coalesce(tracks.duration_seconds, 0))"""
 
 # When a stored match is asked again: MusicBrainz gains recordings and albums, and an artist not matched then may be
 # matched now.
@@ -26,7 +26,8 @@ _ASKED_AGAIN_AFTER, _UNMATCHED_ASKED_AGAIN_AFTER = "interval '30 days'", "interv
 _LOAD_SQL = _active_library_cte() + f"""
     select tracks.library_id, tracks.id as track_id,
            coalesce(nullif(btrim({_TITLE}), ''), tracks.title) as title, coalesce(btrim({_ARTIST}), '') as artist,
-           {_ASKED_ALBUM} as album, coalesce(tracks.duration_seconds, 0) as duration_seconds,
+           coalesce(btrim({_ALBUM}), '') as album, coalesce(btrim({_YEAR}), '') as year,
+           coalesce(tracks.duration_seconds, 0) as duration_seconds,
            {LOOSE_FILE_SQL} as loose,
            {_LABEL} = 'Duplicate track outside album folder' or exists (
              select 1 from library.local_tracks songs
@@ -39,11 +40,11 @@ _LOAD_SQL = _active_library_cte() + f"""
                              and nullif(held.metadata #>> '{{scan_cache,file_entry,local_album_membership_problem}}', '')
                                  is null)) as known_copy,
            nullif(btrim({_SET_APART}), '') is not null as set_apart,
-           artist_match.artist_mbid::text as artist_mbid,
+           artist_match.artist_mbid::text as artist_mbid, remote.canonical_name as artist_name,
            stored.track_id is not null and stored.matcher_version = %(matcher_version)s
-             and (stored.compared_title, stored.compared_artist, stored.compared_album, stored.compared_seconds)
-               = (coalesce(nullif(btrim({_TITLE}), ''), tracks.title), coalesce(btrim({_ARTIST}), ''),
-                  {_ASKED_ALBUM}, coalesce(tracks.duration_seconds, 0))
+             and (stored.compared_title, stored.compared_artist, stored.compared_album, stored.compared_year,
+                  stored.compared_seconds)
+               = {_ASKED}
              and stored.observed_at > now() - {_ASKED_AGAIN_AFTER}
              and not (stored.reason = 'artist_not_matched' and artist_match.artist_mbid is not null) as compared
     from active_library
@@ -55,54 +56,69 @@ _LOAD_SQL = _active_library_cte() + f"""
     left join library.local_artist_musicbrainz_matches artist_match
       on artist_match.library_id = tracks.library_id and artist_match.local_artist_id = tracks.artist_id
      and artist_match.state = 'matched'
+    left join integration.musicbrainz_artists remote on remote.mbid = artist_match.artist_mbid
     left join library.local_track_musicbrainz_matches stored
       on stored.library_id = tracks.library_id and stored.track_id = tracks.id
 """
 
-_SAME_CHANGE = """((matches.state, matches.compared_title, matches.proposed_title)
-                  is not distinct from (excluded.state, excluded.compared_title, excluded.proposed_title))"""
-
-# A certain title is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
-# (0768); one that waits for a person stays until it is decided.
-_STORE_SQL = f"""
-    insert into library.local_track_musicbrainz_matches as matches (
-      library_id, track_id, state, reason, compared_title, compared_artist, compared_album, compared_seconds,
-      proposed_title, proposed_album, matcher_version, observed_at, leaves_at)
-    values (%(library_id)s, %(track_id)s, %(state)s, %(reason)s, %(title)s, %(artist)s, %(album)s, %(seconds)s,
-            %(proposed_title)s, %(proposed_album)s, %(matcher_version)s, %(observed_at)s,
-            case when %(state)s = 'certain' then {leaving_hour_sql("%(observed_at)s::timestamptz")}
-                 else 'infinity' end)
+_STORE_SQL = """
+    insert into library.local_track_musicbrainz_matches (
+      library_id, track_id, state, reason, compared_title, compared_artist, compared_album, compared_year,
+      compared_seconds, matcher_version, observed_at)
+    values (%(library_id)s, %(track_id)s, %(state)s, %(reason)s, %(title)s, %(artist)s, %(album)s, %(year)s,
+            %(seconds)s, %(matcher_version)s, %(observed_at)s)
     on conflict (library_id, track_id) do update
       set state = excluded.state, reason = excluded.reason, compared_title = excluded.compared_title,
           compared_artist = excluded.compared_artist, compared_album = excluded.compared_album,
-          compared_seconds = excluded.compared_seconds, proposed_title = excluded.proposed_title,
-          proposed_album = excluded.proposed_album, matcher_version = excluded.matcher_version,
-          observed_at = excluded.observed_at,
-          -- The same change found again keeps its decision and its time in the queue.
-          decision = case when {_SAME_CHANGE} then matches.decision end,
-          decided_at = case when {_SAME_CHANGE} then matches.decided_at end,
-          decided_by_account_id = case when {_SAME_CHANGE} then matches.decided_by_account_id end,
-          written_at = null, put_back_at = null,
-          leaves_at = case when {_SAME_CHANGE} then matches.leaves_at else excluded.leaves_at end
-      -- A written title the file now shows stays as it is, for its Undo and its days in the Edits Queue; an undone
-      -- one is not proposed again for the same title.
+          compared_year = excluded.compared_year, compared_seconds = excluded.compared_seconds,
+          matcher_version = excluded.matcher_version, observed_at = excluded.observed_at
+"""
+# A change no longer found goes, unless it was written or undone: those stay for their Undo and their days in the queue.
+_DROP_CHANGES_SQL = """
+    delete from library.local_track_musicbrainz_corrections
+    where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
+      and written_at is null and decision is distinct from 'undone'
+"""
+# A track is one item of the queue, so all its changes sort alike.
+_SORT_CHANGES_SQL = """
+    update library.local_track_musicbrainz_corrections set sort_title = lower(%(artist)s::text || ' ' || %(title)s::text)
+    where library_id = %(library_id)s and track_id = %(track_id)s
+      and sort_title <> lower(%(artist)s::text || ' ' || %(title)s::text)
+"""
+# A certain change is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
+# (0768); one that waits for a person stays until it is decided.
+_STORE_CHANGES_SQL = f"""
+    insert into library.local_track_musicbrainz_corrections as kept (
+      library_id, track_id, field, state, current_value, proposed_value, sort_title, leaves_at)
+    select %(library_id)s, %(track_id)s, found.field, found.state, found.current_value, found.proposed_value,
+           lower(%(artist)s::text || ' ' || %(title)s::text),
+           case when found.state = 'certain' then {leaving_hour_sql("%(observed_at)s::timestamptz")}
+                else 'infinity' end
+    from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
+      as found(field, state, current_value, proposed_value)
+    on conflict (library_id, track_id, field) do update
+      set state = excluded.state, current_value = excluded.current_value, proposed_value = excluded.proposed_value,
+          sort_title = excluded.sort_title, leaves_at = excluded.leaves_at, decision = null, decided_at = null,
+          decided_by_account_id = null, written_at = null, put_back_at = null
+      -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
+      -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.
       where not (
-        (matches.written_at is not null and matches.decision is distinct from 'undone'
-         and matches.proposed_title = excluded.compared_title)
-        or (matches.decision = 'undone' and matches.compared_title = excluded.compared_title
-            and matches.proposed_title is not distinct from excluded.proposed_title))
+        (kept.current_value, kept.proposed_value) = (excluded.current_value, excluded.proposed_value)
+          and (kept.state = excluded.state or kept.decision is not distinct from 'undone')
+        or kept.written_at is not null and kept.decision is distinct from 'undone'
+          and kept.proposed_value = excluded.current_value
+        or kept.pending_write is not distinct from 'put_back')
 """
 
 
 # The matches asked longest ago, the oldest first and a batch at a time, each read by 0939's two indexes: one job for
-# each track's live file; a track with none counts as asked. A title written, or undone by a person, is settled.
+# each track's live file; a track with none counts as asked.
 _QUEUE_DUE_SQL = _active_library_cte() + f"""
     , due as materialized (
       (select matches.library_id, matches.track_id
        from active_library
        join library.local_track_musicbrainz_matches matches on matches.library_id = active_library.library_id
-       where matches.written_at is null and matches.decision is distinct from 'undone'
-         and matches.observed_at < %(observed_at)s - {_ASKED_AGAIN_AFTER}
+       where matches.observed_at < %(observed_at)s - {_ASKED_AGAIN_AFTER}
        order by matches.observed_at limit %(limit)s)
       union
       (select matches.library_id, matches.track_id
@@ -152,16 +168,24 @@ class LooseTrackJobs(EnrichmentJobQueue):
                   "matcher_version": LOOSE_TRACK_MATCHER_VERSION}
         return self._one(_LOAD_SQL, params) or None
 
-    def store(self, track: Mapping[str, object], decision: Mapping[str, object], *, reason: str,
-              observed_at: datetime) -> None:
-        """The track's match for the values it was asked with; one upsert by its key."""
+    def store(self, track: Mapping[str, object], decision: Mapping[str, object],
+              changes: list[Mapping[str, object]], *, reason: str, observed_at: datetime) -> None:
+        """The track's match for the values it was asked with, and the tags it corrects; by its key, in one
+        transaction."""
+        params = {
+            "library_id": track["library_id"], "track_id": track["track_id"], "state": decision["state"],
+            "reason": reason, **{name: track[name] for name in ("title", "artist", "album", "year")},
+            "seconds": track["duration_seconds"], "matcher_version": LOOSE_TRACK_MATCHER_VERSION,
+            "observed_at": observed_at, "fields": [change["field"] for change in changes],
+            "states": [change["state"] for change in changes],
+            "current_values": [change["current_value"] for change in changes],
+            "proposed_values": [change["proposed_value"] for change in changes]}
         with self._connect(self._database_url) as connection:
-            connection.execute(_STORE_SQL, {
-                "library_id": track["library_id"], "track_id": track["track_id"], "state": decision["state"],
-                "reason": reason, "title": track["title"], "artist": track["artist"], "album": track["album"],
-                "seconds": track["duration_seconds"], "proposed_title": decision["title"],
-                "proposed_album": decision["album"], "matcher_version": LOOSE_TRACK_MATCHER_VERSION,
-                "observed_at": observed_at})
+            connection.execute(_STORE_SQL, params)
+            connection.execute(_DROP_CHANGES_SQL, params)
+            connection.execute(_SORT_CHANGES_SQL, params)
+            if changes:
+                connection.execute(_STORE_CHANGES_SQL, params)
 
     def queue_due(self, *, observed_at: datetime) -> int:
         """Queue a batch of the tracks asked longest ago; how many were queued."""

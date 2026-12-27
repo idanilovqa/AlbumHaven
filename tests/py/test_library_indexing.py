@@ -1319,6 +1319,24 @@ def test_force_scan_preserves_persisted_album_compilation_classification(
     assert updated_file_cache[str(track_path)]["is_compilation"] is False
 
 
+def test_a_full_scan_reading_a_file_again_keeps_the_album_the_app_filled(tmp_path, monkeypatch):
+    path = tmp_path / "songs" / "Harbour Glass.mp3"
+    path.parent.mkdir()
+    path.write_bytes(b"changed")
+    tags = {"path": str(path), "title": "Harbour Glass", "album": "Salt Roads", "artist": "Copper Tide",
+            "album_artist": "Copper Tide", "track_number": 3, "disc_number": 1, "duration_seconds": 200, "mtime": 0.0,
+            "size": 0, "cover_path": None, "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION}
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", lambda read: {
+        **tags, "mtime": read.stat().st_mtime, "size": read.stat().st_size})
+    monkeypatch.setattr(library_indexing, "find_cover_for_track_folder", lambda *_args, **_kwargs: None)
+
+    entries, _ = library_indexing.scan_library_file_cache(
+        {"file_cache": {str(path): {**tags, "kept_loose_album": "Salt Roads"}}}, roots=[tmp_path],
+        supported_extensions={".mp3"}, image_extensions={".jpg"}, exception_overrides={}, use_existing_cache=False)
+
+    assert library_indexing.build_albums_from_file_cache(entries) == []
+
+
 def test_cached_album_classification_cannot_mask_unread_physical_compilation_tag(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from mutagen.id3 import TCMP

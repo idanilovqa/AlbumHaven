@@ -24,16 +24,35 @@ def _seed(fixture, *states):
         for track, state in zip(tracks, states, strict=True):
             connection.execute(
                 "insert into library.local_track_musicbrainz_matches (library_id, track_id, state, reason,"
-                " compared_title, compared_artist, compared_album, compared_seconds, proposed_title, matcher_version,"
-                " observed_at) values (%s, %s, %s, 'recording', %s, 'Copper Tide', '', 200, %s, 1, %s)",
-                (track["library_id"], track["id"], state, f"Harbuor Glass {track['id']}",
-                 f"Harbour Glass {track['id']}", NOW))
+                " compared_title, compared_artist, compared_album, compared_seconds, matcher_version, observed_at)"
+                " values (%s, %s, %s, 'matched', %s, 'Copper Tide', '', 200, 1, %s)",
+                (track["library_id"], track["id"], state, f"Harbuor Glass {track['id']}", NOW))
+            _add(connection, track, "title", state, f"Harbuor Glass {track['id']}", f"Harbour Glass {track['id']}")
         connection.commit()
     return [int(track["id"]) for track in tracks]
 
 
+def _add(connection, track, field, state, current, proposed):
+    connection.execute(
+        "insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state, current_value,"
+        " proposed_value, sort_title) values (%s, %s, %s, %s, %s, %s, %s)",
+        (track["library_id"], track["id"], field, state, current, proposed,
+         f"copper tide harbuor glass {track['id']}"))
+
+
+def _also(fixture, track_id, field, state, current, proposed):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        track = connection.execute("select id, library_id from library.local_tracks where id = %s", (track_id,)).fetchone()
+        _add(connection, track, field, state, current, proposed)
+        connection.commit()
+
+
+def _shown(rows):
+    return [(row["track_id"], [(change["field"], change["state"]) for change in row["changes"]]) for row in rows]
+
+
 def _picked(track_id):
-    return {"track_id": track_id, "current_value": f"Harbuor Glass {track_id}",
+    return {"track_id": track_id, "field": "title", "current_value": f"Harbuor Glass {track_id}",
             "proposed_value": f"Harbour Glass {track_id}"}
 
 
@@ -50,12 +69,40 @@ def test_live_a_certain_title_is_applied_and_one_for_review_waits(watcher_repair
     certain, review = _seed(watcher_repair_inventory, "certain", "review")
     edits = _edits(watcher_repair_inventory)
 
-    assert edits.counts(now=NOW) == ({"applied": 1, "review": 1}, 0)
+    assert edits.counts(now=NOW) == ({"applied": (1, 1), "review": (1, 1)}, 0)
     applied, more = edits.page(section="applied", after=None, limit=5, now=NOW)
     waiting, _more = edits.page(section="review", after=None, limit=5, now=NOW)
-    assert [(row["track_id"], row["state"], row["certain"]) for row in applied] == [(certain, "applied", True)]
-    assert [(row["track_id"], row["state"], row["certain"]) for row in waiting] == [(review, "pending", False)]
-    assert more is False and applied[0]["proposed_title"] == f"Harbour Glass {certain}"
+    assert _shown(applied) == [(certain, [("title", "applied")])] and applied[0]["changes"][0]["certain"] is True
+    assert _shown(waiting) == [(review, [("title", "pending")])] and waiting[0]["changes"][0]["certain"] is False
+    assert more is False and applied[0]["changes"][0]["proposed_value"] == f"Harbour Glass {certain}"
+
+
+def test_live_each_tag_of_a_track_is_listed_decided_and_written_by_itself(watcher_repair_inventory):
+    first, second = _seed(watcher_repair_inventory, "certain", "certain")
+    _also(watcher_repair_inventory, first, "year", "certain", "2001", "1998")
+    _also(watcher_repair_inventory, first, "artist", "review", "Coper Tide", "Copper Tide")
+    edits = _edits(watcher_repair_inventory)
+    decide = dict(from_states=("pending",), section=None, actor_account_id=None, now=NOW)
+
+    assert edits.counts(now=NOW)[0] == {"applied": (2, 3), "review": (1, 1)}
+    page, more = edits.page(section="applied", after=None, limit=1, now=NOW)
+    assert (page[0]["track_id"], {change["field"] for change in page[0]["changes"]}, more) == (
+        first, {"title", "year"}, True), "a page ends between tracks, never inside one"
+
+    assert edits.decide(decision="approved", picked=[
+        {"track_id": first, "field": "artist", "current_value": "Coper Tide", "proposed_value": "Copper Tide"}],
+        **decide) == 1
+    (due,) = edits.due(limit=10)
+    assert [change["field"] for change in due["changes"]] == ["artist"], "only what was approved"
+
+    _write_tags(watcher_repair_inventory)
+    owed = {row["track_id"]: {change["field"] for change in row["changes"]} for row in edits.due(limit=10)}
+    assert owed == {first: {"title", "year", "artist"}, second: {"title"}}
+    (picked,) = edits.due(limit=10, picked=[{"track_id": first, "field": "year"}])
+    assert [change["field"] for change in picked["changes"]] == ["year"]
+    edits.written(picked, now=NOW)
+    owed = {row["track_id"]: {change["field"] for change in row["changes"]} for row in edits.due(limit=10)}
+    assert owed == {first: {"title", "artist"}, second: {"title"}}
 
 
 def test_live_a_page_ends_at_its_limit_and_the_next_starts_after_its_last_track(watcher_repair_inventory):
@@ -78,23 +125,23 @@ def test_live_an_approved_title_is_owed_written_and_then_put_back_after_its_undo
     assert edits.due(limit=10) == []
     assert edits.decide(decision="approved", from_states=("pending",), section=None, picked=[_picked(track)],
                         **decide) == 1
-    assert edits.counts(now=NOW) == ({"review": 1}, 1)
+    assert edits.counts(now=NOW) == ({"review": (1, 1)}, 1)
     (due,) = edits.due(limit=10)
-    assert (due["track_id"], due["put_back"], due["path"].endswith("01.flac")) == (track, False, True)
+    assert (due["track_id"], due["changes"][0]["put_back"], due["path"].endswith("01.flac")) == (track, False, True)
 
     edits.written(due, now=NOW)
 
-    assert edits.due(limit=10) == [] and edits.counts(now=NOW) == ({"applied": 1}, 0)
-    assert edits.page(section="applied", after=None, limit=5, now=NOW)[0][0]["state"] == "applied"
+    assert edits.due(limit=10) == [] and edits.counts(now=NOW) == ({"applied": (1, 1)}, 0)
+    assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "applied")])]
 
     assert edits.decide(decision="undone", from_states=("applied",), section=None, picked=[_picked(track)],
                         **decide) == 1
     (owed,) = edits.due(limit=10, put_backs_only=True)
-    assert owed["put_back"] is True
+    assert owed["changes"][0]["put_back"] is True
     edits.written(owed, now=NOW)
 
     assert edits.due(limit=10) == []
-    assert edits.page(section="applied", after=None, limit=5, now=NOW)[0][0]["state"] == "undone"
+    assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "undone")])]
 
 
 def test_live_a_row_is_decided_only_by_the_change_it_showed(watcher_repair_inventory):
@@ -128,7 +175,7 @@ def test_live_an_undone_title_that_was_never_written_owes_the_file_nothing(watch
                         actor_account_id=None, now=NOW) == 1
 
     assert edits.due(limit=10, put_backs_only=True) == []
-    assert edits.page(section="applied", after=None, limit=5, now=NOW)[0][0]["state"] == "undone"
+    assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "undone")])]
 
 
 def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(watcher_repair_inventory):
@@ -137,5 +184,5 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
 
     assert edits.clear_applied(now=NOW) == 1
 
-    assert edits.counts(now=NOW + timedelta(seconds=1)) == ({"review": 1}, 0)
-    assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": 1}
+    assert edits.counts(now=NOW + timedelta(seconds=1)) == ({"review": (1, 1)}, 0)
+    assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}

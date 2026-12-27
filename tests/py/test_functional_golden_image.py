@@ -542,12 +542,15 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
     ],
 )
 def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
+    from music_app.services.one_time_grouping_passes import PASSES
+
     class Connection:
         def execute(self, query, params=None):
             assert "library.file_identity_backfill_state" in query
             assert "library.local_folder_file_count_backfills" in query
             assert "library.empty_album_retirement_backfill" in query
             assert "library.one_time_grouping_passes" in query
+            assert params == {"passes": list(PASSES)}  # every pass the app lists, however many it gains
             assert "scan_cache_stale" in query
             return type("Result", (), {"fetchone": lambda _self: row})()
 

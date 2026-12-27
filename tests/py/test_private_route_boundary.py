@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import json
+import re
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, Request
+from fastapi.routing import iter_route_contexts
 
 from music_app.services.auth_config import build_auth_config
 from music_app.services.current_actor import CurrentActor
@@ -15,6 +17,7 @@ from music_app.services.private_route_boundary import (
     install_private_route_boundary,
     private_action_for_route,
 )
+from music_app.services.route_templates import matched_route_path
 
 
 def test_production_factory_installs_private_route_boundary():
@@ -30,10 +33,12 @@ def test_private_routes_have_explicit_action_classification():
 
     app = create_asgi_app()
     missing = []
-    for route in app.routes:
+    routes = list(iter_route_contexts(app.routes))
+    assert len(routes) > 100
+    for route in routes:
         path = getattr(route, "path", "")
         methods = getattr(route, "methods", None)
-        if methods is None and type(route).__name__ == "APIWebSocketRoute":
+        if methods is None and type(route.original_route).__name__ == "APIWebSocketRoute":
             methods = {"WEBSOCKET"}
         for method in methods or ():
             if method == "HEAD":
@@ -950,3 +955,22 @@ def test_the_app_refuses_malformed_hosts_before_every_other_middleware():
     from music_app.services.request_shape_guard import RequestShapeGuard
 
     assert create_asgi_app().user_middleware[0].cls is RequestShapeGuard
+
+
+def test_the_gate_finds_the_action_of_every_production_route():
+    """A route the gate cannot name falls back to the action every member holds."""
+    from music_app import create_asgi_app
+
+    app = create_asgi_app()
+    unnamed, checked = [], 0
+    for route in iter_route_contexts(app.routes):
+        for method in route.methods or ():
+            action = private_action_for_route(method, route.path)
+            if action is None:
+                continue
+            path = re.sub(r"\{[^}]+\}", "5", route.path)
+            named = matched_route_path(app, method, path)
+            checked += 1
+            if private_action_for_route(method, named) != action:
+                unnamed.append((method, route.path, named))
+    assert (unnamed, checked > 100) == ([], True)

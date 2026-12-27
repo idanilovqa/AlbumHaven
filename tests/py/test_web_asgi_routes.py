@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from functools import partial
 from pathlib import Path
 import re
 import threading
@@ -15,8 +16,11 @@ from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
 from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
-from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
+from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_testing import runtime_app_from_asgi_app
+
+# A client that waits for the whole answer, as a page does: a file stops being sent once its client has gone.
+_run_asgi_request = partial(run_asgi_request, stays_connected=True)
 
 
 @pytest.fixture

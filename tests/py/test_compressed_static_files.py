@@ -25,7 +25,7 @@ def static_root(tmp_path):
 
 def _get(root: Path, path: str, **headers: str):
     return run_asgi_request(
-        CompressedStaticFiles(directory=str(root)), "GET", path, headers=headers
+        CompressedStaticFiles(directory=str(root)), "GET", path, headers=headers, stays_connected=True,
     )
 
 
@@ -138,7 +138,7 @@ def test_the_first_static_request_never_loads_the_media_type_table_on_the_event_
     static_files = CompressedStaticFiles(directory=str(static_root))
     assert mimetypes._db is not None, "the table loads when the app builds its static files"
 
-    status, headers, body = run_asgi_request(static_files, "GET", "/app.js", headers={"accept-encoding": "gzip"})
+    status, headers, body = run_asgi_request(static_files, "GET", "/app.js", stays_connected=True, headers={"accept-encoding": "gzip"})
 
     assert status == 200
     assert headers["content-encoding"] == "gzip"
@@ -158,20 +158,20 @@ def test_static_reads_skip_the_application_middleware_and_keep_the_asset_cache_p
         runtime_asset_version=lambda: "v1",
     )
 
-    status, headers, body = run_asgi_request(app, "GET", "/static/app.js", query={"v": "v1"})
+    status, headers, body = run_asgi_request(app, "GET", "/static/app.js", stays_connected=True, query={"v": "v1"})
     assert (status, body) == (200, SCRIPT)
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
-    stale_status, stale_headers, _body = run_asgi_request(app, "GET", "/static/app.js", query={"v": "old"})
+    stale_status, stale_headers, _body = run_asgi_request(app, "GET", "/static/app.js", stays_connected=True, query={"v": "old"})
     assert (stale_status, stale_headers["cache-control"]) == (200, "no-store, max-age=0")
-    image_status, image_headers, _body = run_asgi_request(app, "GET", "/static/cover.png")
+    image_status, image_headers, _body = run_asgi_request(app, "GET", "/static/cover.png", stays_connected=True)
     assert image_status == 200 and "cache-control" not in image_headers
-    missing_status, missing_headers, missing_body = run_asgi_request(app, "GET", "/static/js/missing.js")
+    missing_status, missing_headers, missing_body = run_asgi_request(app, "GET", "/static/js/missing.js", stays_connected=True)
     assert (missing_status, missing_headers["cache-control"]) == (404, "no-store, max-age=0")
     assert missing_body == b'{"detail":"Not Found"}'
     assert inner_paths == []
 
     assert run_asgi_request(app, "POST", "/static/app.js")[2] == b"application"
-    assert run_asgi_request(app, "GET", "/status")[2] == b"application"
+    assert run_asgi_request(app, "GET", "/status", stays_connected=True)[2] == b"application"
     assert inner_paths == ["/static/app.js", "/status"]
 
 

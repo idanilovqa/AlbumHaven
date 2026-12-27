@@ -125,3 +125,27 @@ def test_an_artist_musicbrainz_lacks_projects_its_certain_discogs_artist():
         "source": "discogs", "discogs_url": "https://www.discogs.com/artist/42", "country": None, "genres": []}
     assert browse._artist_musicbrainz_projection({**_row("Fixture Vela", NEAL), **discogs})["artist_mbid"] == NEAL
     assert browse._artist_musicbrainz_projection(_row("Fixture Vela", None)) is None
+
+
+def test_the_artist_statements_read_the_artist_facts_once_per_artist_of_the_request():
+    """The Discogs identity and the collaboration credit hang on the artist alone; each album row read them again."""
+    per_row = ("library.local_artist_discogs_identities", "integration.discogs_artists",
+               "library.local_artist_musicbrainz_collaborations")
+    for sql in (browse._selected_artist_sql(), browse._selected_artist_preview_sql(),
+                browse._artist_preview_rows_sql(), browse._artist_preview_rows_sql(family_only=True)):
+        facts, rest = sql.split("target_artist_facts as materialized (", 1)[1].split("\n        )", 1)
+        # Read in the list of the request's artists, keyed by each of them, and nowhere else in the statement.
+        assert "from target_artists" in facts
+        assert "discogs_identity.local_artist_id = target_artists.id" in facts
+        assert "collaboration_match.local_artist_id = target_artists.id" in facts
+        assert all(table in facts and table not in rest for table in per_row)
+        joins = [" ".join(rest[at:at + 200].split()) for at in range(len(rest))
+                 if rest.startswith("left join target_artist_facts", at)]
+        assert len(joins) == 1
+        row_artist = joins[0].split("discogs_identity.local_artist_id = ")[1].split()[0]
+        # The row's artist is one of the request's artists, so the join loses nothing.
+        assert row_artist in ("matched_album_rows.artist_id", "selected_artist_albums.artist_id")
+        assert "target_artists.id as artist_id" in sql
+    # Statements without a list of artists keep the keyed reads per row.
+    for sql in (browse._root_gallery_page_rows_sql(), browse._album_detail_sql()):
+        assert "target_artist_facts" not in sql and all(table in sql for table in per_row)

@@ -84,13 +84,13 @@ def test_the_stored_certainty_says_which_match_is_partial(tier, closest, proven)
     assert bool(title.get("pair_proven")) is proven
 
 
-def test_0933_adds_the_column_and_marks_only_partial_matches_for_rules_version_17():
+def test_0940_adds_the_column_and_marks_only_partial_matches_for_rules_version_17():
     from pathlib import Path
 
     from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
 
     sql = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-           / "0933_show_song_corrections_a_pair_proves.sql").read_text(encoding="utf-8")
+           / "0940_show_song_corrections_a_pair_proves.sql").read_text(encoding="utf-8")
     code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
     assert "add column if not exists pair_proven boolean not null default false" in code
     assert not any(word in code for word in ("delete ", "truncate", "create ", "drop "))

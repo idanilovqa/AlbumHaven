@@ -809,7 +809,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql",
         "0779_look_for_other_editions_once_per_album_of_new_files.sql",
         "0932_index_albums_filed_by_choice.sql",
-        "0933_show_song_corrections_a_pair_proves.sql",
+        "0940_show_song_corrections_a_pair_proves.sql",
     ]
 
 

@@ -2855,9 +2855,10 @@ class MusicBrainzAlbumReleaseProcessor:
         if min_priority is not None and not job:
             return {"processed": False, "state": "idle"}
         if not job and (self._last_sweep is None or observed_at - self._last_sweep >= self._sweep_interval):
-            # New identities, new albums, an older matcher or stale decisions.
-            self._last_sweep = observed_at
-            if self._repository.enqueue(reason="album_release_sweep", observed_at=observed_at):
+            # New identities, new albums, an older matcher or stale decisions. The weekly ones wait for a later sweep:
+            # the first runs at the app's start.
+            weekly, self._last_sweep = self._last_sweep is not None, observed_at
+            if self._repository.enqueue(reason="album_release_sweep", observed_at=observed_at, weekly=weekly):
                 job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at,
                                                      lease_duration=self._lease_duration)
         if not job:

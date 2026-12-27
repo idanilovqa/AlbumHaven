@@ -1,7 +1,7 @@
 """An album a matcher job's requests did not reach is asked by the artist's next job, not only by the sweep."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -184,3 +184,19 @@ def test_an_album_without_a_release_is_decided_on_what_was_asked():
     assert settle_waiting({"albums": [{"id": 1}]}, outcome, continues=False) is False
     assert outcome == {"kept": {}, "albums": [{"local_album_id": 1, "state": "release", "diagnostic": None,
                                                "signals": ["durations"]}]}
+
+
+def test_the_first_sweep_after_a_start_leaves_out_the_weekly_look_ups(monkeypatch):
+    repository = _Repository()
+    monkeypatch.setattr(repository, "claim_due_job", lambda **_options: None, raising=False)
+    monkeypatch.setattr(repository, "enqueue", lambda **options: repository.enqueued.append(options) or 0)
+    clock = {"now": NOW}
+    processor = matcher.MusicBrainzAlbumReleaseProcessor(repository=repository, client=None, now=lambda: clock["now"])
+    for name in ("_retry_discogs_sections", "_store_transliteration"):
+        monkeypatch.setattr(processor, name, lambda _observed_at: {"processed": True})
+
+    for minutes in (0, 1, 15, 30):
+        clock["now"] = NOW + timedelta(minutes=minutes)
+        processor.process_next(worker_id="worker")
+
+    assert [options["weekly"] for options in repository.enqueued] == [False, True, True]

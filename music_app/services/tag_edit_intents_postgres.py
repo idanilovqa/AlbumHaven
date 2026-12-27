@@ -123,6 +123,22 @@ class PostgresTagEditIntentRepository:
                     intent_id,
                 )
 
+    def settle_failed_save(self, intent_id: str, *, left_alone: Mapping[str, str]) -> None:
+        """A failed save has put its files back, all but [left_alone] (path to reason): what the record held to tell
+        which writes had begun says nothing any more."""
+        self._update_changes(_settle_failed_save_sql(), intent_id, left_alone)
+
+    def leave_files_alone(self, intent_id: str, reasons: Mapping[str, str]) -> None:
+        """Keep the record open with only the files that were left alone, and why."""
+        self._update_changes(_leave_files_alone_sql(), intent_id, reasons)
+
+    def _update_changes(self, sql: str, intent_id: str, reasons: Mapping[str, str]) -> None:
+        with self._connect_to_database() as connection:
+            with _transaction(connection):
+                _require_updated_intent(
+                    connection.execute(sql, {"intent_id": str(intent_id), "reasons": _jsonb(dict(reasons))}), intent_id,
+                )
+
     def mark_files_verified(self, intent_id: str) -> None:
         with self._connect_to_database() as connection:
             with _transaction(connection):
@@ -449,6 +465,8 @@ def _validate_changes(changes: list[dict[str, object]]) -> list[dict[str, object
             "old_values": dict(old_values),
             "requested_values": dict(requested_values),
         }
+        if raw_change.get("file_before"):
+            change["file_before"] = list(raw_change["file_before"])
         if isinstance(raw_change.get("text_correction_write"), Mapping):
             change["text_correction_write"] = dict(raw_change["text_correction_write"])
         normalized.append(change)
@@ -502,6 +520,41 @@ def _narrow_changes_sql() -> str:
     """
 
 
+# A file left alone carries its reason, every other change stays; no file keeps its size and time from before the save.
+_SETTLED_CHANGE_SQL = """(change - 'file_before') || case when %(reasons)s::jsonb -> (change ->> 'path') is null
+                then '{}'::jsonb
+                else jsonb_build_object('left_alone', %(reasons)s::jsonb -> (change ->> 'path')) end"""
+
+
+def _settle_failed_save_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set updated_at = now(), changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+            )
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
+def _leave_files_alone_sql() -> str:
+    return f"""
+        update library.tag_edit_intents
+        set status = 'recovery_failed', updated_at = now(),
+            last_error = 'A file whose tag write broke off, or may have, is left alone.',
+            changes = (
+              select jsonb_agg({_SETTLED_CHANGE_SQL} order by position)
+              from jsonb_array_elements(changes) with ordinality as recorded(change, position)
+              where %(reasons)s::jsonb -> (change ->> 'path') is not null
+            )
+        where id = %(intent_id)s::uuid
+          and status in ('prepared', 'files_verified', 'recovery_failed')
+        returning id::text as id
+    """
+
+
 def _mark_files_verified_sql() -> str:
     return """
         update library.tag_edit_intents
@@ -540,9 +593,13 @@ def _mark_terminal_sql() -> str:
 
 
 def _mark_recovery_failed_sql() -> str:
+    # Verified files were written whole. The status says so no longer, so their record must not raise the question.
+    narrowed = _NARROWED_CHANGES_SQL.replace(
+        "jsonb_agg(change ", "jsonb_agg(case when status = 'files_verified' then change - 'file_before' else change end ",
+    )
     return f"""
         update library.tag_edit_intents
-        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{_NARROWED_CHANGES_SQL}
+        set status = 'recovery_failed', updated_at = now(), last_error = %(last_error)s,{narrowed}
         where id = %(intent_id)s::uuid
           and status in ('prepared', 'files_verified', 'recovery_failed')
         returning id::text as id

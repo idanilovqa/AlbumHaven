@@ -40,7 +40,7 @@ def drain(config: Mapping[str, object]) -> int:
         with connection.transaction():
             _report_stuck(connection, config)
         with connection.transaction():
-            connection.execute(inventory_publication_advisory_lock_sql())
+            connection.execute(inventory_publication_advisory_lock_sql(caller="rule_intents"))
             applied, applied_overrides = apply_pending_intents(connection)
     # The Rules showed these as pending; now they are stored, or failed (as after a direct write).
     invalidate_postgres_utility_projection_cache(database_url=database_url, kinds=("rules",))

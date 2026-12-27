@@ -1133,6 +1133,7 @@ def repair_lost_text_credits_on_startup(app, seen: dict[str, int] | None = None)
             root_id=root_id,
             active_file_entries=entries,
             rebase_under_lock=rederive_latest,
+            caller="credit_repair",
         )
         republished += len(entries)
         app.logger.info(

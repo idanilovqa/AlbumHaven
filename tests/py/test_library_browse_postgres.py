@@ -328,7 +328,7 @@ class _InventoryAwareConnection:
             return self._delegate.__exit__(exc_type, exc, traceback)
         return False
 
-    def execute(self, sql, params=None):
+    def execute(self, sql, params=None, **options):
         sql_text = " ".join(str(sql).split()).lower()
         normalized_params = dict(params or {})
         if "ignored_version_state as" in sql_text and "manual_version_state as" in sql_text:
@@ -342,7 +342,7 @@ class _InventoryAwareConnection:
             return _InventoryCursor(rows=self._state["non_album_candidates"])
         if self._active_delegate is None:
             raise AssertionError(f"Unexpected non-inventory SQL: {sql_text[:160]}")
-        return self._active_delegate.execute(sql, params)
+        return self._active_delegate.execute(sql, params, **options)
 
 
 @pytest.fixture(autouse=True)
@@ -19342,8 +19342,8 @@ def test_live_targeted_publication_keeps_another_writers_album_change_queued(
         def __getattr__(self, name):
             return getattr(self._connection, name)
 
-        def execute(self, sql, params=None):
-            result = self._connection.execute(sql, params)
+        def execute(self, sql, params=None, **options):
+            result = self._connection.execute(sql, params, **options)
             if not journaled and 'local_relation_dirty_albums' in str(sql) and 'album_id>0' in str(sql):
                 journaled.append(True)
                 with isolatedPostgres._connect(fixture.setup_url) as writer:

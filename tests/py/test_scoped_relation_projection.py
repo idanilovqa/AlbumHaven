@@ -563,7 +563,8 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
                     {'entry_key': 'guest alias', 'payload': 'Guest Canonical'}]
 
     class Connection:
-        def execute(self, sql, params):
+        def execute(self, sql, params, *, prepare):
+            assert prepare is False, "planned for its own names, not kept for every list of names"
             assert 'local_relation_projection_entries' in sql
             assert "section='alias_to_canonical'" in sql
             assert 'entry_key=any' in sql

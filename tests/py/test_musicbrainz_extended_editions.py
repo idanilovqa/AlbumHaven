@@ -66,6 +66,10 @@ def test_a_disc_of_live_takes_only_their_recordings_name_so_is_a_bonus_disc():
     for track in split["media"][1]["tracks"]:
         track["recording_note"] = "live, 1997-05-03: Harbour Hall"
     assert _main(split) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+    # A new mix of the album is still its songs.
+    for track in split["media"][1]["tracks"]:
+        track["recording_note"] = "2011 mix"
+    assert _main(split)["main_disc_count"] == 2
 
 
 def test_a_group_browse_reads_each_recordings_note():

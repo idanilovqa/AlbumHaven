@@ -2633,7 +2633,9 @@ def _standard_song(track: dict[str, object], song: dict[str, object]) -> bool:
 
 
 def _take_kinds(track: dict[str, object]) -> set[str]:
-    return version_kinds(f"{track.get('title') or ''} ({track.get('recording_note') or ''})")
+    """The versions the title names, and the other performance the recording's note does. A note of another mix
+    ("2011 mix", "5.1 mix") is a new edition's sound of the same song."""
+    return version_kinds(track.get("title")) | version_kinds(f"({track.get('recording_note') or ''})") - {"remix"}
 
 
 def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[str, object] | None,

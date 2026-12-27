@@ -317,8 +317,8 @@ def _tracks_in_several_files(local_tracks: list[dict[str, object]], remote_track
                              ) -> list[tuple[range, int]]:
     """Some of the release's tracks each in two or more files, the rest a file each, all in order (matcher 18): every
     track as long as its files together within 1 % or 3 s, and at least 60 % of the tracks, three or more, named by each
-    of their files ("Low Suite (Harbour)" for "Harbour", "Harbour, Movement 2" for "Harbour (Movements 1 & 2)"). Every track is
-    returned with its files, also one of a single file: its place among the others shows whose song it is."""
+    of their files ("Low Suite (Harbour)" for "Harbour", "Harbour, Movement 2" for "Harbour (Movements 1 & 2)").
+    Every track is returned with its files, also one of a single file: its place shows whose song it is."""
     seconds = [_seconds(track, "duration_seconds") for track in local_tracks]
     lengths = [_seconds(track, "length") for track in remote_tracks]
     if not 3 <= len(lengths) < len(seconds) or not all(seconds) or not all(lengths):

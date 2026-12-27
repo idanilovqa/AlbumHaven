@@ -4,10 +4,10 @@
 //   the bonus songs together; a reload and a full rescan keep it joined.
 // - 035: Log History holds one entry for the join naming the bonus files, its Undo gives the bonus album its songs
 //   back, and a full rescan does not join them again.
-// - 042/043/044: Album Details shows the joined bonus songs apart from the album's own, at PC width and at 390 px:
+// - 045/046/047: Album Details shows the joined bonus songs apart from the album's own, at PC width and at 390 px:
 //   as the edition's bonus disc ("CD 2 • Bonus Disc"), as a headed subsection numbered on (four or more), or
 //   closing the track list numbered on without a heading (one to three). No bonus song sits inside the main list.
-//   043 is an album of eleven songs with a card of four tagged "Bonus EP": one card after the join, both back
+//   046 is an album of eleven songs with a card of four tagged "Bonus EP": one card after the join, both back
 //   after Undo.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
@@ -26,8 +26,8 @@ let fixture = null;
 let coverPassScope = null;
 // The albums a case's title names; every other case has the two-song bonus album.
 const FIXTURE_ALBUMS = [
-  ['FTC-MBID-042', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
-  ['FTC-MBID-043', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
+  ['FTC-MBID-045', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
+  ['FTC-MBID-046', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
 ];
 
 async function rescan(galleryActions, appBarActions) {
@@ -205,7 +205,7 @@ test('FTC-MBID-035 Log History names the joined bonus files, and its Undo gives 
     });
   });
 
-test('FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after the album\'s songs, at PC width and at 390 px', tag,
+test('FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after the album\'s songs, at PC width and at 390 px', tag,
   async ({ page, galleryActions, appBarActions, stepLogger }) => {
     test.setTimeout(600000);
     const albums = artistAlbums({ page, galleryActions });
@@ -233,7 +233,7 @@ test('FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after t
     }
   });
 
-test('FTC-MBID-043 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back', tag,
+test('FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back', tag,
   async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityLogHistoryActions, stepLogger }) => {
     test.setTimeout(900000);
     const albums = artistAlbums({ page, galleryActions });
@@ -270,7 +270,7 @@ test('FTC-MBID-043 a card of four bonus songs joins its album of eleven: one car
     });
   });
 
-test('FTC-MBID-044 one to three joined bonus songs close the album\'s track list, numbered on, without a heading, at PC width and at 390 px', tag,
+test('FTC-MBID-047 one to three joined bonus songs close the album\'s track list, numbered on, without a heading, at PC width and at 390 px', tag,
   async ({ page, galleryActions, appBarActions, stepLogger }) => {
     test.setTimeout(600000);
     const albums = artistAlbums({ page, galleryActions });

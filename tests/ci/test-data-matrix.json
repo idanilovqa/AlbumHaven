@@ -123523,7 +123523,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
-    "case": "FTC-MBID-042 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px",
+    "case": "FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -123542,8 +123542,8 @@
       "bonus-disc-heading-and-length-lines-at-pc-and-390"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:ftc-mbid-042",
-      "filesystemCopy": "media/cases/ftc-mbid-042"
+      "databaseIdentity": "case:ftc-mbid-045",
+      "filesystemCopy": "media/cases/ftc-mbid-045"
     },
     "ownerApproval": "approved"
   },
@@ -123551,7 +123551,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
-    "case": "FTC-MBID-043 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
+    "case": "FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -123571,8 +123571,8 @@
       "bonus-join-undo-restores-both-cards"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:ftc-mbid-043",
-      "filesystemCopy": "media/cases/ftc-mbid-043"
+      "databaseIdentity": "case:ftc-mbid-046",
+      "filesystemCopy": "media/cases/ftc-mbid-046"
     },
     "ownerApproval": "approved"
   },
@@ -123580,7 +123580,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
-    "case": "FTC-MBID-044 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
+    "case": "FTC-MBID-047 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -123599,8 +123599,8 @@
       "no-bonus-song-inside-main-list"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:ftc-mbid-044",
-      "filesystemCopy": "media/cases/ftc-mbid-044"
+      "databaseIdentity": "case:ftc-mbid-047",
+      "filesystemCopy": "media/cases/ftc-mbid-047"
     },
     "ownerApproval": "approved"
   },

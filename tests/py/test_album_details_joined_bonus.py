@@ -45,6 +45,19 @@ def test_a_bonus_disc_the_edition_does_not_name_bears_its_album_s_own_name_or_bo
         assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
 
 
+def test_a_disc_with_a_name_of_its_own_bears_that_name_and_never_bonus_disc_beside_it():
+    for own, edition, shown in (
+            ("Lantern Sessions", "Bonus Disc", "Lantern Sessions"),
+            ("Lantern Sessions", "Lanternes", "Lantern Sessions"),
+            ("Lantern Sessions (Bonus Disc)", None, "Lantern Sessions"),
+            ("Lantern Sessions [Bonus CD]", "Bonus CD", "Lantern Sessions"),
+            ("The Glasswork Tapes", None, "The Glasswork Tapes"),
+            ("Glasswork (Bonus Disc)", "Harbour Sessions", "Harbour Sessions"),
+            ("Glasswork (Deluxe Edition)", None, "Bonus Disc")):
+        bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=own, disc_title=edition, main_title="Glasswork"))
+        assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4, own
+
+
 def test_without_an_edition_the_songs_stand_in_the_order_of_their_own_numbers():
     joined = [{**item, "position": None, "release_mbid": None, "track_number": number}
               for item, number in zip(_joined(4), (14, 12, 15, 13))]

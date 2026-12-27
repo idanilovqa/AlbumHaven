@@ -156,6 +156,69 @@ def test_a_later_main_disc_in_a_folder_of_its_own_is_no_bonus_disc():
     assert [item["bonus_disc"] for item in parts(None, "Glasswork Bonus")] == [2]
 
 
+NAMED = "Lantern Sessions"  # An extra disc with a name of its own.
+IN_THE_ALBUM = "Orrin Vale/Glasswork/Lantern Sessions"
+
+
+def _in(folder, songs=BONUS):
+    return [{**song, "folder": folder} for song in songs]
+
+
+def _named_disc(title, *, songs=BONUS, position=2):
+    """An edition whose disc ``position`` has a title and other song titles than the files (another language)."""
+    edition = _release("00000000-0000-4000-8000-000000000036", MAIN)
+    disc = {"position": position, "title": title, "tracks": [
+        {"position": place, "title": f"Verre {place}", "length": 900_000 + place, "recording_id": f"verre-{place}"}
+        for place, _song in enumerate(songs, start=1)]}
+    if position == 1:
+        edition["media"][0]["position"] = 2
+    return {**edition, "media": sorted([*edition["media"], disc], key=lambda medium: medium["position"])}
+
+
+def test_an_extra_disc_with_a_name_of_its_own_in_the_album_s_folder_joins_the_album():
+    decision = _pair(_in(IN_THE_ALBUM), OWN, title=NAMED)
+    assert decision == {"bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None,
+                        "release_mbid": None, "bonus_disc": 2, "bonus_places": None}
+    # The album's own songs in a disc folder: the album's folder is the one above it.
+    main = _in("Orrin Vale/Glasswork (2004)/CD1", MAIN)
+    assert _pair(_in("Orrin Vale/Glasswork (2004)/CD2 - Lantern Sessions"), OWN, title=NAMED, main=main)["state"] == "joined"
+
+
+def test_an_album_beside_another_or_under_the_artist_s_own_folder_is_not_its_disc():
+    for folder in ("Orrin Vale/Lantern Sessions", "Orrin Vale/Glasswork", "Orrin Vale/Glasswork II", None):
+        assert _pair(_in(folder), OWN, title=NAMED)["reason"] == "not_on_one_edition", folder
+    # Only some of the songs are in the album's folder.
+    split = [*_in(IN_THE_ALBUM)[:2], *_in("Orrin Vale/Lantern Sessions")[2:]]
+    assert _pair(split, OWN, title=NAMED)["reason"] == "not_on_one_edition"
+    # Songs that lie loose in the artist's folder make it no album's folder.
+    loose = _in("Orrin Vale", MAIN)
+    assert _pair(_in("Orrin Vale/Lantern Sessions"), OWN, title=NAMED, main=loose)["reason"] == "not_on_one_edition"
+    # The album's own title with an edition is no name of a disc.
+    assert _pair(_in(IN_THE_ALBUM), OWN, title="Glasswork (Remastered)")["reason"] == "not_on_one_edition"
+
+
+def test_an_extra_disc_an_edition_names_joins_the_album_though_its_song_titles_pair_with_nothing():
+    decision = _pair(BONUS, _named_disc("Lántern sessions"), title=NAMED)
+    assert (decision["state"], decision["main_album_id"], decision["bonus_disc"]) == ("joined", 1, 2)
+    assert decision["release_mbid"] is None and decision["bonus_places"] is None
+    # Another name, another number of songs, or the first disc says nothing.
+    for edition in (_named_disc("Harbour Sessions"), _named_disc(NAMED, songs=_songs(13, 5)),
+                    _named_disc(NAMED, position=1)):
+        assert _pair(BONUS, edition, title=NAMED)["reason"] == "not_on_one_edition"
+
+
+def test_neither_folder_nor_name_joins_against_the_edition_or_two_main_discs():
+    strange = [{**song, "title": f"Unlisted take {song['id']}", "duration_seconds": 900 + 40 * song["id"]}
+               if song["id"] <= 2 else song for song in MAIN]
+    assert _pair(_in(IN_THE_ALBUM), main=strange, title=NAMED)["reason"] == "not_on_one_edition"
+    for edition in (_two_discs("00000000-0000-4000-8000-000000000026"), _named_disc(NAMED)):
+        decided = bonus_join_decisions(
+            [_album(1, "Glasswork", MAIN), _album(2, NAMED, _in(IN_THE_ALBUM))],
+            [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
+            {edition["id"]: edition})
+        assert [(item["bonus_album_id"], item["reason"]) for item in decided] == [(2, "main_disc")]
+
+
 def test_two_bonus_albums_numbered_on_from_each_other_both_join_the_main_album():
     second = [{**song, "track_number": song["id"]} for song in _songs(17, 3)]
     edition = _release(EXPANDED["id"], MAIN + BONUS + second)

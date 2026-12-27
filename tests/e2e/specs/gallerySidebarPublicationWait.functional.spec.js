@@ -27,14 +27,17 @@ async function expectAlbumShown(galleryPage) {
   await expect(galleryPage.albumCard.detailsButtonByArtistAndAlbum(ARTIST, ALBUM)).toBeVisible();
 }
 
-function isTreeRead(url) {
-  return new URL(url).searchParams.get('payload_tier') === 'sidebar';
+// Every way the page reads the tree: the view's whole tree (sidebar), the tree left out of the first page
+// (artist_tree) and the windows of the library's own tree, which have an address of their own. The header marks the
+// reads that are for the tree alone, whatever address a later change gives them.
+function isTreeRead(response) {
+  const { pathname, searchParams } = new URL(response.url());
+  return pathname === '/library/artist-tree'
+    || ['sidebar', 'artist_tree'].includes(searchParams.get('payload_tier'))
+    || response.request().headers()['x-album-haven-view-purpose'] === 'artist-tree';
 }
 
-// The library's own tree is read a window at a time, from an address of its own.
-function isTreeWindowRead(url) {
-  return new URL(url).pathname === '/library/artist-tree';
-}
+const artistsListed = (body) => (body?.artists_sidebar ?? body?.artists)?.map((item) => item.artist);
 
 test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once', {
   tag: '@area:gallery-search',
@@ -45,8 +48,8 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
   page.on('response', (response) => {
     const url = response.url();
     const pathname = new URL(url).pathname;
-    if (pathname !== '/status' && !isTreeRead(url)) return;
-    const event = { kind: pathname === '/status' ? 'status' : 'tree', status: response.status(), body: null };
+    if (pathname !== '/status' && !isTreeRead(response)) return;
+    const event = { kind: pathname === '/status' ? 'status' : 'tree', url, status: response.status(), body: null };
     events.push(event);
     event.read = response.json().then((body) => { event.body = body; }, () => {});
   });
@@ -77,7 +80,7 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
     }).toBeGreaterThanOrEqual(WAITING_POLLS);
     expect(statusesAfter(pendingIndex).map((event) => event.body.gallery_publication_revision))
       .toEqual(statusesAfter(pendingIndex).map(() => missed));
-    expect(treeReads(), 'No tree read while the scope stays unpublished.').toHaveLength(1);
+    expect(treeReads().map((event) => event.url), 'No tree read while the scope stays unpublished.').toHaveLength(1);
     await expectAlbumShown(galleryActions.galleryPage);
   });
 
@@ -97,10 +100,10 @@ test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is publish
     expect(published, 'A status poll reported the later publication.').toBeGreaterThan(0);
     const before = events.slice(0, published).filter((event) => event.kind === 'tree');
     const firstAfter = events.slice(published).find((event) => event.kind === 'tree');
-    expect(before, 'Only the pending read came before the publication.').toHaveLength(1);
+    expect(before.map((event) => event.url), 'Only the pending read came before the publication.').toHaveLength(1);
     expect(firstAfter?.status, 'The first read after the publication answers the tree.').toBe(200);
     await firstAfter.read;
-    expect(firstAfter.body?.artists_sidebar?.map((item) => item.artist)).toContain(ARTIST);
+    expect(artistsListed(firstAfter.body)).toContain(ARTIST);
   });
   await appBarActions.waitForIncrementalScanComplete();
 });
@@ -124,8 +127,8 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
     if (!recording) return;
     const url = response.url();
     const pathname = new URL(url).pathname;
-    if (pathname !== '/status' && !isTreeRead(url) && !isTreeWindowRead(url)) return;
-    const event = { kind: pathname === '/status' ? 'status' : 'tree', status: response.status(), body: null };
+    if (pathname !== '/status' && !isTreeRead(response)) return;
+    const event = { kind: pathname === '/status' ? 'status' : 'tree', url, status: response.status(), body: null };
     events.push(event);
     event.read = response.json().then((body) => { event.body = body; }, () => {});
   });

@@ -806,17 +806,24 @@ function promoteVisibleMobileDialogs() {
   }
 }
 
+// An open album's tab title is its header's own text, "Artist • Title": the artist and title Album Details shows
+// (a MusicBrainz correction where one is shown, else the tags), without the edition its header shows as a label.
+function albumPageTabTitle(album) {
+  if (!album) return '';
+  const title = String(album.display_title || album.display_name || album.name || '').trim();
+  const artist = String(typeof albumDisplayArtist === 'function' ? albumDisplayArtist(album) || '' : '').trim();
+  return [artist, title].filter(Boolean).join(' • ');
+}
+
 // Owner 2026-11-17: the browser tab names what is on screen and follows every navigation: the open page
 // (Cover Look Up, Album Details, Settings, a collection), else the gallery's artist or search, else the app.
 function currentAlbumHavenPageTitle() {
   const active = usesMobilePageLayout() ? mobilePageState.pages.at(-1) : null;
-  if (active) return active.title;
+  const shownAlbum = () => albumPageTabTitle(typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null);
+  if (active) return active.kind === 'album' ? shownAlbum() || active.title : active.title;
   const open = id => document.getElementById(id)?.hidden === false;
   if (open('cover-lookup-modal')) return 'Cover Art Look Up';
-  if (open('track-modal')) {
-    const album = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
-    return String(album?.display_name || album?.name || 'Album');
-  }
+  if (open('track-modal')) return shownAlbum() || 'Album';
   if (open('utility-modal')) return 'Settings';
   if (open('non-album-modal')) return String(state.ui?.nonAlbumCollectionName || '').trim() || 'Loose Tracks';
   const query = String(state.view?.query || '').trim();

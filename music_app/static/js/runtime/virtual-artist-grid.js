@@ -3138,6 +3138,11 @@ class VirtualArtistGrid {
     }
     this.lastKey = rangeKey;
 
+    // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
+    // taller than its estimate would push the view down. The card in view is held across such a draw.
+    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureScrollAnchor()
+      : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
       ? Math.max(0, Math.max(this.totalHeight, this._heldContentBottom) - visible[visible.length - 1].bottom)
@@ -3162,6 +3167,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
+    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -3867,6 +3873,22 @@ class VirtualArtistGrid {
     } else {
       this.stabilizeScrollAfterMeasurement(preservedAnchor);
     }
+  }
+
+  // Whether the window to draw holds a row above the view that has not been measured: only the window's own rows
+  // above the view are looked at.
+  drawsUnmeasuredRowAboveView(visible, start, end, viewportTop) {
+    return visible.some((section) => {
+      const range = this.getVisibleBlockRange(section, start, end);
+      if (!range) return false;
+      const contentTop = section.top + this.sectionHeaderHeight;
+      for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
+        if (contentTop + (section.blockOffsets[index] || 0) >= viewportTop) return false;
+        const measureKey = String(section.blockMeasureKeys?.[index] || '');
+        if (!measureKey || section.measuredBlockKeys?.[index] !== measureKey) return true;
+      }
+      return false;
+    });
   }
 
   getVisibleBlockRange(section, start, end) {

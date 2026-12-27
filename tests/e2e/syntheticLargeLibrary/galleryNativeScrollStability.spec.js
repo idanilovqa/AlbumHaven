@@ -210,3 +210,29 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stabili
     });
   });
 });
+
+// Deep in the gallery, the rows above the view have never been drawn. Wheeling up draws them, some taller than the
+// height the gallery estimated; the card in view must follow the wheel alone. Each stretch ends at rest, where the
+// gallery measures what it drew. A failure prints the evidence: the displacement against the commanded distance is
+// the size of the jump.
+test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before', () => {
+  test.use({ viewport: { width: 1280, height: 844 }, isMobile: false, hasTouch: false });
+
+  test('desktop Cards follow the wheel alone while rows first drawn above the view take their real height', async ({
+    galleryActions, navigationPanelActions, page,
+  }, testInfo) => {
+    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, false, 'cards');
+    const box = await ui.galleryScroll.boundingBox();
+    if (!box) throw new Error('Gallery scroll surface is not visible.');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const [stretches, steps, wheel] = [14, 4, 96];
+    for (let stretch = 0; stretch < stretches; stretch += 1) {
+      await observeGesture(ui, testInfo, `cards-desktop-wheel-up-stretch-${stretch + 1}`, -1, steps * wheel, wheel, async () => {
+        for (let step = 0; step < steps; step += 1) {
+          await page.mouse.wheel(0, -wheel);
+          await ui.waitForAnimationFrame();
+        }
+      });
+    }
+  });
+});

@@ -162,14 +162,11 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
 def test_correction_refresh_contract_reads_only_changed_albums_at_production_album_count(monkeypatch):
     started: list[tuple] = []
 
-    class _CapturedThread:
-        def __init__(self, *, target, args, **_kwargs):
-            self.call = (target, args)
+    class _CapturedExecutor:
+        def submit(self, target, *args):
+            started.append((target, args))
 
-        def start(self):
-            started.append(self.call)
-
-    monkeypatch.setattr(corrections.threading, "Thread", _CapturedThread)
+    monkeypatch.setattr(corrections, "_REFRESH_EXECUTOR", _CapturedExecutor())
     monkeypatch.setattr(corrections, "_REFRESH_ENABLED", {URL})
     monkeypatch.setattr(corrections, "_REFRESH_RUNNING", {})
     monkeypatch.setattr(corrections, "_ON_CHANGE", {URL: lambda _keys: None})

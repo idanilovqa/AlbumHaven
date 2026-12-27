@@ -223,6 +223,37 @@ def test_background_refreshes_run_only_where_enabled_and_fold_requests_into_one_
     assert runs == ["postgresql://s4", "postgresql://s4"]
 
 
+def test_a_save_hands_its_refresh_to_a_waiting_thread_and_starts_none(monkeypatch):
+    """Starting a thread costs the save milliseconds: it waits until the new thread has run."""
+    import threading
+
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    refreshed = []
+    monkeypatch.setattr(store, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(store.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: refreshed.append(threading.get_ident()) or 0)
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", {"postgresql://s4"})
+    monkeypatch.setattr(store, "_REFRESH_RUNNING", {})
+    started, start = [], threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self.name) or start(self))
+
+    def saved():
+        store.schedule_correction_refresh("postgresql://s4", after_seconds=store.AFTER_SAVE_SECONDS)
+        for _ in range(100):
+            if not store._REFRESH_RUNNING:
+                return
+            threading.Event().wait(0.05)
+
+    saved()  # the application's own start does this before the first save
+    del started[:]
+    saved()
+    saved()
+
+    assert started == [], "A save started a thread."
+    assert len(refreshed) == 3 and len(set(refreshed)) == 1 and refreshed[0] != threading.get_ident()
+
+
 def test_a_starts_refresh_waits_for_the_first_pages_then_runs_and_a_saves_never_waits_for_requests(monkeypatch):
     """Started at once, the refresh of a start read the database beside the start's first pages."""
     import threading

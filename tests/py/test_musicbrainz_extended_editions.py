@@ -1,6 +1,6 @@
 """Which discs of an edition are the main album, read from the release group's editions (matcher 17): a later disc
-is a bonus disc only when the discs before it already hold every song of the standard edition and it holds none of
-them; a disc MusicBrainz titles as a bonus stays one. Names, ids and lengths invented."""
+goes on with the album only when it adds songs of the standard edition that no disc before it holds; a disc
+MusicBrainz titles as a bonus stays one. Names, ids and lengths invented."""
 from __future__ import annotations
 
 from music_app.services.musicbrainz_release_identity import edition_main_discs, main_disc_count
@@ -63,6 +63,29 @@ def test_the_same_songs_as_the_editions_own_recordings_are_still_the_albums_song
     # A remaster lists its own recordings: the titles carry it.
     remaster = _edition(5, SONGS[:4], SONGS[4:], own_recordings=True)
     assert _main(remaster) == {"main_disc_count": 2, "source": "extended_edition"}
+
+
+def test_a_later_disc_repeating_album_songs_the_first_disc_holds_is_a_bonus_disc():
+    # Other takes under the songs' own titles (an acoustic disc, an audiobook of the album), or the same recordings.
+    retaken = _edition(7, SONGS, SONGS[:3] + EXTRAS, own_recordings=True)
+    assert _main(retaken) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+    repeated = _edition(8, SONGS, [SONGS[2]] + EXTRAS)
+    assert _main(repeated) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+
+
+def test_one_song_the_first_disc_lacks_among_a_discs_extras_makes_no_main_disc():
+    # The standard edition closes with a song the longer edition moved to its disc of extras.
+    moved = _edition(9, SONGS[:7], [SONGS[7]] + EXTRAS)
+    assert _main(moved) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+    # Two such songs, or one that is half of its disc, are the album going on.
+    assert _main(_edition(10, SONGS[:6], SONGS[6:] + EXTRAS))["main_disc_count"] == 2
+    assert _main(_edition(11, SONGS[:7], [SONGS[7], EXTRAS[0]])) == {"main_disc_count": 2, "source": "extended_edition"}
+
+
+def test_an_edition_listing_the_album_as_other_tracks_keeps_every_disc():
+    # The standard edition's songs are not found on it (the album cut into other tracks): no disc is told apart.
+    recut = _edition(12, EXTRAS[:2], EXTRAS[2:])
+    assert _main(recut) == {"main_disc_count": 2, "source": "extended_edition"}
 
 
 def test_a_disc_titled_as_a_bonus_stays_one_whatever_it_holds():

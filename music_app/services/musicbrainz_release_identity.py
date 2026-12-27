@@ -2578,11 +2578,14 @@ def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[s
                        local_count: int) -> dict[str, object] | None:
     """How many discs of the matched edition are the main album, from the release group's editions (their media
     with each track's title and recording). The standard edition is the earliest official one of those with the
-    fewest discs. A later disc is a bonus disc when MusicBrainz titles it one ("medium_titles"), or when the discs
-    before it already hold every song of the standard edition and it holds none ("standard_edition_songs"); the
-    main album ends at the last disc that is none, every disc of an edition that spreads the album's songs over its
-    discs ("extended_edition"). None: the edition is not listed with as many discs as the local album, or is itself
-    one of the fewest discs (the other evidence counts it)."""
+    fewest discs. A later disc goes on with the album when it adds songs of the standard edition that no disc
+    before it holds: two, or one that is half of the disc. Any other later disc is a bonus disc
+    ("standard_edition_songs": songs the album lacks, or its songs again as other takes), as is one MusicBrainz
+    titles so ("medium_titles"). The main album ends at the last disc going on with it, every disc of an edition
+    that spreads the album's songs over its discs ("extended_edition"). An edition holding under half of the
+    standard edition's songs lists the album as other tracks: only a titled disc is told apart. None: the edition
+    is not listed with as many discs as the local album, or is itself one of the fewest discs (the other evidence
+    counts it)."""
     listed = [edition for edition in editions or [] if edition.get("media")]
     own = next((edition for edition in listed if edition.get("id") == (matched or {}).get("id")), None)
     if own is None or local_count < 2 or len(own["media"]) != local_count:
@@ -2598,13 +2601,16 @@ def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[s
         return None
     titled = {medium.get("position"): bool(_BONUS_MEDIUM.search(str(medium.get("title") or "")))
               for medium in (matched or {}).get("media") or []}
+    holds = [{number for number, song in enumerate(songs)
+              if any(_standard_song(track, song) for track in medium.get("tracks") or [])} for medium in own["media"]]
+    recut = 2 * len(set().union(*holds)) < len(songs)
     held: set[int] = set()
     main, reasons = 1, {}
-    for index, medium in enumerate(own["media"], start=1):
-        here = {number for number, song in enumerate(songs)
-                if any(_standard_song(track, song) for track in medium.get("tracks") or [])}
+    for index, (medium, here) in enumerate(zip(own["media"], holds), start=1):
+        added = len(here - held)
+        goes_on = recut or added >= 2 or (added and 2 * added >= len(medium.get("tracks") or []))
         reason = None if index == 1 else "medium_titles" if titled.get(medium.get("position")) \
-            else "standard_edition_songs" if len(held) == len(songs) and not here else None
+            else None if goes_on else "standard_edition_songs"
         if reason is None:
             main = index
         reasons[index] = reason

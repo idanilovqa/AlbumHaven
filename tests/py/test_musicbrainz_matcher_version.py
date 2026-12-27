@@ -16,7 +16,7 @@ from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOP
 PINNED_VERSION = 17
 # 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
 # 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
-PINNED_FINGERPRINT = "688e35f26c31cf6f08ba987ae2f8ecbb051bab32eb532c1afc8176abf37e597d"
+PINNED_FINGERPRINT = "0fad0773597a90f21fd36fa8044ced110a0fd75b5857e69ccc7e9274efd2463c"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

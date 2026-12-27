@@ -1407,6 +1407,71 @@ test('a change shared by every track of an album is one row, a run of tracks one
   assert.deepEqual(post[2].rows.map((row) => [row.album_key, row.track_number]), [['machine', 1], ['machine', 2], ['machine', 3]]);
 });
 
+// A queue whose album has undone changes: `rows` in the case kind.
+const undoneContext = (rows, decided, extra = {}) => queueContext({
+  'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
+    { ...ALBUM, album_key: 'night', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9, rows }], next_after: null } },
+  'POST /api/musicbrainz/corrections/rows/redo': { status: 200, body: { decided } }, ...extra });
+
+async function clickRedo(context, html) {
+  const id = html.match(/data-edits-queue-row-action="redo" data-edits-queue-row-id="([^"]+)"/)[1].replace(/&quot;/g, '"');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'redo', 'data-edits-queue-row-id': id }),
+    preventDefault() {} });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('an undone row offers Redo, which applies its change again: the row reads Applied with its Undo', async () => {
+  const undone = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' };
+  const { context, detail, requests } = undoneContext([undone, titleRow(6, 'slow tide', 'Slow Tide')], 1);
+  await context.loadUtilityEditsQueue(true);
+  const row = shownRow(detail.innerHTML, 'quay dusk');
+  assert.match(row, /ui-status-badge[^>]*>Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
+  assert.doesNotMatch(row, /data-edits-queue-row-action="undo"/);
+
+  await clickRedo(context, row);
+
+  const posts = requests.filter(([method]) => method === 'POST');
+  assert.deepEqual(posts, [['POST', '/api/musicbrainz/corrections/rows/redo', { section: 'applied', rows: [picked(undone, 'night')] }]]);
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 1, 'the list stays where it is: only its counts are read again');
+  const after = shownRow(detail.innerHTML, 'quay dusk');
+  assert.match(after, /ui-status-badge[^>]*>Applied<[\s\S]*data-edits-queue-row-action="undo"/);
+  assert.doesNotMatch(after, /edits-queue-row--undone|action="redo"/);
+});
+
+test('Redo brings what Undo took together: an album\'s own fields, and only those undone', async () => {
+  const field = (name, from, to, state) => ({ ...titleRow(0, from, to), field: name, disc_number: 0, state });
+  const { context, detail, requests } = undoneContext([field('album', 'night ferry', 'Night Ferry', 'undone'),
+    field('year', '1998', '1997', 'undone'), field('album_artist', 'harbor lights', 'Harbor Lights', 'applied'),
+    { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' }], 2);
+  await context.loadUtilityEditsQueue(true);
+
+  await clickRedo(context, shownRow(detail.innerHTML, 'night ferry'));
+
+  const [, , body] = requests.find(([method]) => method === 'POST');
+  assert.deepEqual(body.rows.map((row) => row.field).sort(), ['album', 'year']);
+});
+
+test('a change that is no longer suggested says so on Redo, and the queue is read again', async () => {
+  const { context, detail, requests, toasts } = undoneContext([{ ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone' }], 0);
+  await context.loadUtilityEditsQueue(true);
+
+  await clickRedo(context, detail.innerHTML);
+
+  assert.ok(toasts.some(([tone, message]) => tone === 'info' && /no longer suggested/.test(message)));
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 2);
+});
+
+test('Redo is off without the review capability, and for a CUE sheet where files may not be written', async () => {
+  const button = (context, row) => context.buildEditsQueueRowActionsHtml(row).match(/<button[^>]*data-edits-queue-row-action="redo"[^>]*>/)[0];
+  const row = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone', id: 'x' };
+  const cue = { ...row, kind: 'one_file_cue', field: 'cue' };
+  assert.doesNotMatch(button(loadContext().context, row), / disabled/);
+  assert.match(button(loadContext({ owner: false }).context, row), / disabled/);
+  assert.match(button(loadContext().context, cue), / disabled/);
+  assert.doesNotMatch(button(loadContext({ allowed: ['library.files.edit_tags'] }).context, cue), / disabled/);
+});
+
 test('the Source column links each release by its service icon alone, and no row names its source in text', async () => {
   const { context, detail } = reviewFiveContext();
   await context.loadUtilityEditsQueue(true);

@@ -1653,6 +1653,86 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
 });
 
+// Redo of an undone change, in the queue and in Problematic Files.
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
+  const change = (n, state, from, to) => ({ kind: 'case', field: 'title', label: `Track ${n} title`, disc_number: 1, track_number: n,
+    track_title: from, current_value: from, proposed_value: to, mode: 'auto', state });
+  const rows = [change(1, 'undone', 'lantern song', 'Lantern Song'), change(2, 'applied', 'quiet water', 'Quiet Water')];
+
+  test(`Redo stands at full strength in an undone, dimmed row and applies its change again, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate(async (given) => {
+      window.sent = [];
+      window.fetch = async (url, options = {}) => {
+        if (options.method === 'POST') {
+          window.sent.push([url, JSON.parse(options.body)]);
+          return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} },
+          applied: { kinds: [{ kind: 'case', albums: 1, rows: 2 }], pages: { case: { next_after: null, albums: [{ album_key: 'ferry',
+            album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9, rows: given }] } } } } }) };
+      };
+      await loadUtilityEditsQueue(true);
+    }, rows);
+    const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
+    const redo = row.getByRole('button', { name: 'Redo', exact: true });
+    // How strongly an element is drawn: its own opacity and that of everything around it.
+    const strength = (locator) => locator.evaluate((node) => {
+      let shown = 1;
+      for (let at = node; at instanceof Element; at = at.parentElement) shown *= Number(getComputedStyle(at).opacity);
+      return shown;
+    });
+    await expect(redo).toBeEnabled();
+    expect(await strength(redo)).toBe(1);
+    expect(await strength(row.locator('.ui-status-badge'))).toBeCloseTo(0.6);
+    expect(await strength(row.locator('.alert-label').filter({ visible: true }).first()), 'the change itself').toBeCloseTo(0.6);
+    expect(await strength(page.locator('[data-edits-queue-row]', { hasText: 'Quiet Water' }).locator('.ui-status-badge'))).toBe(1);
+
+    await redo.click();
+
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(row.getByRole('button')).toHaveText(['Undo']);
+    expect(await strength(row.locator('.alert-label').filter({ visible: true }).first())).toBe(1);
+    const [[url, body]] = await page.evaluate(() => window.sent);
+    expect([url, body.section, body.rows.map((sent) => sent.track_number)]).toEqual(['/api/musicbrainz/corrections/rows/redo', 'applied', [1]]);
+  });
+
+  test(`Problematic Files offers Redo for undone changes, and the album leaves the list, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((given) => {
+      document.getElementById('utility-modal').setAttribute('data-active-tab', 'problematic-files');
+      window.sent = [];
+      window.toasts = [];
+      window.showToast = (message) => window.toasts.push(message);
+      const item = { key: 'musicbrainz-correction:ferry', entity_kind: 'musicbrainz_correction', name: 'Night Ferry',
+        album_artist: 'Harbor Lights', year: 1998, problem_reasons: ['Data Correction Needed'],
+        musicbrainz_correction: { album_key: 'ferry', corrections: given } };
+      musicBrainzCorrectionPages.items = [item];
+      Object.assign(state.utility, { activeTab: 'problematic-files', selectedProblematicKey: item.key, musicBrainzCorrectionAlbumCount: 1 });
+      const detail = document.getElementById('utility-problematic-detail');
+      window.renderProblematicFiles = () => {
+        const [shown] = musicBrainzCorrectionListItems();
+        detail.innerHTML = shown ? buildMusicBrainzCorrectionProblemDetail(shown) : '';
+      };
+      window.fetch = async (url, options = {}) => {
+        if (options.method === 'POST') window.sent.push([url, JSON.parse(options.body)]);
+        return { ok: true, status: 200, json: async () => (options.method === 'POST' ? { decided: 1 }
+          : { correction: { corrections: given.map((row) => ({ ...row, state: 'applied' })) } }) };
+      };
+      detail.addEventListener('click', handleMusicBrainzArtistProblemEvent);
+      renderProblematicFiles();
+    }, rows);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByRole('button', { name: /^(Redo|Approve|Go to Edits Queue)$/ })).toHaveText(['Redo']);
+    await detail.getByRole('button', { name: 'Redo', exact: true }).click();
+
+    await expect(detail).toBeEmpty();
+    const { sent, toasts, left } = await page.evaluate(() => ({ sent: window.sent, toasts: window.toasts, left: state.utility.musicBrainzCorrectionAlbumCount }));
+    expect([sent.length, sent[0][0], sent[0][1].rows.map((row) => row.track_number)]).toEqual([1, '/api/musicbrainz/corrections/rows/redo', [1]]);
+    expect([toasts, left]).toEqual([['1 change redone.'], 0]);
+  });
+}
+
 // Go to Edits Queue (a Problematic Files change): the queue opens at the change's row, reading its kind on only
 // through the row's album, and the row shows whole, clear of the column header, blinking twice like a found Loose
 // Track before it goes plain.

@@ -169,6 +169,15 @@ def test_a_try_is_not_repeated_until_its_row_or_its_file_changes(monkeypatch, pl
     assert len(written) == 3
 
 
+def test_a_redone_sheet_is_tried_again_though_its_row_and_file_are_as_before(monkeypatch, placed, written):
+    repository = SheetRepository({"harbor": _album(), "lumor": _album(6)})
+    writer = _writer(monkeypatch, repository)
+    _drain(writer, "harbor", "lumor")
+    writer.retry_sheets(["harbor"])
+    _drain(writer, "lumor")
+    assert [key for key, _fields, _actor in written] == ["harbor", "lumor", "harbor"]
+
+
 def test_one_albums_error_is_logged_and_the_next_album_is_still_written(monkeypatch, placed, written, caplog):
     repository = SheetRepository({"harbor": _album(), "lumor": _album(6)})
     original = repository.album_write

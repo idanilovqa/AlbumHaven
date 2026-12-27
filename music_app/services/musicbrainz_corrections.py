@@ -32,6 +32,8 @@ ROW_ACTIONS = {
     "approve": ("approved", {"review": ("pending",)}),
     "unapprove": (None, {"review": ("approved",)}),
     "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
+    # Undone rows are the applied section's, also those that had waited: only picked ones, never all of the queue.
+    "redo": ("redo", {"applied": ("undone",)}),
 }
 _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
@@ -233,8 +235,8 @@ class MusicBrainzCorrectionService:
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]],
                     actor_account_id: int | None, split_format: str | None = None) -> int:
-        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, albums' and loose tracks';
-        remembered. Only the albums of the decided rows are read and written. An album in one file,
+        """Approve, unapprove, undo or redo the picked ``rows`` of one Edits Queue section, albums' and loose tracks';
+        remembered. A redone automatic change is applied again, one that needed approval is approved. Only the albums of the decided rows are read and written. An album in one file,
         approved alone from its dialog, keeps the plan the dialog showed (``approved_plan``); ``split_format`` is
         the format that dialog named."""
         _section(section)

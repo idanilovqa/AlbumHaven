@@ -84,6 +84,26 @@ _DECIDE_PICKED_SQL = _active_library_cte() + f""",
       and changes.leaves_at > %(now)s and {_STATE_SQL} = any(%(from_states)s::text[])
     returning changes.track_id
 """
+# Redo of the picked ones: a certain change is applied again and one that waited is approved, whenever it had left the
+# queue. Where the old value is already back in the file, the write starts anew; where it is still owed, it no longer is.
+_REDO_PICKED_SQL = _active_library_cte() + f""",
+    picked as materialized (
+      select * from unnest(%(track_ids)s::bigint[], %(fields)s::text[], %(current_values)s::text[],
+                           %(proposed_values)s::text[])
+        as named(track_id, field, current_value, proposed_value)
+    )
+    update {_CHANGES} changes
+    set decision = case when changes.state = 'review' then 'approved' end, decided_at = %(now)s,
+        decided_by_account_id = %(account_id)s,
+        written_at = case when changes.put_back_at is null then changes.written_at end, put_back_at = null,
+        leaves_at = case when changes.state = 'certain' or (changes.written_at is not null and changes.put_back_at is null)
+                         then {_LEAVES} else 'infinity' end
+    from active_library, picked
+    where changes.library_id = active_library.library_id and changes.track_id = picked.track_id
+      and changes.field = picked.field and changes.current_value = picked.current_value
+      and changes.proposed_value = picked.proposed_value and {_STATE_SQL} = any(%(from_states)s::text[])
+    returning changes.track_id
+"""
 # For Approve all and Undo all (musicbrainz_correction_decision_runs): how many changes the sections list, a query of
 # its own inside one that has the active library.
 LISTED_CHANGES_SQL = f"""select count(*) from {_CHANGES} listed
@@ -157,15 +177,18 @@ _DUE_SQL = _active_library_cte() + f"""
     ) file on true
     order by owed.track_id
 """
+# An old value put back while its change was redone: the file no longer has the new one, so its write is owed again.
+_REDONE_MEANWHILE = "(done.put_back and changes.decision is distinct from 'undone' and changes.written_at is not null)"
 _WRITTEN_SQL = f"""
     update {_CHANGES} changes
-    set written_at = case when done.put_back then changes.written_at else %(now)s end,
-        put_back_at = case when done.put_back then %(now)s else changes.put_back_at end,
-        leaves_at = {_LEAVES}
+    set written_at = case when {_REDONE_MEANWHILE} then null when done.put_back then changes.written_at else %(now)s end,
+        put_back_at = case when done.put_back and not {_REDONE_MEANWHILE} then %(now)s else changes.put_back_at end,
+        leaves_at = case when {_REDONE_MEANWHILE} and changes.state = 'review' then 'infinity' else {_LEAVES} end
     from unnest(%(fields)s::text[], %(proposed_values)s::text[], %(put_backs)s::boolean[])
       as done(field, proposed_value, put_back)
     where changes.library_id = %(library_id)s and changes.track_id = %(track_id)s and changes.field = done.field
-      and changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
+      and (changes.pending_write is not null and (changes.pending_write = 'put_back') = done.put_back
+           or {_REDONE_MEANWHILE})
       and changes.proposed_value = done.proposed_value
 """
 # With the file's stored scan entry, which every scan and save reads: while its album tag equals it, the file stays loose.
@@ -208,9 +231,9 @@ class LooseTrackEdits:
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], picked: list[Mapping[str, object]],
                actor_account_id: int | None, now: datetime) -> int:
-        """Record ``decision`` ("approved", "undone", or None to withdraw an approval) for the picked changes in one
-        of ``from_states``; how many were decided."""
-        return len(self._rows(_DECIDE_PICKED_SQL, {
+        """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
+        approval) for the picked changes in one of ``from_states``; how many were decided."""
+        return len(self._rows(_REDO_PICKED_SQL if decision == "redo" else _DECIDE_PICKED_SQL, {
             "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
             "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],

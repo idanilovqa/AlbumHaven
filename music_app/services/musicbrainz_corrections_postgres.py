@@ -74,6 +74,8 @@ REFRESH_BATCH_MARKS = 10
 # A change is approved or undone. 0198 still allows "skipped", the old way to clear a
 # waiting change; such a decision reads as undone.
 DECISIONS = frozenset({"undone", "approved"})
+# What ``decide`` records: a decision, or "redo", which takes an undone one back (_REDO_SQL).
+_DECIDED_AS = DECISIONS | {"redo"}
 # Part of every signature, so rows stored under older comparison rules are compared again when their
 # album is refreshed. A change here compares nothing by itself: only marked albums are refreshed, so
 # its migration marks the albums the new rules change (0260 for 2, credited album artists; 0278 for
@@ -1460,7 +1462,7 @@ _DECIDED_SQL = """
 """
 _CHOSEN_COLUMNS_SQL = """
       select correction.library_id, correction.album_key, correction.field, correction.disc_number,
-             correction.track_number, correction.current_value, correction.proposed_value
+             correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode
 """
 _RECORD_DECISION_SQL = """
     ), decided as (
@@ -1480,6 +1482,53 @@ _RECORD_DECISION_SQL = """
       returning album_key
     )
 """ + _DECIDED_SQL
+# Redo: an undone automatic change is automatic again, as before its Undo, so a library that only shows changes writes
+# no file by it; one that needed approval is approved. A split or a conversion waits again: it is approved from its own
+# dialog alone. Each is listed in the Edits Queue again, its days counted from now, also after it had left.
+_DIALOG_FIELDS_SQL = f"'{SPLIT_FIELD}', '{CONVERT_FIELD}'"
+_CHOSEN_KEY_SQL = """{table}.library_id = chosen.library_id and {table}.album_key = chosen.album_key
+        and {table}.field = chosen.field and {table}.disc_number = chosen.disc_number
+        and {table}.track_number = chosen.track_number and {table}.current_value = chosen.current_value
+        and {table}.proposed_value = chosen.proposed_value"""
+_REDO_SQL = f"""
+    ), listed_again as (
+      update library.local_album_musicbrainz_correction_clears cleared
+      set cleared_at = '-infinity', cleared_by_account_id = null
+      from chosen
+      where {_CHOSEN_KEY_SQL.format(table="cleared")}
+    ), applied_again as (
+      update library.local_album_musicbrainz_correction_rows correction set applied_at = %(now)s
+      from chosen
+      where chosen.mode = 'auto' and correction.id = chosen.id
+    ), decided as (
+      delete from library.local_album_musicbrainz_correction_decisions decision
+      using chosen
+      where (chosen.mode = 'auto' or chosen.field in ({_DIALOG_FIELDS_SQL}))
+        and {_CHOSEN_KEY_SQL.format(table="decision")}
+      returning decision.album_key
+    ), approved as (
+      update library.local_album_musicbrainz_correction_decisions decision
+      set decision = 'approved', decided_by_account_id = %(account_id)s, decided_at = %(now)s,
+          split_format = %(split_format)s, approved_starts = %(approved_starts)s::integer[],
+          file_size_bytes = %(file_size_bytes)s, file_mtime_ns = %(file_mtime_ns)s
+      from chosen
+      where chosen.mode <> 'auto' and not chosen.field in ({_DIALOG_FIELDS_SQL})
+        and {_CHOSEN_KEY_SQL.format(table="decision")}
+      returning decision.album_key
+    )
+    select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{{}}'::text[]) as album_keys
+    from (select album_key from decided union all select album_key from approved) redone;
+"""
+# A redone bonus disc is no longer kept apart (_KEEP_BONUS_DISCS_APART_SQL): only the exception its Undo recorded goes.
+_JOIN_BONUS_DISCS_AGAIN_SQL = _active_library_cte() + """
+    delete from library.local_album_tag_exceptions kept
+    using active_library,
+          jsonb_to_recordset(%(rows)s::jsonb) as picked(album_key text, field text, current_value text, proposed_value text)
+    where picked.field = 'bonus_disc' and kept.library_id = active_library.library_id
+      and kept.album_key = picked.current_value and kept.field = 'bonus_disc'
+      and kept.user_value = picked.album_key and kept.musicbrainz_value = picked.proposed_value
+      and kept.origin = 'removed_correction';
+"""
 # Undo from Log History: the rows a write wrote, recorded undone by their change, whether or not the album's comparison
 # lists them again yet (the put-back file is indexed after the save).
 _UNDO_WRITTEN_SQL = """
@@ -1557,8 +1606,8 @@ _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
 _DECIDED_AT_SQL = f"""(select decision.decided_at from library.local_album_musicbrainz_correction_decisions decision
         where {_DECISION_MATCH})"""
 # The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
-# order brings the whole order with it, and an undone automatic row of an album's own fields (ALBUM_OWN_FIELDS)
-# brings the album's other automatic ones: they were applied together.
+# order brings the whole order with it, and an undone or redone automatic row of an album's own fields
+# (ALBUM_OWN_FIELDS) brings the album's other automatic ones: they were applied together.
 # Remove on a bonus-disc item keeps its bonus album apart: an exception on the bonus album itself, one per pair, so a
 # second bonus album of the same main album keeps its own (0440 marks both albums). Only this call's decisions.
 _KEEP_BONUS_DISCS_APART_SQL = """
@@ -1604,7 +1653,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
              -- A title never loses its edition alone: the two are approved and undone together.
              or (correction.field in ('album', 'edition') and (correction.library_id, correction.album_key) in (
                    select library_id, album_key from named where field in ('album', 'edition')))
-             or (%(decision)s::text = 'undone' and correction.mode = 'auto'
+             or (%(decision)s::text in ('undone', 'redo') and correction.mode = 'auto'
                  and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
                  and (correction.library_id, correction.album_key) in (
                    select library_id, album_key from named where album_set)))
@@ -2331,12 +2380,13 @@ class MusicBrainzCorrectionsPostgresRepository:
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
                observed_at: datetime, rows: list[Mapping[str, object]],
                plan: Mapping[str, object] | None = None) -> int:
-        """Record ``decision`` ("approved" or "undone"), or with None clear an approval, for the picked
+        """Record ``decision`` ("approved" or "undone"), with "redo" take an undone one back, or with None clear an
+        approval, for the picked
         ``rows`` (each named by its change) in one of ``from_states``. An approval of one album in one file keeps ``plan`` (0467: split_format, approved_starts,
         file_size_bytes, file_mtime_ns). Returns how many rows were decided."""
-        if decision is not None and decision not in DECISIONS:
+        if decision is not None and decision not in _DECIDED_AS:
             raise ValueError("Unknown decision.")
-        tail = _CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL
+        tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL}.get(decision, _RECORD_DECISION_SQL)
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
                   "rows": json.dumps([dict(row) for row in rows]),
@@ -2351,6 +2401,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 decided_keys = sorted(str(key) for key in result["album_keys"])
                 if decided and decision == "undone":
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
+                if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
+                    connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
                 changed = self._store_derived(connection, decided_keys) if decided else ()
         self._changed(changed)
         return decided

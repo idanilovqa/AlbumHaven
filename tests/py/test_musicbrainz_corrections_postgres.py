@@ -65,7 +65,8 @@ def _decide(connection, album_key, *, state="release", release=RELEASE, disc_pos
 # The rows one Edits Queue action decides, as album details reads them: approved rows read "applied".
 _PICKABLE = {("approve", "review"): {("review", "pending")},
              ("undo", "review"): {("review", "pending"), ("review", "applied")},
-             ("undo", "applied"): {("auto", "applied")}}
+             ("undo", "applied"): {("auto", "applied")},
+             ("redo", "applied"): {("auto", "undone"), ("review", "undone")}}
 
 
 def decide_album(service, action, album_key, section):
@@ -366,10 +367,57 @@ def test_an_undone_album_stays_in_problematic_files_until_its_tags_match_the_rel
     assert repository.list_summaries(album_keys=["rel-cedar"])["items"][0]["album_key"] == "rel-cedar"
     assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["undone"]
 
+    assert decide_album(service, "redo", "rel-cedar", "applied") == 1
+    assert listed() == ([], 0), "redone: nothing is left to correct there"
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("update library.local_tracks set title = 'Don’t Wander' where track_key = 'rel-cedar-1'")
     repository.refresh(observed_at=NOW)
     assert listed() == ([], 0), "the tags match the release: nothing left to correct"
+
+
+def test_redo_applies_an_automatic_change_and_approves_one_that_waited_also_after_they_left_the_queue(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    clock = {"now": NOW}
+    service = MusicBrainzCorrectionService(repository, now=lambda: clock["now"])
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres._utc_now", lambda: clock["now"])
+    repository.refresh(observed_at=NOW)
+
+    def shown():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select corrected_title from library.local_tracks"
+                                      " where track_key = 'rel-cedar-1'").fetchone()["corrected_title"]
+
+    def states():
+        return {(row["mode"], row["state"]) for row in repository.album_rows(album_key="rel-cedar")}
+
+    waiting = sum(1 for row in repository.album_rows(album_key="rel-cedar") if row["mode"] == "review")
+    applied = shown()
+    assert applied == "Don’t Wander"
+    assert decide_album(service, "undo", "rel-cedar", "applied") == 1
+    assert decide_album(service, "undo", "rel-cedar", "review") == waiting > 0
+    assert shown() is None and states() == {("auto", "undone"), ("review", "undone")}
+    # Gone from the queue: cleared, and long past its days.
+    clock["now"] = NOW + timedelta(minutes=5)
+    service.clear_applied(actor_account_id=None)
+    clock["now"] = NOW + timedelta(days=30)
+    assert service.edits_queue(section="applied")["kinds"] == []
+
+    assert decide_album(service, "redo", "rel-cedar", "applied") == waiting + 1
+
+    assert shown() == applied and states() == {("auto", "applied"), ("review", "applied")}
+    assert sum(group["rows"] for group in service.edits_queue(section="applied")["kinds"]) == 1, "listed again"
+    assert sum(1 for row in repository.album_rows(album_key="rel-cedar") if row["mode"] == "review") == waiting
+    with isolatedPostgres._connect(setup_url) as connection:
+        decided = connection.execute("select decision, count(*) as rows from"
+                                     " library.local_album_musicbrainz_correction_decisions group by decision").fetchall()
+    assert [(row["decision"], row["rows"]) for row in decided] == [("approved", waiting)], \
+        "an automatic change is automatic again: a library that shows only is not written by it"
+    # The same comparison again, as after a scan, keeps it.
+    repository.refresh(observed_at=clock["now"] + timedelta(minutes=1))
+    assert shown() == applied and ("auto", "undone") not in states()
+    assert decide_album(service, "redo", "rel-cedar", "applied") == 0
 
 
 def test_an_undo_from_log_history_sticks_through_the_next_comparison_and_write(monkeypatch):

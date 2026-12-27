@@ -101,12 +101,14 @@ def test_row_decisions_record_what_they_change_and_from_which_states():
     service.decide_rows(action="undo", section="applied", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="approve", section="review", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="unapprove", section="review", rows=[ROW], actor_account_id=7)
+    service.decide_rows(action="redo", section="applied", rows=[ROW], actor_account_id=7)
 
     assert [(item["decision"], item["from_states"], item["rows"])
             for item in repository.decisions] == [
         ("undone", ("applied",), [ROW]),
         ("approved", ("pending",), [ROW]),
         (None, ("approved",), [ROW]),
+        ("redo", ("undone",), [ROW]),
     ]
     assert all(item["actor_account_id"] == 7 and item["observed_at"] == NOW for item in repository.decisions)
 
@@ -126,7 +128,7 @@ def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
     assert repository.decisions == [], "nothing is decided by the request itself"
 
 
-@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
+@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"), ("redo", "review"),
                                             ("undo", "elsewhere"), ("skip", "review")])
 def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, section):
     repository = Repository()

@@ -253,14 +253,107 @@ test('MusicBrainz look ups are the last section, shown only while something is q
   }
 });
 
-test('a queue longer than one page is read to its end, each page after the last look up of the one before', async () => {
+// The look ups' section as the page reads it: its list takes added entries, its heading's count is a node.
+function lookupsPlace(context, detail, counter = null) {
+  const watched = [];
+  context.IntersectionObserver = class {
+    constructor(seen) { this.seen = seen; this.places = []; watched.push(this); }
+    observe(place) { this.places.push(place); counter?.count('observers'); }
+    disconnect() { this.places = []; }
+  };
+  const added = [];
+  const last = { last: true };
+  const count = { textContent: '' };
+  const list = { lastElementChild: last, insertAdjacentHTML: (where, markup) => { added.push([where, markup]); counter?.count('domMutations'); counter?.count('markupBytes', markup.length); } };
+  const section = { querySelector: (selector) => { counter?.count('domQueries'); return selector === '.edits-queue-list' ? list : selector === '.album-track-table__disc-count' ? count : null; } };
+  const tables = { querySelectorAll: () => [], addEventListener() {},
+    querySelector: (selector) => { counter?.count('domQueries'); return selector === '[data-edits-queue-lookups] .edits-queue-list' ? list : null; } };
+  detail.querySelector = (selector) => { counter?.count('domQueries'); return selector === '.edits-queue-tables' ? tables : selector === '[data-edits-queue-lookups]' ? section : null; };
+  context.installEditsQueueSelection = () => {};
+  return { watched, added, count, last };
+}
+
+test('a queue of look ups longer than one page is read a page at a time: the first on opening, the next when the end of the list comes into view', async () => {
   const next = '9 2026-11-16T10:20:00+00:00';
+  const more = `/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`;
   const { context, detail, requests } = queueContext({
     'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: LOOKUPS.queued.slice(0, 1), queued_next: next } },
-    [`GET /api/musicbrainz/lookups?after=${encodeURIComponent(next)}`]: { status: 200, body: { queued: LOOKUPS.queued.slice(1) } } });
+    [`GET ${more}`]: { status: 200, body: { queued: LOOKUPS.queued.slice(1) } } });
+  const place = lookupsPlace(context, detail);
   await context.loadUtilityEditsQueue(true);
-  assert.match(text(detail.innerHTML), /MusicBrainz look ups 2 queued.*Live At Fixture Hall.*Fixture Quartet/);
-  assert.equal(requests.filter(([, url]) => url.startsWith('/api/musicbrainz/lookups')).length, 2);
+  const lookupReads = () => requests.map(([, url]) => url).filter((url) => url.startsWith('/api/musicbrainz/lookups'));
+  assert.deepEqual(lookupReads(), ['/api/musicbrainz/lookups'], 'opening reads the first page only');
+  assert.match(text(detail.innerHTML), /MusicBrainz look ups 1\+ queued.*Live At Fixture Hall/, 'the count says there are more');
+  assert.doesNotMatch(text(detail.innerHTML), /Fixture Quartet/);
+
+  const watch = place.watched.at(-1);
+  assert.deepEqual(watch.places, [place.last], 'the last listed look up is watched');
+  watch.seen([{ isIntersecting: false }]);
+  assert.deepEqual(lookupReads(), ['/api/musicbrainz/lookups'], 'not yet in view');
+  watch.seen([{ isIntersecting: true }]);
+  watch.seen([{ isIntersecting: true }]);
+  await vm.runInContext('editsQueue.lookupsRead', context);
+  assert.deepEqual(lookupReads(), ['/api/musicbrainz/lookups', more], 'one read of the next page');
+  assert.equal(place.added.length, 1);
+  assert.equal(place.added[0][0], 'beforeend');
+  assert.match(text(place.added[0][1]), /Fixture Quartet/, 'its entries are added below the listed ones');
+  assert.equal(place.count.textContent, '2 queued', 'the last page: the count is whole');
+  assert.equal(place.watched.at(-1).places.length, 0, 'nothing is left to watch');
+});
+
+test('a look ups page that fails is not asked for again, and a search reads no further page', async () => {
+  const next = '9 2026-11-16T10:20:00+00:00';
+  const more = `GET /api/musicbrainz/lookups?after=${encodeURIComponent(next)}`;
+  const first = { 'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: LOOKUPS.queued.slice(0, 1), queued_next: next } } };
+  const failing = queueContext({ ...first, [more]: { status: 500, body: { detail: 'The look ups could not be read.' } } });
+  const place = lookupsPlace(failing.context, failing.detail);
+  await failing.context.loadUtilityEditsQueue(true);
+  place.watched.at(-1).seen([{ isIntersecting: true }]);
+  await vm.runInContext('editsQueue.lookupsRead', failing.context);
+  assert.equal(vm.runInContext('editsQueue.lookupsNext', failing.context), null);
+  assert.equal(failing.context.readMoreEditsQueueLookups(), null, 'nothing more is asked');
+
+  const searching = queueContext(first);
+  const searched = lookupsPlace(searching.context, searching.detail);
+  await searching.context.loadUtilityEditsQueue(true);
+  vm.runInContext("editsQueue.query = 'fixture'", searching.context);
+  searching.context.watchEditsQueueLookupsEnd(searching.detail.querySelector('.edits-queue-tables'));
+  assert.equal(searched.watched.at(-1).places.length, 0, 'the end of the list is not watched during a search');
+});
+
+test('bounded interaction: the end of the look ups coming into view reads one page and adds only its entries, however many are listed', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const lookup = (index) => ({ ...LOOKUPS.queued[0], request_id: 1000 + index, album_title: `Fixture Album ${String(index).padStart(4, '0')}` });
+  const intoView = async (listed) => {
+    const counter = createInteractionCounter();
+    const next = '9 2026-11-16T10:20:00+00:00';
+    const more = `/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`;
+    const { context, detail, requests } = queueContext({
+      'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: Array.from({ length: listed }, (_unused, index) => lookup(index)), queued_next: next } },
+      [`GET ${more}`]: { status: 200, body: { queued: [lookup(9001), lookup(9002)], queued_next: '10 2026-11-16T10:30:00+00:00' } } });
+    const place = lookupsPlace(context, detail, counter);
+    let drawn = '';
+    Object.defineProperty(detail, 'innerHTML', { get: () => drawn,
+      set: (markup) => { drawn = markup; counter.count('renderCommits'); counter.count('markupBytes', markup.length); } });
+    await context.loadUtilityEditsQueue(true);
+    const sent = requests.length;
+    const measured = await counter.measure(async () => {
+      place.watched.at(-1).seen([{ isIntersecting: true }]);
+      await vm.runInContext('editsQueue.lookupsRead', context);
+      counter.count('requests', requests.length - sent);
+    });
+    assert.equal(requests.at(-1)[1], more);
+    assert.equal(place.count.textContent, `${listed + 2}+ queued`);
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd',
+    small: 1,
+    large: 500,
+    run: intoView,
+    budgets: { requests: 1, renderCommits: 0, domMutations: 1, domQueries: 5, markupBytes: 6000, observers: 1 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
+  });
 });
 
 test('each decision is sent with its row\'s own section; a mixed selection sends one request per section', async () => {

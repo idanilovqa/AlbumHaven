@@ -14,6 +14,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
+  lookupsNext: null, lookupsRead: null, lookupsEnd: null,
   query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -650,10 +651,13 @@ function buildEditsQueueFlatHtml() {
     + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 }
 
+// How many look ups are queued: the ones read, and a plus while the queue has more than those.
+const editsQueueLookupsCount = (listed) => `${listed}${editsQueue.lookupsNext ? '+' : ''} queued`;
+
 // The queued MusicBrainz look ups: the page's last section, while something is queued.
 function editsQueueLookupsSection() {
   const items = (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title]));
-  return items.length ? { title: 'MusicBrainz look ups', count: `${items.length} queued`, open: true,
+  return items.length ? { title: 'MusicBrainz look ups', count: editsQueueLookupsCount(items.length), open: true,
     bodyHtml: buildEditsQueueLookupsHtml(items), attributes: { 'data-edits-queue-lookups': '1' } } : null;
 }
 
@@ -805,7 +809,10 @@ function buildEditsQueueLookupsHtml(items) {
   const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
   return `<p class="utility-detail-meta">${escapeHtml('Queued look ups start together an hour after the oldest was added. '
     + 'When you run Library → MusicBrainz sync, they go first.')}</p>
-    <div class="navigation-tree edits-queue-list">${items.map((item) => {
+    <div class="navigation-tree edits-queue-list">${items.map((item) => buildEditsQueueLookupEntryHtml(item, startsAt)).join('')}</div>`;
+}
+
+function buildEditsQueueLookupEntryHtml(item, startsAt = formatEditsQueueTime(editsQueue.queueStartsAt)) {
     const album = item.target_kind === 'album';
     const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
     const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
@@ -822,7 +829,44 @@ function buildEditsQueueLookupsHtml(items) {
         icon: 'delete', semantic: 'destructive', disabled: editsQueue.busy,
         attributes: { ...entry, 'data-remove-edits-queue-lookup': '1' } })}`,
     });
-  }).join('')}</div>`;
+}
+
+// The queued look ups after the first page: the next page is read when the end of their list comes into view, one
+// read at a time, and its entries are added below the ones listed. A page is 100 look ups, so a read never grows
+// with the queue. A search lists the look ups read so far: it reads no further page.
+function watchEditsQueueLookupsEnd(detail) {
+  editsQueue.lookupsEnd?.disconnect();
+  editsQueue.lookupsEnd = null;
+  const last = editsQueue.lookupsNext && !editsQueue.query
+    ? detail?.querySelector?.('[data-edits-queue-lookups] .edits-queue-list')?.lastElementChild : null;
+  if (!last || typeof IntersectionObserver !== 'function') return;
+  editsQueue.lookupsEnd = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) void readMoreEditsQueueLookups();
+  });
+  editsQueue.lookupsEnd.observe(last);
+}
+
+function readMoreEditsQueueLookups() {
+  const next = editsQueue.lookupsNext;
+  const listed = editsQueue.lookups;
+  if (!next || editsQueue.lookupsRead) return editsQueue.lookupsRead;
+  editsQueue.lookupsEnd?.disconnect();
+  editsQueue.lookupsRead = readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`).then((page) => {
+    // Read again meanwhile: the queue on screen is no longer the one this page follows.
+    if (editsQueue.lookups !== listed) return;
+    const added = Array.isArray(page.queued) ? page.queued : [];
+    editsQueue.lookups = [...listed, ...added];
+    editsQueue.lookupsNext = page.queued_next || null;
+    const detail = getUtilityModalElements().detail;
+    const section = detail?.querySelector?.('[data-edits-queue-lookups]');
+    const list = section?.querySelector?.('.edits-queue-list');
+    if (!list) return;
+    list.insertAdjacentHTML('beforeend', added.map((item) => buildEditsQueueLookupEntryHtml(item)).join(''));
+    const count = section.querySelector('.album-track-table__disc-count');
+    if (count) count.textContent = editsQueueLookupsCount(editsQueue.lookups.length);
+    watchEditsQueueLookupsEnd(detail);
+  }, () => { editsQueue.lookupsNext = null; }).finally(() => { editsQueue.lookupsRead = null; });
+  return editsQueue.lookupsRead;
 }
 
 function buildEditsQueueHtml() {
@@ -874,6 +918,7 @@ function renderUtilityEditsQueue() {
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
   watchEditsQueueUnreadKinds(tables);
+  watchEditsQueueLookupsEnd(tables);
   flashEditsQueueFoundRow();
 }
 
@@ -1052,17 +1097,11 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
   return payload;
 });
 
-// The queued look ups, a page at a time until the last.
+// The queued look ups' first page: one read on opening and after an action, however long the queue is. The pages
+// after it are read as the list is scrolled to its end (watchEditsQueueLookupsEnd).
 async function readEditsQueueLookups() {
   const first = await readEditsQueueJson('/api/musicbrainz/lookups');
-  const queued = Array.isArray(first.queued) ? [...first.queued] : [];
-  let next = first.queued_next;
-  while (next) {
-    const page = await readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`);
-    queued.push(...(page.queued || []));
-    next = page.queued_next;
-  }
-  return { ...first, queued };
+  return { ...first, queued: Array.isArray(first.queued) ? first.queued : [] };
 }
 
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
@@ -1102,8 +1141,9 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
   });
   const lookups = options.lookups === false ? null : readEditsQueueLookups().then((payload) => {
     editsQueue.lookups = payload.queued;
+    editsQueue.lookupsNext = payload.queued_next || null;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
-  }, () => { editsQueue.lookups = []; });
+  }, () => { Object.assign(editsQueue, { lookups: [], lookupsNext: null }); });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
     if (editsQueue.outdated) {

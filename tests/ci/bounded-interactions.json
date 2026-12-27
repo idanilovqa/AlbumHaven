@@ -7168,9 +7168,31 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueLookups",
-      "action": "Read the waiting look ups of the Edits Queue, one page of at most 100 per request, each after the last one read",
+      "action": "Read the first page of the waiting look ups of the Edits Queue (at most 100) when it opens and after an action, however long the queue is",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueLookups:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/lookups"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups",
+      "action": "Read the next page of the waiting look ups (at most 100), after the last one listed, when the end of their list comes into view; one read at a time",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups:request:readEditsQueueJson"
       ],
       "owners": [
         "music_app/static/js/runtime/musicbrainz-corrections.js"
@@ -7392,6 +7414,41 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd",
+      "action": "The end of the Edits Queue's listed look ups comes into view: the next page (at most 100) is read once and its entries are added below the listed ones; nothing else is drawn",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "renderCommits": 0,
+        "domMutations": 1,
+        "domQueries": 5,
+        "markupBytes": 6000,
+        "observers": 1
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: the end of the look ups coming into view reads one page and adds only its entries, however many are listed",
+      "performanceTargets": [],
+      "rollback": "Read every page of the look ups in readEditsQueueLookups again and remove watchEditsQueueLookupsEnd and readMoreEditsQueueLookups; their entries are removed with them."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",

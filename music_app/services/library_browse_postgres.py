@@ -12255,7 +12255,8 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
       "BONUS FROM ANOTHER EDITION" when the bonus album names no edition. Always in capitals;
     - one to three: after the album's songs, numbered on, without a heading.
 
-    In the edition's order; the songs' tags are not changed."""
+    Each is marked ``joined_bonus`` with its place in the edition's order (``joined_position``), which the page
+    lists and numbers it by; an album-wide rename in Edit Tags leaves its album tag alone. Tags are not changed."""
     by_join: dict[object, list[Mapping[str, object]]] = {}
     for item in joined:
         if item.get("path"):
@@ -12267,12 +12268,13 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
         edition = str(songs[0].get("edition") or "").strip()
         section = "" if len(songs) < BONUS_SUBSECTION_FROM else (
             f"{edition} bonus tracks".upper() if edition else BONUS_FROM_ANOTHER_EDITION_SECTION)
-        for song in songs:
+        for place, song in enumerate(songs, start=1):
+            mark = {"path": song["path"], "joined_bonus": True, "joined_position": place}
             if disc:
-                placed.append({"path": song["path"], "edition_disc": {
+                placed.append({**mark, "edition_disc": {
                     "number": disc, "title": str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE}})
             else:
-                placed.append({"path": song["path"], "section": section, "release_set": True,
+                placed.append({**mark, "section": section, "release_set": True,
                                "edition_release_mbid": song.get("release_mbid")})
     return placed
 
@@ -12318,6 +12320,8 @@ def _apply_track_sections(album: dict[str, object] | None,
     for row in rows:
         leftover = by_path.get(str(row.get("path") or ""))
         if leftover:
+            if leftover.get("joined_bonus"):
+                row["joined_bonus"], row["joined_position"] = True, leftover["joined_position"]
             if leftover.get("local_extra") or leftover.get("release_set"):
                 row["section"] = str(leftover["section"])
                 row["local_extra" if leftover.get("local_extra") else "release_set"] = True

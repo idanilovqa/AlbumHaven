@@ -545,11 +545,13 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await detailCoverButton.click();
     await expect(lightbox).toBeVisible({ timeout });
     await expect(lightboxImage).toBeVisible({ timeout });
+    // parity-check: allow-read-only-measurement-evaluate -- reads whether the picture is loaded, and its file's width.
     await expect.poll(() => lightboxImage.evaluate((image) => image.complete && image.naturalWidth), { timeout })
       .toBeGreaterThan(0);
     return {
       thumbnailWidth: thumbnail.width,
       fullWidth: (await lightboxImage.boundingBox()).width,
+      // parity-check: allow-read-only-measurement-evaluate -- reads the loaded picture's own width.
       fileWidth: await lightboxImage.evaluate((image) => image.naturalWidth),
     };
   }

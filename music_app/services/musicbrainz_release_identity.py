@@ -2623,12 +2623,17 @@ def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object
 
 def _standard_song(track: dict[str, object], song: dict[str, object]) -> bool:
     """A track of an edition that is a song of the standard edition: the same recording, or the edition's own
-    recording under the same title naming the same version (a remaster; a "(live)" or "(demo)" take is another)."""
+    recording under the same title naming the same version (a remaster; a "(live)" or "(demo)" take is another,
+    also where only its recording's note says so)."""
     recording = track.get("recording_id")
     if recording and recording == song.get("recording_id"):
         return True
     return same_track_title(track.get("title"), song.get("title")) \
-        and version_kinds(track.get("title")) == version_kinds(song.get("title"))
+        and _take_kinds(track) == _take_kinds(song)
+
+
+def _take_kinds(track: dict[str, object]) -> set[str]:
+    return version_kinds(f"{track.get('title') or ''} ({track.get('recording_note') or ''})")
 
 
 def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[str, object] | None,

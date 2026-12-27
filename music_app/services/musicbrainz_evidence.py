@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from difflib import SequenceMatcher
 from functools import lru_cache
-from itertools import permutations
+from itertools import accumulate, permutations
 
 from music_app.services.filename_evidence import TRACK_WORDS
 from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, same_work, works_differ
@@ -205,7 +205,8 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
     split += [(whole, run) for whole, run in [*_listed_songs(local_tracks, remote_tracks),
                                               *_numbered_tracks(local_tracks, remote_tracks)] if not taken & set(run)]
     if not merged and not split:
-        merged = _discs_as_tracks(local_tracks, remote_tracks) or _unnamed_join(local_tracks, remote_tracks)
+        merged = _discs_as_tracks(local_tracks, remote_tracks) or _unnamed_join(local_tracks, remote_tracks) \
+            or _tracks_in_several_files(local_tracks, remote_tracks)
     return merged, split
 
 
@@ -310,6 +311,51 @@ def _unnamed_join(local_tracks: list[dict[str, object]], remote_tracks: list[dic
     if not all(seconds) or not length or abs(sum(seconds) - length) > max(3.0, _UNNAMED_SUITE_SHARE * length):
         return []
     return [(parts, wholes[0])]
+
+
+def _tracks_in_several_files(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]
+                             ) -> list[tuple[range, int]]:
+    """Some of the release's tracks each in two or more files, the rest a file each, all in order (matcher 18): every
+    track as long as its files together within 1 % or 3 s, and at least 60 % of the tracks, three or more, named by each
+    of their files ("Low Suite (Harbour)" for "Harbour", "Harbour, Movement 2" for "Harbour (Movements 1 & 2)"). Every track is
+    returned with its files, also one of a single file: its place among the others shows whose song it is."""
+    seconds = [_seconds(track, "duration_seconds") for track in local_tracks]
+    lengths = [_seconds(track, "length") for track in remote_tracks]
+    if not 3 <= len(lengths) < len(seconds) or not all(seconds) or not all(lengths):
+        return []
+    runs = _closest_runs(lengths, seconds, 1, lambda length, run: abs(length - sum(seconds[index] for index in run))
+                         <= max(3.0, _UNNAMED_SUITE_SHARE * length))
+    named = sum(all(_names_track(local_tracks[index].get("title"), remote.get("title")) for index in run)
+                for run, remote in zip(runs, remote_tracks))
+    if named < max(3, 0.6 * len(remote_tracks)):
+        return []
+    return [(run, other) for other, run in enumerate(runs)]
+
+
+def _names_track(title: object, whole: object) -> bool:
+    """The file's title holds the release track's own, in whole words and without what that track adds in brackets."""
+    name = fold(re.sub(r"\s*[(\[][^)\]]*[)\]]\s*$", "", str(whole or "")))
+    return len(name) >= 4 and f" {name} " in f" {fold(title)} "
+
+
+def _closest_runs(wholes: list[float], parts: list[float], least: int, fits: Callable[[float, range], bool]) -> list[range]:
+    """The consecutive ``parts`` each whole is made of, ``least`` or more a whole and none left over, where ``fits``
+    accepts every whole's run; of several ways, the closest. Empty when there is none."""
+    until = [0.0, *accumulate(parts)]
+    # Where the wholes so far may end: (seconds off, their runs), the closest way there.
+    ways: dict[int, tuple[float, list[range]]] = {0: (0.0, [])}
+    for number, whole in enumerate(wholes, 1):
+        further: dict[int, tuple[float, list[range]]] = {}
+        for start, (off, runs) in ways.items():
+            for end in range(start + least, len(parts) - least * (len(wholes) - number) + 1):
+                total = until[end] - until[start]
+                if total > whole + max(3.0, _WHOLE_RELEASE_SHARE * total):
+                    break
+                if fits(whole, range(start, end)) \
+                        and (end not in further or off + abs(whole - total) < further[end][0]):
+                    further[end] = (off + abs(whole - total), [*runs, range(start, end)])
+        ways = further
+    return ways[len(parts)][1] if len(parts) in ways else []
 
 
 def _numbers_as_digits(text: str, words: dict[str, int] | None = None) -> str:
@@ -1232,23 +1278,8 @@ def release_runs(local_tracks: list[dict[str, object]], remote_tracks: list[dict
     lengths = [_seconds(track, "length") for track in remote_tracks]
     if len(files) < 2 or len(lengths) < 2 * len(files) or not all(files) or not all(lengths):
         return []
-    until = [0.0]
-    for length in lengths:
-        until.append(until[-1] + length)
-    # Where the files so far may end: (seconds off, their runs), the closest way there.
-    ways: dict[int, tuple[float, list[range]]] = {0: (0.0, [])}
-    for number, seconds in enumerate(files, 1):
-        further: dict[int, tuple[float, list[range]]] = {}
-        for start, (off, runs) in ways.items():
-            for end in range(start + 2, len(lengths) - 2 * (len(files) - number) + 1):
-                total = until[end] - until[start]
-                if total > seconds + max(3.0, _WHOLE_RELEASE_SHARE * total):
-                    break
-                if whole_release_length(seconds, remote_tracks[start:end]) \
-                        and (end not in further or off + abs(seconds - total) < further[end][0]):
-                    further[end] = (off + abs(seconds - total), [*runs, range(start, end)])
-        ways = further
-    return ways[len(lengths)][1] if len(lengths) in ways else []
+    return _closest_runs(files, lengths, 2,
+                         lambda seconds, run: whole_release_length(seconds, remote_tracks[run.start:run.stop]))
 
 
 _LONG_WORK_SECONDS = 600

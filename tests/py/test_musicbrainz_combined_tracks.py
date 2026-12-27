@@ -88,3 +88,30 @@ def test_album_4935_negative_a_listing_of_other_songs_holds_nothing():
     other = [("First Part (Copper Sky, Night Road, Old Bell)", 1243), ("Second Part (Nine Bells, Lantern Ode, Siren Call)", 891)]
     _merged, split = joined_suites(_tracks(other, "duration_seconds"), _tracks(SONGS, "length"))
     assert split == [(1, range(3, 6))]
+
+
+# A side-long work in more files than the release has tracks: two of its tracks are in two files each, every title
+# headed by the work's.
+WORK = [("Low Suite Part I (Lanterns)", 281), ("Low Suite Part I (Hymn To The Harbour Movement 1)", 161),
+        ("Low Suite Part I (Hymn To The Harbour Movement 2)", 332), ("Low Suite Part I (Hymn To The Harbour Movement 3)", 252),
+        ("Low Suite Part II (Paper Bat)", 198), ("Low Suite Part II (Noon Bell-Part 1)", 193),
+        ("Low Suite Part II (Noon Bell-Part 2)", 336), ("Low Suite Part II (Undertow)", 130)]
+WORK_RELEASE = [("Lanterns", 279), ("Hymn to the Harbour (Movements 1 & 2)", 494), ("Hymn to the Harbour (Movement 3)", 251),
+                ("Paper Bat", 197), ("Noon Bell (In Two Parts)", 527), ("Undertow", 130)]
+
+
+def test_release_tracks_split_over_several_files_pair_with_those_files():
+    local, remote = _tracks(WORK, "duration_seconds"), _tracks(WORK_RELEASE, "length")
+    assert joined_suites(local, remote) == ([(range(0, 1), 0), (range(1, 3), 1), (range(3, 4), 2), (range(4, 5), 3), (range(5, 7), 4),
+                                             (range(7, 8), 5)], [])
+    signals = album_signals({"title": "Low Suite", "tracks": local}, {"track_count": 6, "tracks": remote})
+    assert {"track_list", "track_count", "durations"} <= signals and "tracks_differ" not in signals
+
+
+def test_negative_files_of_other_lengths_or_other_songs_are_not_a_split_track():
+    remote = _tracks(WORK_RELEASE, "length")
+    longer = [*WORK[:2], (WORK[2][0], WORK[2][1] + 20), *WORK[3:]]
+    assert joined_suites(_tracks(longer, "duration_seconds"), remote) == ([], [])
+    # Lengths that add up by chance under songs of other names say nothing.
+    others = [(f"Copper Road {number}", seconds) for number, (_title, seconds) in enumerate(WORK, 1)]
+    assert joined_suites(_tracks(others, "duration_seconds"), remote) == ([], [])

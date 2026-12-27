@@ -322,15 +322,20 @@ def _group_release(release: JsonDict) -> JsonDict:
             "media": [{"position": _integer(medium.get("position")), "tracks": _marked_tracks([
                 {"position": index, "title": _text(track.get("title")), "length": _integer(track.get("length")) or None,
                  "recording_id": _valid_mbid((track.get("recording") or {}).get("id"))
-                 if isinstance(track.get("recording"), dict) else None, **_recording_mark(track)}
+                 if isinstance(track.get("recording"), dict) else None, **_recording_mark(track),
+                 # What tells a live or demo take titled as the album's song from that song.
+                 **({"recording_note": note} if (note := _recording_note(track)) else {})}
                 for index, track in enumerate(_audio_tracks(medium), start=1)], release, medium)} for medium in media]}
+
+
+def _recording_note(track: JsonDict) -> str:
+    recording = track.get("recording")
+    return _text(recording.get("disambiguation")) if isinstance(recording, dict) else ""
 
 
 def _recording_mark(track: JsonDict) -> JsonDict:
     """A track whose recording's note names it instrumental ("instrumental version"), marked so."""
-    recording = track.get("recording")
-    return {"instrumental": True} if isinstance(recording, dict) \
-        and names_instrumental(recording.get("disambiguation")) else {}
+    return {"instrumental": True} if names_instrumental(_recording_note(track)) else {}
 
 
 def _marked_tracks(tracks: list[JsonDict], release: JsonDict, medium: JsonDict) -> list[JsonDict]:

@@ -2255,6 +2255,13 @@ def test_an_album_without_a_release_is_asked_again_once_a_week_at_its_artists_ho
             connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
             connection.execute("delete from library.local_album_musicbrainz_releases")
             connection.execute(
+                "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                " select md5(album_key)::uuid, title, now() from library.local_albums on conflict (mbid) do nothing")
+            connection.execute(
+                "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                " select md5(album_key || 'r')::uuid, md5(album_key)::uuid, title, now() from library.local_albums"
+                " on conflict (mbid) do nothing")
+            connection.execute(
                 "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
                 " release_mbid, matcher_version, observed_at, diagnostic)"
                 " select library_id, album_key, %(state)s, case when %(state)s = 'release' then md5(album_key)::uuid end,"

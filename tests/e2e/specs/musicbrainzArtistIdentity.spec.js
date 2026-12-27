@@ -26,6 +26,8 @@ const UNCONFIRMED_ALBUMS = [
   'Rating Absent', 'Rating Cleared Authority', 'Rating Import Candidate', 'Rating Malformed',
   'Rating Numeric Authority', 'Rating Out Of Range', 'Rating Zero',
 ];
+// Albums one release job searches for by their songs (_MAX_SAMPLED_ALBUMS); the others wait for the next job.
+const ALBUMS_SEARCHED_BY_SONGS = 3;
 const MBID = {
   leadUk: '0e2e0001-0000-4000-8000-000000000003',
   leadSweden: '0e2e0001-0000-4000-8000-000000000004',
@@ -492,19 +494,26 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
 
     await stepLogger.step('MBD1-39: a resolved Unconfirmed artist stays gone and its albums are listed as unknown to MusicBrainz', async () => {
       // The assignment has its albums compared in the background. MusicBrainz has no release for any of them, so
-      // each is listed under its own label (C2). An open list keeps its answer: it is opened again until the
-      // comparison shows.
-      await expect(async () => {
-        await galleryActions.goto('/?surface=albums');
-        await galleryActions.waitForGalleryReady();
-        await settingsModalAppBarActions.openSettings();
-        await utilityTabBarActions.openTab('problematic-files');
-        await utilityProblematicFilesActions.waitForReady();
-        await utilityProblematicFilesActions.search(UNCONFIRMED);
-        await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED, { timeout: 5000 });
-        const titles = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.title);
-        expect(titles.sort()).toEqual(UNCONFIRMED_ALBUMS);
-      }).toPass({ timeout: 60000 });
+      // each is listed under its own label (C2), once it was searched for: a job searches by the songs of a few
+      // albums, and the artist's next job, brought forward here, asks the ones still waiting. An open list keeps
+      // its answer: it is opened again until the comparison shows.
+      const fixture = await createMusicBrainzIdentityFixture();
+      for (let asked = 0; asked < UNCONFIRMED_ALBUMS.length;) {
+        asked = Math.min(asked + ALBUMS_SEARCHED_BY_SONGS, UNCONFIRMED_ALBUMS.length);
+        await expect(async () => {
+          await fixture.askWaitingAlbumsNow(UNCONFIRMED);
+          await galleryActions.goto('/?surface=albums');
+          await galleryActions.waitForGalleryReady();
+          await settingsModalAppBarActions.openSettings();
+          await utilityTabBarActions.openTab('problematic-files');
+          await utilityProblematicFilesActions.waitForReady();
+          await utilityProblematicFilesActions.search(UNCONFIRMED);
+          await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED, { timeout: 5000 });
+          const titles = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.title);
+          expect(titles.length).toBeGreaterThanOrEqual(asked);
+          if (asked === UNCONFIRMED_ALBUMS.length) expect(titles.sort()).toEqual(UNCONFIRMED_ALBUMS);
+        }).toPass({ timeout: 60000 });
+      }
       const listed = await utilityProblematicFilesActions.readVisibleListItems();
       expect(listed.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
       for (const item of listed) {

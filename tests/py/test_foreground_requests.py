@@ -328,16 +328,40 @@ def test_short_steps_never_give_the_interpreter_up_for_nothing(monkeypatch, step
     monkeypatch.setattr(foreground_requests, "_yielded", threading.local())
     monkeypatch.setattr(foreground_requests, "perf_counter", lambda: now[0])
     monkeypatch.setattr(foreground_requests, "sleep", sleep)
-    for _step in range(1000):
-        now[0] += step_ms / 1000
-        foreground_requests.pause()
 
+    def work():
+        for _step in range(1000):
+            now[0] += step_ms / 1000
+            foreground_requests.pause()
+
+    work()
+    assert slept_at == [], "outside a scan a person may wait for the loop"
+    with foreground_requests.giving_the_interpreter_up():
+        work()
     gaps = [later - earlier for earlier, later in zip(slept_at, slept_at[1:])]
     assert gaps and min(gaps) >= 0.02, "in between, the interpreter's own hand-over works"
     assert max(gaps) < 0.02 + 2 * step_ms / 1000 + 0.002
 
     del slept_at[:]
     now[0] += 1
-    with foreground_requests.foreground_request():
+    with foreground_requests.giving_the_interpreter_up(), foreground_requests.foreground_request():
         foreground_requests.pause()
     assert slept_at == [], "a request's own work goes on"
+
+
+def test_long_sleeps_on_a_busy_computer_cost_a_scan_a_tenth_of_its_time_at_most(monkeypatch):
+    now, asleep = [100.0], [0.0]
+
+    def sleep(_seconds):
+        now[0] += 0.015
+        asleep[0] += 0.015
+
+    monkeypatch.setattr(foreground_requests, "_yielded", threading.local())
+    monkeypatch.setattr(foreground_requests, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(foreground_requests, "sleep", sleep)
+    with foreground_requests.giving_the_interpreter_up():
+        for _step in range(3000):
+            now[0] += 0.002
+            foreground_requests.pause()
+    asleep[0] -= 0.015  # the first one, before any work
+    assert 0.05 < asleep[0] / (now[0] - 100.0) <= 0.1

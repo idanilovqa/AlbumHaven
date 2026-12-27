@@ -16,10 +16,10 @@ const MAX_INTERACTION_LONG_TASK_MS = 200;
 // a library-wide Loose Tracks read (2.9 s); the during-scan budget applies.
 const EXACT_ARTIST_QUERY = ARTIST;
 // The trivial read is sampled twice. The first 100 samples (10 s) have the limits: they fall on the scan's load of
-// the stored library and, as far as the load ends sooner, on the grouping into albums. The next 200 (20 s) fall on
-// the rest of the grouping and what follows it, and are reported without a limit; each sample's time says where it
-// fell. The rest of the scan, minutes of marking files missing, is not sampled.
-const LATER_PRESS_COUNT = 200;
+// the stored library and, as far as the load ends sooner, on the grouping into albums. The next 300 (30 s) fall on
+// the rest of the grouping, the relation save and what follows it, and are reported without a limit; each sample's
+// time says where it fell. The rest of the scan, minutes of marking files missing, is not sampled.
+const LATER_PRESS_COUNT = 300;
 
 // The steps the in-process and the worker-mode target share: the same searches and the same trivial read, during
 // a full rescan started from the status menu.

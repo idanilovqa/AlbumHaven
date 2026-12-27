@@ -42,12 +42,16 @@ _pause_check: ContextVar[Callable[[], None] | None] = ContextVar("album_haven_pa
 _aside_seconds: dict[int, float] = {}
 # A pause point waits at most this long for the requests in flight, so a busy server only slows background work.
 STEP_ASIDE_MAX_SECONDS = 0.25
-# A pause point gives the interpreter up for YIELD_SECONDS, and only when its thread last did so this long ago. A
-# request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
+# Inside `giving_the_interpreter_up` a pause point also does that for YIELD_SECONDS, when its thread last did so
+# this long ago. A request that has just arrived is not counted yet and waits for the interpreter: Python hands it over after 5 ms
 # without a change, and a release that is taken back at once (sleep(0)) starts those 5 ms again. With one after every
 # short step of a rescan, small requests waited up to 2 s.
 YIELD_EVERY_SECONDS = 0.02
 YIELD_SECONDS = 0.001
+# On a computer whose processors are all busy a sleep of 1 ms lasts 15 ms and more. The loop then works this many
+# times as long before the next one, so the sleeps cost it a tenth of its time at most.
+YIELD_WORK_RATIO = 9
+_gives_up: ContextVar[bool] = ContextVar("album_haven_gives_the_interpreter_up", default=False)
 _yielded = local()
 # A request whose response starts later than this after its arrival is logged with the time of each step
 # (FTC-GALLERY-NAV-032: a gallery page waited 3.07 s before its handler ran, and nothing said where).
@@ -186,15 +190,18 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
 
 
 def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
-    """A long loop's pause point: step aside for requests in flight, then let other threads have the interpreter;
-    a request's own code does neither.
+    """A long loop's pause point: step aside for requests in flight and, in a scan (`giving_the_interpreter_up`),
+    let other threads have the interpreter; a request's own code does neither.
     Returns the seconds it waited for requests."""
     waited = step_aside(max_wait_seconds)
-    if waited:
-        _yielded.at = perf_counter()
-    elif not _handling_request.get() and perf_counter() - getattr(_yielded, "at", 0.0) >= YIELD_EVERY_SECONDS:
-        sleep(YIELD_SECONDS)
-        _yielded.at = perf_counter()
+    if _gives_up.get() and not _handling_request.get():
+        now = perf_counter()
+        if waited:
+            _yielded.next_at = now + YIELD_EVERY_SECONDS
+        elif now >= getattr(_yielded, "next_at", 0.0):
+            sleep(YIELD_SECONDS)
+            woke = perf_counter()
+            _yielded.next_at = woke + max(YIELD_EVERY_SECONDS, (woke - now) * YIELD_WORK_RATIO)
     if (check := _pause_check.get()) is not None:
         check()
     return waited
@@ -205,6 +212,17 @@ def pause_every(count: int, interval: int = 250, max_wait_seconds: float = STEP_
     between pauses, and gallery reads during a scan waited seconds for it (measured 2026-12-02)."""
     if count > 0 and count % interval == 0:
         pause(max_wait_seconds)
+
+
+@contextmanager
+def giving_the_interpreter_up() -> Iterator[None]:
+    """For work nobody waits for, a library scan: inside, each `pause` on this thread may also sleep. A person can
+    wait for the other long loops (a tag edit, a move, the start of the app), so those only step aside."""
+    token = _gives_up.set(True)
+    try:
+        yield
+    finally:
+        _gives_up.reset(token)
 
 
 @contextmanager

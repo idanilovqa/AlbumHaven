@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from time import perf_counter
 
+from music_app.services import foreground_requests
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL, CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY,
     _album_facts, _display_choice, _is_va_name, _low_value_artist_key,
@@ -65,6 +66,7 @@ def _fact_records(rows, album_keys):
         grouped[int(row['album_id'])].append(dict(row))
     records = []
     for fact in _album_facts(rows):
+        foreground_requests.give_way()
         names = set((fact.album_artist, *fact.artists)) - {''}
         connections = {
             prefix + key for name in names if not _low_value(name)
@@ -88,18 +90,21 @@ def _view_entries(views):
     result = []
     for section, member in _LIST_KEYS.items():
         for value in views.get(section, []):
+            foreground_requests.give_way()
             key = str(value if member is None else value[member])
             names = value.get('artists', []) if section == 'sidebar_families' else [key]
             result.append({'section': section, 'entry_key': key, 'payload': value, 'artist_names': sorted(set(names)),
                            'low_value_keys': sorted({_normalize_key(name) for name in names if _low_value(name)})})
     for section in _MAP_KEYS:
         for key, value in views.get(section, {}).items():
+            foreground_requests.give_way()
             values = [value] if isinstance(value, str) else sorted(value) if isinstance(value, set) else list(value)
             names = values if section == 'family_to_artists' else [key] if section == 'folder_related' else [key, *values]
             result.append({'section': section, 'entry_key': key, 'payload': values if isinstance(value, set) else value,
                            'artist_names': sorted(set(names)),
                            'low_value_keys': sorted({_normalize_key(name) for name in [*names, *values] if _low_value(name)})})
     for entry in result:
+        foreground_requests.give_way()
         entry['sort_key'] = str(entry['payload'].get('label') or entry['entry_key']).casefold() if entry['section'] == 'sidebar_families' else entry['entry_key'].casefold()
         if entry['section'] in {'family_to_artists', 'sidebar_families'}:
             family = json.loads(entry['entry_key'])

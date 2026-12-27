@@ -510,6 +510,9 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
     ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
+    ['Trivial Read While The Library Loads, 95th Percentile', 'loadPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While Albums Are Grouped, 95th Percentile', 'groupingPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
+    ['Trivial Read While The Scan Publishes, 95th Percentile', 'publicationPressP95Ms', 'One signed-in read, from sending it to its complete answer'],
   ]);
 }
 
@@ -1564,7 +1567,7 @@ export const test = base.extend({
       reportId: 'searchDuringScanLocal',
       caseId: 'FTC-SEARCH-SCAN-001P',
       title: 'Search During Full Rescan Benchmark',
-      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search.',
+      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search, and a trivial signed-in read sampled at a fixed interval during the scan.',
       buildSummaryCards: buildSearchDuringScanSummaryCards,
       expectedTimingMetricIds: [
         'search-during-scan.idleSearchMs',
@@ -1573,6 +1576,15 @@ export const test = base.extend({
         'search-during-scan.idleSearchLongTaskMs',
         'search-during-scan.scanSearchLongTaskMs',
         'search-during-scan.scanArtistSearchLongTaskMs',
+        'search-during-scan.loadPressP50Ms',
+        'search-during-scan.loadPressP95Ms',
+        'search-during-scan.loadPressMaxMs',
+        'search-during-scan.groupingPressP50Ms',
+        'search-during-scan.groupingPressP95Ms',
+        'search-during-scan.groupingPressMaxMs',
+        'search-during-scan.publicationPressP50Ms',
+        'search-during-scan.publicationPressP95Ms',
+        'search-during-scan.publicationPressMaxMs',
       ],
     });
   },
@@ -1588,6 +1600,7 @@ export const test = base.extend({
       expectedTimingMetricIds: [
         'presses-during-scan-worker.scanSearchMs',
         'presses-during-scan-worker.scanArtistSearchMs',
+        'presses-during-scan-worker.pressP50Ms',
         'presses-during-scan-worker.pressP95Ms',
         'presses-during-scan-worker.pressMaxMs',
       ],

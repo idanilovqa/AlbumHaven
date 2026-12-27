@@ -65,6 +65,7 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+import { isLastCaseOnThisLibrary } from '../helpers/libraryForNextCase.js';
 import { openWorkerAccountReset } from '../helpers/workerAccountReset.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
@@ -963,10 +964,13 @@ export const test = base.extend({
       } catch (error) {
         cleanupErrors.push({ stage: 'release', error });
       }
-      try {
-        await actions.resetProviderFixture();
-      } catch (error) {
-        cleanupErrors.push({ stage: 'reset', error });
+      // The provider runs in the case's app: an only case has no next one to reset it for, and has stopped it already.
+      if (!isLastCaseOnThisLibrary()) {
+        try {
+          await actions.resetProviderFixture();
+        } catch (error) {
+          cleanupErrors.push({ stage: 'reset', error });
+        }
       }
       if (cleanupErrors.length) {
         const stagedErrors = cleanupErrors.map(({ stage, error }) => {

@@ -18,13 +18,14 @@ export class NavigationPanelActions {
     await this.showArtistsTree();
   }
 
-  async setArtistTreeFolded(folded) {
+  // Each button of the folded rail unfolds the panel onto its own tree; `onto` names it, the Artist Tree's by default.
+  async setArtistTreeFolded(folded, { onto = this.navigationPanel.artistTreeNavigationButton } = {}) {
     const expectedFolded = Boolean(folded);
     const current = await this.navigationPanel.readArtistTreeFoldState();
     if (current.folded !== expectedFolded) {
       const control = expectedFolded
         ? this.navigationPanel.artistTreeFoldButton
-        : this.navigationPanel.artistTreeNavigationButton;
+        : onto;
       await control.click();
     }
     await expect.poll(

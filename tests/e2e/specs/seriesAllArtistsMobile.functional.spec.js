@@ -8,6 +8,8 @@
 // - FTC-SERIES-NAV-004: collapsing the desktop side bar marks the tree of the page on screen. A tree only opened,
 //   with no item picked, used to stay marked in the collapsed rail over a gallery it does not own. (A phone has no
 //   collapsed rail: its trees live in the drawer.)
+// - FTC-MBID-040: a series chosen in the tree while a Loose Tracks page is shown opens the series gallery. The row
+//   used to be marked while the Loose Tracks page stayed over the gallery.
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { expectSeriesTreeAnswers, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
@@ -220,6 +222,53 @@ test.describe('FTC-SERIES-NAV-004 desktop collapsed side bar', () => {
           await expect(panel.allLooseTracksTreeItem).toHaveAttribute('aria-current', 'true');
           await expectCollapsedRailMarks(mobile, navigationPanelActions, 'custom-collections');
           await expect(looseTracksPage).toBeVisible();
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+test.describe('FTC-MBID-040 a series chosen from a Loose Tracks page', () => {
+  test('FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+      try {
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const panel = navigationPanelActions.navigationPanel;
+        const mobile = new MobileLayoutPage(page);
+        const { galleryBar, looseTracksPage } = mobile;
+        const series = seeded.largestSeries;
+        await stepLogger.step('Open the library', () => trees.start());
+        await stepLogger.step('Open All Loose Tracks: its page is shown', async () => {
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await navigationPanelActions.revealLibraryViewButton(panel.viewRailLooseTracksEntryPoint);
+          await panel.viewRailLooseTracksEntryPoint.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'custom-collections');
+          await panel.allLooseTracksTreeItem.click();
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
+        });
+        await stepLogger.step('Choose a series in the Series tree: its header and cards show, the Loose Tracks page is gone', async () => {
+          await navigationPanelActions.revealLibraryViewButton(panel.seriesViewButton);
+          await panel.seriesViewButton.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'series');
+          const row = panel.seriesTreeItems.filter({ hasText: series.name }).first();
+          await expect(row).toBeVisible({ timeout: 60000 });
+          await row.click();
+          await expect(looseTracksPage).toBeHidden({ timeout: 60000 });
+          await expect(page).toHaveURL(new RegExp(`[?&]series=${series.mbid}`));
+          await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'series', { timeout: 60000 });
+          await expect(mobile.galleryContextName).toHaveText(series.name);
+          await expect(galleryBar).toBeInViewport();
+          await expect(mobile.galleryCards).toHaveCount(series.count, { timeout: 60000 });
+          await expect(mobile.galleryCards.first()).toBeInViewport();
+          await expect(row).toHaveAttribute('aria-current', 'true');
+        });
+        await stepLogger.step('Back returns to the Loose Tracks page', async () => {
+          await page.goBack();
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
+          await expect(page).not.toHaveURL(/[?&]series=/u);
         });
       } finally {
         await removeSeriesTreeSeries();

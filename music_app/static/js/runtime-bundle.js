@@ -78370,6 +78370,10 @@ function handleGalleryBootstrapClick(event) {
   const link = event.target.closest('a[data-nav="1"]');
   if (link) {
     event.preventDefault();
+    // A series row opens its gallery from the Status page too, as an artist row does (its own handler above).
+    if (link.matches?.('[data-sidebar-series]') && (state.ui.scanPageReturnContext || state.ui.forceScanPageVisible)) {
+      abandonScanPageForNavigation();
+    }
     fetchAndRender(link.href, true);
   }
   return false;

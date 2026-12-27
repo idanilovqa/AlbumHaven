@@ -13280,7 +13280,8 @@ def test_indexed_duplicate_overlay_never_raises_a_compact_card_to_a_linked_editi
 
 
 @pytest.mark.parametrize("card_count", [3, 300])
-@pytest.mark.parametrize("marks, scanning", [("none", False), ("waiting", True), ("waiting", False)])
+@pytest.mark.parametrize("marks, scanning", [
+    ("none", False), ("waiting", "here"), ("waiting", "in the worker"), ("waiting", False)])
 def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks, scanning):
     """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
     search's own connection, beside its card rows. Counted contract: one statement for any number of cards and
@@ -13318,7 +13319,10 @@ def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypa
     # The real readiness check, for an index this process has already seen ready.
     monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
     monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
-    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: scanning)
+    where, scanning = scanning, bool(scanning)
+    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: where == "here")
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: where == "in the worker")
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository, _kind: {"state": "running"})
     monkeypatch.setattr(problematic_index, "refresh", count("evaluations", lambda: waiting.__setitem__(0, False)))
     for evaluator in ("_drain", "_drain_groups"):
         monkeypatch.setattr(problematic_index, evaluator, count("evaluations"))

@@ -790,7 +790,7 @@ class PostgresLibraryBrowseRepository:
             with self._browse_connection_context() as leased:
                 row = read(leased)
         if (row.get("marks_waiting") and evaluate_marks
-                and not problematic_index.library_scan_running(self._database_url)):
+                and not problematic_index.scan_running_anywhere(self)):
             problematic_index.refresh(self)
             with self._browse_connection_context() as leased:
                 row = read(leased)

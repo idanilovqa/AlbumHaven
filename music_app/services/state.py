@@ -1488,8 +1488,8 @@ def _put_repaired_covers_in_place(
     separate_release_keys = set(state.get("separate_release_keys") or set())
     for keyed_tries_left in range(_REPAIRED_COVER_KEYED_TRIES, -1, -1):
         raise_if_superseded()
+        index = library_album_index(state)  # before the entries: a save between the two replaces the index
         file_cache = state.get("file_cache") or {}
-        index = library_album_index(state)
         sources = {path: file_cache[path] for path in repaired if path in file_cache}
         entries = {path: {**entry, **repaired[path]} for path, entry in sources.items()}
         # The last round groups the whole library, which keeps the saves in between instead of starting again.
@@ -1508,16 +1508,17 @@ def _put_repaired_covers_in_place(
                     live.get(path) is not entry for path, entry in sources.items()
                 ):
                     continue  # a save came in between: these few albums again
-                saved = {}
+                changed = set()
             else:
-                saved = {path: entry for path, entry in live.items() if entry is not grouped_from.get(path)}
+                changed = {path for path, entry in live.items() if entry is not grouped_from.get(path)}
+                changed |= grouped_from.keys() - live.keys()
             if entries:
                 live = merge_file_cache_entries(
                     state, {path: {**live[path], **repaired[path]} for path in entries if path in live})
             if prepared is not index:
                 publish_library_albums(state, prepared.albums, index=prepared)
-            if saved:
-                rebuild_affected_albums_in_state(state, grouped_from, live, set(saved), separate_release_keys)
+            if changed:
+                rebuild_affected_albums_in_state(state, grouped_from, live, changed, separate_release_keys)
             return
 
 

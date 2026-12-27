@@ -2833,6 +2833,59 @@ def test_a_save_in_every_round_ends_with_one_build_of_the_library_that_keeps_the
     assert shown["artist 5::album 5"][1][0] == f"Saved {len(during)}"
 
 
+def test_a_save_between_the_two_reads_of_a_repaired_cover_stays(config, monkeypatch):
+    """The entries and the album index are read one after the other: a save in between must be noticed."""
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+
+    case = _library_with_a_cover_saved_during_its_scan(
+        config, monkeypatch, 12, {str(Path("C:/Music/Artist 1/Album 1/01.flac")): {"cover_path": "new.png"}})
+    other, neighbour = case.paths[1, 2], case.paths[5, 1]
+    added = str(Path("C:/Music/Artist 5/Album 5/03.flac"))
+    read_index = state_module.library_album_index
+
+    def save_first(state):
+        monkeypatch.setattr(state_module, "library_album_index", read_index)
+        save(state)
+        return read_index(state)
+
+    def save(state):
+        before = state["file_cache"]
+        # A new track publishes another mapping, as `merge_file_cache_entries` and a move do.
+        state["file_cache"] = {**before, other: {**before[other], "title": "Saved"},
+                               added: {**before[neighbour], "path": added, "title": "Added"}}
+        rebuild_affected_albums_in_state(state, before, state["file_cache"], {other, added}, set())
+
+    monkeypatch.setattr(state_module, "library_album_index", save_first)
+    case.publish()
+
+    shown = {key: (cover, titles) for key, cover, titles in _shown(case.publication)}
+    assert shown["artist 1::album 1"][0] == "new.png"
+    assert sorted(shown["artist 1::album 1"][1]) == ["Saved", "Title 1"]
+    assert "Added" in shown["artist 5::album 5"][1]
+
+
+def test_a_track_removed_while_the_library_is_grouped_for_a_repaired_cover_stays_removed(config, monkeypatch):
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+
+    split = {str(Path("C:/Music/Artist 1/Album 1/02.flac")): {"album": "Album 2", "album_artist": "Artist 2"}}
+    case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12, split)
+    removed = case.paths[5, 1]
+
+    def remove():
+        if not case.seen.built:
+            return  # during the build of the whole library, the second one
+        case.seen.during_build = lambda: None
+        before = case.publication["file_cache"]
+        case.publication["file_cache"] = {path: entry for path, entry in before.items() if path != removed}
+        rebuild_affected_albums_in_state(case.publication, before, case.publication["file_cache"], {removed}, set())
+
+    case.seen.during_build = remove
+    case.publish()
+
+    assert removed not in case.publication["file_cache"]
+    assert {key: titles for key, _cover, titles in _shown(case.publication)}["artist 5::album 5"] == ["Title 2"]
+
+
 def test_a_cover_chosen_by_hand_while_a_repaired_cover_is_prepared_wins(config, monkeypatch):
     case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12)
 

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
 import {
-  REMIXES_ALBUM, REMIXES_FILENAMES, postEditTags, readDdtAlbumPayload, trackFilename,
+  DDT_ARTIST, REMIXES_ALBUM, REMIXES_FILENAMES, postEditTags, readDdtAlbumPayload, trackFilename,
 } from '../helpers/ddtRemixesFixture.js';
 import { expect } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
@@ -80,13 +81,13 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
       // The edit's mark in the title the library shows, and in the file's own title frame.
       const mark = (text) => (/\(edit \d+\)/.exec(text) || ['none'])[0];
       const titles = async () => {
-        const shown = (await readDdtAlbumPayload(page, REMIXES_ALBUM)).tracks.find((entry) => entry.path === track.path);
-        const bytes = fs.readFileSync(track.path).subarray(0, 262144);
-        return {
-          shown: mark(String(shown?.title)),
-          inFile: [bytes.toString('latin1'), bytes.toString('utf16le'), bytes.subarray(1).toString('utf16le')]
-            .map(mark).find((found) => found !== 'none') || 'none',
-        };
+        const file = REMIXES_FILENAMES.at(-1);
+        const shown = (await readDdtAlbumPayload(page, REMIXES_ALBUM)).tracks.find((entry) => trackFilename(entry) === file);
+        // Noted, never thrown: the times of the saves count also when the file cannot be read.
+        const inFile = await readGeneratedMp3TagSnapshots({
+          artist: DDT_ARTIST, album: REMIXES_ALBUM, allowedProfiles: ['synthetic-large-library'],
+        }).then((files) => mark(String(files.find((entry) => entry.filename === file)?.frames.TIT2)), (error) => `unread: ${error.name}`);
+        return { shown: mark(String(shown?.title)), inFile };
       };
       const round = async (phase, number) => {
         const row = { phase, number, at: new Date().toISOString() };

@@ -662,7 +662,7 @@ class HistoryUndo:
 
         library_id = int(record["library_id"])
         with self._connect(self._database_url) as connection:
-            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.inventory_publication_advisory_lock_sql(caller="musicbrainz_undo"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             context = _first_row(connection.execute(_CONTEXT))
             row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["ids"][0])}))

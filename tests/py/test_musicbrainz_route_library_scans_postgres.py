@@ -134,7 +134,9 @@ class _MusicBrainzLibrary(_Library):
             self._add_release_decisions(connection)
             self._add_lookups(connection)
             self._add_writes_and_listens(connection)
-        self.corrections().refresh(observed_at=NOW)
+        # Applied now: a row applied longer ago than the queue keeps finished rows would have left it.
+        self.corrections().refresh(observed_at=datetime.now(timezone.utc))
+        _applied_again(self)
         self._build_series_tree()
         isolatedPostgres.settle_maintenance(self.fixture.setup_url)
 
@@ -163,7 +165,7 @@ class _MusicBrainzLibrary(_Library):
         connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
             " select md5('scan' || albums.album_key)::uuid, md5('scan group' || albums.album_key)::uuid,"
-            "        case when albums.title like 'applied %%' then initcap(albums.title) else albums.title || ' (Deluxe)' end,"
+            "        case when albums.title like 'applied %%' then initcap(albums.title) else 'The ' || albums.title end,"
             "        jsonb_build_array(jsonb_build_object('name', artists.name, 'join_phrase', '')), %(now)s"
             + albums + " on conflict (mbid) do nothing", params)
         connection.execute(
@@ -359,15 +361,17 @@ def _approve(library) -> None:
 
 
 def _applied_again(library) -> None:
-    """The applied rows an earlier Clear applied took out of the queue are listed again."""
+    """The queue as before anything was decided: the rows an earlier Clear applied took out are listed again, and the
+    row an earlier request approved waits again."""
     with isolatedPostgres._connect(library.fixture.setup_url) as connection, connection.transaction():
-        cleared = {row["album_key"] for row in connection.execute(
-            "delete from library.local_album_musicbrainz_correction_clears returning album_key").fetchall()}
-        library.corrections()._store_derived(connection, sorted(cleared))
+        changed = {row["album_key"] for table in ("clears", "decisions") for row in connection.execute(
+            f"delete from library.local_album_musicbrainz_correction_{table} returning album_key").fetchall()}
+        library.corrections()._store_derived(connection, sorted(changed))
 
 
 def _clear(library) -> None:
-    assert library.json("POST", "/api/musicbrainz/corrections/clear-applied", json_body={})["cleared"] == APPLIED
+    # The album in one file has an applied row too: its CUE sheet, which waits for no approval.
+    assert library.json("POST", "/api/musicbrainz/corrections/clear-applied", json_body={})["cleared"] == APPLIED + 1
 
 
 def _waiting_kind(library) -> None:

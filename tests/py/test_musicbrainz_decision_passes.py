@@ -138,3 +138,77 @@ def test_waiting_editions_are_read_after_the_one_time_passes_as_they_come_and_on
     assert results[0]["edition_placement"] == {"groups": 20, "left": 3}
     assert OneTimeDecisionPasses(Repository([None]), now=lambda: NOW).process_next(worker_id="w") == {
         "processed": False}, "without a client nothing is read"
+
+
+def test_the_release_group_refresh_never_runs_at_start_up_then_once_a_minute_at_most_and_only_with_a_client(monkeypatch):
+    from datetime import timedelta
+
+    from music_app.services import musicbrainz_decision_passes as passes
+
+    for name in ("backfill_release_group_editions", "backfill_release_group_tags"):
+        monkeypatch.setattr(passes, name, lambda repository, client, *, observed_at, limit: None)
+    monkeypatch.setattr(passes, "read_due_editions", lambda repository, client: None)
+    ran, clock = [], [NOW]
+    monkeypatch.setattr(passes, "refresh_release_groups", lambda repository, client, *, observed_at:
+                        ran.append(observed_at) or {"checked": 20, "stored": 18})
+    step = OneTimeDecisionPasses(Repository([None]), now=lambda: clock[0], client=object())
+
+    def after(**passed):
+        clock[0] = NOW + timedelta(**passed)
+        return step.process_next(worker_id="w")
+
+    assert after() == {"processed": False} and after(minutes=9, seconds=59) == {"processed": False}
+    assert after(minutes=10)["release_group_refresh"] == {"checked": 20, "stored": 18}
+    assert after(minutes=10, seconds=59) == {"processed": False}, "the other idle steps get their turn"
+    assert after(minutes=11)["processed"] is True
+    assert len(ran) == 2
+    alone = OneTimeDecisionPasses(Repository([None]), now=lambda: clock[0])
+    alone.process_next(worker_id="w")
+    clock[0] = NOW + timedelta(days=1)
+    assert alone.process_next(worker_id="w") == {"processed": False} and len(ran) == 2, "never without a client"
+
+
+class _Groups:
+    def __init__(self, *rows):
+        self.rows, self.limits, self.stored = [{"mbid": mbid, "decided": decided} for mbid, decided in rows], [], []
+
+    def stale_release_groups(self, *, limit, now):
+        self.limits.append(limit)
+        return self.rows[:limit]
+
+    def store_refreshed_groups(self, *, groups, asked, observed_at):
+        self.stored.append(([group["id"] for group in groups], asked))
+
+
+class _Lookups:
+    def __init__(self, **answers):
+        self.answers, self.calls = answers, []
+
+    def lookup_release_group(self, mbid):
+        self.calls.append(mbid)
+        answer = self.answers.get(mbid, "complete")
+        return {"classification": answer, **({"release_group": {"id": "merged-into"}} if answer == "complete" else {})}
+
+
+@pytest.mark.parametrize("stale", [30, 50_000])
+def test_a_refresh_asks_for_one_small_batch_however_many_groups_wait(stale):
+    from music_app.services.musicbrainz_release_identity import refresh_release_groups
+
+    repository, client = _Groups(*((f"group-{index}", True) for index in range(stale))), _Lookups()
+
+    assert refresh_release_groups(repository, client, observed_at=NOW) == {"checked": 20, "stored": 20}
+    assert (len(client.calls), repository.limits, len(repository.stored)) == (20, [20], 1)
+
+
+def test_a_refresh_skips_groups_no_album_uses_passes_gone_ones_and_stops_at_an_unanswered_one():
+    from music_app.services.musicbrainz_release_identity import refresh_release_groups
+
+    repository = _Groups(("used", True), ("unused", False), ("gone", True), ("down", True), ("later", True))
+    client = _Lookups(gone="not_found", down="rate_limited")
+
+    assert refresh_release_groups(repository, client, observed_at=NOW) == {"checked": 3, "stored": 1}
+    assert client.calls == ["used", "gone", "down"], "a group no album uses is never asked for"
+    assert repository.stored == [(["used"], ["used", "unused", "gone"])], "stored under the id the album holds"
+
+    waiting = _Groups(("down", True))
+    assert refresh_release_groups(waiting, client, observed_at=NOW) is None and waiting.stored == []

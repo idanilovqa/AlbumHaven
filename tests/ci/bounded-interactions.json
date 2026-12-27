@@ -23050,6 +23050,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_decision_passes.py#OneTimeDecisionPasses._refresh_groups",
+      "action": "Look release groups older than 30 days up again: one batch a minute while the worker is idle",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_decision_passes.py#OneTimeDecisionPasses._refresh_groups:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_decision_passes.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_discogs_fallback.py#DiscogsFallbackProcessor._refresh",
       "action": "Fetch the artist fallback releases found before 0405 again by their ids, one request per album",
       "entrypoints": [
@@ -23381,10 +23397,42 @@
       "proof": "static"
     },
     {
+      "id": "py:services/musicbrainz_release_identity.py#refresh_release_groups",
+      "action": "Look up at most 20 release groups again, oldest first",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_release_identity.py#refresh_release_groups:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_release_identity.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "action": "Run refresh MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles",
       "entrypoints": [
         "py:music_app/services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.refresh_latin_titles:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_release_identity_postgres.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.store_refreshed_groups",
+      "action": "Store one batch of refreshed release groups by key",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_release_identity_postgres.py#MusicBrainzReleaseIdentityPostgresRepository.store_refreshed_groups:refresh:name"
       ],
       "owners": [
         "music_app/services/musicbrainz_release_identity_postgres.py"

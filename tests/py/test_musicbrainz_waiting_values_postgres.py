@@ -183,3 +183,23 @@ def test_0764_marks_only_the_albums_that_show_a_waiting_value_and_the_refresh_cl
                                   ).fetchone()["corrected_artist"] == "Amberline & Guest Singer"
         assert connection.execute("select completed_at from library.musicbrainz_correction_refresh_runs"
                                   " order by id desc limit 1").fetchone()["completed_at"] is not None
+
+
+def test_a_track_whose_length_proves_its_song_on_a_partial_match_shows_the_correction_beside_an_untouched_one(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _uncertain(connection, "rel-cedar")
+        # The second track is as long as its song; the first one's length says nothing (no length on MusicBrainz).
+        connection.execute("update library.local_tracks set duration_seconds = 200 where track_key = 'rel-cedar-2'")
+        connection.execute(
+            "update integration.musicbrainz_releases releases set media = jsonb_set(media, '{0,tracks,1,length}', '200000')"
+            " from library.local_album_musicbrainz_releases decision"
+            " where decision.album_key = 'rel-cedar' and releases.mbid = decision.release_mbid")
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select corrected_artist from library.local_tracks where track_key = 'rel-cedar-2'"
+                                  ).fetchone()["corrected_artist"] == "Amberline & Guest Singer"
+        assert {(row["track_number"], row["pair_proven"]) for row in connection.execute(
+            "select track_number, pair_proven from library.local_album_musicbrainz_correction_rows"
+            " where album_key = 'rel-cedar'")} == {(1, False), (2, True)}
+    assert [row[-1] for row in _rows(repository, "rel-cedar")] == ["applied", "pending"], "it still waits in the queue"

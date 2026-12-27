@@ -9,6 +9,8 @@ export const CORRECTED_VALUES_ARTIST = 'Functional Balance Artist 03';
 export const OUTSIDE_GUEST = 'Mira Halden';
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
+// Accented text as ASCII: an argument to psql on Windows is read in the ANSI code page, not as UTF-8.
+const accents = (value) => `convert_from(decode('${Buffer.from(value).toString('base64')}', 'base64'), 'UTF8')`;
 const SEEDED = `correction.current_value like 'corrected-values-fixture:%'`;
 const PREFIX = 'Corrected Values Fixture';
 const credit = (...parts) => `jsonb_build_array(${parts.map(([name, join]) =>
@@ -70,7 +72,7 @@ export async function seedCorrectedTrackValuesFixture() {
     ), tracks as (
       select tracks.id, tracks.title, tracks.track_number, tracks.duration_seconds,
              coalesce(nullif(tracks.disc_number, 0), 1) as disc,
-             translate(tracks.title, 'aeiouAEIOU', 'áéíóúÁÉÍÓÚ') as accented,
+             translate(tracks.title, 'aeiouAEIOU', ${accents('áéíóúÁÉÍÓÚ')}) as accented,
              row_number() over (order by tracks.track_number) as n
       from library.local_tracks tracks join album on album.id = tracks.album_id
     ), credits as (

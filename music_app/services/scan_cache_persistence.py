@@ -29,7 +29,7 @@ from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
-from music_app.services.musicbrainz_album_filing import FILED, filed_sql
+from music_app.services.musicbrainz_album_filing import FILED, not_filed_sql
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1213,14 +1213,14 @@ class PostgresScanCacheAdapter:
     def write_cue_sources_in(self, connection, *, root_id: str, candidates: tuple[object, ...],
                              missing_paths: tuple[str, ...] = ()) -> tuple[tuple[CueReconciliationResult, ...], int]:
         """The CUE programs of ``candidates`` written, and the sheets at ``missing_paths`` (already resolved: gone
-        from disk) marked unavailable, in the caller's transaction, which commits them: the app's own CUE sheet step
-        publishes its sheet with its record and its album at once. Reads no file; a program that cannot be persisted
-        raises ValueError, so nothing of the step is kept. Returns the programs written and how many stored
-        programs were marked unavailable: none of either changed no library row."""
+        from disk) retired with their songs, in the caller's transaction, which commits them: the app's own CUE sheet
+        step publishes its sheet with its record and its album at once. Reads no file; a program that cannot be
+        persisted raises ValueError, so nothing of the step is kept. Returns the programs written and how many songs
+        left their album: none of either changed no album."""
         results = tuple(self._write_cue_program_revision(connection, _prepare_cue_program_revision(root_id, candidate),
                                                          commit=False) for candidate in candidates)
-        marked = _mark_missing_cue_sources(connection, root_id, sorted(missing_paths)) if missing_paths else 0
-        return results, marked
+        left = _retire_removed_cue_sheets(connection, root_id, sorted(missing_paths)) if missing_paths else 0
+        return results, left
 
     def mark_root_change_pending(self, root_identity: str) -> None:
         """Remember across a restart that a saved root change still waits for its scan."""
@@ -1767,7 +1767,7 @@ class PostgresScanCacheAdapter:
                 _execute_pipeline_batches(
                     connection,
                     _upsert_local_album_featured_artist_sql(),
-                    _unfiled_credits(connection, featured_artist_rows),
+                    featured_artist_rows,
                 )
                 _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows)
                 _execute_set_based_batches(
@@ -2726,7 +2726,7 @@ class PostgresScanCacheAdapter:
             _execute_semantic_local_album_key_adoptions(connection, album_rows)
             for row in album_rows:
                 connection.execute(_upsert_local_album_sql(), row)
-            for row in _unfiled_credits(connection, featured_artist_rows):
+            for row in featured_artist_rows:
                 connection.execute(_upsert_local_album_featured_artist_sql(), row)
             result = _row_mapping(_first_row(connection.execute(
                 _finalize_detached_album_restore_sql(),
@@ -3343,7 +3343,7 @@ class PostgresScanCacheAdapter:
             if result.get("inserted_destination_album"):
                 for row in destination_artists:
                     connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
-                for row in _unfiled_credits(connection, destination_credits):
+                for row in destination_credits:
                     connection.execute(_upsert_local_album_featured_artist_sql(), row)
             rebind = None
             if (
@@ -3965,7 +3965,7 @@ class PostgresScanCacheAdapter:
                 if track_row.get("album_key"):
                     track_paths_by_album.setdefault(str(track_row["album_key"]), []).append(str(track_row["track_key"]))
             _withhold_absent_user_covers(connection, track_paths_by_album)
-            for part in statistics.parts(_unfiled_credits(connection, featured_artist_rows), first=FIRST_REFRESH_ROWS):
+            for part in statistics.parts(featured_artist_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), part)
             featured_sync_params = {
                 "current_featured_rows": _jsonb(
@@ -4373,6 +4373,42 @@ def is_scan_cache_postgres_available(config: dict[str, object] | None) -> bool:
         return False
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     return bool(database_url) and psycopg is not None and callable(getattr(psycopg, "connect", None))
+
+
+def _retire_removed_cue_sheets(connection: Any, root_id: str, removed_paths: list[str]) -> int:
+    """The app took its own sheets at ``removed_paths`` away (Undo of a written sheet), so their songs are no songs of
+    the album any more; those of a sheet that went missing stay listed as unavailable (_mark_missing_cue_sources).
+    One statement in the caller's transaction: their programs are no longer active, their segments go, and so does
+    each song that holds nothing the user gave it. A song kept is changed too, so the album is journaled either way.
+    Returns how many songs left their album."""
+    row = _first_row(connection.execute("""
+        /* cue_retire_removed_sheets */
+        with removed as (
+          update library.cue_programs program
+             set is_active = false, source_status = 'offline',
+                 source_problems = '["CUE source is unavailable."]'::jsonb, updated_at = now()
+            from library.library_roots root
+           where root.id = program.library_root_id
+             and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
+             and program.source_kind = 'external'
+             and (program.is_active is true or program.is_valid is false)
+             and library.local_path_key(root.root_path || '/' || program.source_identity) = any(array(
+               select library.local_path_key(path) from unnest(%(removed_paths)s::text[]) path))
+          returning program.id
+        ), segments as (
+          delete from library.cue_track_segments where program_id in (select id from removed) returning track_id
+        ), songs as (
+          update library.local_tracks track set metadata = track.metadata - 'cue_source_kind'
+            from segments where track.id = segments.track_id
+          returning track.id
+        ), listed as (
+          select count(*) as songs, array_agg(id) as ids from songs
+        )
+        -- A volatile function sees what its calling statement changed so far: here every segment gone.
+        select listed.songs, (select count(*) from library.retire_unplayable_cue_tracks(listed.ids)) as retired
+        from listed;
+    """, {"root_id": root_id, "removed_paths": removed_paths}))
+    return int(_row_mapping(row).get("songs") or 0) if row is not None else 0
 
 
 def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list[str]) -> int:
@@ -6347,7 +6383,7 @@ def _store_edited_track_credits(connection, album_key, paths, albums, artists, f
                if len(albums) == 1 or row["featured_kind"] == "featured_track_artist"]
     for row in artists:
         connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
-    for row in _unfiled_credits(connection, current):
+    for row in current:
         connection.execute(_upsert_local_album_featured_artist_sql(), row)
     if len(albums) == 1:
         connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
@@ -11690,8 +11726,7 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
     )
     if with_cover_and_year:
         _withhold_absent_user_covers(connection, {key: list(files_by_album[key]) for key in user_choice_keys})
-    _execute_pipeline_batches(
-        connection, _upsert_local_album_featured_artist_sql(), _unfiled_credits(connection, featured_artist_rows))
+    _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), featured_artist_rows)
     connection.execute(
         _synchronize_targeted_local_album_featured_artists_sql(),
         {
@@ -11850,32 +11885,6 @@ def _load_targeted_subtree_track_paths_sql() -> str:
     """
 
 
-# The albums, of those given by key, that a saved release files under its band. One read by the album keys.
-_FILED_ALBUM_KEYS_SQL = f"""
-    select albums.album_key
-    from app.bootstrap_owners owners
-    join library.libraries libraries
-      on libraries.owner_account_id = owners.account_id and libraries.name = 'Local Library'
-     and libraries.library_kind = 'local'
-    join library.local_albums albums on albums.library_id = libraries.id
-    where owners.owner_key = 'local-bootstrap-owner' and albums.album_key = any(%(album_keys)s::text[])
-      and {filed_sql("albums.id")}
-"""
-
-
-def _unfiled_credits(connection: Any, rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """The credits to store: an album a saved release files under its band keeps that owner, so the tags' owner
-    credits of such an album are left out. One read for all the rows' albums, and none without an owner credit."""
-    keys = sorted({str(row["album_key"]) for row in rows if row.get("featured_kind") == "owner"})
-    if not keys:
-        return rows
-    filed = {str(_row_mapping(row)["album_key"])
-             for row in connection.execute(_FILED_ALBUM_KEYS_SQL, {"album_keys": keys}).fetchall()}
-    if not filed:
-        return rows
-    return [row for row in rows if row.get("featured_kind") != "owner" or str(row["album_key"]) not in filed]
-
-
 def _upsert_local_album_featured_artist_sql() -> str:
     return f"""
         with bootstrap_context as (
@@ -11914,6 +11923,8 @@ def _upsert_local_album_featured_artist_sql() -> str:
         from bootstrap_context
         where exists (select 1 from album_match)
           and exists (select 1 from artist_match)
+          -- An album a saved release files under its band keeps that owner.
+          and (%(featured_kind)s <> 'owner' or {not_filed_sql("(select id from album_match)")})
         on conflict (library_id, album_id, artist_id, featured_kind) do update
           set last_seen_at = now(),
               metadata = library.local_album_featured_artists.metadata

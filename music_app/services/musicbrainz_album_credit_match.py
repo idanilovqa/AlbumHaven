@@ -11,7 +11,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 
 from music_app.services.artist_credit_parts import collapsed_credit
-from music_app.services.musicbrainz_evidence import collaboration_participants, name_keys, same_collaboration
+from music_app.services.musicbrainz_evidence import (
+    collaboration_participants, name_keys, name_relation, same_collaboration)
 
 # MusicBrainz's "Various Artists" credits compilations, never one artist.
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
@@ -58,11 +59,23 @@ def credited_artist(match: Mapping[str, object] | None,
 
 def evidence_albums(evidence: Mapping[str, object]) -> list[Mapping[str, object]]:
     """The albums that say who an artist is: those matched to a release whose credit names the artist; without
-    any, those certainly matched to a release credited under another name (``elsewhere``, artist matcher 6)."""
+    any, those certainly matched to a release credited under another name (``elsewhere``, artist matcher 6), where
+    each credit is another spelling or form of the local name. A certain album is that release all the same, but a
+    credit naming somebody else says nothing of who the local artist is."""
     albums = list(evidence.get("albums") or [])
     if any(part.get("artist_mbid") for album in albums for part in album.get("credits") or []):
         return albums
-    return list(evidence.get("elsewhere") or [])
+    elsewhere = list(evidence.get("elsewhere") or [])
+    return elsewhere if all(_names_related(evidence.get("local_name"), part)
+                            for album in elsewhere for part in album.get("credits") or []) else []
+
+
+def _names_related(local_name: object, part: Mapping[str, object]) -> bool:
+    """Whether a credited artist, by its credited name, its own name, its sort name or a stored alias, resembles the
+    local name (``name_relation``)."""
+    aliases = [part.get("name"), part.get("sort_name"), *(part.get("aliases") or [])]
+    return name_relation(local_name, {"canonical_name": part.get("artist_name") or part.get("name"),
+                                      "aliases": [{"name": name} for name in aliases if name]}) != "different"
 
 
 def collaboration_credit(local_name: object, match: Mapping[str, object] | None,

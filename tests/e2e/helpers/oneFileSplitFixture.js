@@ -85,6 +85,20 @@ MusicBrainzCorrectionsPostgresRepository(config, connect=connect).refresh(album_
 print(json.dumps({"albumKey": found["album_key"]}))
 `;
 
+// The file each of the album's songs is played from, as the library holds it: {title: path}.
+const SONG_FILES = String.raw`
+import json, sys
+import psycopg
+
+with psycopg.connect(sys.argv[1]) as connection:
+    found = connection.execute(
+        "select tracks.title, files.private_path from library.local_albums albums"
+        " join library.local_tracks tracks on tracks.album_id = albums.id"
+        " join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false"
+        " where albums.album_key = %s", (sys.argv[2],)).fetchall()
+print(json.dumps(dict(found)))
+`;
+
 async function runPython(script, args) {
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), ['-c', script, ...args],
     { cwd: repoRoot, encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024 });
@@ -114,6 +128,13 @@ export async function matchOneFileSplitFixture(fixture) {
   const { albumKey } = await runPython(MATCH, [databaseUrl, fixture.audio, fixture.artist, fixture.album, group,
     release, JSON.stringify(ONE_FILE_SONGS)]);
   return albumKey;
+}
+
+// Pages name a file by an opaque mark, so the songs' real files are read from the library.
+export async function readOneFileSplitSongFiles(fixture) {
+  const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
+  resolveIsolatedE2ESetupConnection(databaseUrl);
+  return runPython(SONG_FILES, [databaseUrl, fixture.albumKey]);
 }
 
 // The album folder's files, by name.

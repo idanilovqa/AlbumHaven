@@ -29,8 +29,11 @@ from pathlib import Path
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 
 folder, artist, album, year = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
-songs = json.loads(sys.argv[5])
+songs, cover_pixels = json.loads(sys.argv[5]), int(sys.argv[6])
 folder.mkdir(parents=True)
+if cover_pixels:
+    from PIL import Image
+    Image.new("RGB", (cover_pixels, cover_pixels), "teal").save(folder / "cover.jpg")
 files = []
 for number, song in enumerate(songs, start=1):
     audio = folder / f"{number:02d} - {song['released']}.mp3"
@@ -52,7 +55,7 @@ from psycopg.rows import dict_row
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
 database_url, audio, artist, album, group, release = sys.argv[1:7]
-songs = json.loads(sys.argv[7])
+songs, held = json.loads(sys.argv[7]), int(sys.argv[8])
 connect = lambda url: psycopg.connect(url, row_factory=dict_row)
 with connect(database_url) as connection:
     found = connection.execute(
@@ -75,9 +78,13 @@ with connect(database_url) as connection:
                        " and decided.album_key = albums.album_key", (found["id"],))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, matcher_version, observed_at, match_quality, signals)"
-        " select library_id, album_key, 'release', %s, %s, 999, now(), 'order_exact', array['durations']"
-        " from library.local_albums where id = %s", (group, release, found["id"]))
+        " release_mbid, matcher_version, observed_at, match_quality, signals, track_pairing, unpaired_release_positions)"
+        " select library_id, album_key, 'release', %s, %s, 999, now(), 'order_exact', array['durations'], %s, %s"
+        " from library.local_albums where id = %s", (group, release, json.dumps(
+            [{"disc_number": 1, "track_number": number, "release_disc": 1, "release_position": number,
+              "length_delta_s": 0, "joined": False} for number in range(1, held + 1)] if held < len(songs) else []),
+            json.dumps([{"release_disc": 1, "release_position": number} for number in range(held + 1, len(songs) + 1)]),
+            found["id"]))
 MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, connect=connect).refresh(album_ids=[found["id"]])
 print(json.dumps({"albumKey": found["album_key"]}))
@@ -98,26 +105,30 @@ async function runPython(script, args) {
 }
 
 // Made while the app is stopped, before the scan that indexes it. Another case names its own folder and album title
-// (`title` goes before the album's own token).
-export async function createWriteUndoFixture({ caseFolder = 'edits-queue-write-clear-undo', title = 'Lantern Quay' } = {}) {
+// (`title` goes before the album's own token); `coverPixels` puts a square picture of that size beside the songs.
+export async function createWriteUndoFixture({
+  caseFolder = 'edits-queue-write-clear-undo', title = 'Lantern Quay', coverPixels = 0,
+} = {}) {
   const token = randomUUID().replaceAll('-', '').slice(0, 8);
   const artist = `Marlow Kite E2E ${token}`;
   const album = `${title} ${token}`;
   // This case's own copy (test-data-matrix.json).
   const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', caseFolder);
   const { files } = await runPython(GENERATE, [path.join(owned, artist, album), artist, album, WRITE_UNDO_YEAR,
-    JSON.stringify(WRITE_UNDO_SONGS)]);
+    JSON.stringify(WRITE_UNDO_SONGS), String(coverPixels)]);
   return { owned, artist, album, files, token };
 }
 
-// Matches the scanned album to its release; each song's title change is then applied in the Edits Queue.
-export async function matchWriteUndoFixture(fixture) {
+// Matches the scanned album to its release; each song's title change is then applied in the Edits Queue. A `missing`
+// song is on the release after the album's own, so Problematic Files lists the album for it.
+export async function matchWriteUndoFixture(fixture, { missing = null } = {}) {
   const databaseUrl = String(process.env.DATABASE_MIGRATOR_URL || '').trim();
   resolveIsolatedE2ESetupConnection(databaseUrl);
   const group = `00000000-0000-4000-8000-${fixture.token.padStart(12, '0')}`;
   const release = `00000000-0000-4000-9000-${fixture.token.padStart(12, '0')}`;
   const { albumKey } = await runPython(MATCH, [databaseUrl, fixture.files[0], fixture.artist, fixture.album, group,
-    release, JSON.stringify(WRITE_UNDO_SONGS)]);
+    release, JSON.stringify(missing ? [...WRITE_UNDO_SONGS, { released: missing }] : WRITE_UNDO_SONGS),
+    String(WRITE_UNDO_SONGS.length)]);
   return albumKey;
 }
 

@@ -763,7 +763,7 @@ def test_albums_decided_before_the_length_label_are_marked_once_and_no_other(see
                                " where album_key = %s", (key, f"dl-{key}"))
         connection.execute("delete from library.problematic_index_dirty_albums")
         connection.execute((Path(__file__).resolve().parents[2] / "migrations" / "postgres"
-                            / "0941_mark_albums_whose_lengths_differ_for_problematic_index.sql").read_text("utf-8"))
+                            / "0944_mark_albums_whose_lengths_differ_for_problematic_index.sql").read_text("utf-8"))
         marked = {row["album_id"] for row in connection.execute(
             "select album_id from library.problematic_index_dirty_albums").fetchall()}
     assert marked == listed

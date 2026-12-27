@@ -819,7 +819,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0938_index_release_groups_by_refresh.sql",
         "0939_correct_loose_track_tags.sql",
         "0940_show_song_corrections_a_pair_proves.sql",
-        "0941_mark_albums_whose_lengths_differ_for_problematic_index.sql",
+        "0944_mark_albums_whose_lengths_differ_for_problematic_index.sql",
     ]
 
 

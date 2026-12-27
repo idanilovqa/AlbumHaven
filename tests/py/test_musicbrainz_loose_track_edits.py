@@ -65,14 +65,14 @@ def test_picked_rows_part_into_album_rows_and_loose_tracks():
 
 
 def _due(*changes, compared_album=""):
-    return {"path": "D:/music/loose/Harbuor Glass.mp3", "compared_title": "Harbuor Glass",
+    return {"path": "made-up/loose/Harbuor Glass.mp3", "compared_title": "Harbuor Glass",
             "compared_artist": "Copper Tide", "compared_album": compared_album, "changes": list(changes)}
 
 
 def test_one_save_writes_every_new_tag_and_puts_an_undone_one_back():
     due = _due(_change(), _change("album", "", "Salt Roads"), _change("year", "2001", "1998", put_back=True))
 
-    assert edits.tag_updates(due) == {"D:/music/loose/Harbuor Glass.mp3": {
+    assert edits.tag_updates(due) == {"made-up/loose/Harbuor Glass.mp3": {
         "title": "Harbour Glass", "album": "Salt Roads", "year": "2001"}}
 
 
@@ -93,7 +93,7 @@ def test_the_log_history_names_the_track_its_file_and_each_tags_values_but_no_fo
     assert written["message"] == "Title: Harbuor Glass → Harbour Glass; Year: 2001 → 1998"
     assert put_back["message"] == "Title: Harbour Glass → Harbuor Glass"
     assert written["file_names"] == ["Harbuor Glass.mp3"] and written["artist"] == "Copper Tide"
-    assert "D:/music" not in str(written)
+    assert "made-up/loose" not in str(written)
 
 
 def test_a_save_that_writes_and_puts_back_is_logged_as_both():

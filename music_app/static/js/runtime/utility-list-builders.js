@@ -2896,6 +2896,7 @@ async function watchSaveTask(taskId, context = {}) {
             showRepairAlert(completion.message, completion.severity,
               completion.severity === 'warning' ? 8000 : 2000, { title: completion.title });
           }
+          if (context.musicBrainzUnlinked) announceMusicBrainzLookup('album');
         }
         viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);

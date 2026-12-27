@@ -2977,7 +2977,7 @@ class PostgresLibraryBrowseRepository:
         from the root gallery's stored cards. None when the account has no such list."""
         from music_app.services import playlist_import, saved_lists
         from music_app.services.gallery_projection_postgres import (
-            count_saved_list_albums, gallery_projection_context, load_saved_list_occurrences,
+            gallery_projection_context, load_saved_list_occurrences,
         )
 
         params = query_params or {}
@@ -3006,8 +3006,6 @@ class PostgresLibraryBrowseRepository:
                             key=lambda album: order[album["album_id"]])
             self._attach_duplicate_sources(albums, indexed=True, evaluate_marks=False, connection=connection)
             self._apply_private_album_rating_overlays(albums, source_rows=rows, connection=connection)
-            album_count = {} if after else {
-                "album_count": count_saved_list_albums(connection, context, view_state, saved["id"])}
         return {
             "surface": {"active": "albums"},
             "query": "",
@@ -3023,7 +3021,8 @@ class PostgresLibraryBrowseRepository:
             "gallery_page": {"revision": saved["ref"], "has_previous": False, "previous_cursor": None,
                              "has_more": following is not None,
                              "next_cursor": None if following is None else str(following)},
-            **album_count,
+            # The list's own count: no album is loaded or read to count them.
+            "album_count": saved["count"],
         }
 
     def build_search_payload(

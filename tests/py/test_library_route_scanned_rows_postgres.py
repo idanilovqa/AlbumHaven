@@ -679,3 +679,86 @@ def test_live_library_wide_loose_tracks_on_view_data_read_one_keyset_page_at_any
             registry=registry, run=lambda size, name=name: OperationCounts(
                 scanned_rows=results[size][name].scanned_rows, unmeasured_reads=results[size][name].unmeasured_reads),
         )
+
+
+# ---- Playlists and Album Tops (0791) ----------------------------------------------------------------------------
+
+# Both libraries fill the first page of a list that holds all of them (saved_lists.PAGE_SIZE, SAVED_LIST_PAGE).
+LISTS_SMALL, LISTS_LARGE = 260, 1040
+# A page of 200 entries: each entry with its song, file, album, artists and card, and the reader's own overlays.
+LIST_PAGE_SCANNED_ROWS = 4000
+# Planner choice between two indexes of one small table; never a row per entry of the list.
+LIST_GROWTH = 20
+
+
+def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published_library, monkeypatch):
+    """Owner, 2026-12-27: a playlist or an Album Top of the whole library opens by its page, says its stored count
+    without reading its albums, and importing a small file reads that file's songs. None of them reads the rest."""
+    from music_app.services import saved_lists
+    from tests.py.asgi_testing import run_asgi_request
+    from tests.py.live_route_scans import counting_postgres
+    from tests.py.test_playlist_files import fpl
+
+    def lists_of_everything(app, albums):
+        with isolatedPostgres._connect(app.state.published["runtime_url"]) as connection:
+            library = connection.execute("select id from library.libraries where name = 'Local Library'").fetchone()["id"]
+            songs = [row["id"] for row in connection.execute(
+                "select id from library.local_tracks where library_id = %s and album_id is not null order by id desc",
+                (library,))]
+            saved = {}
+            for kind in saved_lists.KINDS:
+                saved[kind] = saved_lists.create_list(connection, 1, library, kind, "Everything")
+                assert saved_lists.add_songs(connection, saved[kind], songs) >= albums
+            connection.commit()
+        isolatedPostgres.settle_maintenance(app.state.published["setup_url"])
+        return {kind: row["ref"] for kind, row in saved.items()}
+
+    def measured(albums):
+        app = published_library(albums)
+        refs = lists_of_everything(app, albums)
+        results = {}
+
+        def ask(name, method, path, **request):
+            for counts in (OperationCounts(), OperationCounts()):  # the first settles process-wide setup
+                with counting_postgres(monkeypatch, counts):
+                    status, _headers, body = run_asgi_request(app, method, path, **request)
+                assert status == 200, (name, status, body[:500])
+            results[name] = counts
+            print(f"{name} at {albums} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+            return _json(body)
+
+        songs = f"/playlists/{refs[saved_lists.PLAYLIST]}/songs"
+        first = ask("playlist, first page", "GET", songs)
+        assert (len(first["library_non_album_tracks"]), first["list"]["count"] >= albums) == (200, True)
+        later = ask("playlist, later page", "GET", songs, query={"after": str(first["after"])})
+        assert later["library_non_album_tracks"]
+
+        top = {"surface": "albums", "album_top": refs[saved_lists.ALBUM_TOP]}
+        first = ask("Album Top, first page", "GET", "/view-data", query=top)
+        assert (len(first["artist_groups"][0]["albums"]), first["album_count"]) == (200, albums)
+        later = ask("Album Top, later page", "GET", "/view-data", query={
+            **top, "gallery_cursor": first["gallery_page"]["next_cursor"],
+            "gallery_revision": first["gallery_page"]["revision"]})
+        assert later["artist_groups"][0]["albums"] and later["album_count"] == albums
+
+        ask("the lists of the side panel", "GET", "/album-tops")
+        file = fpl((f"file://X:\\Old\\{FIRST_ARTIST}\\{FIRST_ALBUM}\\01.flac", [], 0),
+                   ("file://X:\\gone.flac", [("ARTIST", ["Artist 00001"]), ("TITLE", ["Song 1"])], 0))
+        read = ask("import of a small file", "POST", "/utilities/imports/local-playlists/analyze",
+                   query={"filename": "Small.fpl"}, body=file)
+        assert read["preview"]["songs"] >= 1
+        return results
+
+    results = {albums: measured(albums) for albums in (LISTS_SMALL, LISTS_LARGE)}
+    failures = []
+    for name in results[LISTS_SMALL]:
+        budgets, growth = {"scanned_rows": LIST_PAGE_SCANNED_ROWS}, ("scanned_rows", LIST_GROWTH)
+        registry = _focused(name, budgets, growth, LISTS_SMALL)
+        registry["interactions"][0]["cardinalities"]["production"] = LISTS_LARGE
+        try:
+            measure_scale_pair(interaction_id=name, small=LISTS_SMALL, large=LISTS_LARGE, budgets=budgets,
+                               growth=growth, registry=registry, run=lambda albums, name=name: results[albums][name])
+        except AssertionError as error:
+            failures.append(str(error))
+    assert not failures, "\n".join(failures)

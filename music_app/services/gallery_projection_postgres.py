@@ -466,7 +466,16 @@ def load_gallery_projection_preview_entries(connection, view_state, artist_names
 
 # One page of an Album Top, as long as a playlist's.
 SAVED_LIST_PAGE = 200
-_SAVED_LIST_ALBUMS = """
+
+
+def load_saved_list_occurrences(connection, context, view_state, list_id, *, after):
+    """One page of an Album Top's albums in its order, as the scope's stored occurrences, and where the next page
+    starts (None at the end). None when the scope was never published."""
+    if not context or not context.get("incremental_membership") or not _header(
+            connection, context, view_state, allow_stale=True, include_sidebar=False):
+        return None
+    rows = connection.execute("""
+        select items.position, entry.payload
         from app.saved_list_items items
         join library.local_tracks tracks on tracks.id = items.track_id
         join library.local_albums albums on albums.id = tracks.album_id
@@ -476,31 +485,12 @@ _SAVED_LIST_ALBUMS = """
             and not (payload ? 'missing_album_key')
           limit 1
         ) entry
-        where items.list_id = %(list_id)s"""
-
-
-def _saved_list_params(context, view_state, list_id):
-    return {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state), "list_id": list_id}
-
-
-def load_saved_list_occurrences(connection, context, view_state, list_id, *, after):
-    """One page of an Album Top's albums in its order, as the scope's stored occurrences, and where the next page
-    starts (None at the end). None when the scope was never published."""
-    if not context or not context.get("incremental_membership") or not _header(
-            connection, context, view_state, allow_stale=True, include_sidebar=False):
-        return None
-    rows = connection.execute(f"""
-        select items.position, entry.payload {_SAVED_LIST_ALBUMS} and items.position > %(after)s
+        where items.list_id = %(list_id)s and items.position > %(after)s
         order by items.position limit %(limit)s
-    """, {**_saved_list_params(context, view_state, list_id), "after": after, "limit": SAVED_LIST_PAGE + 1}).fetchall()
+    """, {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+          "list_id": list_id, "after": after, "limit": SAVED_LIST_PAGE + 1}).fetchall()
     page = rows[:SAVED_LIST_PAGE]
     return [row["payload"] for row in page], page[-1]["position"] if len(rows) > SAVED_LIST_PAGE else None
-
-
-def count_saved_list_albums(connection, context, view_state, list_id):
-    return _first(connection.execute(
-        f"select count(distinct albums.id) as albums {_SAVED_LIST_ALBUMS}",
-        _saved_list_params(context, view_state, list_id)))["albums"]
 
 
 def _header_artist_count(header, sidebar):

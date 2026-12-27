@@ -206,4 +206,3 @@ def test_an_album_top_is_read_in_pages_of_the_gallerys_stored_albums_in_its_orde
     first, after = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=0)
     rest, end = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=after)
     assert [row["album_id"] for row in first + rest] == albums_of(db, saved) and len(first) == 2 and end is None
-    assert gallery.count_saved_list_albums(db, context, view_state, saved["id"]) == 3

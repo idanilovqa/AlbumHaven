@@ -2105,6 +2105,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once": [
+      16.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer": [
       16.6
     ],

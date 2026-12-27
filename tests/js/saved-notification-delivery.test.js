@@ -157,16 +157,18 @@ test('every case names a delivery the shared save knows', () => {
   assert.deepEqual(named.filter(entry => !/: (?:current-view|where-shown)$/u.test(entry)), []);
 });
 
-test('the recorder keeps a running notice that becomes the saved one, and not a notice from before it', async () => {
+// The app's alert as a page observer meets it: `change` sets its message, class and waiting mark (a waiting alert is
+// hidden, as base-layout.css hides it) and reports once, as the observer does after the app's own step.
+async function recordedAlert(initial, use) {
   const { inspectRepairAlert } = await import('../e2e/poms/tagEditor.js');
   const observers = [];
-  let visible = true;
-  let message = 'Saved changes to 1 track.';
+  const current = { visible: false, deferred: false, message: '', ...initial };
   const alert = {
-    classList: { contains: value => value === 'is-visible' && visible },
+    hasAttribute: name => name === 'data-notification-deferred' && current.deferred,
+    classList: { contains: value => value === 'is-visible' && current.visible },
     contains: () => false,
     getBoundingClientRect: () => ({ left: 10, top: 10, right: 210, bottom: 70, width: 200, height: 60 }),
-    querySelector: () => ({ textContent: message }),
+    querySelector: () => ({ textContent: current.message }),
   };
   const previous = {
     MutationObserver: global.MutationObserver,
@@ -178,31 +180,86 @@ test('the recorder keeps a running notice that becomes the saved one, and not a 
   global.MutationObserver = class {
     constructor(callback) { this.callback = callback; observers.push(this); }
     disconnect() { this.stopped = true; }
-    observe(target) { this.target = target; }
+    observe(target, options) { this.target = target; this.attributes = options.attributeFilter; }
   };
   global.document = { elementsFromPoint: () => [], querySelectorAll: () => [] };
-  global.getComputedStyle = () => ({ display: 'block', opacity: '1', visibility: 'visible' });
+  global.getComputedStyle = () => ({ display: 'block', opacity: '1', visibility: current.deferred ? 'hidden' : 'visible' });
   global.innerHeight = 800;
   global.innerWidth = 1200;
   try {
     const presentations = inspectRepairAlert(alert, '#repair-alert-message');
-    assert.deepEqual(Array.from(presentations), [], 'an earlier notice proves nothing about this save');
     const [observer] = observers;
     assert.equal(observer.target, alert);
-    for (const next of [message, 'Updating 1 track.', 'Saved changes to 1 track.', 'Saved changes to 1 track.']) {
-      message = next;
-      observer.callback();
-    }
-    visible = false;
-    observer.callback();
-    assert.deepEqual(Array.from(presentations), [
-      { message: 'Updating 1 track.', ...PLACED }, { message: 'Saved changes to 1 track.', ...PLACED },
-    ]);
+    assert.deepEqual(observer.attributes, ['class', 'data-notification-deferred']);
+    use(presentations, (next) => { Object.assign(current, next); observer.callback(); });
     presentations.stop();
     assert.equal(observer.stopped, true);
   } finally {
     Object.assign(global, previous);
   }
+}
+
+test('the recorder keeps a running notice that becomes the saved one, and not a notice from before it', async () => {
+  await recordedAlert({ visible: true, message: 'Saved changes to 1 track.' }, (presentations, change) => {
+    assert.deepEqual(Array.from(presentations), [], 'an earlier notice proves nothing about this save');
+    for (const next of ['Saved changes to 1 track.', 'Updating 1 track.', 'Saved changes to 1 track.', 'Saved changes to 1 track.']) {
+      change({ message: next });
+    }
+    change({ visible: false });
+    assert.deepEqual(Array.from(presentations), [
+      { message: 'Updating 1 track.', ...PLACED }, { message: 'Saved changes to 1 track.', ...PLACED },
+    ]);
+  });
+});
+
+test('the recorder keeps the saved message once the running notice that took it is placed again', async () => {
+  // showRepairAlert writes the next message into the alert still on screen and marks it waiting in the same step;
+  // the next frame finds its place and takes the mark away.
+  await recordedAlert({}, (presentations, change) => {
+    change({ message: 'Updating 2 tracks.', deferred: true });
+    change({ deferred: false });
+    assert.deepEqual(Array.from(presentations), [], 'placed, and not yet made visible');
+    change({ visible: true });
+    change({ message: 'Saved changes to 2 tracks.', deferred: true });
+    assert.deepEqual(Array.from(presentations), [{ message: 'Updating 2 tracks.', ...PLACED }], 'hidden while it waits');
+    change({ deferred: false });
+    change({});
+    assert.deepEqual(Array.from(presentations), [
+      { message: 'Updating 2 tracks.', ...PLACED }, { message: 'Saved changes to 2 tracks.', ...PLACED },
+    ]);
+    change({ deferred: true });
+    change({ deferred: false });
+    assert.equal(presentations.length, 2, 'moved to another place, it is still the same presentation');
+  });
+});
+
+test('a saved message that never finds a free place is never recorded', async () => {
+  await recordedAlert({ visible: true, message: 'Updating 2 tracks.' }, (presentations, change) => {
+    change({ message: 'Saved changes to 2 tracks.', deferred: true });
+    change({});
+    change({ visible: false });
+    assert.deepEqual(Array.from(presentations), []);
+  });
+});
+
+test('a notice from before the save stays out when it is moved to another place', async () => {
+  await recordedAlert({ visible: true, deferred: true, message: 'Saved changes to 1 track.' }, (presentations, change) => {
+    change({ deferred: false });
+    change({ deferred: true });
+    change({ deferred: false });
+    assert.deepEqual(Array.from(presentations), []);
+  });
+});
+
+test('an alert that waits for its place is not yet presented, and a closed one is settled', async () => {
+  const { isRepairAlertPresented } = await import('../e2e/poms/tagEditor.js');
+  const alert = (hidden, visible, deferred) => ({
+    hidden, classList: { contains: () => visible }, hasAttribute: () => deferred,
+  });
+  assert.equal(isRepairAlertPresented(alert(false, false, false)), false);
+  assert.equal(isRepairAlertPresented(alert(false, true, true)), false);
+  assert.equal(isRepairAlertPresented(alert(false, true, false)), true);
+  assert.equal(isRepairAlertPresented(alert(true, false, false)), true);
 });
 
 test('a timed saved toast recorded while shown is confirmed without clicking and closes on its own', async () => {

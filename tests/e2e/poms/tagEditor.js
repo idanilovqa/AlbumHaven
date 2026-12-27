@@ -41,7 +41,8 @@ export function measureRepairAlert(alert) {
 
 // Runs in the page. Returns a live list that a read-only observer fills with the message and measurement of each
 // presentation from now on: the alert becomes visible, or a visible alert takes another message (a save's running
-// notice becomes its saved one without closing). A function sent to the page travels alone, so its measurement is
+// notice becomes its saved one without closing). An alert that waits for a free place is hidden meanwhile
+// (data-notification-deferred), so its message counts once it is placed, and never when no place is found. A function sent to the page travels alone, so its measurement is
 // the body of measureRepairAlert again; a test holds the two to the same text.
 export function inspectRepairAlert(alert, messageSelector) {
   const measure = () => {
@@ -80,18 +81,26 @@ export function inspectRepairAlert(alert, messageSelector) {
   const readShownMessage = () => (alert.classList.contains('is-visible')
     ? String(alert.querySelector(messageSelector)?.textContent || '').trim()
     : null);
-  // An alert already on screen belongs to an earlier action.
+  // An alert already on screen belongs to an earlier action, also when it is moved to another place.
   let shownMessage = readShownMessage();
   const record = () => {
     const message = readShownMessage();
-    if (message !== null && message !== shownMessage) presentations.push({ message, ...measure() });
-    shownMessage = message;
+    if (message === shownMessage) return;
+    const waiting = message !== null && alert.hasAttribute('data-notification-deferred');
+    if (message !== null && !waiting) presentations.push({ message, ...measure() });
+    shownMessage = waiting ? null : message;
   };
   const observer = new MutationObserver(record);
-  observer.observe(alert, { attributes: true, attributeFilter: ['class'] });
+  observer.observe(alert, { attributes: true, attributeFilter: ['class', 'data-notification-deferred'] });
   // The alert node outlives the delivery, so the caller stops observing once it has read the list.
   presentations.stop = () => observer.disconnect();
   return presentations;
+}
+
+// Runs in the page and only reads. True once the alert is on screen or has closed again: one that took another
+// message stays is-visible while it waits, hidden, for its place.
+export function isRepairAlertPresented(alert) {
+  return alert.hidden || (alert.classList.contains('is-visible') && !alert.hasAttribute('data-notification-deferred'));
 }
 
 // Relative luminance of a computed colour: rgb()/rgba() in 0-255 or color(srgb ...) in 0-1 (color-mix results).
@@ -258,13 +267,13 @@ export class TagEditor extends BasePage {
   // True once the current alert has been put on screen (or has already closed again).
   async readRepairAlertPresentationSettled() {
     // parity-check: allow-read-only-measurement-evaluate -- read the alert's own presentation state without changing it
-    return this.repairAlert.evaluate((alert) => alert.hidden || alert.classList.contains('is-visible'));
+    return this.repairAlert.evaluate(isRepairAlertPresented);
   }
 
   // A live list of each presentation from now on, measured as readRepairAlertOverlap does while it is
   // shown, so a timed toast that closes before it can be read is still proven rendered and placed.
   async recordRepairAlertPresentations() {
-    // parity-check: allow-read-only-measurement-evaluate -- observe the alert's class without changing it and measure each presentation
+    // parity-check: allow-read-only-measurement-evaluate -- observe the alert's class and waiting mark without changing them and measure each presentation
     return this.repairAlert.evaluateHandle(inspectRepairAlert, this.repairAlertMessageSelector);
   }
 

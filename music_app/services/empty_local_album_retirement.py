@@ -39,6 +39,9 @@ ALBUM_CHILD_TABLES = frozenset(
         # Data correction summaries (S4), recomputed from tags and the release decision.
         "library.local_album_musicbrainz_corrections",
         "library.local_album_musicbrainz_correction_rows",
+        # The Edits Queue's counts of those rows, one per album and section (0260); keyed to the album itself
+        # since 0769, so a count never outlives the album whose rows it counts.
+        "library.local_album_musicbrainz_correction_groups",
         # Album Latin titles (S7, 0256), remade from the title by the background refresh.
         "library.local_album_latin_titles",
         # What Problematic Files proposes for an undecided album (0259), remade by a re-check.
@@ -77,6 +80,16 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.album_keep_together",
         # The join album separation remembers for the family (0464), remade by the pass.
         "library.album_separation_joins",
+    }
+)
+
+# Tables whose rows stay when their album is retired: the foreign key clears their album key instead of deleting
+# them. A move carries nothing of theirs to the successor row.
+ALBUM_OUTLIVING_TABLES = frozenset(
+    {
+        # A finished split or conversion (0769). Without its album it is listed nowhere, but its old files are
+        # still settled in the Recycle Bin and its Log History entry is still completed from this row.
+        "library.replaced_file_changes",
     }
 )
 

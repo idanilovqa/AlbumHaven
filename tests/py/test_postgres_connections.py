@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row, tuple_row
-from psycopg_pool import PoolTimeout
+from psycopg_pool import PoolClosed, PoolTimeout
 from psycopg_pool.base import AttemptWithBackoff
 
 from music_app.services import postgres_connections
@@ -1164,3 +1164,54 @@ def test_only_the_reviewed_long_passes_lease_from_the_maintenance_pool():
     assert sum(held for _leases, held in reviewed.values()) <= size == 6
     assert postgres_connections._pool_max_size(postgres_connections.MAINTENANCE_WORKLOAD, 1) == 4
     assert postgres_connections._warm_minimum(postgres_connections.MAINTENANCE_WORKLOAD, 0) == 0
+
+
+def _borrow_in_a_thread(checkout):
+    outcome = []
+
+    def borrow():
+        try:
+            with checkout as connection:
+                outcome.append(connection)
+        except Exception as error:
+            outcome.append(error)
+
+    borrower = threading.Thread(target=borrow, daemon=True)
+    borrower.start()
+    return borrower, outcome
+
+
+def test_a_borrower_on_its_way_to_a_pool_that_closes_is_told_at_once(driver):
+    # A closed pool still counts the connection it is asked for, but nothing is left to open it.
+    checkout = postgres_connections.pooled_connection(_URL)
+    postgres_connections.close_pools()
+
+    borrower, outcome = _borrow_in_a_thread(checkout)
+    borrower.join(5)
+
+    assert not borrower.is_alive(), "it waits the pool's 30 seconds for a connection nobody opens"
+    assert isinstance(outcome[0], PoolClosed)
+    assert driver.attempts == 0
+
+
+def test_closing_the_pools_ends_a_wait_for_a_first_connection(driver, monkeypatch):
+    connecting, answer = threading.Event(), threading.Event()
+    connect = driver.connect
+
+    def slow_connect(*args, **kwargs):
+        connecting.set()
+        answer.wait(20)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "connect", slow_connect)
+    borrower, outcome = _borrow_in_a_thread(postgres_connections.pooled_connection(_URL))
+    assert connecting.wait(5)
+    closing = threading.Thread(target=postgres_connections.close_pools)
+    closing.start()
+    borrower.join(3)
+    waited = borrower.is_alive()
+    answer.set()
+    closing.join(10)
+
+    assert not waited
+    assert isinstance(outcome[0], PoolClosed)

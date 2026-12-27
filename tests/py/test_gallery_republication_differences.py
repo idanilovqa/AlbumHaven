@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services import gallery_projection_postgres as gallery
+from tests.py.fake_server_cursor import NamedCursors
 
 
 def _membership(number, *, artist="artist", year=2000):
@@ -11,14 +12,14 @@ def _membership(number, *, artist="artist", year=2000):
             "album_year": year, "album_sort": "title", "payload": {"track_count": 1}}
 
 
-class _Stored:
+class _Stored(NamedCursors):
     def __init__(self, rows):
         self.rows, self.statements = list(rows), 0
 
-    def execute(self, _sql, params):
+    def execute(self, _sql, _params):
         self.statements += 1
-        page, self.rows = self.rows[:params["page_rows"]], self.rows[params["page_rows"]:]
-        return type("Cursor", (), {"fetchall": lambda _self: page})()
+        rows = self.rows
+        return type("Cursor", (), {"fetchall": lambda _self: rows})()
 
 
 @pytest.mark.parametrize("count", [20, 15_000])
@@ -32,7 +33,7 @@ def test_only_the_albums_that_differ_are_named_whatever_the_librarys_size(count)
     connection = _Stored(stored)
     assert gallery._album_keys_that_differ(connection, 1, "scope", desired) == {
         f"album {number:06d}" for number in (0, 1, 2, 3, count)}
-    assert connection.statements == count // gallery._MEMBERSHIP_PAGE_ROWS + 1
+    assert connection.statements == 1, "the scope is read once"
 
 
 def test_an_unchanged_scope_names_no_album():

@@ -36,7 +36,7 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 166],
+  ['gallery-search-visual', 167],
   ['cover-providers', 75],
   ['metadata-mutations', 64],
   ['playback-utilities', 123],
@@ -1282,18 +1282,20 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
   const sourceShard = planLanes()[0];
+  // Two readers that share one invocation: the same config, project, app environment and setup group.
+  const invocationOf = ({ invocation, ownedCase }) => JSON.stringify([
+    sourceShard.invocations.indexOf(invocation), ownedCase.appEnvironment || {}, matrixByCase.get(ownedCase.case).setupGroup,
+  ]);
   const readOnlyCases = sourceShard.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
       return row.setupScope === 'suite' && row.stateMode === 'read-only';
     })
-    // Two readers that share one invocation: the same config, project and app environment.
-    .filter(({ invocation, ownedCase }, _, readers) => (
-      invocation === readers[0].invocation
-      && JSON.stringify(ownedCase.appEnvironment || {}) === JSON.stringify(readers[0].ownedCase.appEnvironment || {})
-    ))
+    .filter((reader, _, readers) => readers.filter((other) => invocationOf(other) === invocationOf(reader)).length > 1)
+    .filter((reader, _, readers) => invocationOf(reader) === invocationOf(readers[0]))
     .slice(0, 2);
+  assert.equal(readOnlyCases.length, 2, 'two readers to share the fixture');
   const shard = {
     ...sourceShard,
     invocations: readOnlyCases.map(({ invocation, ownedCase }) => ({

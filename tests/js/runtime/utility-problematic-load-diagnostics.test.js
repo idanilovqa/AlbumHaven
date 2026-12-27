@@ -3102,6 +3102,70 @@ test('status summary refresh removes deleted selected albums without fetching ob
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
 });
 
+for (const answers of ['before', 'after']) {
+  test(`a refresh answered ${answers} the save of its selected album is accepted asks nothing of that album (FTC-UTIL-PROBLEMS-007)`, async () => {
+    const list = createDeferred();
+    const requested = [];
+    const errors = [];
+    const { context, calls } = loadHelper({
+      console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+      async fetch(url) {
+        requested.push(String(url));
+        // The save has already changed the album on the server.
+        if (String(url).includes('/detail?')) return { ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } };
+        return list.promise;
+      },
+    });
+    const paths = ['Owner/Saved/01.flac'];
+    Object.assign(context.state.utility, { loaded: true, activeTab: 'problematic-files', selectedProblematicKey: 'saved',
+      problematicFiles: [{ key: 'kept', detail_loaded: false },
+        { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], detail_loaded: true }],
+      problematicMutation: { taskId: 'save', albumKey: 'saved' } });
+    const acceptSave = () => {
+      Object.assign(context.state.utility, { problematicMutation: null, selectedProblematicKey: '', problematicSelectionCleared: true,
+        problematicFiles: context.state.utility.problematicFiles.filter((item) => item.key !== 'saved') });
+      context.rememberSettledProblematicSave('saved', new Set(paths), null);
+    };
+    const refresh = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+    if (answers === 'after') acceptSave();
+    list.resolve({ ok: true, status: 200, async json() { return { items: [{ key: 'kept', detail_loaded: false },
+      { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], year: 1988, pending: true, detail_loaded: false }] }; } });
+    await refresh;
+    if (answers === 'before') {
+      const listed = context.state.utility.problematicFiles.find((item) => item.key === 'saved');
+      assert.equal(listed.detail_loaded, false, 'a save that fails leaves the changed row to be read again');
+      assert.notEqual(listed.detail_load_failed, true);
+      acceptSave();
+    }
+    assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
+    assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['kept']);
+    assert.deepEqual([errors, calls.toasts], [[], []]);
+  });
+}
+
+for (const moment of ['is being saved', 'has just been saved']) {
+test(`a detail read answered 404 while its album ${moment} reports no failure (FTC-UTIL-PROBLEMS-007)`, async () => {
+  const detail = createDeferred();
+  const errors = [];
+  const { context, calls } = loadHelper({
+    console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+    fetch: async () => detail.promise,
+  });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'saved',
+    problematicFiles: [{ key: 'saved', detail_loaded: false }] });
+  const read = context.loadProblematicAlbumDetail('saved', true);
+  if (moment === 'is being saved') context.state.utility.problematicMutation = { taskId: 'save', albumKey: 'saved' };
+  else {
+    context.state.utility.problematicFiles = [];
+    context.rememberSettledProblematicSave('saved', new Set(['Owner/Saved/01.flac']), null);
+  }
+  detail.resolve({ ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } });
+  assert.equal(await read, null);
+  assert.notEqual(context.state.utility.problematicFiles[0]?.detail_load_failed, true);
+  assert.deepEqual([errors, calls.toasts], [[], []]);
+});
+}
+
 test('a refresh reads the kept detail of a selected album pinned past the page again (FTC-NON-ALBUM-014)', async () => {
   const requested = [];
   const { context } = loadHelper({ async fetch(url) {

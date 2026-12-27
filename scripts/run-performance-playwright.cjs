@@ -22,6 +22,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const { appStartWitness } = require('./ci/app-start-witness.cjs');
+const { processorUse, readProcessorTotals, reportProcessorUse } = require('./ci/attempt-processor-use.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -1748,6 +1749,9 @@ function createAttemptRecord(
   const benchmarkValidation = latestMetricsRecord?.runMetrics?.rawMetrics?.benchmarkValidation;
   const validationResults = benchmarkValidation?.results;
   const ownTests = Array.isArray(parsedTestResults) ? parsedTestResults : [];
+  reportProcessorUse(artifacts.processorUse, {
+    status, results: Array.isArray(validationResults) ? validationResults : [], artifactDir: artifacts.artifactDir, attemptNumber,
+  });
   const invocationTests = invocation.tests || ownTests;
   const invocationTargets = invocation.targets || [target];
   // A test that ran is a measurement or a check someone must read: one that no target of its invocation claims fails.
@@ -2503,6 +2507,7 @@ function runPerformanceAttempt(
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
   }
+  const processorsBefore = readProcessorTotals();
   // The tee streams each line, timestamped, to this process's stdout (descriptor 3) while
   // the attempt runs; the captured output below is only parsed, never printed again.
   const result = childProcess.spawnSync(process.execPath, [progressTeePath, runnerPath, ...attemptRunnerArgs], {
@@ -2513,6 +2518,7 @@ function runPerformanceAttempt(
     stdio: ['ignore', 'pipe', 'pipe', 1],
     windowsHide: true,
   });
+  const attemptProcessorUse = processorUse(processorsBefore, processorsBefore && readProcessorTotals());
   if (result.error) {
     throw result.error;
   }
@@ -2536,6 +2542,7 @@ function runPerformanceAttempt(
     artifactDir,
     artifactRoot,
     combinedOutput,
+    processorUse: attemptProcessorUse,
     reporterFinalized: combinedOutput.includes('[playwright-performance-reporter] flush-complete')
       || isFinalizedPlaywrightJsonReport(structuredJsonReport),
     processStatus: typeof result.status === 'number' ? result.status : 1,

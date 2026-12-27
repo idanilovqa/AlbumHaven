@@ -57,13 +57,15 @@ _REMIX_VARIANT_KEYWORDS = {"remix", "remixed", "remixes", "remixing"}
 _EDITION_NOTE_NAMES = _REMASTER_VARIANT_KEYWORDS | {
     "anniversary", "bonus", "boxset", "cd", "collector", "collectors", "deluxe", "digibook", "digipac", "digipack",
     "digipak", "disc", "disk", "edition", "expanded", "jewelcase", "limited", "lp", "mediabook", "pressing",
-    "reissue", "reissued", "slipcase", "special", "vinyl",
+    "reissue", "reissued", "slipcase", "special", "vinyl", normalize("издание"), normalize("переиздание"),
 }
 _EDITION_NOTE_DETAILS = {
-    "2lp", "2cd", "3cd", "amazon", "and", "bandcamp", "blu", "box", "case", "colored", "coloured", "definitive",
-    "digital", "dvd", "eu", "europe", "european", "exclusive", "first", "gatefold", "import", "itunes", "japan",
-    "jewel", "mailorder", "of", "original", "press", "ray", "s", "set", "store", "super", "the", "tour", "track",
+    "2lp", "2cd", "3cd", "amazon", "and", "bandcamp", "bit", "blu", "box", "case", "colored", "coloured", "definitive",
+    "digital", "digitally", "dvd", "eu", "europe", "european", "exclusive", "first", "gatefold", "import", "itunes",
+    "japan", "jewel", "mailorder", "of", "original", "press", "ray", "s", "set", "store", "super", "the", "tour", "track",
     "tracks", "uk", "us", "usa", "version", "with",
+    *map(normalize, ("коллекционное", "лимитированное", "ограниченное", "подарочное", "расширенное", "специальное",
+                     "юбилейное")),
 }
 # "Japanese Edition" names a region; "Japanese Version" names a language.
 _REGION_EDITION_NOTE = re.compile(r"\bjapanese (?=(?:\w+ )*(?:edition|pressing|import)\b)")
@@ -301,6 +303,8 @@ def build_query_variants(
 
 def _edition_note_words(text: str) -> set[str] | None:
     """The words of an edition or packaging note without its numbers; None when it says anything else."""
+    if any(letter.isalpha() and not normalize(letter) for letter in transliterate_cyrillic(text)):
+        return None  # Letters ``normalize`` leaves out could say anything.
     note = _REGION_EDITION_NOTE.sub("", normalize(text))
     words = {word for word in note.split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
     return None if words - _EDITION_NOTE_NAMES - _EDITION_NOTE_DETAILS or _NUMBERED_LP.search(note) else words
@@ -343,7 +347,7 @@ def bare_title_match_score(
 ) -> float:
     """``match_score`` for a search by the bare title: the same title apart from editions, never a distant year.
 
-    The search names no year, so the year always counts here, whatever ``enforce_year`` says.
+    The search may name no year, so the year always counts here, whatever ``enforce_year`` says.
     """
     candidate_title = album_title_without_edition(candidate_album)
     if normalize(candidate_title) != normalize(target_album):

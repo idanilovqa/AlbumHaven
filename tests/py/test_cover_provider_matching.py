@@ -1033,6 +1033,9 @@ def test_fake_adapter_rows_can_use_shared_scoring_dedupe_and_primary_ranking():
     ("Harbour Lights [Vinyl]", "Harbour Lights"),
     ("Harbour Lights (iTunes Store Bonus Tracks)", "Harbour Lights"),
     ("Гавань [Limited Edition]", "Гавань"),
+    ("Гавань (Юбилейное издание)", "Гавань"),
+    ("Гавань (Ремастер 2011)", "Гавань"),
+    ("Harbour Lights (Digitally Remastered 24 Bit)", "Harbour Lights"),
 ])
 def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
     assert matching.album_title_without_edition(title) == bare
@@ -1044,7 +1047,7 @@ def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
     "Harbour Lights (Part 2)", "Harbour Lights (Volume 2)", "Harbour Lights (Acoustic Edition)",
     "Harbour Lights (Instrumental Edition)", "Harbour Lights (Original Soundtrack)", "Harbour Lights (Covers)",
     "Harbour Lights (feat. Someone)", "Harbour Lights (Japanese Version)", "Harbour Lights (German Edition)",
-    "Harbour Lights (LP 2)", "Harbour Lights (2011)", "[Limited Edition]", "",
+    "Harbour Lights (LP 2)", "Harbour Lights (デモ Edition)", "Гавань (Концертное издание)", "Harbour Lights (2011)", "[Limited Edition]", "",
 ])
 def test_a_note_of_another_recording_stays_in_the_title(title):
     assert matching.album_title_without_edition(title) == title
@@ -1064,6 +1067,8 @@ def test_a_note_of_another_recording_stays_in_the_title(title):
     ("Harbour Lights", "Demo", None),
     ("Harbour Lights", "2011 Remix", None),
     ("Harbour Lights", "Концерт", None),
+    ("Гавань", "Специальное издание", "Гавань"),
+    ("Harbour Lights", "ライブ", None),
     ("Harbour Lights [Limited Edition]", "Acoustic", None),
     ("[Limited Edition]", None, None),
     ("", "Limited Edition", None),

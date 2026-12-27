@@ -887,6 +887,10 @@ test('Album Details shows a joined bonus album as a bonus disc, a headed subsect
   context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item, index) => (
     { path: item.path, edition_disc: { number: 2, title: 'Bonus Disc' }, joined_bonus: true, joined_position: order[index] })) });
   assert.deepEqual(shown()[1], ['CD 2 \u2022 Bonus Disc', ['1 bonus 3|', '2 bonus 1|', '3 bonus 4|', '4 bonus 2|']]);
+  // Its name does not turn the album's lengths into one per disc: main album, bonus disc, total.
+  assert.equal(tableConfig.perDiscLengths, false);
+  assert.ok(tableConfig.mainLength);
+  assert.ok(tableConfig.bonusLength);
   songs = bonus(4);
   context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item, index) => (
     { path: item.path, section: 'DELUXE EDITION BONUS TRACKS', release_set: true, joined_bonus: true, joined_position: order[index] })) });
@@ -915,6 +919,7 @@ test('Album Details shows a set found on another edition as that disc, in disc o
   const shown = [...tableConfig.groups].map((group) => [group.discLabel, [...group.tracks].map((item) => item.title)]);
   assert.deepEqual(shown, [['', ['own 1', 'own 2']], ['CD 2 • Live at the Harbour', ['live 1', 'live 2', 'odd 1']]]);
   assert.equal(tableConfig.multiDisc, true);
+  assert.equal(tableConfig.perDiscLengths, true, 'a named disc that no join brought keeps a length per disc');
 });
 
 test('Album Details names each CD of the matched release, the first included, and splits a flat folder by it', () => {

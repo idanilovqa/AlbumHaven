@@ -22,6 +22,11 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.kindRows(kind).first()).toContainText('→', { timeout: options.timeout || 60000 });
   }
 
+  // The queue's first change is on screen, filled in, whichever kind comes first.
+  async waitForFirstChanges(options = {}) {
+    await expect(this.utilityEditsQueueTab.rows.first()).toContainText('→', { timeout: options.timeout || 60000 });
+  }
+
   // Every open kind lists its rows filled in (artist, album, field and change), none still loading, and only the
   // rows near the screen are mounted however many are listed.
   async expectOpenKindsFilledIn({ maxMounted }) {

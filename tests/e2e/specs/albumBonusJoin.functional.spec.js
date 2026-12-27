@@ -98,8 +98,9 @@ function artistAlbums({ page, galleryActions }) {
   };
 }
 
-// Opens the joined album's Album Details at PC width and at 390 px and gives each width's track list.
-async function trackListsAtBothWidths({ page, galleryActions }, title) {
+// Opens the joined album's Album Details at PC width and at 390 px and gives each width's track list, once it holds
+// the given heading: the gallery's copy, which the page opens with, does not know the songs' places.
+async function trackListsAtBothWidths({ page, galleryActions }, title, heading = null) {
   const mobile = new MobileLayoutPage(page);
   const desktop = page.viewportSize();
   const lists = {};
@@ -110,6 +111,7 @@ async function trackListsAtBothWidths({ page, galleryActions }, title) {
     await mobile.galleryCards.getByRole('button', { name: title, exact: true }).click();
     await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
     await expect(mobile.albumRows).toHaveCount(fixture.main.songs.length + fixture.bonus.songs.length, { timeout: 60000 });
+    if (heading) await expect.poll(() => mobile.albumTrackList(), { message: name, timeout: 30000 }).toContain(heading);
     lists[name] = await mobile.albumTrackList();
     // On a phone Album Details is a page of its own: its Back button leads back to the artist's albums.
     if (name === 'phone') await mobile.backButton.click();
@@ -203,7 +205,8 @@ test('FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after t
       await rescan(galleryActions, appBarActions);
       await albums.expectAlbums(joined, { timeout: 180000 });
     });
-    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title,
+      'disc: CD 2 • Bonus Disc'));
     for (const [width, list] of Object.entries(lists)) {
       await stepLogger.step(`At ${width}: the album's songs, then "CD 2 • Bonus Disc" with the bonus songs numbered from 1`, async () => {
         expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs)]);
@@ -234,7 +237,8 @@ test('FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleve
       await rescan(galleryActions, appBarActions);
       await albums.expectAlbums(joined, { timeout: 180000 });
     });
-    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title,
+      'disc: CD 2 • Bonus EP'));
     for (const [width, list] of Object.entries(lists)) {
       await stepLogger.step(`At ${width}: eleven songs, then "CD 2 • Bonus EP" with the four numbered from 1`, async () => {
         const heading = list.indexOf('disc: CD 2 • Bonus EP');
@@ -287,7 +291,8 @@ test('FTC-MBID-048 four joined songs numbered on from 12 stand under a heading a
       await rescan(galleryActions, appBarActions);
       await albums.expectAlbums(joined, { timeout: 180000 });
     });
-    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title,
+      'section: BONUS FROM ANOTHER EDITION'));
     for (const [width, list] of Object.entries(lists)) {
       await stepLogger.step(`At ${width}: eleven songs, the heading in capitals, then the four numbered 12 to 15`, async () => {
         expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 12)]);

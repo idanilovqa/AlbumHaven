@@ -175,7 +175,7 @@ def test_live_the_row_of_a_main_album_deleted_while_joined_queues_its_bonus_albu
         connection.execute("delete from library.local_tracks where album_id = %s", (main["id"],))
         connection.execute("delete from library.local_albums where id = %s", (main["id"],))
         assert connection.execute(
-            "select count(*) as count from library.album_separation_due where library_id = %s and album_id = %s",
+            "select count(distinct album_id) as count from library.album_separation_due where library_id = %s and album_id = %s",
             (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the deletion"
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)

@@ -1479,6 +1479,29 @@ test('scroll anchoring preserves fractional phase for an offscreen modeled relea
   assert.equal(containerEl.style.translate, '0 -0.25px');
 });
 
+test('an anchor out of reach at the gallery end leaves the gallery at its end, never shifted away from it', () => {
+  // A series returned to at its last albums: its rows were still shorter than their estimates, the anchor asked for
+  // more than the scroll range, and the whole gallery stayed shifted by the rest with its last row undrawn.
+  for (const [label, offsetTop, end] of [['past the end', -859.25, 5000], ['before the start', 6000, 0]]) {
+    const { context, scrollEl, containerEl } = createRuntimeContext();
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    const sectionOccurrenceKey = 'artist:all:Last Albums:0';
+    let scrollTop = 4800;
+    Object.defineProperties(scrollEl, {
+      scrollHeight: { configurable: true, get: () => 5000 + scrollEl.clientHeight },
+      scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = Math.max(0, Math.min(5000, Math.round(value))); } },
+    });
+    context.__albumTitleButtons = [context.createAlbumTitleButton(
+      'last-album', { top: 100, bottom: 500 }, sectionOccurrenceKey, 'Last Album', '2004')];
+
+    virtualGrid.restoreOwnedScrollAnchor({
+      ...virtualGrid.captureScrollAnchor(), offsetTop, albumKey: 'last-album', sectionOccurrenceKey });
+
+    assert.equal(scrollEl.scrollTop, end, label);
+    assert.equal(containerEl.style.translate || '', '', label);
+  }
+});
+
 test('ordinary wheel intent preserves accumulated visual phase', () => {
   const { context, scrollEl, containerEl } = createRuntimeContext();
   const virtualGrid = vm.runInContext('virtualGrid', context);

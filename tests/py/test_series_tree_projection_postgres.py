@@ -261,8 +261,14 @@ def test_a_read_evaluates_a_few_marked_albums_and_leaves_a_large_backlog_to_the_
 def test_a_new_builder_version_backfills_again(monkeypatch):
     setup_url, _albums = _seed_library(monkeypatch)
     _backfill(setup_url)
+    stored = _tree(setup_url)
     monkeypatch.setattr(_projection(), "BUILDER_VERSION", "test-next")
-    assert _tree(setup_url)["series_sidebar"] is None
+    # The rows stored so far stay shown, before the new version's backfill and between its batches.
+    assert _tree(setup_url) == stored == {"series_sidebar": _live_tree(setup_url)}
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _projection().backfill_batch(connection, limit=2, observed_at=NOW) == {
+            "checked": 2, "total": 7, "completed": False}
+    assert _tree(setup_url) == stored
     assert _backfill(setup_url)[-1] == {"checked": 7, "total": 7, "completed": True}
     assert _tree(setup_url)["series_sidebar"] == _live_tree(setup_url)
 
@@ -271,10 +277,13 @@ def test_with_the_musicbrainz_worker_off_the_tree_fills_in_the_background_pass_a
     """By default MusicBrainz enrichment is off. The tree's first read queues the
     projections pass, which backfills it; the next read is the tree."""
     from music_app.services import series_tree_projection
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     monkeypatch.setenv(series_tree_projection.ENABLED_KEY, "1")  # conftest keeps it off elsewhere
     setup_url, _albums = _seed_library(monkeypatch)
-    browse = _browse(setup_url)
+    # Not _browse, which completes the backfill first: this library's never ran.
+    browse = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                                             connect=lambda _url: isolatedPostgres._connect(setup_url))
     assert not browse._config.get("MUSICBRAINZ_ENRICHMENT_ENABLED")
     assert not browse._config.get("MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED")
     assert browse.build_series_tree(query_params=ALL) == {"series_sidebar": None, "indexing": {"done": 0, "total": 0}}

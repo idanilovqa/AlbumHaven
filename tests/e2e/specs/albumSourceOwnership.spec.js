@@ -11,6 +11,7 @@ import { setOwnedLegacyCoverRepairProvider } from '../helpers/coverLookupProvide
 import { coverPathForReference, coverReferenceForPath } from '../helpers/coverReferences.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 let ownedFixture;
 let coverPassScope = null;
@@ -125,13 +126,10 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
       if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
     } finally {
       ownedFixture = null;
-      await managedAppLifecycle.restart();
+      await restartForNextCase(managedAppLifecycle);
     }
     try {
-      await galleryActions.goto();
-      await galleryActions.waitForGalleryReady();
-      await appBarActions.triggerFullRescanAndWait();
-      await appBarActions.waitForScanAndCoverRefreshIdle();
+      await rescanForNextCase({ galleryActions, appBarActions });
       if (scope) await scope.expectOnlyOwnedAlbumsSearched();
     } finally {
       if (scope) await scope.restore();

@@ -5,6 +5,7 @@ import {
   readFixtureTrackArtists,
   removeUnreadableCreditFixture,
 } from '../helpers/unreadableCreditFixture.js';
+import { isLastCaseOnThisLibrary, rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const UNREADABLE_REASON = 'Track artist unreadable — using album artist';
 
@@ -25,23 +26,24 @@ test.beforeEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =
 
 test.afterEach(async ({ appBarActions, galleryActions, librarySettingsActions, managedAppLifecycle, settingsModalAppBarActions }) => {
   try {
-    // The setting belongs to the whole library: always leave it at its default.
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    await settingsModalAppBarActions.openSettings();
-    await librarySettingsActions.open();
-    await librarySettingsActions.chooseDataCorrectionsMode('Display only');
-    await librarySettingsActions.save();
-    await settingsModalAppBarActions.closeSettings();
-    await appBarActions.waitForScanAndCoverRefreshIdle();
+    // The setting belongs to the whole library: always leave the next case its default.
+    if (!isLastCaseOnThisLibrary()) {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await settingsModalAppBarActions.openSettings();
+      await librarySettingsActions.open();
+      await librarySettingsActions.chooseDataCorrectionsMode('Display only');
+      await librarySettingsActions.save();
+      await settingsModalAppBarActions.closeSettings();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+    }
     if (ownedFixture) await removeUnreadableCreditFixture(ownedFixture);
     ownedFixture = null;
-    await appBarActions.triggerFullRescanAndWait();
-    await appBarActions.waitForScanAndCoverRefreshIdle();
+    await rescanForNextCase({ galleryActions, appBarActions });
   } finally {
     ownedFixture = null;
     await managedAppLifecycle.stop();
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });
 

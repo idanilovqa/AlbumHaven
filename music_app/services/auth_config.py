@@ -43,6 +43,9 @@ class _HmacConfig(dict[str, Any]):
 class AuthConfig(dict[str, Any]):
     """Dictionary-compatible authentication configuration with safe repr output."""
 
+    def __repr__(self) -> str:
+        return repr({**self, "ALBUM_HAVEN_SECRETS_KEY": "<redacted>"})
+
 
 def _reject_unsafe_text(value: str, key: str) -> None:
     if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value):

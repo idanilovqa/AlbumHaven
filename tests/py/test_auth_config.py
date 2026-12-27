@@ -893,6 +893,16 @@ def test_enabled_invitation_delivery_requires_complete_public_smtp_configuration
         mail_config.build_mail_config(env)
 
 
+def test_the_key_for_stored_secrets_is_available_but_redacted(contracts):
+    auth_config, _ = contracts
+    secret = "phase-seven-stored-secrets-key-value"
+
+    config = auth_config.build_auth_config(_auth_env(ALBUM_HAVEN_SECRETS_KEY=f" {secret} "))
+
+    assert config["ALBUM_HAVEN_SECRETS_KEY"] == secret
+    assert secret not in repr(config)
+
+
 def test_smtp_secrets_are_absent_from_config_repr_and_validation_errors(contracts):
     _, mail_config = contracts
     secret = "top-secret-smtp-password"

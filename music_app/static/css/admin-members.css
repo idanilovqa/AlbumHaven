@@ -1,8 +1,8 @@
 
 /* An account that never chose colours. Chosen ones are set on the page itself and win. */
-:where(html) { --appearance-primary-button: #32c873; --appearance-primary-button-ink: #06150e; }
-/* The page's dialogs stand beside the settings, not inside them. */
-.settings-host, .settings-host ~ .confirm-modal {
+:where(html:has(> .settings-page)) { --appearance-primary-button: #32c873; --appearance-primary-button-ink: #06150e; }
+/* A settings page's own dialogs stand beside the settings, not inside them. */
+.settings-host, .settings-page .confirm-modal {
   color-scheme: inherit;
   --night: var(--app-chrome, #06111f);
   --nav: var(--app-chrome, #081829);
@@ -15,7 +15,7 @@
   --green: var(--appearance-play, #34ca78);
   --red: var(--appearance-danger-ink, #c73440);
 }
-.settings-host ~ .confirm-modal {
+.settings-page .confirm-modal {
   --panel: var(--appearance-panel-background, #132033);
   color: var(--ink);
   font-family: "Segoe UI", Inter, Arial, sans-serif; font-size: 14px;

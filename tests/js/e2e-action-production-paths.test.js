@@ -2438,7 +2438,7 @@ test('all E2E specs inherit guarded fixtures and cannot create direct browser pa
       const freshBrowserSessionFixture = source.slice(fixtureStart, fixtureEnd);
       assert.match(
         freshBrowserSessionFixture,
-        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
+        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*longTaskEvidence,\s*readsCoverBytes,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
       );
       assert.equal(
         (freshBrowserSessionFixture.match(/\.newContext\s*\(/g) || []).length,
@@ -6927,7 +6927,7 @@ test('gallery traversal waits for a pending root page before treating the loaded
   assert.equal(boundaryWaits, 1);
 });
 
-test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async () => {
+test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async (t) => {
   const { GalleryPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href);
   const owner = {
     galleryScrollSelector: '#albums-scroll',
@@ -6950,6 +6950,9 @@ test('root gallery boundary settlement keeps its original bounded timeout and ob
       assert.equal(predicate(args), true);
     },
   };
+  // A clock that moves on at every reading: a millisecond passing between two of them took 1 off the 5,000.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => { now += 1; return now; });
   await GalleryPage.prototype.waitForRootGalleryBoundaryProgress.call(owner, {
     maxScrollTop: 600, pageCursor: 'next-page', pageRevision: 'r1',
   });

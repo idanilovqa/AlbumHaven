@@ -405,6 +405,17 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       maxAllowed: 800,
     },
     {
+      key: 'selectedArtistCoversMs',
+      checkpointKey: 'selected-artist-visible-covers',
+      metricPath: 'selectedArtistCoversMs',
+      units: 'ms',
+      description: 'The visible covers of a selected artist should be decoded within their budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 260,
+    },
+    {
       key: 'allArtistsSelectionMs',
       checkpointKey: 'all-artists-selection-visible',
       metricPath: 'allArtistsSelectionMs',
@@ -650,6 +661,17 @@ export const ARTIST_FAMILY_LOCAL_BENCHMARK = defineBenchmark({
       observedBaseline: 500,
       observedRange: { min: 0, max: 500 },
       maxAllowed: 100,
+    },
+    {
+      key: 'numericArtistFamilyGalleryReadyMs',
+      checkpointKey: 'numeric-artist-family-gallery-ready',
+      metricPath: 'numericArtistFamilyGalleryReadyMs',
+      units: 'ms',
+      description: 'The family gallery of an artist whose name starts with a digit should become ready within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 390,
     },
     {
       key: 'treeNealSelectionMs',
@@ -1018,6 +1040,17 @@ export const UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK = defineBenchmark({
       targetMaximum: 1000,
       graceMs: 200,
       maxAllowed: 1200,
+    },
+    {
+      key: 'coldFirstVisibleMs',
+      checkpointKey: 'problematic-files-cold-first-visible-observed',
+      metricPath: 'coldFirstVisibleMs',
+      units: 'ms',
+      description: 'The first detail of a cold Problematic Files open should be visible within its budget of the click.',
+      // Not judged before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 320,
     },
     {
       key: 'problematicResponseBytes',

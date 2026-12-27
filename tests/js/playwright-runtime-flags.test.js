@@ -15,13 +15,14 @@ test('resolveBrowserProjectUse uses the verified Chrome executable without chang
       browserName: 'chromium',
       serviceWorkers: 'block',
       launchOptions: {
+        args: ['--disable-stack-profiler'],
         executablePath: 'C:\\runner-tools\\chrome-win64\\chrome.exe',
       },
     },
   );
   assert.deepEqual(
     resolveBrowserProjectUse('chrome', {}),
-    { browserName: 'chromium', serviceWorkers: 'block', channel: 'chrome' },
+    { browserName: 'chromium', serviceWorkers: 'block', channel: 'chrome', launchOptions: { args: ['--disable-stack-profiler'] } },
   );
 });
 

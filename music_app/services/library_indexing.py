@@ -13,10 +13,10 @@ from typing import Mapping
 
 from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
-from music_app.services.covers import image_dimensions
+from music_app.services.covers import image_dimensions, is_scans_folder
 from music_app.services.cover_workflow import cover_revision_for_path
 from music_app.services.library_hydration import find_cover_for_track_folder
-from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers, is_scans_fallback
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
@@ -307,7 +307,7 @@ def _record_scan_file_error(
 def _resolve_folder_cover_path(
     *,
     folder: Path,
-    existing_cover_value: object,
+    entry: dict[str, object],
     image_extensions: set[str],
     folder_cover_cache: dict[str, object],
 ) -> str | None:
@@ -316,14 +316,16 @@ def _resolve_folder_cover_path(
     if cached_cover_value is not _SCAN_COVER_MISSING:
         return str(cached_cover_value) if cached_cover_value else None
 
-    cover_value = str(existing_cover_value or "").strip()
-    if cover_value:
-        cover_path = Path(cover_value)
-        if cover_path.exists():
-            folder_cover_cache[folder_key] = cover_value
-            return cover_value
+    cover_value = str(entry.get("cover_path") or "").strip()
+    kept_cover = cover_value if cover_value and Path(cover_value).exists() else None
+    if kept_cover and not is_scans_fallback(entry):
+        folder_cover_cache[folder_key] = kept_cover
+        return kept_cover
 
     cover = find_cover_for_track_folder(folder, image_extensions)
+    # Only a picture that came to the album folder replaces a scan in use, never another scan.
+    if kept_cover and (cover is None or is_scans_folder(cover.parent)):
+        cover = kept_cover
     resolved_cover = str(cover) if cover else None
     folder_cover_cache[folder_key] = resolved_cover
     return resolved_cover
@@ -470,7 +472,7 @@ def enrich_library_file_entry(
     apply_exception_override(enriched, dict(exception_overrides or {}))
     enriched["cover_path"] = _resolve_folder_cover_path(
         folder=path.parent,
-        existing_cover_value=enriched.get("cover_path"),
+        entry=enriched,
         image_extensions=image_extensions,
         folder_cover_cache=(folder_cover_cache if folder_cover_cache is not None else {}),
     )
@@ -1201,7 +1203,7 @@ def scan_library_file_cache(
             apply_exception_override(entry, exception_overrides)
             entry["cover_path"] = _resolve_folder_cover_path(
                 folder=track_folder,
-                existing_cover_value=entry.get("cover_path"),
+                entry=entry,
                 image_extensions=image_extensions,
                 folder_cover_cache=folder_cover_cache,
             )
@@ -1216,7 +1218,9 @@ def scan_library_file_cache(
             # File tags cannot replace persisted selection authority. Album
             # source validation repairs legacy selections using this exact
             # path/revision, including when the selected image is missing.
-            for key in _LOCAL_COVER_SELECTION_KEYS:
+            # A scan nobody chose gives way to the picture just found in the album folder.
+            replaced = entry.get("cover_path") and is_scans_fallback(cover_authority) and not is_scans_fallback(entry)
+            for key in ("cover_selection_origin", "cover_selection_provenance") if replaced else _LOCAL_COVER_SELECTION_KEYS:
                 entry[key] = cover_authority.get(key)
         updated_file_cache[path_str] = entry
         if folder_completion is not None:

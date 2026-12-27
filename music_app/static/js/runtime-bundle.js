@@ -31791,10 +31791,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
-  // either way the tree waits for a later poll.
+  // A gallery request in flight owns the view, a tree waiting on a publication asks only once that lands, and a
+  // library tree still to arrive brings the change with it; each time the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory') || state.ui.rootArtistTreeDeferred) return;
   const viewRevision = readViewStateRevision();
   // A root tree held a window at a time re-reads the window it holds, by rank; never the whole tree.
   const windowStart = state.view.artists_sidebar_start;
@@ -31833,7 +31833,8 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
 
 // The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
 // owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
-// that reports the publication reads the tree (loadDeferredRootArtistTree).
+// that reports the publication reads the tree (loadDeferredRootArtistTree). It is the only wait for that tree: an
+// artist page's start-up read, whose tree ends its start-up, hands both over (startupEndsWithArtistTree).
 function awaitFirstArtistTreePublication() {
   state.ui.rootArtistTreeDeferred = true;
   if (state.ui.rootArtistTreeBuilding) return;
@@ -31849,12 +31850,13 @@ async function loadDeferredRootArtistTree() {
   if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
     || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
+  const statusTreeRevision = artistTreeStatusRevision();
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
     const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    });
+    }, state.ui.startupEndsWithArtistTree ? resumeDeferredRootArtistTree : null);
     if (!response) {
       awaitFirstArtistTreePublication();
       return;
@@ -31869,6 +31871,11 @@ async function loadDeferredRootArtistTree() {
   }
   state.ui.rootArtistTreeDeferred = false;
   state.ui.rootArtistTreeBuilding = false;
+  // The tree is as new as this answer: a library change it already lists does not read it again.
+  if (Number.isSafeInteger(data.inventory_mutation_revision)) {
+    state.ui.appliedArtistTreeInventoryMutationRevision = data.inventory_mutation_revision;
+  }
+  if (statusTreeRevision) state.ui.appliedArtistTreeRevision = statusTreeRevision;
   // The boot view's flag no longer describes any view once the window is here.
   const tree = {
     ...withPendingArtistTreeEditsInView({
@@ -31876,9 +31883,15 @@ async function loadDeferredRootArtistTree() {
       artists_sidebar_start: data.artists_sidebar_start ?? null,
       artist_count: data.artist_count,
     }),
+    ...(Object.prototype.hasOwnProperty.call(data, 'show_all_artists_sidebar_link')
+      ? { show_all_artists_sidebar_link: data.show_all_artists_sidebar_link } : {}),
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  if (state.ui.startupEndsWithArtistTree) {
+    state.ui.startupEndsWithArtistTree = false;
+    startupMetrics.completeInitialRefresh(state.view);
+  }
   // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
   // sidebar lists those before the view's own: the tree replaces them too. A window of the root tree stays the
   // view's own, never a pinned copy, so the override is dropped for it.
@@ -31907,6 +31920,14 @@ async function loadDeferredRootArtistTree() {
   }
   Object.assign(state.view, tree);
   renderSidebar();
+}
+
+// The poll that reports the publication asks here, before its own gallery refresh, so the start-up does not end after
+// that. A read that fails leaves the tree to the next poll.
+function resumeDeferredRootArtistTree() {
+  loadDeferredRootArtistTree().catch((error) => {
+    console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+  });
 }
 
 // The root tree is held a window at a time (artists_sidebar_start of artist_count, 0374). Rows a scrolled
@@ -32350,23 +32371,26 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
-    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
-    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
-    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    // The start-up tree is the library view's own, also under an artist's page: while its scope is first published,
+    // the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication). Any other request
+    // that keeps the mounted view reads only that tree (after a search or a Sources change): an unpublished scope
+    // waits for its publication, and the view it was asked for, if still shown, asks again then, unless the library's
+    // tree is still to arrive and brings it.
     const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
-    let response = retainsMountedSelectedViewState
-      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
-        () => {
-          if (readViewStateRevision() !== requestViewStateRevision) return;
-          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
-            .catch(() => {});
-        })
-      : startupTreeRead
-        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+    let response = startupTreeRead
+      ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        retainsMountedSelectedViewState ? resumeDeferredRootArtistTree : null)
+      : retainsMountedSelectedViewState
+        ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+          () => {
+            if (state.ui.rootArtistTreeDeferred || readViewStateRevision() !== requestViewStateRevision) return;
+            void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+              .catch(() => {});
+          })
         : await fetchGalleryViewResponse(apiUrl, controller?.signal);
     if (!response) {
       if (startupTreeRead) {
+        state.ui.startupEndsWithArtistTree = retainsMountedSelectedViewState;
         awaitFirstArtistTreePublication();
         queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
       }
@@ -74300,6 +74324,8 @@ let playerTrackSelectionToken = 0;
 // As long as the app's bridge waits for an answer: a start with no sound by then has timed out.
 const PLAYER_START_TIMEOUT_MS = 15000;
 let pendingPlayerStart = null;
+// Where a Play that starts its song afresh will start it, while it waits for the server: a seek moves it.
+let pendingFreshStart = null;
 
 // From the press until the song sounds, its start fails or times out, or a later action replaces it.
 function isPlayerStartPending(path) {
@@ -74979,6 +75005,10 @@ function setLoopPlaybackHead(value) {
 
 function setPlayerPlaybackHead(value, options = {}) {
   const next = Math.max(0, Number(value) || 0);
+  if (pendingFreshStart?.selectionToken === playerTrackSelectionToken) pendingFreshStart.seconds = next;
+  // A restored song that never opened, its Play having failed too: the next Play starts at the sought place.
+  const { restoredPlace, current } = state.player;
+  if (restoredPlace && restoredPlace.path === current?.path) restoredPlace.seconds = next;
   const playback = getPlayerPlaybackSnapshot();
   const shouldResumeSegment = !playback.paused;
   closeListenSegment();
@@ -75076,6 +75106,14 @@ function togglePlayerPlayback(options = {}) {
     const startsAfresh = playback.mode === 'stopped'
       || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
+    // Before its restored stream opens, the engine does not know the song's place yet: the restore does. Both are read
+    // at the press: that stream may open, and the restore forget the place, while the press waits for the server.
+    const restored = state.player.restoredPlace?.path === track?.path ? state.player.restoredPlace : null;
+    const listenStart = {
+      selectionToken,
+      seconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
+    };
+    pendingFreshStart = startsAfresh ? listenStart : null;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -75109,12 +75147,9 @@ function togglePlayerPlayback(options = {}) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
-        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
-        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
         state.player.restoredPlace = null;
-        return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
-        }));
+        pendingFreshStart = null;
+        return Boolean(await startStreamingTrack(track, { startSeconds: listenStart.seconds }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -75126,10 +75161,7 @@ function togglePlayerPlayback(options = {}) {
       return resumeStreamingPlayback(null, null, null, sayItPlays);
     }).then((resumed) => {
       if (resumed === false || selectionToken !== playerTrackSelectionToken) return;
-      beginStreamingPlayerListenSession(
-        state.player.current,
-        playback.ended ? 0 : (Number(playback.currentTime) || 0),
-      );
+      beginStreamingPlayerListenSession(state.player.current, listenStart.seconds);
       updatePlayerUi();
       const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
       if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {

@@ -42,6 +42,19 @@ def names_edition(title: object) -> bool:
     return bool(_IS_NAMED.search(str(title or "")) or _IS_WORD.search(str(title or "")))
 
 
+def says_edition(note: object) -> bool:
+    """Whether a note holds the word "edition" itself, which any words may describe ("Cloth Bound Edition")."""
+    return bool(_IS_NAMED.search(str(note or "")))
+
+
+_NAMING_WORD = re.compile(rf"\b(?:{_EDITION_WORD}|{_NAMED}|{_COMPANY})\b", re.IGNORECASE)
+
+
+def without_edition_words(note: object) -> str:
+    """A note without the words an edition is named by and those of their company: what else it says."""
+    return _NAMING_WORD.sub(" ", str(note or ""))
+
+
 def _names_edition(phrase: str) -> bool:
     return bool(_IS_NAMED.search(phrase) or _IS_WORD.search(phrase) and _ONLY_WORDS.fullmatch(phrase))
 

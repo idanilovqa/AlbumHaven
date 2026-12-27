@@ -8,7 +8,9 @@ import { takeEndedClocks } from '../helpers/clockScope.js';
 import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
-import { evaluateTimingBudget, selectedPerformanceContractName } from '../helpers/timingBudget.js';
+import {
+  evaluateTimingBudget, expectTimingBudget, performanceTimingBudget, selectedPerformanceContractName,
+} from '../helpers/timingBudget.js';
 import { buildPerformanceAttemptTerminalEvidence } from '../helpers/performanceAttemptTerminalEvidence.js';
 import { drainClockDisturbances, noteTimingCheckpoint, resetClockDisturbances } from '../helpers/interactionDisturbance.js';
 
@@ -777,10 +779,14 @@ function buildScanIncrementalSummaryCards(checkpoints, metricsPayload, label) {
   ];
 }
 
+// config.reportedTimings: [metricId, source, label] of each time the case reports anyway and judges nowhere else. The
+// source is its key in the metrics payload or its checkpoint's; as the case completes, the slowest value under it is
+// judged softly by the metric's budget and becomes a row. A value that is missing then fails.
 async function useSyntheticPerformanceReportFixture({ page, performanceReport }, use, config) {
   const recorder = createPerformanceCheckpointRecorder(config.runLabel);
   let metricsPayload = null;
   const terminalTimingOutcomes = [];
+  const reportedTimings = config.reportedTimings || [];
   // What a case notes the moment it measures, before a hard judgement that may end it: one row a measure.
   const measuredTimings = new Map();
   let contractComplete = false;
@@ -858,11 +864,19 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
     },
     recordContractCompletion() {
       contractComplete = true;
+      for (const [metricId, source, label] of reportedTimings) {
+        const taken = [metricsPayload?.[source], ...recorder.checkpoints.filter(({ key }) => key === source).map(({ timingMs }) => timingMs)]
+          .filter(Number.isFinite);
+        const outcome = expectTimingBudget(
+          expect.soft, taken.length ? Math.max(...taken) : null, performanceTimingBudget(metricId), label,
+        );
+        terminalTimingOutcomes.push({ metricId, key: metricId.split('.').at(-1), outcome });
+      }
     },
   });
 
   if (contractComplete && terminalTimingOutcomes.length > 0) {
-    const expectedMetricIds = config.expectedTimingMetricIds || [];
+    const expectedMetricIds = [...(config.expectedTimingMetricIds || []), ...reportedTimings.map(([metricId]) => metricId)];
     if (expectedMetricIds.length !== terminalTimingOutcomes.length) {
       throw new Error(`${config.reportId} did not record every declared terminal timing metric.`);
     }
@@ -1456,6 +1470,11 @@ export const test = base.extend({
       title: 'Repeated Edit Tags And Post-Edit Navigation Benchmark',
       intro: 'This synthetic performance report records four Edit Tags opens, three terminal tag saves, retained renderer state, clean notification dismissal, and same-session navigation against the complete library fixture.',
       buildSummaryCards: buildEditTagsPostEditSummaryCards,
+      reportedTimings: [
+        ['edit-tags-post-edit.searchResponseMs', 'post-edit-search-response', 'Post-edit search response'],
+        ['edit-tags-post-edit.searchCoverReadyMs', 'post-edit-search-cover-ready', 'Post-edit search visible covers'],
+        ['edit-tags-post-edit.treeCoverReadyMs', 'post-edit-tree-cover-ready', 'Post-edit tree visible covers'],
+      ],
       expectedTimingMetricIds: [
         'edit-tags-post-edit.tagEditorOpenMs',
         'edit-tags-post-edit.searchGalleryReadyMs',
@@ -1523,6 +1542,13 @@ export const test = base.extend({
       title: 'Cold First Start After A Deploy Benchmark',
       intro: 'This synthetic performance report records the first start after a deploy (migrations and the deploy step only): the first page, its populated gallery and the first artist open through the real UI while the start-up builds relationships and gallery scopes once.',
       buildSummaryCards: buildColdStartSummaryCards,
+      reportedTimings: [
+        ['cold-start.htmlResponseMs', 'htmlResponseMs', 'Cold start root HTML response'],
+        ['cold-start.galleryPopulatedMs', 'galleryPopulatedMs', 'Cold start populated gallery'],
+        ['cold-start.firstArtistOpenMs', 'firstArtistOpenMs', 'Cold start first artist open'],
+        ['cold-start.relationBuildObservedMs', 'relationBuildObservedMs', 'Cold start relationship build'],
+        ['cold-start.relationsReadyAtMs', 'relationsReadyAtMs', 'Cold start relationships ready'],
+      ],
       expectedTimingMetricIds: ['cold-start.firstPageReadyMs'],
     });
   },
@@ -1646,6 +1672,9 @@ export const test = base.extend({
       title: 'Visible Search Browse Benchmark',
       intro: 'This synthetic performance report captures the visible search UI flow through the selected library_browse repository after choosing a query from the root sidebar. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildSearchBrowseFocusedLocalSummaryCards,
+      reportedTimings: [
+        ['search-browse.repeatedSearchCoversMs', 'warm-search-visible-covers', 'Repeated search visible covers'],
+      ],
       expectedTimingMetricIds: [
         'search-browse.searchBrowseReadyMs',
         'search-browse.searchPopulatedReadyMs',
@@ -1677,6 +1706,13 @@ export const test = base.extend({
       title: 'Gallery Sources Switch Benchmark',
       intro: 'This synthetic performance report times each Sources switch on the large library, from the click to a settled gallery showing the selected sources.',
       buildSummaryCards: buildGallerySourceSwitchSummaryCards,
+      reportedTimings: [
+        ['gallery-source-switch.firstAddedAlbumMs', 'firstAddedAlbumMs', 'First album of an added root shown'],
+        ['gallery-source-switch.lastAddedAlbumMs', 'lastAddedAlbumMs', 'Last album of the added roots shown'],
+        ['gallery-source-switch.removedRootGoneMs', 'removedRootGoneMs', 'Album of a removed root gone'],
+        ['gallery-source-switch.firstAlbumServedMs', 'firstAlbumServedMs', 'First album of an added root served'],
+        ['gallery-source-switch.lastAlbumServedMs', 'lastAlbumServedMs', 'Last album of the added roots served'],
+      ],
       expectedTimingMetricIds: ['gallery-source-switch.selectionReadyMs'],
     });
   },
@@ -1735,6 +1771,18 @@ export const test = base.extend({
       title: 'Cold Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures scanner startup, discovery, indexing, 100/300/500-folder thresholds, browse-during-scan responsiveness, and browse memory checkpoints against generated temporary media fixtures. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures scanner behavior.',
       buildSummaryCards: buildScanColdSummaryCards,
+      reportedTimings: [
+        ['scan-cold.loaderVisibleMs', 'loader-visible', 'Scan loader visible'],
+        ['scan-cold.discoveryVisibleMs', 'discovery-visible', 'Scan discovery visible'],
+        ['scan-cold.indexingVisibleMs', 'indexing-visible', 'Scan indexing visible'],
+        ['scan-cold.elapsedTimerStartedMs', 'elapsed-timer-started', 'Scan elapsed timer started'],
+        ['scan-cold.browseReadyMs', 'browse-button-visible', 'Browse button visible during the scan'],
+        ['scan-cold.browseLoadMs', 'browseLoadMs', 'Browse during the scan loaded'],
+        ['scan-cold.scanPageReturnMs', 'scan-page-return-visible', 'Return to the scan page'],
+        ['scan-cold.selectedArtistReadyMs', 'selected-artist-gallery-ready', 'Artist opened during the scan'],
+        ['scan-cold.allArtistsReturnMs', 'all-artists-return-ready', 'Return to All artists during the scan'],
+        ['scan-cold.scanCompleteMs', 'scan-complete', 'Cold scan complete'],
+      ],
       expectedTimingMetricIds: [
         'scan-cold.activeBackStableMs', 'scan-cold.activeBackReadyMs',
         'scan-cold.resumeBrowseStableMs', 'scan-cold.resumeBrowseReadyMs',
@@ -1762,6 +1810,9 @@ export const test = base.extend({
       title: 'Incremental New Album Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures incremental scan timing from one new temporary album addition through visible UI appearance and settled idle memory. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures incremental scanner behavior.',
       buildSummaryCards: (checkpoints, metricsPayload) => buildScanIncrementalSummaryCards(checkpoints, metricsPayload, 'New album'),
+      reportedTimings: [
+        ['scan-add-album.scanStartedMs', 'incremental-scan-started', 'Quick scan for a new album started'],
+      ],
       expectedTimingMetricIds: ['scan-add-album.uiUpdatedMs'],
     });
   },
@@ -1774,6 +1825,10 @@ export const test = base.extend({
       title: 'Incremental Metadata Scanner/Index/Cache Isolated Benchmark',
       intro: 'This isolated scanner/index/cache benchmark captures incremental scan timing from one temporary metadata change through visible UI update and settled idle memory. Phase 6 requires this suite to use isolated Postgres-backed scan/cache/index state; it remains separate from real-app Postgres browse/load benchmarks because it measures incremental scanner behavior.',
       buildSummaryCards: (checkpoints, metricsPayload) => buildScanIncrementalSummaryCards(checkpoints, metricsPayload, 'Metadata change'),
+      reportedTimings: [
+        ['scan-metadata.scanStartedMs', 'metadata-scan-started', 'Quick scan for changed tags started'],
+        ['scan-metadata.uiUpdatedMs', 'metadata-visible', 'Changed album title visible'],
+      ],
       expectedTimingMetricIds: [
         'scan-metadata.cachedBrowseReadyMs', 'scan-metadata.cachedBrowseStableMs',
         'scan-metadata.searchReadyMs',

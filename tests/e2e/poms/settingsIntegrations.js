@@ -27,7 +27,9 @@ export class SettingsIntegrations {
   }
   navigation(label) { return this.page.locator('[data-utility-integration-key]').filter({ hasText: new RegExp(`^${label}$`, 'u') }); }
   async openNavigationSection(label) {
-    if (await this.mobileSubsectionButton.isVisible()) {
+    // The app shows its phone layout up to 900 px. The width decides here, not whether the button is visible yet:
+    // the button appears only once the section's list is drawn, and the hidden list entry can never be clicked.
+    if (this.page.viewportSize().width <= 900) {
       await this.mobileSubsectionButton.click();
       await expect(this.mobileSubsectionMenu).toBeVisible();
       await this.mobileSubsectionMenu.getByRole('button', { name: label, exact: true }).click();

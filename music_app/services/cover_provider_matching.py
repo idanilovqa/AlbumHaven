@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 from typing import Callable
 
 from music_app.services import music_identity_matching as identity_matching
+from music_app.services.edition_title_normalization import names_edition, says_edition, without_edition_words
 
 
 contains_cyrillic = identity_matching.contains_cyrillic
@@ -51,6 +52,39 @@ _FEATURE_VARIANT_KEYWORDS = {"feat", "feature", "featured", "featuring", "ft"}
 _MIX_VARIANT_KEYWORDS = {"mix", "mixed", "mixes", "mixing"}
 _REMASTER_VARIANT_KEYWORDS = {"remaster", "remastered"}
 _REMIX_VARIANT_KEYWORDS = {"remix", "remixed", "remixes", "remixing"}
+# Which words name an edition is ``edition_title_normalization``'s rule. The lists below are for searching alone: a
+# cover is the same whatever the album was sold in, so packaging counts as an edition here and never in a tag, and a
+# note that also names another recording or part stays whole, where a tag's title keeps that half of it.
+
+# Beside the single, EP, mix and guest words of ``incompatible_album_variant_markers`` and a numbered part.
+_OTHER_RECORDING = re.compile(
+    r"\b(?:live|concert|unplugged|demos?|acoustic|instrumentals?|karaoke|soundtracks?|singles|eps|sessions?|guests?|covers"
+    r"|" + "|".join(map(normalize, ("живое", "живая", "живой", "ремикс", "саундтрек", "сингл", "часть")))
+    + r"|(?:" + "|".join(map(normalize, ("концерт", "акустич", "инструментал", "сесси"))) + r")\w*"
+    r"|" + normalize("том") + r" (?:\d+|[ivx]+))\b"
+)
+# Without the word "edition", a trailing bracket is an edition or packaging note only when every word in it names an
+# edition, is listed here or is a number, and at least one names the edition or the packaging. An unlisted word (live,
+# volume, a language) keeps the bracket. The edition tag needs no such name: any listed word in it is about the edition.
+_PACKAGING_NAMES = {
+    "bonus", "boxset", "cd", "collector", "collectors", "digibook", "digipac", "digipack", "digipak", "disc", "disk",
+    "jewelcase", "lp", "mediabook", "pressing", "slipcase", "special", "vinyl",
+}
+_PACKAGING_DETAILS = {
+    "2lp", "2cd", "3cd", "amazon", "bandcamp", "bit", "blu", "box", "case", "colored", "coloured", "definitive", "dvd",
+    "eu", "europe", "european", "exclusive", "first", "gatefold", "import", "itunes", "japan", "jewel", "mailorder",
+    "of", "original", "press", "ray", "s", "set", "store", "the", "tour", "track", "tracks", "uk", "us", "usa", "with",
+    *map(normalize, ("коллекционное", "лимитированное", "ограниченное", "подарочное", "расширенное", "специальное")),
+}
+# "Japanese Edition" names a region; "Japanese Version" names a language.
+_REGION_EDITION_NOTE = re.compile(r"\bjapanese (?=(?:\w+ )*(?:edition|pressing|import)\b)")
+# "LP 2" numbers a band's album, not a pressing.
+_NUMBERED_LP = re.compile(r"\blp \d")
+_TRAILING_BRACKET = re.compile(r"\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|\{([^{}]*)\})\s*$")
+# The last words after " - " or ": ".
+_TRAILING_TAIL = re.compile(r"(?:\s+[-–—]|:)\s+((?:(?!\s[-–—]\s|:\s)[^()\[\]{}])+)$")
+# match_score counts a release more than this many years away as another one.
+_NEAR_RELEASE_YEARS = 3
 _VARIOUS_ARTIST_KEYS = {"va", "v a", "various", "various artist", "various artists"}
 _LANGUAGE_VARIANT_ALIASES = {
     "chinese": "chinese",
@@ -71,6 +105,7 @@ _LANGUAGE_VARIANT_ALIASES = {
     "svenska": "swedish",
     "swedish": "swedish",
 }
+_LANGUAGE_VERSION = re.compile(rf"\b(?:english|{'|'.join(_LANGUAGE_VARIANT_ALIASES)})(?: \w+)? version\b")
 _COLLABORATION_SEPARATOR_RE = re.compile(
     r"\s*,\s*|\s+(?:with|feat(?:uring)?\.?|ft\.?)\s+|\s+&\s+",
     re.IGNORECASE,
@@ -276,6 +311,91 @@ def build_query_variants(
         seen.add(key)
         deduped.append(key)
     return deduped
+
+
+def _names_edition_or_packaging(text: str) -> bool | None:
+    """Whether a note names an edition or packaging; None when it says anything else."""
+    if any(letter.isalpha() and not normalize(letter) for letter in transliterate_cyrillic(text)):
+        return None  # Letters ``normalize`` leaves out could say anything.
+    note = _REGION_EDITION_NOTE.sub("", normalize(text))
+    # Read as written, for Cyrillic, and normalized, for accents ("Édition").
+    if says_edition(text) or says_edition(note):
+        return None if _names_other_recording(text) else True
+    rest = _REGION_EDITION_NOTE.sub("", normalize(without_edition_words(text)))
+    words = {word for word in without_edition_words(rest).split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
+    if words - _PACKAGING_NAMES - _PACKAGING_DETAILS or _NUMBERED_LP.search(note):
+        return None
+    return names_edition(text) or names_edition(note) or bool(set(note.split()) & _PACKAGING_NAMES)
+
+
+def _names_other_recording(note: str) -> bool:
+    """Whether an edition's note also names another recording or part ("Deluxe Live Edition")."""
+    normalized = normalize(note)
+    markers = {marker for marker in incompatible_album_variant_markers(note) if not marker.startswith("language:")}
+    return bool(
+        markers or extract_album_part_marker(note) is not None
+        or any(pattern.search(normalized) for pattern in (_OTHER_RECORDING, _LANGUAGE_VERSION, _NUMBERED_LP))
+    )
+
+
+def album_title_without_edition(album: str) -> str:
+    """The title without its trailing edition or packaging notes; the title itself when it has none.
+
+    A note stands in brackets or, when it holds the word "edition", after a dash or colon."""
+    title = str(album or "").strip()
+    while match := _TRAILING_BRACKET.search(title) or _TRAILING_TAIL.search(title):
+        note = next(filter(None, match.groups()), "")
+        bare = title[:match.start()].strip()
+        if not bare or not _names_edition_or_packaging(note):
+            break
+        if match.re is _TRAILING_TAIL and not (says_edition(note) or says_edition(normalize(note))):
+            break
+        title = bare
+    return title
+
+
+def bare_album_title(album: str, edition: str | None) -> str | None:
+    """The title to search once more when the title with its edition found nothing.
+
+    The edition stands at the end of the title or in its own tag. None without one, and for a tag
+    that may name another recording (live, demo, remix)."""
+    tag = str(edition or "").strip()
+    if tag and _names_edition_or_packaging(tag) is None:
+        return None
+    bare = album_title_without_edition(album)
+    return bare if bare and (tag or bare != str(album or "").strip()) else None
+
+
+def bare_title_match_score(
+    target_artist: str,
+    target_album: str,
+    target_edition: str | None,
+    target_year: int | None,
+    candidate_artist: str,
+    candidate_album: str,
+    candidate_year: int | None,
+    *,
+    enforce_year: bool = True,
+) -> float:
+    """``match_score`` for a search by the bare title: the same title apart from editions, never a distant year.
+
+    The search may name no year, so the year always counts here, whatever ``enforce_year`` says.
+    """
+    candidate_title = album_title_without_edition(candidate_album)
+    if normalize(candidate_title) != normalize(target_album):
+        return 0.0
+    if target_year and candidate_year and abs(target_year - candidate_year) > _NEAR_RELEASE_YEARS:
+        return 0.0
+    return match_score(
+        target_artist, target_album, None, target_year, candidate_artist, candidate_title, candidate_year,
+    )
+
+
+# What a provider's search takes to look for a bare title: that title alone, matched by the rule above.
+BARE_TITLE_SEARCH = {
+    "build_query_variants": lambda artist, album, edition, year: [(artist, album, edition, year)],
+    "match_score": bare_title_match_score,
+}
 
 
 def meaningful_title_tokens(value: str) -> set[str]:
@@ -672,7 +792,7 @@ def match_score(
             year_bonus = 0.24
         elif year_delta == 1:
             year_bonus = 0.1
-        elif year_delta <= 3:
+        elif year_delta <= _NEAR_RELEASE_YEARS:
             year_bonus = 0.02
         else:
             year_bonus = -0.22

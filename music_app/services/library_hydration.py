@@ -8,7 +8,7 @@ from music_app.services.cache import (
     save_cache_to_disk_for_config,
     schedule_cache_updates_save_for_config,
 )
-from music_app.services.covers import find_cover_image, image_dimensions
+from music_app.services.covers import find_album_folder_cover, image_dimensions
 from music_app.services.utils import DISC_PART_FOLDER_NAME_RE
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
 from music_app.services.exception_overrides import apply_exception_override
@@ -184,12 +184,8 @@ def find_cover_for_track_folder(
     """``listing`` is ``folder``'s entries when the caller has already listed it."""
     if folder is None or not folder.exists() or not folder.is_dir():
         return None
-    cover = find_cover_image(folder, image_extensions, listing=listing)
-    if cover:
-        return cover
-    if DISC_PART_FOLDER_NAME_RE.fullmatch(folder.name.strip()):
-        return find_cover_image(folder.parent, image_extensions)
-    return None
+    album_folder = folder.parent if DISC_PART_FOLDER_NAME_RE.fullmatch(folder.name.strip()) else None
+    return find_album_folder_cover(folder, image_extensions, album_folder=album_folder, listing=listing)
 
 
 def sanitize_hydrated_file_cache(

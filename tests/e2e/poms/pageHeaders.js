@@ -25,6 +25,7 @@ export class PageHeaders extends BasePage {
     this.settingsPageBack = this.settingsPageHeader.locator('.page-gallery-bar__back');
     this.settingsPageScroller = page.locator('[data-settings-outlet] .settings-main');
     this.mobilePageTitle = page.locator('#mobile-page-title');
+    this.seriesKindEdit = this.galleryHeader.locator('[data-series-kind-edit]');
     this.gallerySummary = this.galleryHeader.locator('[data-gallery-context-summary]');
     // The kept side panel's heading (it names the shown tree: Artists or Custom Collections).
     this.treeHeading = page.locator('#library-navigation-heading');
@@ -109,6 +110,15 @@ export class PageHeaders extends BasePage {
     const places = await this.titleRecording.evaluate(async (recording) => { await recording.done; return [...recording.places]; });
     await this.titleRecording.dispose();
     return places;
+  }
+
+  /** Where the shown header's two text lines are drawn, for comparing one screen's text with another's. */
+  async readTextPlace() {
+    const { title, summary } = await this.readHeader();
+    return {
+      title: { top: title.run.top, height: title.run.height, fontSize: title.fontSize },
+      subLine: summary && { top: summary.run.top, height: summary.run.height, fontSize: summary.fontSize },
+    };
   }
 
   // The visible header's pieces: each control's box and its icon's centre, the title

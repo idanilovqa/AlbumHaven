@@ -23,10 +23,10 @@ const button = (id, extra = '') => `<button type="button" class="${BUTTON} ${ext
 const LONG = 'The Improbable Orchestra of the Seventeen Quiet Harbours and Their Friends';
 
 // The markup of partials/gallery-bar.html: the gallery's bar, and the page bar every phone page shares.
-const galleryBar = ({ kind = '', state = '', title, summary = '', mobileSummary = '', info = false, extra = '', attributes = '', lead = 'mobile-library-button' }) => `
+const galleryBar = ({ kind = '', state = '', title, summary = '', mobileSummary = '', info = false, edit = '', extra = '', attributes = '', lead = 'mobile-library-button' }) => `
   <header class="gallery-bar ${state}" ${attributes} data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary"${kind ? ` data-gallery-context-kind="${kind}"` : ''}>
     ${button(lead, 'mobile-bar-action')}
-    <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name data-title>${title}</span>${info ? '<button class="gallery-info-button" type="button">i</button>' : ''}</div>
+    <div class="gallery-bar__context"><div class="gallery-bar__title"><span data-gallery-context-name data-title>${title}</span>${info ? '<button class="gallery-info-button" type="button">i</button>' : ''}${edit}</div>
       <span class="gallery-bar__summary" data-gallery-context-summary>${summary}</span>${mobileSummary ? `<span class="gallery-bar__artist-mobile-summary" data-gallery-context-mobile-summary>${mobileSummary}</span>` : ''}</div>
     <div class="gallery-bar__actions"${kind === 'home' ? ' hidden' : ''}>${button('family', 'gallery-action-button')}${button('types', 'gallery-action-button')}</div>${extra}
   </header>`;
@@ -47,6 +47,10 @@ const settingsBar = (title, summary, back, actions = '') => `<div class="setting
     <div class="gallery-bar__actions">${actions}</div>
   </header></div>`;
 
+// As the app draws it for someone who may review MusicBrainz corrections.
+const SERIES_EDIT = require('../../music_app/static/js/button-component.js').renderActionButton({
+  icon: 'edit', size: 'small', presentation: 'bare', className: 'series-kind-edit', ariaLabel: 'Change the type', attributes: { 'data-series-kind-edit': 'fixture' },
+});
 const ALBUM = { back: true, title: 'Gypsum Evenings', summary: 'Gypsum Quay · 2004 · 48:12' };
 const ART = '<span class="custom-collection-header-art" id="mobile-page-collection-artwork"><div class="album-artbox"></div></span>';
 const LOOP_ART = '<div id="mobile-loop-page-cover" class="utility-detail-cover utility-loop-sticky-cover mobile-loop-page-cover"><div class="album-artbox"></div></div>';
@@ -66,6 +70,8 @@ const SCREENS = {
   'album of an artist with a romanized name': { lead: 1, html: mobilePage('album', { ...ALBUM, summary: `${ALBUM.summary}<span class="mobile-page-romanized">(Gipsovyy Prichal)</span>` }) },
   'artist with a romanized name': { lead: 1, html: gallery(galleryBar({ kind: 'artist', title: 'Gypsum Quay', info: true, summary: '10 albums', mobileSummary: LABELS }).replace('</span><button class="gallery-info-button"', '</span><span class="gallery-artist-romanized" data-gallery-context-romanized>Gipsovyy Prichal</span><button class="gallery-info-button"')) },
   series: { lead: 1, series: true, html: gallery(galleryBar({ kind: 'series', title: 'Gypsum Tales', info: true, summary: 'Series · 5 albums' })) },
+  'series with its edit icon': { lead: 1, series: true, html: gallery(galleryBar({ kind: 'series', title: 'Gypsum Tales', info: true, edit: SERIES_EDIT, summary: '5 albums' })) },
+  'series, long name, with its edit icon': { lead: 1, taller: true, html: gallery(galleryBar({ kind: 'series', state: 'is-controls-below', title: LONG, info: true, edit: SERIES_EDIT, summary: '5 albums' })) },
   'series, long name': { lead: 1, taller: true, html: gallery(galleryBar({ kind: 'series', state: 'is-controls-below', title: LONG, info: true, summary: 'Series · 5 albums' })) },
   'artist without Artist Info': { lead: 1, html: gallery(galleryBar({ kind: 'artist', title: 'Gypsum Quay', summary: '10 albums', mobileSummary: LABELS })) },
   'artist, long name, without Artist Info': { lead: 1, taller: true, html: gallery(galleryBar({ kind: 'artist', state: 'is-controls-below', title: LONG, summary: '10 albums', mobileSummary: LABELS })) },

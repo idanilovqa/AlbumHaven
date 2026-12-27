@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
-from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
+from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION, MusicBrainzAlbumReleaseProcessor
 from music_app.services.musicbrainz_release_identity_postgres import (
     JOB_KIND,
     MusicBrainzReleaseIdentityPostgresRepository,
@@ -2243,6 +2243,39 @@ def test_an_unlinked_album_is_looked_up_once_and_not_by_every_sweep(monkeypatch)
         connection.execute("update library.local_album_musicbrainz_releases set observed_at = %s", (NOW + timedelta(days=31),))
     assert swept(days=29) == 0
     assert swept(days=31) == 1
+
+
+def test_an_album_without_a_release_is_asked_again_once_a_week_at_its_artists_hour(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    hour = datetime(2024, 1, 1, tzinfo=timezone.utc) + timedelta(hours=ids["amber"] % 168)
+    hour += ((NOW - hour) // timedelta(days=7) + 1) * timedelta(days=7)
+
+    def decided(state, observed_at):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+            connection.execute("delete from library.local_album_musicbrainz_releases")
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " release_mbid, matcher_version, observed_at, diagnostic)"
+                " select library_id, album_key, %(state)s, case when %(state)s = 'release' then md5(album_key)::uuid end,"
+                " case when %(state)s = 'release' then md5(album_key || 'r')::uuid end, %(version)s, %(at)s,"
+                " case when %(state)s <> 'release' then 'no_title_match' end from library.local_albums",
+                {"state": state, "version": RELEASE_MATCHER_VERSION, "at": observed_at})
+
+    def due(at, weekly=True):
+        return repository.enqueue(reason="album_release_sweep", local_artist_id=ids["amber"], observed_at=at, weekly=weekly)
+
+    decided("unresolved", hour - timedelta(days=5))
+    assert due(hour - timedelta(minutes=1)) == 0, "not before its hour"
+    assert due(hour + timedelta(minutes=1), weekly=False) == 0, "not by the first sweep after a start"
+    assert due(hour + timedelta(minutes=1)) == 1
+    decided("unresolved", hour + timedelta(minutes=2))
+    assert due(hour + timedelta(days=6, hours=23)) == 0, "once a week"
+    assert due(hour + timedelta(days=7)) == 1
+    decided("unresolved", hour - timedelta(days=1))
+    assert due(hour + timedelta(days=1)) == 0, "asked a day before its hour: the next week"
+    decided("release", hour - timedelta(days=5))
+    assert due(hour + timedelta(minutes=1)) == 0, "a release is asked again after 30 days"
 
 
 def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(monkeypatch):

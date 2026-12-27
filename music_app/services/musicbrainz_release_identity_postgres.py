@@ -210,11 +210,12 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
     job_kind = JOB_KIND
 
     def enqueue(self, *, reason: str, observed_at: datetime, local_artist_id: int | None = None,
-                force: bool = False) -> int:
+                force: bool = False, weekly: bool = False) -> int:
         """Queue album comparison for artists with an identity whose albums have no current
         decision (new albums, an older matcher, older than 30 days, or ``force`` after the
-        artist's own match changed). One active job per artist."""
-        params = _enqueue_params(reason=reason, observed_at=observed_at, force=force,
+        artist's own match changed; with ``weekly`` also an album not at a release whose week
+        is over, ``_week_over_sql``). One active job per artist."""
+        params = _enqueue_params(reason=reason, observed_at=observed_at, force=force, weekly=weekly,
                                  local_artist_ids=None if local_artist_id is None else [local_artist_id])
         return int(self._one(_ENQUEUE_ALBUMS, params).get("enqueued") or 0)
 
@@ -1496,6 +1497,16 @@ def _never_asked_sql(asked: str) -> str:
                                                      %(observed_at)s - interval '{_STALE_AFTER}')))"""
 
 
+def _week_over_sql(owner: str) -> str:
+    """An album not at a release (``releases``) is asked again each week, as MusicBrainz may list it by now: at the hour
+    of the week its artist's (or its own) id names, so one matching run's albums are not all due at once again. One
+    decided less than three days before that hour waits for the next."""
+    return f"""(%(weekly)s and releases.state <> 'release'
+                          and releases.observed_at < date_bin(interval '7 days', %(observed_at)s,
+                                timestamptz '2024-01-01 00:00+00' + ({owner}.id % 168) * interval '1 hour')
+                              - interval '3 days')"""
+
+
 # Album comparison for artists with an identity: those with albums due, or ``force`` (every
 # artist, and every album without one when no artist is named).
 _ENQUEUE_ALBUMS = _active_library_cte() + """
@@ -1523,6 +1534,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
                      and (""" + _OLDER_MATCHER_SQL + """
                           or """ + asked_again_sql("releases") + """
                           or """ + _DISCOGS_FOUND_SINCE_SQL + """
+                          or """ + _week_over_sql("artists") + """
                           or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))))
     ), inserted as (
       insert into ops.metadata_enrichment_jobs (
@@ -1551,6 +1563,7 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
                  and (""" + _OLDER_MATCHER_SQL + """
                       or """ + asked_again_sql("releases") + """
                       or """ + _DISCOGS_FOUND_SINCE_SQL + """
+                      or """ + _week_over_sql("albums") + """
                       or releases.observed_at < %(observed_at)s - interval '""" + _STALE_AFTER + """')))
     ), albums_inserted as (
       insert into ops.metadata_enrichment_jobs (
@@ -1826,9 +1839,10 @@ _ALBUM_KEYS_BY_ID = """
 
 
 def _enqueue_params(*, reason: str, observed_at: datetime, force: bool,
-                    local_artist_ids: list[int] | None) -> dict[str, object]:
+                    local_artist_ids: list[int] | None, weekly: bool = False) -> dict[str, object]:
     return {"reason": _bounded_text(reason, 128, required=True), "observed_at": _aware_utc(observed_at),
             "job_kind": JOB_KIND, "matcher_version": RELEASE_MATCHER_VERSION, "force": bool(force),
+            "weekly": bool(weekly),
             "recheck_all_before": last_scoped("all"), "recheck_uncertain_before": last_scoped("uncertain"),
             "local_artist_ids": None if local_artist_ids is None else [_positive_id(i) for i in local_artist_ids]}
 

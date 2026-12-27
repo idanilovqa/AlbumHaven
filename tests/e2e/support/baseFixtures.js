@@ -69,6 +69,7 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+import { isLastCaseOnThisLibrary } from '../helpers/libraryForNextCase.js';
 import { openWorkerAccountReset } from '../helpers/workerAccountReset.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
@@ -643,6 +644,7 @@ export const test = base.extend({
   initialArtistTreeFolded: [null, { option: true }],
   // A failing attempt keeps each tab's long main-thread tasks (observeLongTasks). Off wherever time is measured.
   longTaskEvidence: [true, { option: true }],
+  readsCoverBytes: [true, { option: true }],
 
   workerAuthentication: [async ({ browser }, use, workerInfo) => {
     await use(createWorkerAuthentication({
@@ -954,8 +956,8 @@ export const test = base.extend({
     await use(new AppBarActions(new AppBar(page, testInfo)));
   },
 
-  coverLookupActions: async ({ page }, use, testInfo) => {
-    const actions = new CoverLookupActions(new CoverLookup(page, testInfo));
+  coverLookupActions: async ({ page, readsCoverBytes }, use, testInfo) => {
+    const actions = new CoverLookupActions(new CoverLookup(page, testInfo), { readsCoverBytes });
     try {
       await use(actions);
     } finally {
@@ -965,10 +967,13 @@ export const test = base.extend({
       } catch (error) {
         cleanupErrors.push({ stage: 'release', error });
       }
-      try {
-        await actions.resetProviderFixture();
-      } catch (error) {
-        cleanupErrors.push({ stage: 'reset', error });
+      // The provider runs in the case's app: an only case has no next one to reset it for, and has stopped it already.
+      if (!isLastCaseOnThisLibrary()) {
+        try {
+          await actions.resetProviderFixture();
+        } catch (error) {
+          cleanupErrors.push({ stage: 'reset', error });
+        }
       }
       if (cleanupErrors.length) {
         const stagedErrors = cleanupErrors.map(({ stage, error }) => {

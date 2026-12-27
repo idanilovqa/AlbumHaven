@@ -248,6 +248,7 @@ def test_the_worker_keeps_one_state_so_a_cover_run_outlives_the_scan_that_starte
         return True
 
     monkeypatch.setattr(state_service, "hydrate_library_state_for_config", hydrate)
+    monkeypatch.setattr("music_app.services.scan_state.stored_library_revisions", lambda _config: ("roots", 1, 1))
 
     first = library_scan_job._hydrated_library_state({}, _Logger())
     lookup = object()
@@ -402,10 +403,13 @@ def test_the_worker_process_stops_its_library_as_it_exits_even_when_its_lanes_do
     monkeypatch.setattr(worker, "build_runner", lambda *_args, **_kwargs: _Runner())
     monkeypatch.setattr(problematic_index, "refuse_to_serve_until_ready", lambda _config: None)
     monkeypatch.setattr(signal, "signal", lambda _signum, handler: handlers.append(handler))
+    monkeypatch.setattr(worker_library, "announce_cover_state", lambda *_args: order.append("announce"))
     monkeypatch.setattr(worker_library, "stop_worker_library", lambda: order.append("library"))
 
     assert worker_main.main(["--normal-priority"]) == exit_code
-    assert order == ["lanes", "library"], "the lanes stop first, so a running scan hands its job back"
+    # A new worker says what its cover runs do, so web stops showing the run of one that died. At the end the lanes
+    # stop first, so a running scan hands its job back.
+    assert order == ["announce", "lanes", "library"]
 
 
 def test_the_worker_library_cleanup_is_torn_down_before_monkeypatch_undoes_its_patches(request):

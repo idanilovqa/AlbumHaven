@@ -78896,7 +78896,7 @@
       "writes": {
         "database": [
           "integration.musicbrainz_release_groups, integration.musicbrainz_series, integration.musicbrainz_release_group_series and library.local_album_musicbrainz_releases: setup-role psql seeds 3,000 release groups and decisions, 400 series and 10 lists named 'Series Tree Performance *' (tests/e2e/helpers/seriesTreeFixture.js)",
-          "derived only: library.series_tree_albums, series_tree_counts, series_tree_dirty_albums and series_tree_backfill, filled by the Series tree pass a /series-tree read queues (music_app/services/series_tree_projection.py)"
+          "derived only: library.series_tree_albums, series_tree_counts, series_tree_revisions, series_tree_dirty_albums and series_tree_backfill, filled by the Series tree pass a /series-tree read queues (music_app/services/series_tree_projection.py)"
         ],
         "filesystem": [
           "none"
@@ -79011,6 +79011,18 @@
             "table": "library.series_tree_counts",
             "key": null,
             "keyNote": "derived Series tree projection rows (migration 0398); removed by the restore after the target",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "library.series_tree_revisions",
+            "key": null,
+            "keyNote": "derived Series tree projection rows (migration 0943); removed by the restore after the target",
             "ops": [
               "insert",
               "update",
@@ -123240,6 +123252,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "gallery-hold-never-piles-up-a-visual-phase"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row with a two-line title first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-two-line-title"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryScrollUpHold.spec.js",
+    "case": "scrolling up slowly to a row whose card has its edition on a third line first drawn above the view moves the held card by the scroll alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-scroll-up-hold-slow-edition-line"
     ],
     "ownerApproval": "approved"
   },

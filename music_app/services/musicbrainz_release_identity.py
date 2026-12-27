@@ -23,6 +23,7 @@ import logging
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -521,7 +522,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
 
     links: dict[int, dict[str, object]] = {}
     _discogs_linked_unresolved(albums, results, releases, links, mirror, credited=artists_own)
-    _sample_unresolved(albums, results, releases, mirror, credited=artists_own)
+    _sample_unresolved(albums, results, releases, mirror, credited=artists_own,
+                       unasked=unresolved[_MAX_CREDIT_SEARCH_ALBUMS:])
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -779,7 +781,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         if release:
             release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                       original_year=year_of(group.get("first_release_date")))
-        if _is_another_version(album, result, release or {}, group):
+        if result["state"] != "unresolved" and _is_another_version(album, result, release or {}, group):
             # The plain album's group is no more this album than its release is.
             refused = _unresolved(album, "title_only")
             result.clear()
@@ -1668,6 +1670,9 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
     searched_title = _search_title(album, local_name)
     # A display name ("Various Artists") is printed on every compilation: it names no artist.
     display_name = " ".join(local_name.casefold().split()) in VA_NAMES
+    if display_name and is_placeholder("album", album.get("title")):
+        # Neither tag names anything: a release really titled "Unknown Album" is somebody else's. Its songs may tell.
+        return _unresolved(album, "no_title_match"), None
     # A compilation is any artist's: its track count finds it soonest. Another artist's release decides an album
     # only with the same track count, so that search stands for the plain one.
     searches = sorted(_CREDIT_SEARCHES, key=lambda search: search[0] != "count") if display_name \
@@ -1999,11 +2004,14 @@ def _group_holds_more(album: dict[str, object], result: dict[str, object], relea
 
 
 def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, object]],
-                       releases: dict[str, dict[str, object]], mirror: _Mirror, *, credited) -> None:
+                       releases: dict[str, dict[str, object]], mirror: _Mirror, *, credited,
+                       unasked: Iterable[int] = ()) -> None:
     """The recording-sample search for the first few albums still unresolved, then the first few decided only to
     a release group (no edition of it is the album's), which give way only to a release listing the whole album.
     A release whose credit ``credited`` does not accept as the album's is decided all the same, flagged
-    ``artist_differs``; not on its titles or as a longer release when it is not titled like the album either."""
+    ``artist_differs``; not on its titles or as a longer release when it is not titled like the album either.
+    An album past those few, or one the credit searches did not reach (``unasked``), waits for the artist's next
+    job, which asks it first: "no such title" would be a guess."""
     unresolved = [index for index, result in enumerate(results)
                   if result["state"] == "unresolved" and result.get("diagnostic") in _SAMPLED_DIAGNOSTICS]
     grouped = [index for index, result in enumerate(results)
@@ -2026,6 +2034,9 @@ def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, 
             found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
         results[index] = found
         releases[release["id"]] = release
+    for index in {*unresolved[_MAX_SAMPLED_ALBUMS:], *unasked}:
+        if results[index]["state"] == "unresolved":
+            results[index] = _unresolved(albums[index], "budget_exhausted")
 
 
 # Releases an artist and title search lists that are compared with a Discogs release, by their track counts.
@@ -2644,12 +2655,19 @@ def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object
 
 def _standard_song(track: dict[str, object], song: dict[str, object]) -> bool:
     """A track of an edition that is a song of the standard edition: the same recording, or the edition's own
-    recording under the same title naming the same version (a remaster; a "(live)" or "(demo)" take is another)."""
+    recording under the same title naming the same version (a remaster; a "(live)" or "(demo)" take is another,
+    also where only its recording's note says so)."""
     recording = track.get("recording_id")
     if recording and recording == song.get("recording_id"):
         return True
     return same_track_title(track.get("title"), song.get("title")) \
-        and version_kinds(track.get("title")) == version_kinds(song.get("title"))
+        and _take_kinds(track) == _take_kinds(song)
+
+
+def _take_kinds(track: dict[str, object]) -> set[str]:
+    """The versions the title names, and the other performance the recording's note does. A note of another mix
+    ("2011 mix", "5.1 mix") is a new edition's sound of the same song."""
+    return version_kinds(track.get("title")) | version_kinds(f"({track.get('recording_note') or ''})") - {"remix"}
 
 
 def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[str, object] | None,
@@ -2848,9 +2866,10 @@ class MusicBrainzAlbumReleaseProcessor:
         if min_priority is not None and not job:
             return {"processed": False, "state": "idle"}
         if not job and (self._last_sweep is None or observed_at - self._last_sweep >= self._sweep_interval):
-            # New identities, new albums, an older matcher or stale decisions.
-            self._last_sweep = observed_at
-            if self._repository.enqueue(reason="album_release_sweep", observed_at=observed_at):
+            # New identities, new albums, an older matcher or stale decisions. The weekly ones wait for a later sweep:
+            # the first runs at the app's start.
+            weekly, self._last_sweep = self._last_sweep is not None, observed_at
+            if self._repository.enqueue(reason="album_release_sweep", observed_at=observed_at, weekly=weekly):
                 job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at,
                                                      lease_duration=self._lease_duration)
         if not job:

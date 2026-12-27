@@ -1494,7 +1494,7 @@ def test_cover_lookup_additional_artwork_remove_route_contract_reads_only_the_se
         def __init__(self, _config, **_kwargs):
             pass
 
-        def build_album_detail_payload_by_id(self, album_id):
+        def album_cover_by_id(self, album_id):
             return {"id": album_id, "cover_path": None}
 
     class Artworks:
@@ -1690,7 +1690,7 @@ def test_cover_lookup_additional_artwork_route_contract_reads_only_the_selected_
             scoped_read()
             return [{"tracks": [{"path": path} for path in current["track_paths"]]}]
 
-        def build_album_detail_payload_by_id(self, _album_id):
+        def album_cover_by_id(self, _album_id):
             scoped_read()
             return {"cover_path": ""}
 

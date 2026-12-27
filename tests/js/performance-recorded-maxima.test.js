@@ -1130,6 +1130,10 @@ test('the selected-artist cases write the cold gallery, the cold Home and the Al
     assert.ok(spec.slice(0, at).trimEnd().endsWith(note), note);
   }
   assert.match(spec, /return expectTimingBudgetOutcome\(expect, outcome, label\);/, 'the attached judgement stays hard');
+  // Beside it, when the press was sent inside that clock: recorded, judged by no budget.
+  assert.match(spec, /async \(\) => measureActionTime\(\s+\(\) => \{\s+homeBreakdown\.noteClockStart\(\);\s+return navigationPanelActions\.clickAllArtists\(/);
+  assert.match(spec, /key: 'recorded-measure',[\s\S]{0,200}timingMs: homeTimeline\.pressAfterClockStartMs,\s+details: \{ metricId: 'selected-artist\.coldHomePressSentMs'/);
+  assert.equal('selected-artist.coldHomePressSentMs' in timesContract.loadPerformanceTimesContract(), false);
   assert.match(spec, /recordTerminalTimingOutcome\(\n      ALBUM_DETAILS_CLOSE_BUDGET\.metricId,\n      'albumDetailsCloseMs',\n      expectTimingBudget\(\n        expect\.soft,\n        albumDetailsClose\.durationMs,\n        ALBUM_DETAILS_CLOSE_BUDGET,/);
 });
 

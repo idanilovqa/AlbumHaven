@@ -4,6 +4,7 @@ import {
 } from '../helpers/index.js';
 import { rewindGalleryProjectionToAnOlderDatabase } from '../helpers/postgresProjectionFixture.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
@@ -139,6 +140,6 @@ test('FTC-GALLERY-RESTORE-001 a database restored under the running app catches 
         .relations_source, { timeout: CATCH_UP_BOUND_MS, message: 'the catch-up never finished' }).not.toBe('gallery');
     });
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });

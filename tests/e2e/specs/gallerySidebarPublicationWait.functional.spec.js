@@ -4,6 +4,7 @@ import { NavigationPanel } from '../poms/index.js';
 import {
   removeWholeLibraryGalleryScope, rewindArtistOutOfGalleryProjection,
 } from '../helpers/postgresProjectionFixture.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 // FTC-GALLERY-PUBLICATION-001 (owner, 2026-12-16, PR #456): an artist opened while the library's gallery scope is
 // not yet published shows its albums at once; the Artists tree waits for that scope's publication without asking
@@ -185,6 +186,6 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
       expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
     });
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });

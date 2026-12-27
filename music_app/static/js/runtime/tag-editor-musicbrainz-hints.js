@@ -102,7 +102,7 @@ function syncTagEditorMusicBrainzHints() {
   if (!key) return;
   const lines = panelEntries.map((entry) => (
     `<li>${escapeHtml(entry.label)}: ${tagEditorMusicBrainzSuggestion(entry.field, entry.expected)}</li>`)).join('');
-  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning',
+  const panel = AlertComponent.buildOnPageAlertHtml({ severity: 'warning', dialog: true,
     title: 'Tags differ significantly from MusicBrainz match', message: `This album is matched to ${release.release}.`,
     className: 'tag-editor-musicbrainz-panel', detailsHtml: `<ul class="musicbrainz-differs-list">${lines}</ul>` });
   const anchor = document.getElementById('tag-editor-artwork');

@@ -347,6 +347,20 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Dialog: an alert among a dialog's fields. Its heading has the fields' text size, the rest is one step smaller,
+   the icon stands without its square, and the padding is tight, so the alert reads as part of the form. */
+.on-page-alert--dialog {
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  box-shadow: none;
+}
+.on-page-alert--dialog .on-page-alert__icon { width: 18px; height: 18px; border-radius: 0; background: none; }
+.on-page-alert--dialog .on-page-alert__icon svg { width: 18px; height: 18px; }
+.on-page-alert--dialog .on-page-alert__content { font-size: 0.8rem; line-height: 1.35; }
+.on-page-alert--dialog .on-page-alert__title { font-size: 0.86rem; font-weight: 600; line-height: 18px; }
+.on-page-alert--dialog .on-page-alert__message { margin-top: 2px; line-height: 1.35; }
 .on-page-alert__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 /* actionsPlacement: 'inline' puts the actions to the right of the message, wrapping below only when they do not fit. */
 .on-page-alert--inline-actions .on-page-alert__content { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; }

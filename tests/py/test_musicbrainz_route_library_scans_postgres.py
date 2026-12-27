@@ -134,7 +134,8 @@ class _MusicBrainzLibrary(_Library):
             self._add_release_decisions(connection)
             self._add_lookups(connection)
             self._add_writes_and_listens(connection)
-        self.corrections().refresh(observed_at=NOW)
+        # Applied now: a row applied longer ago than the queue keeps finished rows would have left it.
+        self.corrections().refresh(observed_at=datetime.now(timezone.utc))
         self._build_series_tree()
         isolatedPostgres.settle_maintenance(self.fixture.setup_url)
 
@@ -163,7 +164,7 @@ class _MusicBrainzLibrary(_Library):
         connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
             " select md5('scan' || albums.album_key)::uuid, md5('scan group' || albums.album_key)::uuid,"
-            "        case when albums.title like 'applied %%' then initcap(albums.title) else albums.title || ' (Deluxe)' end,"
+            "        case when albums.title like 'applied %%' then initcap(albums.title) else 'The ' || albums.title end,"
             "        jsonb_build_array(jsonb_build_object('name', artists.name, 'join_phrase', '')), %(now)s"
             + albums + " on conflict (mbid) do nothing", params)
         connection.execute(

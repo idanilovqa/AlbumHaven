@@ -24,7 +24,7 @@ from typing import Any
 from music_app.services.enrichment_job_leases import RENEWED_LEASE
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
-from music_app.services.musicbrainz_one_file import SEVERAL_FILES_SIGNAL, WHOLE_RELEASE_SIGNAL
+from music_app.services.musicbrainz_one_file import NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL, WHOLE_RELEASE_SIGNAL
 from music_app.services.one_file_gaps import measure_levels
 from music_app.services.one_file_levels_postgres import PostgresOneFileLevels, file_identity
 
@@ -38,7 +38,8 @@ ONE_FILE_ALBUM_SQL = f"""exists (
       select 1 from library.local_album_musicbrainz_releases decision
       where decision.library_id = albums.library_id and decision.album_key = albums.album_key
         and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals))
-    and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1"""
+    and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id
+           and {NOT_LEFT_BEHIND_SQL}) = 1"""
 # A file to measure (aliased ``tracks``, of ``albums``): the album's one file, or a file one of its decisions names
 # in its runs (an album held as several files: its MusicBrainz decision's, or a Discogs match's), each by key.
 LEVELS_FILE_SQL = f"""(({ONE_FILE_ALBUM_SQL}) or exists (

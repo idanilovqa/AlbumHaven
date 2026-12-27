@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The emulator's real-server cases, against the HTTPS server the CI job started on the host
 # (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1, its certificate signed by
-# the throwaway CA $3, which only the debug build installed here trusts). The phone alone first;
+# the throwaway CA $3, which only the debug build installed here trusts). The leg $4 names
+# (tests/ci/android-connected-jobs.json): api36-real-server-return runs the returns to the app after
+# songs played away; api36-real-server the rest, the phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
 # Reports of each run are kept under $2.
 set -euo pipefail
@@ -9,6 +11,7 @@ set -euo pipefail
 port="$1"
 reports="$2"
 ca="$3"
+leg="$4"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 shell_dir="$root/apps/android-shell"
 
@@ -70,14 +73,24 @@ run_phone() {
   return "$status"
 }
 
+case "$leg" in
+  api36-real-server-return)
+    run_phone ReturnWhilePlayingTest
+    exit 0
+    ;;
+  api36-real-server) ;;
+  *)
+    echo "::error::Unknown real-server leg: $leg"
+    exit 1
+    ;;
+esac
+
 outage=0
 run_phone PhoneOutageAndFocusTest || outage=$?
 controls=0
 run_phone MediaControlsTest || controls=$?
 follow=0
 run_phone PlayerFollowsPhoneTest || follow=$?
-returned=0
-run_phone ReturnWhilePlayingTest || returned=$?
 
 playing="$reports/web-playing"
 rm -f "$playing"
@@ -99,4 +112,4 @@ run_phone PhoneWebHandoverTest || phone=$?
 web_status=0
 wait "$web" || web_status=$?
 cp -r "$root/test-results/playwright-artifacts/android-handover" "$reports/web" 2>/dev/null || true
-test "$outage" -eq 0 && test "$controls" -eq 0 && test "$follow" -eq 0 && test "$returned" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0
+test "$outage" -eq 0 && test "$controls" -eq 0 && test "$follow" -eq 0 && test "$phone" -eq 0 && test "$web_status" -eq 0

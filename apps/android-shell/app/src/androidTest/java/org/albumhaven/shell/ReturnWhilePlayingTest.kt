@@ -43,7 +43,7 @@ import kotlin.math.abs
  * The phone alone against the real server (see [RealServerPhone]); the fixture's short song ends
  * into the long one while the app is away, so Android advances by itself.
  */
-@RealServerJob
+@RealServerReturnJob
 @RunWith(AndroidJUnit4::class)
 class ReturnWhilePlayingTest {
     private val phone = RealServerPhone().start()

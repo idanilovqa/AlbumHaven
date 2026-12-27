@@ -717,3 +717,25 @@ def test_a_tag_save_calls_the_flags_triggers_only_where_it_changes_an_edition(
     finally:
         for body in kept:
             run(body)
+
+
+def test_an_edition_saved_on_one_song_updates_the_stored_flags(watcher_repair_inventory):  # noqa: F811
+    """The song moves to an album of its own, another edition of the one it left; taking the edition off again
+    merges them, and the album that stays has no other edition."""
+    fixture = watcher_repair_inventory
+    entries = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*entries)
+    repository = MusicBrainzCorrectionsPostgresRepository(dict(fixture.config), on_change=lambda *_args: None)
+
+    def stored():
+        repository.refresh(observed_at=NOW)
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [(row["edition"], row["other_local_edition"]) for row in connection.execute(
+                "select coalesce(metadata ->> 'edition', '') as edition, other_local_edition"
+                " from library.local_albums where title = 'Quiet Harbour' order by 1").fetchall()]
+
+    assert stored() == [("", False)]
+    _save(fixture, entries[:1], edition="Deluxe Edition")
+    assert stored() == [("", True), ("Deluxe Edition", True)]
+    _save(fixture, [{**entries[0], "edition": "Deluxe Edition"}], edition="")
+    assert stored() == [("", False)]

@@ -13,6 +13,7 @@ from starlette.requests import Request
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.current_actor import ActorState, CurrentActor
 from music_app.services.private_route_boundary import install_private_route_boundary
+from music_app.services.two_step_sign_in_postgres import TwoStepOverview
 from tests.py.asgi_testing import decode_json, run_asgi_request
 
 
@@ -104,6 +105,7 @@ def _app(*, actor=None, deployment="self_hosted"):
     resolver.resolve = lambda _token: resolver.actor
     app.state.current_actor_resolver = resolver
     app.state.appearance_preferences_repository = repository
+    app.state.two_step_service = SimpleNamespace(overview=lambda _account_id: TwoStepOverview(False))
     app.state.client_layout_preferences_repository = SimpleNamespace(load_profiles=lambda **_kwargs: {})
     app.state.config = {"ALBUM_HAVEN_DEPLOYMENT_MODE": deployment}
     app.state.auth_policy_config = {

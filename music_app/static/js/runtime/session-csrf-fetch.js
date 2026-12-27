@@ -46,37 +46,64 @@
     if (typeof showAppFormDialog !== 'function') return false;
     const needs = await window.fetch('/account/confirm-identity')
       .then((response) => (response.ok ? response.json() : null)).catch(() => null);
-    const codeField = needs?.code_needed
-      ? '<label class="identity-confirmation-field"><span>Code from your authenticator app</span>'
-        + '<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>' : '';
+    const codeField = {
+      app: '<label class="identity-confirmation-field"><span>Code from your authenticator app</span>'
+        + '<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>',
+      recovery: '<label class="identity-confirmation-field"><span>Recovery code</span>'
+        + '<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required></label>',
+    }[needs?.code_needed] || '';
+    const passkeyButton = window.AlbumHavenPasskeys?.available(needs?.passkey_host)
+      ? '<button class="identity-confirmation-passkey" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4.5"/><path d="m11.5 11.5 8-8M16 7l3 3M13.5 9.5l2 2"/></svg>Use a passkey</button>'
+        + '<div class="identity-confirmation-or"><span>or</span></div>' : '';
+    const send = async (path, body) => {
+      const response = await window.fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const reply = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(reply?.detail || 'This could not be checked. Try again shortly.');
+      return reply;
+    };
     let confirmOnEnter;
+    let confirmed = false;
     return showAppFormDialog({
       title: 'Confirm it\u2019s you',
       description: 'This change asks for your password when you last confirmed over 10 minutes ago.',
-      contentHtml: '<label class="identity-confirmation-field"><span>Current password</span>'
+      contentHtml: passkeyButton + '<label class="identity-confirmation-field"><span>Current password</span>'
         + '<input type="password" name="password" autocomplete="current-password" required></label>' + codeField,
       submitLabel: 'Confirm',
       onMount(content) {
         content.addEventListener('keydown', confirmOnEnter = (event) => {
-          if (event.key !== 'Enter') return;
+          if (event.key !== 'Enter' || !event.target?.matches?.('input')) return;
           event.preventDefault();
           document.getElementById('app-form-submit').click();
+        });
+        const passkey = content.querySelector('.identity-confirmation-passkey');
+        passkey?.addEventListener('click', async () => {
+          const problem = document.getElementById('app-form-error');
+          passkey.disabled = true;
+          problem.textContent = '';
+          try {
+            const answer = await window.AlbumHavenPasskeys.use(await send('/account/confirm-identity/passkey', {}));
+            await send('/account/confirm-identity', { passkey: answer });
+            confirmed = true;
+            document.getElementById('app-form-submit').click();
+          } catch (error) {
+            problem.textContent = error.message;
+            passkey.disabled = false;
+          }
         });
       },
       onClose(content) { content.removeEventListener('keydown', confirmOnEnter); },
       async onSubmit(content) {
+        if (confirmed) return true;
         const password = content.querySelector('[name="password"]').value;
         const code = content.querySelector('[name="code"]')?.value.trim();
         if (!password) throw new Error('Enter your current password.');
-        if (code === '') throw new Error('Type the 6-digit code the app shows.');
-        const response = await window.fetch('/account/confirm-identity', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(code ? { password, code } : { password }),
-        });
-        if (response.ok) return true;
-        const refused = await response.json().catch(() => null);
-        throw new Error(refused?.detail || 'This could not be checked. Try again shortly.');
+        if (code === '') throw new Error(needs.code_needed === 'app' ? 'Type the 6-digit code the app shows.' : 'Type one of your recovery codes.');
+        await send('/account/confirm-identity', code ? { password, code } : { password });
+        return true;
       },
     }).then(Boolean);
   };

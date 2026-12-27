@@ -13,7 +13,11 @@ from music_app.services.security_notices import SecurityNoticeKind, queue_securi
 def remove_second_step(connection, account_id: int) -> bool:
     """Everything of the account's second step. Whether it was on."""
     removed = connection.execute(
-        "delete from app.auth_totp_factors where account_id = %s returning state", (account_id,)).fetchall()
+        """
+        with app as (delete from app.auth_totp_factors where account_id = %s returning state),
+             keys as (delete from app.auth_passkeys where account_id = %s returning 'active' as state)
+        select state from app union all select state from keys
+        """, (account_id, account_id)).fetchall()
     for table in ("auth_recovery_codes", "auth_pending_sign_ins", "auth_trusted_devices"):
         connection.execute(f"delete from app.{table} where account_id = %s", (account_id,))
     return any(row["state"] == "active" for row in removed)

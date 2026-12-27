@@ -37,6 +37,8 @@ class LoginAuditReason(str, Enum):
     CREDENTIAL_RACE = "credential_race"
     PASSWORD_VERIFIED = "password_verified"
     CODE_MISMATCH = "code_mismatch"
+    PASSKEY_VERIFIED = "passkey_verified"
+    PASSKEY_MISMATCH = "passkey_mismatch"
 
 
 class RecoveryAuditReason(str, Enum):
@@ -70,7 +72,9 @@ class InvitationAuditReason(str, Enum):
 
 
 _LOGIN_REASON_MATRIX = {
-    SecurityAuditOutcome.SUCCESS: frozenset({LoginAuditReason.VERIFIED, LoginAuditReason.PASSWORD_VERIFIED}),
+    SecurityAuditOutcome.SUCCESS: frozenset(
+        {LoginAuditReason.VERIFIED, LoginAuditReason.PASSWORD_VERIFIED, LoginAuditReason.PASSKEY_VERIFIED}
+    ),
     SecurityAuditOutcome.INVALID: frozenset(
         {
             LoginAuditReason.CREDENTIAL_MISMATCH,
@@ -78,6 +82,7 @@ _LOGIN_REASON_MATRIX = {
             LoginAuditReason.CANDIDATE_INVALID,
             LoginAuditReason.CREDENTIAL_RACE,
             LoginAuditReason.CODE_MISMATCH,
+            LoginAuditReason.PASSKEY_MISMATCH,
         }
     ),
     SecurityAuditOutcome.THROTTLED: frozenset(

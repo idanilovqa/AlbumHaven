@@ -6,6 +6,7 @@ from asyncio import sleep as _sleep
 import hmac
 import logging
 import ipaddress
+import json
 import threading
 from collections.abc import Mapping
 from datetime import timedelta
@@ -56,6 +57,7 @@ from music_app.services.auth_session_csrf import (
 )
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
 from music_app.services.auth_tokens import hash_opaque_token, normalize_login_identifier
+from music_app.services.passkeys_postgres import PasskeySite, PostgresPasskeyService, passkey_site
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
 from music_app.services.two_step_sign_in_postgres import (
     PENDING_SIGN_IN, TRUSTED_DEVICE, PostgresTwoStepSignInService, SecondStepOutcome,
@@ -104,6 +106,8 @@ async def _render_login(
     expired: bool,
     return_to: str,
     template: str,
+    passkey_host: str | None,
+    waiting_for: str | None,
 ) -> Response:
     from music_app.routes.web_asgi import _runtime_asset_version
 
@@ -121,6 +125,8 @@ async def _render_login(
             "failed": failed,
             "expired": expired,
             "return_to": return_to,
+            "passkey_host": passkey_host,
+            "waiting_for": waiting_for,
             "app_copy_enabled": app_copy_enabled(),
         },
     )
@@ -303,6 +309,26 @@ def two_step_service(request: Request) -> PostgresTwoStepSignInService:
     return existing
 
 
+def passkey_service(request: Request) -> PostgresPasskeyService:
+    existing = getattr(request.app.state, "passkey_service", None)
+    if existing is None:
+        config = _policy_config(request)
+        existing = PostgresPasskeyService(
+            config, session_service=PostgresAuthSessionService(config), audit_repository=PostgresSecurityAuditRepository())
+        request.app.state.passkey_service = existing
+    return existing
+
+
+def passkey_site_for(request: Request, config: Mapping[str, object]) -> PasskeySite | None:
+    """Where this server's passkeys work: its public address, or localhost for someone at the server itself. None when
+    it can offer none."""
+    if not config.get("ALBUM_HAVEN_SECRETS_KEY"):
+        return None
+    if _is_direct_loopback_http(request) and request.url.hostname == "localhost":
+        return passkey_site(f"http://{request.url.netloc}")
+    return passkey_site(str(config["public_base_url"]))
+
+
 def _reset_request_service(request: Request):
     existing = getattr(request.app.state, "password_reset_request_service", None)
     if existing is not None:
@@ -391,9 +417,11 @@ async def _login_page(
     expired: bool = False,
     return_to: object | None = None,
     template: str = "login.html",
+    waiting_for: str | None = None,
 ) -> Response:
     try:
         config = _policy_config(request)
+        site = passkey_site_for(request, config)
         secure = _cookie_secure(request, config)
         if secure is None:
             return _generic_bad_request()
@@ -412,6 +440,8 @@ async def _login_page(
                 expired=expired,
                 return_to=resolved_return_to,
                 template=template,
+                passkey_host=site and site.host,
+                waiting_for=waiting_for,
             )
         )
     except Exception:
@@ -444,10 +474,18 @@ async def get_login(request: Request) -> HTMLResponse:
     if not _wants_json(request) and await _signed_in(request):
         return _no_store(RedirectResponse(_safe_return_path(request.query_params.get("return_to")), status_code=303))
     expired = request.query_params.get("expired") == "1"
-    if request.query_params.get("step") == "code" and request.cookies.get(_PENDING_SIGN_IN_COOKIE):
-        return await _login_page(
-            request, status_code=200, failed=request.query_params.get("wrong") == "1", expired=expired,
-            template="login-code.html")
+    pending = request.cookies.get(_PENDING_SIGN_IN_COOKIE)
+    if request.query_params.get("step") == "code" and pending:
+        try:
+            service = await run_in_threadpool(two_step_service, request)
+            waiting_for = await run_in_threadpool(service.waiting_for, pending)
+        except Exception:
+            return _generic_unavailable()
+        if waiting_for is not None:
+            return await _login_page(
+                request, status_code=200, failed=request.query_params.get("wrong") == "1", expired=expired,
+                template="login-code.html", waiting_for=waiting_for)
+        expired = True
     return await _login_page(request, status_code=200, failed=False, expired=expired)
 
 
@@ -625,6 +663,52 @@ async def post_login_code(request: Request) -> Response:
     if result.trusted_device is not None:
         _set_cookie(response, _TRUSTED_DEVICE_COOKIE, result.trusted_device, TRUSTED_DEVICE, secure)
     return _start_session(response, result.session, result.username, config, secure)
+
+
+@router.post("/login/passkey")
+async def post_login_passkey(request: Request) -> Response:
+    """Signs in with a passkey alone. The page's one-time token is the question the passkey answers."""
+    try:
+        config = _policy_config(request)
+    except Exception:
+        return _generic_unavailable()
+    secure, site = _cookie_secure(request, config), passkey_site_for(request, config)
+    if secure is None or site is None or not _wants_json(request) or not _same_origin(request, config):
+        return _generic_bad_request()
+    fields = frozenset({"credential", "csrf_token"})
+    payload = await _form_payload(request, allowed=fields | {"return_to"}, required=fields)
+    if payload is None:
+        return _generic_bad_request()
+    return_to, token = payload.get("return_to"), payload["csrf_token"]
+    try:
+        credential = json.loads(payload["credential"])
+    except (ValueError, RecursionError):
+        return _generic_bad_request()
+    try:
+        preauth, _ = await _services_off_loop(request)
+        if not _tokens_match(request.cookies.get(_PREAUTH_COOKIE), token) or (
+            await run_in_threadpool(preauth.consume_login_token, token) is not True
+        ):
+            return await _expired_login_page(request, payload)
+        known_device = request.cookies.get(KNOWN_DEVICE_COOKIE)
+        _, source_class = _request_source(request, config)
+        result = await run_in_threadpool(
+            (await run_in_threadpool(passkey_service, request)).sign_in,
+            credential,
+            challenge=token.encode("utf-8"),
+            site=site,
+            known_device=lambda username: is_known_device(known_device, username, config),
+            trusted_device=request.cookies.get(_TRUSTED_DEVICE_COOKIE),
+            user_agent=request.headers.get("user-agent"),
+            request_ref=uuid4().hex,
+            source_class=source_class,
+        )
+    except Exception:
+        return _generic_unavailable()
+    if result is None:
+        return await _login_page(request, status_code=401, failed=True, return_to=return_to)
+    return _start_session(
+        JSONResponse({"redirect": _safe_return_path(return_to)}), result.session, result.username, config, secure)
 
 
 @router.get("/forgot-password", response_class=HTMLResponse)

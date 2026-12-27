@@ -75,7 +75,7 @@ test('account form blocks mismatched confirmation without submitting secrets', (
 function loadTwoStep({ replies, dialog = async () => null, confirmed = true }) {
   const alert = { hidden: true, querySelector: () => message };
   const message = { textContent: '' };
-  const section = element({ querySelector: () => alert });
+  const section = element({ querySelector: (selector) => (selector === '[data-passkey-host]' ? null : alert) });
   const requests = [];
   const dialogs = [];
   let reloads = 0;
@@ -95,9 +95,10 @@ function loadTwoStep({ replies, dialog = async () => null, confirmed = true }) {
       querySelector: (selector) => (selector === '[data-two-step]' ? section : null),
     },
   });
+  context.window.AlbumHavenPasskeys = { available: () => false, create: async (options) => ({ made: options.challenge }) };
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
-  const press = async (action) => {
-    const button = { dataset: { twoStepAction: action }, disabled: false };
+  const press = async (action, details = {}) => {
+    const button = { dataset: { twoStepAction: action, ...details }, disabled: false };
     await section.listeners.get('click')({ target: { closest: () => button } });
     assert.equal(button.disabled, false);
   };
@@ -144,4 +145,36 @@ test('turning it off asks first, and a refusal is shown on the page', async () =
   assert.equal(runtime.message.textContent, 'Try again shortly.');
   assert.equal(runtime.alert.hidden, false);
   assert.equal(runtime.reloads(), 0);
+});
+
+test('a first passkey is made from the server\u2019s question and then shows the recovery codes once', async () => {
+  const runtime = loadTwoStep({
+    replies: { '/account/passkeys/begin': { body: { challenge: 'AQ' } }, '/account/passkeys/finish': { body: { recovery_codes: ['ABCD-EFGH'] } } },
+    dialog: () => true });
+  await runtime.press('add-passkey');
+  assert.deepEqual(runtime.requests, [['/account/passkeys/begin', {}], ['/account/passkeys/finish', { passkey: { made: 'AQ' } }]]);
+  assert.match(runtime.dialogs[0].contentHtml, /ABCD-EFGH/);
+  assert.equal(runtime.reloads(), 1);
+});
+
+test('a passkey is renamed and, after a question, removed', async () => {
+  const input = {};
+  const content = { querySelector: () => input };
+  const details = { passkeyId: '7', passkeyName: 'Windows <b>', passkeyNameLength: '60' };
+  const runtime = loadTwoStep({
+    replies: { '/account/passkeys/7/rename': { body: {} }, '/account/passkeys/7/remove': { body: { recovery_codes: [] } } },
+    dialog: (options) => {
+      options.onMount(content);
+      assert.deepEqual({ ...input }, { maxLength: 60, value: 'Windows <b>' });
+      input.value = 'Kitchen tablet';
+      return options.onSubmit(content);
+    } });
+  await runtime.press('rename-passkey', details);
+  await runtime.press('remove-passkey', details);
+  assert.deepEqual(runtime.requests, [['/account/passkeys/7/rename', { name: 'Kitchen tablet' }], ['/account/passkeys/7/remove', {}]]);
+  assert.equal(runtime.reloads(), 2);
+
+  const unsure = loadTwoStep({ replies: {}, confirmed: false });
+  await unsure.press('remove-passkey', details);
+  assert.deepEqual(unsure.requests, []);
 });

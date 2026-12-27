@@ -94,10 +94,10 @@
         </form>
       </section>
 
-      {% if two_step.available or two_step.added_at %}
+      {% if two_step.available or two_step.added_at or two_step.passkeys %}
       <section class="account-section" aria-labelledby="two-step-title" data-two-step>
         <h2 id="two-step-title">Two-step sign-in</h2>
-        <p>{% if two_step.added_at %}Signing in needs your password and a code.{% else %}Add a second step, so a stolen password is not enough to sign in.{% endif %}</p>
+        <p>{% if two_step.added_at and two_step.passkeys %}Signing in needs your password and a code, or a passkey.{% elif two_step.added_at %}Signing in needs your password and a code.{% elif two_step.passkeys %}Signing in needs a passkey, or your password and a recovery code. Set up the authenticator app for devices without passkeys.{% else %}Add a second step, so a stolen password is not enough to sign in.{% endif %}</p>
         <div class="sessions">
           <article class="session">
             <div>
@@ -114,7 +114,33 @@
               {% endif %}
             </div>
           </article>
-          {% if two_step.added_at %}
+          {% if passkey_host or two_step.passkeys %}
+          <article class="session">
+            <div>
+              <strong>Passkeys</strong>
+              <span>{% if two_step.passkeys %}{{ two_step.passkeys | length }} passkey{{ "" if two_step.passkeys | length == 1 else "s" }}{% else %}Sign in with a fingerprint, face or PIN instead of your password{% endif %}</span>
+              {% if passkey_host %}<span data-without-passkeys>To add one, open {{ passkey_host }} in a browser with passkeys</span>{% endif %}
+            </div>
+            {% if passkey_host %}
+            <div class="two-step-actions" data-passkey-host="{{ passkey_host }}" hidden>
+              {{ ui_button('Add passkey', size='small', attributes={'data-two-step-action': 'add-passkey'}) }}
+            </div>
+            {% endif %}
+          </article>
+          {% for passkey in two_step.passkeys %}
+          <article class="session two-step-passkey">
+            <div>
+              <strong>{{ passkey.name }}</strong>
+              <span>Added {{ passkey.created_at.strftime("%b %d, %Y") }}{% if passkey.last_used_at %} · Last used {{ passkey.last_used_at.strftime("%b %d, %Y") }}{% endif %}</span>
+            </div>
+            <div class="two-step-actions">
+              {{ ui_button('Rename', size='small', aria_label='Rename ' ~ passkey.name, attributes={'data-two-step-action': 'rename-passkey', 'data-passkey-id': passkey.id, 'data-passkey-name': passkey.name, 'data-passkey-name-length': passkey_name_length}) }}
+              {{ ui_button('Remove', size='small', aria_label='Remove ' ~ passkey.name, attributes={'data-two-step-action': 'remove-passkey', 'data-passkey-id': passkey.id, 'data-passkey-name': passkey.name}) }}
+            </div>
+          </article>
+          {% endfor %}
+          {% endif %}
+          {% if two_step.added_at or two_step.passkeys %}
           <article class="session">
             <div>
               <strong>Recovery codes</strong>

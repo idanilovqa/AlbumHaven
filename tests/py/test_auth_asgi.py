@@ -2143,9 +2143,13 @@ def test_a_sign_in_shows_the_browsers_device_mark_and_leaves_a_new_one(auth_asgi
 
 
 class FakeTwoStep:
-    def __init__(self, result=None):
+    def __init__(self, result=None, waiting_for="app"):
         self.result = result
+        self._waiting_for = waiting_for
         self.calls = []
+
+    def waiting_for(self, pending_token):
+        return self._waiting_for if pending_token == "waiting" else None
 
     def finish_sign_in(self, pending_token, code, **kwargs):
         self.calls.append((pending_token, code, kwargs))
@@ -2184,9 +2188,11 @@ def test_a_correct_password_with_two_step_sign_in_opens_the_code_page_and_no_ses
 
 def test_the_code_page_is_shown_only_to_a_browser_that_gave_a_correct_password(auth_asgi):
     app, _, _ = _app(auth_asgi)
+    app.state.two_step_service = FakeTwoStep()
     shown = {}
     for name, cookie, query in (("waiting", f"{PENDING_COOKIE}=waiting", "step=code&wrong=1"),
                                 ("recovery", f"{PENDING_COOKIE}=waiting", "step=code&recovery=1"),
+                                ("ended", f"{PENDING_COOKIE}=long-over", "step=code"),
                                 ("stranger", "", "step=code")):
         app.state.auth_preauth_service = FakePreAuth()
         _status, _headers, body = _request(app, "GET", query=query, headers={"cookie": cookie})
@@ -2194,7 +2200,8 @@ def test_the_code_page_is_shown_only_to_a_browser_that_gave_a_correct_password(a
 
     assert "Enter your code" in shown["waiting"] and 'action="/login/code"' in shown["waiting"]
     assert "Enter a recovery code" in shown["recovery"] and 'name="recovery" value="1"' in shown["recovery"]
-    assert 'action="/login"' in shown["stranger"] and "Enter your code" not in shown["stranger"]
+    assert all('action="/login"' in shown[name] and "Enter your code" not in shown[name] for name in ("ended", "stranger"))
+    assert not any("passkey" in page for page in shown.values()), "this server has no key to keep a second step with"
 
 
 def test_an_accepted_code_starts_the_session_and_can_remember_the_browser(auth_asgi):

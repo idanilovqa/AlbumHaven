@@ -1264,6 +1264,23 @@
       "rollback": "Remove the inline way back; a copy shown after no answer then keeps its Offline line until app-copy.js loads and its account check is answered. No data or API change."
     },
     {
+      "id": "js:login-passkey.js#<top-level>",
+      "action": "Sign in with a passkey",
+      "entrypoints": [
+        "js:music_app/static/js/login-passkey.js#<top-level>:event:click",
+        "js:music_app/static/js/login-passkey.js#<top-level>:event:pageshow"
+      ],
+      "owners": [
+        "music_app/static/js/login-passkey.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
       "id": "js:login.js#<top-level>",
       "action": "click/pageshow/submit/visibilitychange listeners and the one-shot sign-in wait for the copy worker installed by <top-level>",
       "entrypoints": [
@@ -8499,6 +8516,7 @@
       "id": "js:runtime/session-csrf-fetch.js#confirmIdentity",
       "action": "Enter in the password field confirms, like the Confirm button",
       "entrypoints": [
+        "js:music_app/static/js/runtime/session-csrf-fetch.js#confirmIdentity:event:click",
         "js:music_app/static/js/runtime/session-csrf-fetch.js#confirmIdentity:event:keydown"
       ],
       "owners": [
@@ -12208,6 +12226,86 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/account_asgi.py#post_begin_confirming_with_passkey",
+      "action": "Ask for a passkey that confirms it is the person",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_begin_confirming_with_passkey:route:POST /account/confirm-identity/passkey"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_begin_passkey",
+      "action": "Ask for a new passkey",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_begin_passkey:route:POST /account/passkeys/begin"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_finish_passkey",
+      "action": "Keep a new passkey",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_finish_passkey:route:POST /account/passkeys/finish"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_rename_passkey",
+      "action": "Rename a passkey",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_rename_passkey:route:POST /account/passkeys/{passkey_id}/rename"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_remove_passkey",
+      "action": "Remove a passkey",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_remove_passkey:route:POST /account/passkeys/{passkey_id}/remove"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/account_asgi.py#post_recovery_codes",
       "action": "Make new recovery codes for the signed-in person",
       "entrypoints": [
@@ -15725,6 +15823,22 @@
       "action": "Serve POST /login",
       "entrypoints": [
         "py:music_app/routes/auth_asgi.py#post_login:route:POST /login"
+      ],
+      "owners": [
+        "music_app/routes/auth_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/auth_asgi.py#post_login_passkey",
+      "action": "Sign in with a passkey",
+      "entrypoints": [
+        "py:music_app/routes/auth_asgi.py#post_login_passkey:route:POST /login/passkey"
       ],
       "owners": [
         "music_app/routes/auth_asgi.py"

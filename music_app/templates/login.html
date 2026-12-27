@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/static/css/scrollbar.css?v={{ runtime_asset_version }}">
   {% if app_copy_enabled %}<meta name="album-haven-app-copy-worker" content="/app-copy-worker.js?mode=web">{% endif %}
   <script src="/static/js/login.js?v={{ runtime_asset_version }}" defer></script>
+  {% if passkey_host %}<script src="/static/js/runtime/passkeys.js?v={{ runtime_asset_version }}" defer></script>
+  <script src="/static/js/login-passkey.js?v={{ runtime_asset_version }}" defer></script>{% endif %}
   <link rel="stylesheet" href="/static/css/runtime/alert-components.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="/static/css/startup-progress.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="/static/css/button-component.css?v={{ runtime_asset_version }}">
@@ -39,6 +41,12 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="return_to" value="{{ return_to }}">
       <button class="login-submit" type="submit">Sign in</button>
+      {% if passkey_host %}
+      <div data-passkey-host="{{ passkey_host }}" hidden>
+        <div class="login-or"><span>or</span></div>
+        <button class="login-alternative" type="button" data-passkey-sign-in>{% include "components/passkey-icon.html" %}Sign in with a passkey</button>
+      </div>
+      {% endif %}
       <a class="login-forgot" href="/forgot-password">Forgot password?</a>
     </form>
   </main>

@@ -18,8 +18,12 @@ from music_app.services.auth_audit_postgres import (
 from music_app.services.auth_passwords import PasswordVerification, verify_password
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import device_label
 from music_app.services.stored_secrets import SecretBox
-from music_app.services.two_step_sign_in_postgres import SECRETS_PURPOSE, accept_app_code, second_step_is_on
+from music_app.services.two_step_sign_in_postgres import (
+    SECRETS_PURPOSE, accept_app_code, authenticator_app_is_on, second_step_is_on, use_recovery_code,
+)
 
 
 _REQUEST_REFERENCE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -109,7 +113,7 @@ class PostgresIdentityConfirmationService:
                     argon2=self._argon2, current_policy_version=self._policy_version,
                 )
                 password_accepted = isinstance(verification, PasswordVerification) and bool(verification.valid)
-                accepted = password_accepted and self._code_accepted(account, code)
+                accepted = password_accepted and self._code_accepted(account, session, code)
             except BaseException:
                 self._attempts.finalize(reservation, successful=False)
                 raise
@@ -183,14 +187,30 @@ class PostgresIdentityConfirmationService:
         except Exception:
             raise RuntimeError("Identity confirmation persistence failed.") from None
 
-    def code_needed(self, account_id: int) -> bool:
+    def code_needed(self, account_id: int) -> str | None:
+        """What the dialog asks for next to the password: a code of the "app", or a "recovery" code of someone who has
+        passkeys alone."""
         with self._operation() as connection:
-            return second_step_is_on(connection, account_id)
+            if authenticator_app_is_on(connection, account_id):
+                return "app"
+            return "recovery" if second_step_is_on(connection, account_id) else None
 
-    def _code_accepted(self, account_id: int, code: object) -> bool:
+    def _code_accepted(self, account_id: int, session_id: int, code: object) -> bool:
+        """A recovery code always works too: whoever lost the phone needs one to set up the next."""
         with self._operation() as connection:
-            return not second_step_is_on(connection, account_id) or accept_app_code(
-                connection, self._box, account_id, code, _aware_utc(self._clock()))
+            if not second_step_is_on(connection, account_id):
+                return True
+            now = _aware_utc(self._clock())
+            if accept_app_code(connection, self._box, account_id, code, now):
+                return True
+            if not use_recovery_code(connection, self._box, account_id, code, now):
+                return False
+            session = connection.execute(
+                "select user_agent from app.account_sessions where id = %s", (session_id,)).fetchall()
+            queue_security_notice(
+                connection, SecurityNoticeKind.RECOVERY_CODE_USED, account_ids=[account_id],
+                detail=device_label(session[0]["user_agent"] if session else None), now=now)
+            return True
 
     def _snapshot(self, account_id: int) -> _Snapshot | None:
         with self._operation() as connection:

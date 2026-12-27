@@ -23,7 +23,7 @@ from music_app.services.auth_session_csrf import issue_session_csrf, matches_ses
 
 
 _PUBLIC_AUTH_PATHS = frozenset(
-    {"/login", "/login/code", "/forgot-password", "/reset-password", "/accept-invitation"}
+    {"/login", "/login/code", "/login/passkey", "/forgot-password", "/reset-password", "/accept-invitation"}
 )
 _LOGGER = logging.getLogger(__name__)
 _READ_METHODS = frozenset({"GET", "HEAD"})
@@ -60,6 +60,11 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.update",
     ("GET", "/account/confirm-identity"): "account.self.identity.confirm",
     ("POST", "/account/confirm-identity"): "account.self.identity.confirm",
+    ("POST", "/account/confirm-identity/passkey"): "account.self.identity.confirm",
+    ("POST", "/account/passkeys/begin"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/finish"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/{passkey_id}/rename"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/{passkey_id}/remove"): "account.self.passkeys.manage",
     ("POST", "/account/authenticator/begin"): "account.self.authenticator.replace",
     ("POST", "/account/authenticator/finish"): "account.self.authenticator.replace",
     ("POST", "/account/authenticator/turn-off"): "account.self.authenticator.replace",

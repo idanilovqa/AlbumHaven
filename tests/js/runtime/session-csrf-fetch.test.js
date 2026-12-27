@@ -243,7 +243,7 @@ function loadWithDialog(fetchImpl, typed, { code } = {}) {
   const shown = [];
   const loaded = load(undefined, async (url, init) => (
     url === '/account/confirm-identity' && !init?.method
-      ? new Response(JSON.stringify({ code_needed: code !== undefined })) : fetchImpl(url, init)));
+      ? new Response(JSON.stringify({ code_needed: code === undefined ? null : 'app' })) : fetchImpl(url, init)));
   loaded.context.showAppFormDialog = async (options) => {
     shown.push({ title: options.title, writes: loaded.window.albumHavenWritesInFlight });
     if (typed === null) return null;
@@ -281,6 +281,35 @@ test('with two-step sign-in on, the confirmation also asks for a code', async ()
 
   const without = loadWithDialog(answer, 'typed password', { code: '' });
   await assert.rejects(without.window.fetch('/account/recovery-codes', { method: 'POST' }), /Type the 6-digit code/);
+});
+
+test('a passkey confirms in place of the password', async () => {
+  const listeners = {};
+  const passkey = { addEventListener: (_name, callback) => { listeners.press = callback; } };
+  const content = {
+    addEventListener() {}, removeEventListener() {},
+    querySelector: (selector) => (selector === '.identity-confirmation-passkey' ? passkey : { value: '' }),
+  };
+  let done = false;
+  const answer = async (url, init) => {
+    if (url === '/account/confirm-identity/passkey') return new Response('{"challenge":"AQ"}');
+    if (url !== '/account/confirm-identity') return done ? new Response('{"updated":true}') : refused({ confirm_identity: true });
+    if (!init?.method) return new Response('{"code_needed":"app","passkey_host":"music.test"}');
+    done = init.body === '{"passkey":{"signed":"AQ"}}';
+    return done ? new Response('{"confirmed":true}') : refused({ detail: 'no' });
+  };
+  const { window, context } = load(undefined, answer);
+  window.AlbumHavenPasskeys = { available: (host) => host === 'music.test', use: async ({ challenge }) => ({ signed: challenge }) };
+  context.showAppFormDialog = async (options) => {
+    let submitted;
+    context.document.getElementById = (id) => (id === 'app-form-submit'
+      ? { click() { submitted = options.onSubmit(content); } } : { textContent: '' });
+    assert.match(options.contentHtml, /Use a passkey/);
+    options.onMount(content);
+    await listeners.press();
+    return submitted;
+  };
+  assert.equal((await window.fetch('/library-settings', { method: 'POST' })).status, 200);
 });
 
 test('a cancelled confirmation leaves the refused answer and sends nothing more', async () => {

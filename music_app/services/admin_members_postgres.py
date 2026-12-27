@@ -95,8 +95,10 @@ class PostgresAdminMembersService:
                              as capability_keys,
                            welcome.delivery_status as welcome_status,
                            (credential.account_id is not null) as has_credential,
-                           exists (select 1 from app.auth_totp_factors factor
-                                   where factor.account_id = account.id and factor.state = 'active') as two_step_on,
+                           (exists (select 1 from app.auth_totp_factors factor
+                                    where factor.account_id = account.id and factor.state = 'active')
+                            or exists (select 1 from app.auth_passkeys passkey
+                                       where passkey.account_id = account.id)) as two_step_on,
                            invitation_delivery.delivery_status
                              as invitation_delivery_status,
                            coalesce(session.active_session_count, 0)

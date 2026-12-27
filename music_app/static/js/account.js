@@ -68,10 +68,40 @@
     return Boolean(done);
   }
 
+  async function addPasskey() {
+    const passkey = await window.AlbumHavenPasskeys.create(await changeTwoStep('/account/passkeys/begin'));
+    const { recovery_codes: codes } = await changeTwoStep('/account/passkeys/finish', { passkey });
+    if (codes.length) await saveRecoveryCodes(codes);
+    return true;
+  }
+
+  async function renamePasskey({ passkeyId, passkeyName, passkeyNameLength }) {
+    return Boolean(await window.showAppFormDialog({
+      title: 'Rename passkey',
+      submitLabel: 'Rename',
+      contentHtml: '<label class="identity-confirmation-field"><span>Name</span><input autocomplete="off"></label>',
+      onMount(content) {
+        const input = content.querySelector('input');
+        input.maxLength = Number(passkeyNameLength);
+        input.value = passkeyName;
+      },
+      onSubmit: (content) => changeTwoStep(
+        `/account/passkeys/${passkeyId}/rename`, { name: content.querySelector('input').value }),
+    }));
+  }
+
   const twoStepActions = {
+    'add-passkey': addPasskey,
+    'rename-passkey': renamePasskey,
+    async 'remove-passkey'({ passkeyId, passkeyName }) {
+      if (!window.confirm(`Remove the passkey \u201c${passkeyName}\u201d? It no longer signs you in. If nothing else is left, your password alone will.`)) return false;
+      return changeTwoStep(`/account/passkeys/${passkeyId}/remove`);
+    },
     'set-up': setUpAuthenticator,
-    async 'turn-off'() {
-      if (!window.confirm('Turn off two-step sign-in? Your password alone will sign you in, and your recovery codes stop working.')) return false;
+    async 'turn-off'(_details, section) {
+      if (!window.confirm(section.querySelector('[data-two-step-action="remove-passkey"]')
+        ? 'Turn off the authenticator app? Signing in with your password will then need a passkey or a recovery code.'
+        : 'Turn off two-step sign-in? Your password alone will sign you in, and your recovery codes stop working.')) return false;
       return changeTwoStep('/account/authenticator/turn-off');
     },
     async 'new-codes'() {
@@ -82,6 +112,11 @@
   };
 
   function bindTwoStep(section) {
+    const passkeys = section?.querySelector('[data-passkey-host]');
+    if (passkeys && window.AlbumHavenPasskeys?.available(passkeys.dataset.passkeyHost)) {
+      passkeys.hidden = false;
+      section.querySelector('[data-without-passkeys]').hidden = true;
+    }
     section?.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-two-step-action]');
       if (!button || button.disabled) return;
@@ -90,7 +125,7 @@
       button.disabled = true;
       try {
         // The page shows what the server now holds, other devices included.
-        if (await twoStepActions[button.dataset.twoStepAction]()) window.location.reload();
+        if (await twoStepActions[button.dataset.twoStepAction](button.dataset, section)) window.location.reload();
       } catch (error) {
         alert.querySelector('.on-page-alert__message').textContent = error.message;
         alert.hidden = false;

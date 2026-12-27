@@ -22,6 +22,8 @@ from music_app.routes.auth_asgi import (
     _cookie_secure,
     _policy_config,
     _same_origin,
+    passkey_service,
+    passkey_site_for,
     set_session_cookies,
     two_step_service,
 )
@@ -40,6 +42,7 @@ from music_app.services.identity_confirmation_postgres import (
     IdentityConfirmationOutcome,
     PostgresIdentityConfirmationService,
 )
+from music_app.services.passkeys_postgres import NAME_LENGTH, TooManyPasskeys
 from music_app.services.policy_asgi import allowed_actions_for_request
 from music_app.template_environment import create_template_environment
 
@@ -128,6 +131,8 @@ async def _page(
             **await load_appearance_context(request),
             "profile": profile,
             "two_step": two_step,
+            "passkey_host": (site := passkey_site_for(request, config)) and site.host,
+            "passkey_name_length": NAME_LENGTH,
             "csrf_token": csrf_token,
             "account_allowed_actions": allowed_actions_for_request(
                 request,
@@ -196,18 +201,34 @@ async def post_account_password(request: Request) -> Response:
 
 @router.get("/account/confirm-identity")
 async def get_confirm_identity(request: Request) -> Response:
-    """Whether the dialog asks for a code next to the password."""
+    """What the dialog asks for next to the password, and the address of the passkeys that can answer instead."""
+    account_id = request.state.current_actor.account_id
     try:
-        needed = await run_in_threadpool(
-            _confirmation_service(request).code_needed, request.state.current_actor.account_id)
+        needed = await run_in_threadpool(_confirmation_service(request).code_needed, account_id)
+        site = passkey_site_for(request, _policy_config(request))
+        has_passkeys = site is not None and bool(
+            (await run_in_threadpool(two_step_service(request).overview, account_id)).passkeys)
     except Exception:
         return JSONResponse({"detail": "This could not be checked. Try again shortly."}, status_code=503)
-    return JSONResponse({"code_needed": needed}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"code_needed": needed, "passkey_host": site.host if has_passkeys else None}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/account/confirm-identity/passkey")
+async def post_begin_confirming_with_passkey(request: Request) -> Response:
+    return await _passkey_question(request, "begin_confirming")
 
 
 @router.post("/account/confirm-identity")
 async def post_confirm_identity(request: Request) -> Response:
     payload = await _bounded_json_object(request)
+    if payload is not None and set(payload) == {"passkey"}:
+        accepted = await _passkey_change(
+            request, "confirm", credential=payload["passkey"], request_ref=uuid4().hex)
+        if isinstance(accepted, Response):
+            return accepted
+        return JSONResponse({"confirmed": True}) if accepted else JSONResponse(
+            {"detail": "The passkey was not accepted. Try again."}, status_code=403)
     if payload is None or not {"password"} <= set(payload) <= {"password", "code"} or not isinstance(payload["password"], str):
         return JSONResponse({"detail": "The request was invalid."}, status_code=400)
     actor = request.state.current_actor
@@ -294,6 +315,8 @@ async def _two_step_change(request: Request, change: Callable[..., Any], **field
         return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
+    except TooManyPasskeys as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
     except Exception:
         return JSONResponse({"detail": "This could not be changed. Try again shortly."}, status_code=503)
 
@@ -348,3 +371,52 @@ async def post_recovery_codes(request: Request) -> Response:
     codes = await _two_step_change(request, two_step_service(request).new_recovery_codes, **_event(request))
     return codes if isinstance(codes, Response) else JSONResponse(
         {"recovery_codes": codes}, headers={"Cache-Control": "no-store"})
+
+
+async def _passkey_change(request: Request, change: str, **fields: object) -> Any:
+    """The same for a passkey, which works only at the address it belongs to."""
+    site = passkey_site_for(request, _policy_config(request))
+    if site is None:
+        return JSONResponse({"detail": "Passkeys do not work at this address."}, status_code=409)
+    return await _two_step_change(request, getattr(passkey_service(request), change), site=site, **fields)
+
+
+async def _passkey_question(request: Request, begin: str, **fields: object) -> Response:
+    """What the browser passes to the device, as the passkey library wrote it."""
+    options = await _passkey_change(request, begin, **fields)
+    return options if isinstance(options, Response) else Response(
+        options, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/account/passkeys/begin")
+async def post_begin_passkey(request: Request) -> Response:
+    return await _passkey_question(request, "begin_adding", username=request.state.current_actor.username_display)
+
+
+@router.post("/account/passkeys/finish")
+async def post_finish_passkey(request: Request) -> Response:
+    payload = await _bounded_json_object(request)
+    if payload is None or set(payload) != {"passkey"}:
+        return JSONResponse({"detail": "The request was invalid."}, status_code=400)
+    change = await _passkey_change(request, "finish_adding", credential=payload["passkey"], **_event(request))
+    if change is None:
+        return JSONResponse({"detail": "The passkey was not accepted. Try again."}, status_code=400)
+    return change if isinstance(change, Response) else _changed_factor(request, change)
+
+
+@router.post("/account/passkeys/{passkey_id}/rename")
+async def post_rename_passkey(request: Request, passkey_id: int) -> Response:
+    payload = await _bounded_json_object(request)
+    name = " ".join(payload["name"].split()) if payload and isinstance(payload.get("name"), str) else ""
+    if payload is None or set(payload) != {"name"} or not 1 <= len(name) <= NAME_LENGTH or not name.isprintable():
+        return JSONResponse({"detail": f"Type a name of 1 to {NAME_LENGTH} characters."}, status_code=400)
+    refused = await _two_step_change(request, passkey_service(request).rename, passkey_id=passkey_id, name=name)
+    return refused if isinstance(refused, Response) else JSONResponse({"renamed": True})
+
+
+@router.post("/account/passkeys/{passkey_id}/remove")
+async def post_remove_passkey(request: Request, passkey_id: int) -> Response:
+    change = await _two_step_change(request, passkey_service(request).remove, passkey_id=passkey_id, **_event(request))
+    if change is None:
+        return JSONResponse({"recovery_codes": []})
+    return change if isinstance(change, Response) else _changed_factor(request, change)

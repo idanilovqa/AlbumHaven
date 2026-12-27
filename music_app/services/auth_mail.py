@@ -177,7 +177,7 @@ _SECURITY_NOTICES = {
     ),
     SecurityNoticeKind.TWO_STEP_CHANGED: (
         "Two-step sign-in was changed in Album Haven",
-        "The authenticator app or the recovery codes of your account were replaced on this device: {detail}.",
+        "The authenticator app, the passkeys or the recovery codes of your account were changed on this device: {detail}.",
         "reset your password from the sign-in page and ask an administrator to reset two-step sign-in.",
     ),
     SecurityNoticeKind.TWO_STEP_OFF: (
@@ -190,7 +190,7 @@ _SECURITY_NOTICES = {
         "reset your password from the sign-in page now.",
     ),
     SecurityNoticeKind.RECOVERY_CODE_USED: (
-        "A recovery code was used in Album Haven", "One of your recovery codes was used to sign in on this device: {detail}.",
+        "A recovery code was used in Album Haven", "One of your recovery codes was used on this device: {detail}.",
         "change your password, then replace the authenticator app and the recovery codes in My account.",
     ),
 }

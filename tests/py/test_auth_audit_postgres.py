@@ -33,7 +33,7 @@ def audit():
     assert set(module.LoginAuditReason.__members__) == {
         "VERIFIED", "CREDENTIAL_MISMATCH", "ACCOUNT_INELIGIBLE",
         "CANDIDATE_INVALID", "BUCKET_BLOCKED", "VERIFICATION_CAPACITY",
-        "CREDENTIAL_RACE", "PASSWORD_VERIFIED", "CODE_MISMATCH",
+        "CREDENTIAL_RACE", "PASSWORD_VERIFIED", "CODE_MISMATCH", "PASSKEY_VERIFIED", "PASSKEY_MISMATCH",
     }
     assert set(module.RecoveryAuditReason.__members__) == {
         "RESET_ISSUED", "RESET_COMPLETED", "RESET_INVALID",
@@ -294,6 +294,8 @@ def test_append_in_transaction_inserts_without_audit_read_access_and_returns_seq
         ("SUCCESS", "VERIFIED"),
         ("SUCCESS", "PASSWORD_VERIFIED"),
         ("INVALID", "CODE_MISMATCH"),
+        ("SUCCESS", "PASSKEY_VERIFIED"),
+        ("INVALID", "PASSKEY_MISMATCH"),
         ("INVALID", "CREDENTIAL_MISMATCH"),
         ("INVALID", "ACCOUNT_INELIGIBLE"),
         ("INVALID", "CANDIDATE_INVALID"),

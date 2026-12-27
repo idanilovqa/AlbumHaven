@@ -67,6 +67,16 @@ def test_each_join_of_an_album_is_placed_by_its_own_songs_in_the_edition_s_order
     assert [item["section"] for item in placed] == ["DELUXE EDITION BONUS TRACKS"] * 4 + [""] * 2
 
 
+def test_each_joined_song_is_marked_with_its_place_in_the_edition_s_order():
+    # Files tagged 1 to 4 that the edition lists in another order.
+    joined = _joined(4)
+    for item, position in zip(joined, (14, 12, 15, 13)):
+        item["position"] = position
+    bonus, main = _shown(joined)
+    assert [(row["track_number"], row["joined_position"]) for row in bonus] == [(1, 3), (2, 1), (3, 4), (4, 2)]
+    assert all(row["joined_bonus"] for row in bonus) and not any(row.get("joined_bonus") for row in main)
+
+
 def test_the_album_s_detail_statement_reads_an_applied_join_s_songs_by_the_main_album_s_key():
     sql = " ".join(browse._ALBUM_PAGES_COLUMN.split())
     assert "'joined_rows', joined.rows" in sql

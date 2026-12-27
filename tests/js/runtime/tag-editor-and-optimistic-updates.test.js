@@ -880,6 +880,17 @@ test('Album Details shows a joined bonus album as a bonus disc, a headed subsect
     { path: item.path, section: '', release_set: true })) });
   assert.deepEqual(shown(), [['', [...main, '12 bonus 1|', '13 bonus 2|']]]);
   assert.deepEqual(songs.map((item) => item.track_number), [1, 2], 'tags unchanged');
+
+  // The edition's order, not the files' numbers: files tagged 1, 2, 3, 4 that the edition lists 3, 1, 4, 2.
+  const order = [2, 4, 1, 3];
+  songs = bonus(4);
+  context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item, index) => (
+    { path: item.path, edition_disc: { number: 2, title: 'Bonus Disc' }, joined_bonus: true, joined_position: order[index] })) });
+  assert.deepEqual(shown()[1], ['CD 2 \u2022 Bonus Disc', ['1 bonus 3|', '2 bonus 1|', '3 bonus 4|', '4 bonus 2|']]);
+  songs = bonus(4);
+  context.buildTrackListHtml([...own, ...songs], { track_rows: songs.map((item, index) => (
+    { path: item.path, section: 'DELUXE EDITION BONUS TRACKS', release_set: true, joined_bonus: true, joined_position: order[index] })) });
+  assert.deepEqual(shown()[0][1].slice(11).map((item) => item.split('|')[0]), ['12 bonus 3', '13 bonus 1', '14 bonus 4', '15 bonus 2']);
 });
 
 test('Album Details shows a set found on another edition as that disc, in disc order, without the edition', () => {

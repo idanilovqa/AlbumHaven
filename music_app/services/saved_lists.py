@@ -145,6 +145,8 @@ def read_songs(connection: Any, saved: Mapping[str, Any], *, after: int = 0,
            where list_id = %s and position > %s order by position limit %s""",
         (saved["id"], after, limit + 1)).fetchall()
     more, rows = len(rows) > limit, rows[:limit]
+    # The page's rows are read by key: the planner would rather read a smaller table, like the artists, whole.
+    connection.execute("set local enable_seqscan = off")
     songs = {row["track_id"]: dict(row) for row in connection.execute(
         f"""select tracks.id as track_id, file.private_path as path, tracks.title, tracks.track_number,
                    tracks.disc_number, tracks.duration_seconds::float8 as duration_seconds,

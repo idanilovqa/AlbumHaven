@@ -116,7 +116,7 @@ def published_library(monkeypatch, tmp_path):
     monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
 
     def publish(albums: int, *, tracks_per_album: int = 1, artists: int | None = None, stored_loose: int = 1,
-                extra_entries=None):
+                extra_entries=None, track_file: str = "{track:02d}.flac"):
         artists = artists or max(1, albums // ALBUMS_PER_ARTIST)
         isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
@@ -130,7 +130,7 @@ def published_library(monkeypatch, tmp_path):
             "hoarding_library_roots": [], "new_arrivals_roots": []})
         # The template album and one loose track go through a scan's save and startup publishes them.
         entries = [
-            _entry(music_dir, f"{FIRST_ARTIST}/{FIRST_ALBUM}/{track:02d}.flac", artist=FIRST_ARTIST,
+            _entry(music_dir, f"{FIRST_ARTIST}/{FIRST_ALBUM}/{track_file.format(track=track)}", artist=FIRST_ARTIST,
                    album=FIRST_ALBUM, title=f"Song {track}", track_number=track)
             for track in range(1, tracks_per_album + 1)
         ]
@@ -683,10 +683,11 @@ def test_live_library_wide_loose_tracks_on_view_data_read_one_keyset_page_at_any
 
 # ---- Playlists and Album Tops (0791) ----------------------------------------------------------------------------
 
-# Both libraries fill the first page of a list that holds all of them (saved_lists.PAGE_SIZE, SAVED_LIST_PAGE).
-LISTS_SMALL, LISTS_LARGE = 260, 1040
+# Both libraries fill two pages of a list that holds all of them (saved_lists.PAGE_SIZE, SAVED_LIST_PAGE), with more
+# artists than a page names. The large one is past the size where the planner rightly reads a small table whole.
+LISTS_SMALL, LISTS_LARGE = 1000, 20000
 # A page of 200 entries: each entry with its song, file, album, artists and card, and the reader's own overlays.
-LIST_PAGE_SCANNED_ROWS = 4000
+LIST_PAGE_SCANNED_ROWS = 3000
 # Planner choice between two indexes of one small table; never a row per entry of the list.
 LIST_GROWTH = 20
 
@@ -714,7 +715,8 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         return {kind: row["ref"] for kind, row in saved.items()}
 
     def measured(albums):
-        app = published_library(albums)
+        # Every album's file has its own name, as most files of a real library do.
+        app = published_library(albums, track_file=f"{FIRST_ALBUM} {{track:02d}}.flac")
         refs = lists_of_everything(app, albums)
         results = {}
 
@@ -743,7 +745,7 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         assert later["artist_groups"][0]["albums"] and later["album_count"] == albums
 
         ask("the lists of the side panel", "GET", "/album-tops")
-        file = fpl((f"file://X:\\Old\\{FIRST_ARTIST}\\{FIRST_ALBUM}\\01.flac", [], 0),
+        file = fpl((f"file://X:\\Old\\{FIRST_ARTIST}\\{FIRST_ALBUM}\\{FIRST_ALBUM} 01.flac", [], 0),
                    ("file://X:\\gone.flac", [("ARTIST", ["Artist 00001"]), ("TITLE", ["Song 1"])], 0))
         read = ask("import of a small file", "POST", "/utilities/imports/local-playlists/analyze",
                    query={"filename": "Small.fpl"}, body=file)
@@ -758,7 +760,8 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         registry["interactions"][0]["cardinalities"]["production"] = LISTS_LARGE
         try:
             measure_scale_pair(interaction_id=name, small=LISTS_SMALL, large=LISTS_LARGE, budgets=budgets,
-                               growth=growth, registry=registry, run=lambda albums, name=name: results[albums][name])
+                               growth=growth, registry=registry, run=lambda albums, name=name: results[albums][name],
+                               small_reads_by_key=True)
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "\n".join(failures)

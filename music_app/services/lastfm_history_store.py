@@ -92,8 +92,13 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
     if artist_ids is None:
         rows = connection.execute(_SONGS_SQL, (library_id,)).fetchall()
     else:
+        # Each side by its own index: one "or" over both tables reads every song and album of the library.
         rows = connection.execute(
-            _SONGS_SQL + " and (t.artist_id = any(%s) or a.artist_id = any(%s))",
+            _SONGS_SQL + """ and t.id in (
+                select id from library.local_tracks where artist_id = any(%s)
+                union
+                select songs.id from library.local_albums albums
+                join library.local_tracks songs on songs.album_id = albums.id where albums.artist_id = any(%s))""",
             (library_id, list(artist_ids), list(artist_ids))).fetchall()
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],

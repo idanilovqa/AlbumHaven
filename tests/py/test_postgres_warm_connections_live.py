@@ -133,10 +133,11 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
     # The first request borrows a connection that already ran its reads: the one its lease wraps (owner, 12-09).
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
         assert id(first_request._connection) in {id(connection) for connection in kept[("browse",)]}
-        # The search statement's two plans are made: a first search waits for neither.
+        # The search statement's kept plan is made: a first search does not wait for it. A text without three
+        # letters or digits in a row is planned for itself, so no other plan is kept.
         planned = first_request.execute("select generic_plans, custom_plans from pg_prepared_statements"
                                         " where statement like '%search_candidate_album_ids%'").fetchall()
-        assert len(planned) == 2, planned
+        assert len(planned) == 1, planned
         assert all(row["generic_plans"] and not row["custom_plans"] for row in planned), planned
         # So are the plans of Album Details' two large statements.
         for part in ("file_mixed_album_folder", "album_decision"):

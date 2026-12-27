@@ -63,6 +63,16 @@ def test_the_genre_read_looks_the_artists_tags_up_by_the_albums_own_artist():
     assert "musicbrainz_artist_display_genres" not in browse._album_genre_sql("1")
 
 
+def test_a_page_looks_each_artists_musicbrainz_row_up_by_the_artists_own_key():
+    """Joined on a key of two outer-joined rows, the planner hashed or merged every stored artist (1,052 rows read
+    at 1,000 artists, 4,007 at 4,000) for a page of fifty."""
+    statement = " ".join(browse._root_gallery_page_rows_sql().split())
+    assert "join integration.musicbrainz_artists musicbrainz_artist" not in statement
+    assert ("left join lateral ( select keyed.* from integration.musicbrainz_artists keyed where keyed.mbid = "
+            "coalesce(artist_match.artist_mbid, artist_group.artist_mbid) offset 0 ) musicbrainz_artist on true"
+            ) in statement
+
+
 def test_live_an_albums_genre_reads_its_own_artists_tags_however_many_artists_have_tags(library):
     setup_url, _ids, albums = library
     statement = f"select {browse._album_genre_sql('%(album_id)s::bigint')}"

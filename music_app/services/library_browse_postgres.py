@@ -13262,8 +13262,11 @@ def _artist_musicbrainz_projection_joins_sql(
          and artist_match.local_artist_id = {artist_id}
          and artist_match.state = 'matched'
          and artist_match.artist_mbid is not null
-        left join integration.musicbrainz_artists musicbrainz_artist
-          on musicbrainz_artist.mbid = {artist_mbid}
+        -- The artist's own MusicBrainz row, by key: joined on the two-sided key above, the planner hashes or
+        -- merges every stored artist against the rows, a read that grows with the artists MusicBrainz data holds.
+        left join lateral (
+          select keyed.* from integration.musicbrainz_artists keyed where keyed.mbid = {artist_mbid} offset 0
+        ) musicbrainz_artist on true
         -- An artist MusicBrainz lacks: its certain Discogs identity stands in (two primary-key reads).
         left join library.local_artist_discogs_identities discogs_identity
           on discogs_identity.library_id = {library_id}

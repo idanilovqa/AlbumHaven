@@ -1412,6 +1412,8 @@ def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_
          or ({decision}.matcher_version < {uncertain_before}
              and not ({decision}.state = 'release' and {decision}.match_quality is not distinct from 'order_exact'
                       and {decision}.certainty_tier is null))
+         or ({decision}.matcher_version < {last_scoped("discs")} and {decision}.state = 'release'
+             and {decision}.main_disc_source is distinct from 'single_disc' and {decision}.main_disc_source is not null)
          or ({decision}.matcher_version < {version} and case when {decision}.state <> 'release'
              then concat_ws(' ', {albums}.title, {albums}.metadata ->> 'edition') ~ '{PART_IN_TITLE}'
              else exists (select 1 from integration.musicbrainz_releases noted

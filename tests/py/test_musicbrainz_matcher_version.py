@@ -13,9 +13,10 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 16
+PINNED_VERSION = 17
 # 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
-PINNED_FINGERPRINT = "b71a1664fddb4d05021b087e9b5d2be480686392c7633a26b68bccd70d08a0e0"
+# 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
+PINNED_FINGERPRINT = "688e35f26c31cf6f08ba987ae2f8ecbb051bab32eb532c1afc8176abf37e597d"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
@@ -61,12 +62,12 @@ def test_the_fingerprint_ignores_docstrings_and_comments():
 
 def test_every_matcher_version_declares_what_its_sweep_re_checks():
     """A bump without a scope would leave the sweep guessing: each version from the first declared
-    one names "all", "uncertain" (everything but releases whose tracks pair in order) or "parts" (albums without a
-    release whose title names a part)."""
+    one names "all", "uncertain" (everything but releases whose tracks pair in order), "parts" (albums without a
+    release whose title names a part) or "discs" (the releases of albums of several discs)."""
     first = min(RELEASE_MATCHER_SCOPES)
     assert RELEASE_MATCHER_VERSION == max(RELEASE_MATCHER_SCOPES)
     assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
-    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain", "parts"}
+    assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain", "parts", "discs"}
     assert RELEASE_MATCHER_SCOPES[first] == "all"
     # The edition rules of 12 (closest lengths, then the earliest) reach releases paired in order too.
     assert RELEASE_MATCHER_SCOPES[12] == "all"

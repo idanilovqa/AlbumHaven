@@ -540,8 +540,8 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   // The detail's cover, clicked: the shown picture's width on screen before, and the full-screen one's width on screen
   // and in the file once it is loaded.
   async openDetailCoverFullSize({ timeout = 30000 } = {}) {
-    const { detailCoverButton, lightbox, lightboxImage } = this.utilityProblematicFilesTab;
-    const thumbnail = await detailCoverButton.locator('img').boundingBox();
+    const { detailCoverButton, detailCoverPicture, lightbox, lightboxImage } = this.utilityProblematicFilesTab;
+    const thumbnail = await detailCoverPicture.boundingBox();
     await detailCoverButton.click();
     await expect(lightbox).toBeVisible({ timeout });
     await expect(lightboxImage).toBeVisible({ timeout });

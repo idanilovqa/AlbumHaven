@@ -900,6 +900,80 @@ test('timings noted before a failure reach the report apart from a completed cas
   assert.deepEqual(Array.from(complete.rawMetrics.benchmarkValidation.results, (row) => row.metricId), ['m.a', 'm.b']);
 });
 
+// config.reportedTimings: a time the case only reported is judged as the case completes, by the slowest value under its
+// name, and a value that is missing fails.
+test('a reported time becomes a judged row of its report as the case completes', async () => {
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { evaluateTimingBudget, expectTimingBudget } = await import('../e2e/helpers/timingBudget.js');
+  const fixtures = fs.readFileSync(path.resolve(__dirname, '..', 'e2e', 'support', 'performanceFixtures.js'), 'utf8').replace(/\r\n/g, '\n');
+  const from = fixtures.indexOf('async function useSyntheticPerformanceReportFixture(');
+  const source = fixtures.slice(from, fixtures.indexOf('\nexport const test = base.extend(', from));
+  const run = async (body) => {
+    const failures = [];
+    const judge = (actual, message) => ({
+      toBeGreaterThanOrEqual: (limit) => { if (!(actual >= limit)) failures.push(message); },
+      toBeLessThanOrEqual: (limit) => { if (!(actual <= limit)) failures.push(message); },
+    });
+    const published = [];
+    const checkpoints = [];
+    const fixture = vm.runInNewContext(`(${source})`, {
+      evaluateTimingBudget, expectTimingBudget, expect: { soft: judge }, noteTimingCheckpoint: () => {}, sampleMemoryPoint: async () => ({}),
+      performanceTimingBudget: (metricId) => ({ metricId, contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 }),
+      createPerformanceCheckpointRecorder: () => ({ checkpoints, recordTimingCheckpoint: (entry) => checkpoints.push(entry) }),
+    });
+    await fixture({ page: {}, performanceReport: { publishRun: (entry) => published.push(entry) } }, body, {
+      runLabel: 'r', reportId: 'report', caseId: 'case', title: 't', intro: 'i', buildSummaryCards: () => [], expectedTimingMetricIds: ['m.first'],
+      reportedTimings: [['m.payloadMs', 'payloadMs', 'From the metrics'], ['m.checkpointMs', 'a-checkpoint', 'From a checkpoint']],
+    });
+    return { validation: published[0].rawMetrics.benchmarkValidation, failures };
+  };
+  const finish = async (report, payload, times) => {
+    for (const timingMs of times) await report.recordTimingCheckpoint({ key: 'a-checkpoint', label: 'l', timingMs });
+    report.setMetricsPayload(payload);
+    report.recordTerminalTimingOutcome('m.first', 'first', evaluateTimingBudget(10, { metricId: 'm.first', contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 }));
+    report.recordContractCompletion();
+  };
+  const good = await run((report) => finish(report, { payloadMs: 0 }, [30, 120, 60]));
+  assert.deepEqual(good.failures, []);
+  assert.deepEqual(Array.from(good.validation.expectedMetricIds), ['m.first', 'm.payloadMs', 'm.checkpointMs']);
+  assert.deepEqual(Array.from(good.validation.results, ({ metricId, key, actual, passed }) => [metricId, key, actual, passed]),
+    [['m.first', 'first', 10, true], ['m.payloadMs', 'payloadMs', 0, true], ['m.checkpointMs', 'checkpointMs', 120, true]]);
+  const slow = await run((report) => finish(report, { payloadMs: 151 }, [30]));
+  assert.equal(slow.failures.length, 1);
+  assert.match(slow.failures[0], /HARD FAIL: From the metrics took 151 ms/);
+  const missing = await run((report) => finish(report, {}, [30]));
+  assert.ok(missing.failures.length > 0 && missing.failures.every((line) => line.includes('From the metrics')), missing.failures.join());
+  assert.equal(missing.validation.results[1].passed, false);
+  const unfinished = await run((report) => { report.setMetricsPayload({ payloadMs: 400 }); });
+  assert.deepEqual([unfinished.validation, unfinished.failures], [undefined, []], 'a case that did not complete judges nothing more');
+});
+
+test('each value the reports held without a limit is judged, within the rule from its recorded runs', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const rules = JSON.parse(read('ci', 'performance-limit-rules.json'));
+  const times = JSON.parse(read('ci', 'performance-times.json'));
+  const { runs, maximumMs } = rules.reportedMaxima;
+  assert.ok(runs.length >= rules.minimumRuns);
+  const judges = ['support/performanceFixtures.js', 'helpers/syntheticPerformanceBenchmark.js', 'utilityProblematicFiles/utilityProblematicFiles.spec.js']
+    .map((file) => read('e2e', ...file.split('/')));
+  for (const [metricId, maximum] of Object.entries(maximumMs)) {
+    assert.ok(times[metricId].ci.hardCeilingMs <= recorded.allowedCeilingMs(maximum, rules), metricId);
+    const [report, key] = metricId.split('.');
+    assert.ok(judges.some((source) => source.includes(`['${metricId}', `) || source.includes(`performanceTimingBudget('${metricId}')`)
+      || (source.includes(`id: '${report}'`) && source.includes(`key: '${key}'`))), `${metricId} is judged`);
+  }
+  // Every source a report names is one its case writes.
+  const declared = [...judges[0].matchAll(/^ {8}\['([^']+)', '([^']+)', '[^']+'\],$/gm)].filter(([, id]) => id in maximumMs);
+  assert.equal(declared.length, 27);
+  const specs = ['scanPerformance/scanPerformance.spec.js', ...['coldStartFirstPage', 'gallerySourceSwitch', 'searchBrowse', 'editTagsPostEditPerformance']
+    .map((name) => `syntheticLargeLibrary/${name}.spec.js`)].map((file) => read('e2e', ...file.split('/')));
+  for (const [, metricId, source] of declared) {
+    assert.ok(specs.some((spec) => (source.includes('-') ? spec.includes(`key: '${source}'`) : new RegExp(`\\b${source}\\b`).test(spec))), `${metricId}: ${source}`);
+  }
+});
+
 // The Artist Tree target holds the HTML reload gate's measures. It keeps the runner's handling (no report of its
 // own, no attempt evidence), and each judging case publishes a small run under a report id of its own.
 test('the Artist Tree cases publish every timing they judge, under report ids the runner carries', () => {
@@ -1056,6 +1130,10 @@ test('the selected-artist cases write the cold gallery, the cold Home and the Al
     assert.ok(spec.slice(0, at).trimEnd().endsWith(note), note);
   }
   assert.match(spec, /return expectTimingBudgetOutcome\(expect, outcome, label\);/, 'the attached judgement stays hard');
+  // Beside it, when the press was sent inside that clock: recorded, judged by no budget.
+  assert.match(spec, /async \(\) => measureActionTime\(\s+\(\) => \{\s+homeBreakdown\.noteClockStart\(\);\s+return navigationPanelActions\.clickAllArtists\(/);
+  assert.match(spec, /key: 'recorded-measure',[\s\S]{0,200}timingMs: homeTimeline\.pressAfterClockStartMs,\s+details: \{ metricId: 'selected-artist\.coldHomePressSentMs'/);
+  assert.equal('selected-artist.coldHomePressSentMs' in timesContract.loadPerformanceTimesContract(), false);
   assert.match(spec, /recordTerminalTimingOutcome\(\n      ALBUM_DETAILS_CLOSE_BUDGET\.metricId,\n      'albumDetailsCloseMs',\n      expectTimingBudget\(\n        expect\.soft,\n        albumDetailsClose\.durationMs,\n        ALBUM_DETAILS_CLOSE_BUDGET,/);
 });
 

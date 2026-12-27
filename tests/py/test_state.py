@@ -12,6 +12,7 @@ import pytest
 from music_app.services import cover_refresh_execution, deferred_missing_marks, edit_state
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services import state as state_module
+from tests.py.fake_server_cursor import NamedCursors
 from tests.py.runtime_testing import configure_test_app_paths
 
 
@@ -2810,7 +2811,7 @@ def test_scan_cancelled_during_postgres_publication_rolls_back_before_rating_see
         def fetchone(self):
             return self._rows[0] if self._rows else None
 
-    class TransactionConnectionStub:
+    class TransactionConnectionStub(NamedCursors):
         def __init__(self):
             self.cancelled_during_publication = False
             self.rolled_back = False

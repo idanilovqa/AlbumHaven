@@ -44,10 +44,11 @@ async function main() {
     return 2;
   }
   const { chromium } = require('playwright');
+  const { CHROME_LAUNCH_ARGS } = require('../playwright-runtime-flags.cjs');
   // A localhost page is a secure context, so secure-only APIs are included.
   const server = http.createServer((request, response) => response.end('<!doctype html><title>platform</title>'));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: [...CHROME_LAUNCH_ARGS] });
   try {
     const page = await browser.newPage();
     await page.goto(`http://localhost:${server.address().port}/`);

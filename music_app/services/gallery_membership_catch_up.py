@@ -265,8 +265,12 @@ _COVERAGE_SQL = """
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
       where owners.owner_key = 'local-bootstrap-owner' limit 1)
     select scope.library_id, coalesce(array_agg(headers.scope_key) filter (
-             -- A library whose log was never started covers nothing below the current generation.
-             where headers.source_generation < coalesce(state.covered_from_generation, projection.generation)),
+             -- A library whose log was never started covers nothing below the current generation. While a save's
+             -- replay is still open, that is the generation before the first journaled album: the replay brings
+             -- the scopes from there to the current one.
+             where headers.source_generation < coalesce(state.covered_from_generation, least(projection.generation,
+               (select min(open_replay.first_gallery_generation) from library.local_relation_dirty_albums open_replay
+                where open_replay.library_id = scope.library_id)))),
              '{}') as uncovered,
            exists (select 1 from library.gallery_membership_catch_up waiting
                    where waiting.library_id = scope.library_id) as waiting

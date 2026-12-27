@@ -1,3 +1,9 @@
+import fs from 'node:fs';
+
+import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import {
+  REMIXES_ALBUM, REMIXES_FILENAMES, postEditTags, readDdtAlbumPayload, trackFilename,
+} from '../helpers/ddtRemixesFixture.js';
 import { expect } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 
@@ -59,12 +65,47 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
 
     // After the searches, so the samples' requests take no part in the searches' own times.
     async samplePressesDuringScan() {
-      let presses = null;
-      await stepLogger.step('Sample a trivial read while the rescan still runs', async () => {
-        presses = await samplePresses(page);
-        await expectScanStillRunning('after the last sample');
-      });
-      return presses;
+      const presses = await samplePresses(page);
+      const log = () => fs.readFileSync(String(process.env.ALBUM_HAVEN_SCAN_APP_LOG_PATH), 'utf8');
+      const album = await readDdtAlbumPayload(page, REMIXES_ALBUM);
+      const track = album.tracks.find((entry) => trackFilename(entry) === REMIXES_FILENAMES.at(-1));
+      const played = album.tracks.find((entry) => trackFilename(entry) === REMIXES_FILENAMES[0]);
+      const title = String(track.title);
+      const rounds = [];
+      const round = async (phase, number) => {
+        const row = { phase, number, at: new Date().toISOString() };
+        let startedAt = performance.now();
+        const playback = await authenticatedPageGet(page, `/track?path=${encodeURIComponent(played.path)}`, {
+          headers: { Range: 'bytes=0-65535' },
+        });
+        await playback.body();
+        row.playbackMs = Math.round(performance.now() - startedAt);
+        row.playbackStatus = playback.status();
+        startedAt = performance.now();
+        const response = await postEditTags(page, album, { [track.path]: { title: number % 2 ? `${title} (timing edit)` : title } });
+        row.acceptedMs = Math.round(performance.now() - startedAt);
+        const payload = await response.json();
+        row.saveStatus = response.status();
+        let status = payload.save_task_status;
+        while (status !== 'completed' && status !== 'failed' && performance.now() - startedAt < 200000) {
+          await new Promise((resolve) => { setTimeout(resolve, 200); });
+          status = (await (await authenticatedPageGet(page, `/utilities/save-task/${encodeURIComponent(payload.save_task_id)}`)).json()).status;
+        }
+        row.completedMs = Math.round(performance.now() - startedAt);
+        row.result = status;
+        rounds.push(row);
+        console.log(`[save-during-scan] ${JSON.stringify(row)}`);
+      };
+      await expect.poll(() => log().includes('Library scan cache grouped'), { timeout: 200000, intervals: [100] }).toBe(true);
+      let number = 0;
+      while (!log().includes('Library indexing completed') && number < 60) {
+        number += 1;
+        await round('publication', number);
+        await new Promise((resolve) => { setTimeout(resolve, 2000); });
+      }
+      number += number % 2;
+      for (let more = 0; more < 6; more += 1) await round('after the scan', number + more + 1);
+      return { ...presses, later: presses };
     },
 
     async recordMeasurements(report, presses) {

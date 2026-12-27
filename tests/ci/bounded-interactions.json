@@ -8514,10 +8514,9 @@
     },
     {
       "id": "js:runtime/session-csrf-fetch.js#confirmIdentity",
-      "action": "Enter in the password field confirms, like the Confirm button",
+      "action": "Confirm with a passkey in place of the password",
       "entrypoints": [
-        "js:music_app/static/js/runtime/session-csrf-fetch.js#confirmIdentity:event:click",
-        "js:music_app/static/js/runtime/session-csrf-fetch.js#confirmIdentity:event:keydown"
+        "js:music_app/static/js/runtime/session-csrf-fetch.js#confirmIdentity:event:click"
       ],
       "owners": [
         "music_app/static/js/runtime/session-csrf-fetch.js"

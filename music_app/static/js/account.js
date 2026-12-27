@@ -53,6 +53,7 @@
     const done = await window.showAppFormDialog({
       title: 'Set up your authenticator app',
       submitLabel: 'Turn on',
+      submitOnEnter: true,
       contentHtml: '<ol class="two-step-steps"><li>In your authenticator app, add an account and choose <b>Other</b>.</li>'
         + '<li>Scan this picture. The account is called <b>Album Haven</b>.</li></ol>'
         + `<img class="two-step-qr" alt="Picture to scan with your authenticator app" src="${picture}">`
@@ -79,6 +80,7 @@
     return Boolean(await window.showAppFormDialog({
       title: 'Rename passkey',
       submitLabel: 'Rename',
+      submitOnEnter: true,
       contentHtml: '<label class="identity-confirmation-field"><span>Name</span><input autocomplete="off"></label>',
       onMount(content) {
         const input = content.querySelector('input');

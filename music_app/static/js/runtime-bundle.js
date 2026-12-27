@@ -122,7 +122,6 @@
       if (!response.ok) throw new Error(reply?.detail || 'This could not be checked. Try again shortly.');
       return reply;
     };
-    let confirmOnEnter;
     let confirmed = false;
     return showAppFormDialog({
       title: 'Confirm it\u2019s you',
@@ -130,12 +129,8 @@
       contentHtml: passkeyButton + '<label class="identity-confirmation-field"><span>Current password</span>'
         + '<input type="password" name="password" autocomplete="current-password" required></label>' + codeField,
       submitLabel: 'Confirm',
+      submitOnEnter: true,
       onMount(content) {
-        content.addEventListener('keydown', confirmOnEnter = (event) => {
-          if (event.key !== 'Enter' || !event.target?.matches?.('input')) return;
-          event.preventDefault();
-          document.getElementById('app-form-submit').click();
-        });
         const passkey = content.querySelector('.identity-confirmation-passkey');
         passkey?.addEventListener('click', async () => {
           const problem = document.getElementById('app-form-error');
@@ -152,7 +147,6 @@
           }
         });
       },
-      onClose(content) { content.removeEventListener('keydown', confirmOnEnter); },
       async onSubmit(content) {
         if (confirmed) return true;
         const password = content.querySelector('[name="password"]').value;
@@ -3561,6 +3555,7 @@ function showAppFormDialog(options = {}) {
   if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
+    if (event.key === 'Enter' && options.submitOnEnter && event.target?.matches?.('input')) { apply(event); return; }
     if (event.key !== 'Tab') return;
     const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];

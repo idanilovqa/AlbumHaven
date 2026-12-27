@@ -212,5 +212,6 @@ body {
 /* The set-up dialogs of the "Add a second step" page. */
 .confirm-modal {
   --panel: #132033; --surface-2: #13263a; --line: var(--login-line); --ink: var(--login-ink); --muted: var(--login-muted);
+  --appearance-primary-button: var(--login-green); --appearance-primary-button-ink: #06150e;
   color: var(--ink); font-size: 14px;
 }

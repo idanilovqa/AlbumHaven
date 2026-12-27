@@ -431,6 +431,7 @@ class ScanCacheAdapter(Protocol):
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        still_deleted: Callable[[str], bool] | None = None,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         ...
@@ -1293,6 +1294,26 @@ class PostgresScanCacheAdapter:
             ).fetchall()
         return tuple(str(_row_mapping(row)["private_path"]) for row in rows)
 
+    def load_subtree_files_to_mark_missing(
+        self, subtrees_by_root: dict[str, set[str]], present_paths: set[str],
+    ) -> tuple[str, ...]:
+        """The folders' stored files a pass did not find on disk, without those already marked missing for the reason
+        that holds now: their albums need no publication."""
+        subtrees = [(root_id, path) for root_id, paths in subtrees_by_root.items() for path in sorted(paths)]
+        if not subtrees:
+            return ()
+        with self._connect_to_database() as connection:
+            rows = [_row_mapping(row) for row in connection.execute(
+                _load_targeted_subtree_track_paths_sql(absent=True),
+                {**_subtree_track_paths_params(subtrees), "present_paths": sorted(present_paths)},
+            ).fetchall()]
+        reasons = missing_reasons(
+            (str(row["private_path"]), str(row["root_id"]), str(row["root_path"] or "")) for row in rows)
+        return tuple(
+            str(row["private_path"]) for row, reason in zip(rows, reasons)
+            if not row["scan_cache_stale"] or row["missing_reason"] != reason
+        )
+
     def persist_moved_album_inventory(
         self,
         *,
@@ -1321,6 +1342,7 @@ class PostgresScanCacheAdapter:
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        still_deleted: Callable[[str], bool] | None = None,
         caller: str = "unnamed",
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
@@ -1337,6 +1359,9 @@ class PostgresScanCacheAdapter:
         this write, and the mutation is never superseded. With it, an expected
         cover revision that has moved keeps each path's newer stored cover
         choice instead of rejecting the mutation.
+
+        ``still_deleted`` is asked under the lock for each of ``deleted_paths``, which the caller decided before
+        it: a file that came back in between stays.
         """
         normalized_root_id = str(root_id or "").strip()
         if not normalized_root_id:
@@ -1385,6 +1410,10 @@ class PostgresScanCacheAdapter:
             lap("targeted.connect")
             connection.execute(_inventory_publication_advisory_lock_sql(caller=caller))
             connection.execute(relation_projection_advisory_lock_sql())
+            publication_stack.enter_context(foreground_requests.holding_a_lock())
+            if still_deleted is not None:
+                stale_paths = stale_by_root[normalized_root_id]["paths"]
+                stale_paths.intersection_update([path for path in stale_paths if still_deleted(path)])
             lap("targeted.locks")
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
@@ -11571,9 +11600,12 @@ def _subtree_track_paths_params(subtrees: Iterable[tuple[str, str]]) -> dict[str
     return {**_folder_ranges(subtrees), "source": _SOURCE}
 
 
-def _load_targeted_subtree_track_paths_sql() -> str:
+def _load_targeted_subtree_track_paths_sql(*, absent: bool = False) -> str:
+    """The stored files of the folders; ``absent``: only those not in %(present_paths)s, with how they are marked."""
+    marks = """, file.scan_cache_stale, file.metadata #>> '{scan_cache,missing_reason}' as missing_reason,
+          subtree.root_id, root.root_path""" if absent else ""
     return """
-        select distinct file.private_path
+        select distinct file.private_path""" + marks + """
         from unnest(%(root_ids)s::text[], %(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])
           as subtree(root_id, folder, lower_bound, upper_bound)
         """ + _FILES_IN_RANGE.format(ranges="subtree") + """
@@ -11588,6 +11620,7 @@ def _load_targeted_subtree_track_paths_sql() -> str:
           and file.metadata #>> '{scan_cache,source}' = %(source)s
           and subtree.root_id = coalesce(nullif(root.metadata ->> 'root_id', ''), file.metadata ->> 'library_root_id')
           and starts_with(replace(file.private_path, E'\\\\', '/'), subtree.folder || '/')
+    """ + ("and file.private_path <> all(%(present_paths)s::text[])" if absent else "") + """
         order by file.private_path;
     """
 

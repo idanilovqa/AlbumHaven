@@ -2559,6 +2559,10 @@ class VirtualArtistGrid {
           : height;
       });
     }
+    this.reflowSectionBlocks(section);
+  }
+
+  reflowSectionBlocks(section) {
     const previousHeight = section.height;
     this.layoutSectionBlocks(section);
     const delta = section.height - previousHeight;
@@ -3115,7 +3119,8 @@ class VirtualArtistGrid {
         return range ? `${section.sectionKey}:${range.firstIndex}:${range.lastIndex}` : `${section.sectionKey}:label`;
       })
       .join('|');
-    const rangeKey = `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const keyOfRange = () => `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const rangeKey = keyOfRange();
     if (!force && rangeKey === this.lastKey) {
       const skippedRender = {
         bottomSpacerHeight: Number.parseFloat(this.bottomSpacerEl?.style?.height || '0') || 0,
@@ -3167,7 +3172,11 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldCard) this.holdCardInView(heldCard);
+    if (heldCard) {
+      this.keepDrawnRowHeights();
+      this.lastKey = keyOfRange();
+      this.holdCardInView(heldCard);
+    }
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -3758,15 +3767,8 @@ class VirtualArtistGrid {
     });
   }
 
-  measureRenderedRows(reflowAnchor = undefined) {
-    if (this._pinchPreview) return;
-    if (!this.hasMeasurableScrollSurface()) return;
-    const absoluteScrollActive = (
-      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
-    );
-    const preservedAnchor = absoluteScrollActive
-      ? null
-      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+  // Takes the real height of every drawn row not measured yet into its section's row heights.
+  readDrawnRowHeights() {
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -3805,6 +3807,28 @@ class VirtualArtistGrid {
         changedSections.add(section);
       }
     });
+    return { rows, changedSections, rowMeasurements };
+  }
+
+  // A row drawn by a scroll takes its real height at once. Left at its estimate until the scroll rests, a taller one
+  // that leaves the window first would leave a space of the estimated height, and the view would jump by the rest.
+  // The rows not drawn keep their estimates, so the space above the drawn ones stays what it is.
+  keepDrawnRowHeights() {
+    const { changedSections, rowMeasurements } = this.readDrawnRowHeights();
+    changedSections.forEach((section) => this.reflowSectionBlocks(section));
+    this.recordDiagnosticEvent('drawn-rows-measured', { rowMeasurements: rowMeasurements.slice(0, 32) });
+  }
+
+  measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
+    if (!this.hasMeasurableScrollSurface()) return;
+    const absoluteScrollActive = (
+      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
+    );
+    const preservedAnchor = absoluteScrollActive
+      ? null
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+    const { rows, changedSections, rowMeasurements } = this.readDrawnRowHeights();
     const changed = changedSections.size > 0;
     const measurement = {
       changed,

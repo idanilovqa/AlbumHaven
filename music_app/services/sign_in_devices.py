@@ -28,17 +28,18 @@ def device_label(user_agent: object) -> str:
     return "Unknown browser"
 
 
-def known_device_mark(account_id: int, config: Mapping[str, object]) -> str:
-    """Kept by a browser after a sign-in. It opens nothing: without it, a sign-in only sends an email."""
+def known_device_mark(username: str, config: Mapping[str, object]) -> str:
+    """Kept by a browser after a sign-in, for the normalized `username`. It signs nobody in: a sign-in with it sends
+    no email about a new device, and counts its wrong passwords apart from those of strangers."""
     policy = config["hmac"]
     digest = keyed_bucket_digest(
         secret=str(policy["secret"]).encode("utf-8"), key_version=policy["key_version"],
-        domain=_DOMAIN, normalized_value=str(account_id),
+        domain=_DOMAIN, normalized_value=username,
     ).digest
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def is_known_device(mark: object, account_id: int, config: Mapping[str, object]) -> bool:
+def is_known_device(mark: object, username: str, config: Mapping[str, object]) -> bool:
     if not isinstance(mark, str) or not mark.isascii():
         return False
-    return any(hmac.compare_digest(mark, known_device_mark(account_id, policy)) for policy in accepted_hmac_configs(config))
+    return any(hmac.compare_digest(mark, known_device_mark(username, policy)) for policy in accepted_hmac_configs(config))

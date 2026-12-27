@@ -2138,5 +2138,5 @@ def test_a_sign_in_shows_the_browsers_device_mark_and_leaves_a_new_one(auth_asgi
 
     assert login.calls[0]["known_device"] == "earlier"
     cookie = next(value for value in _set_cookies(headers) if value.startswith(KNOWN_DEVICE_COOKIE + "="))
-    assert known_device_mark(41, app.state.auth_policy_config) in cookie
+    assert known_device_mark("rendref", app.state.auth_policy_config) in cookie
     assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=31536000"))

@@ -52,7 +52,7 @@ from music_app.services.auth_session_csrf import (
     matches_session_csrf,
 )
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
-from music_app.services.auth_tokens import hash_opaque_token
+from music_app.services.auth_tokens import hash_opaque_token, normalize_login_identifier
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
 from music_app.template_environment import create_template_environment
 
@@ -531,7 +531,7 @@ async def post_login(request: Request) -> Response:
     )
     response.set_cookie(
         KNOWN_DEVICE_COOKIE,
-        known_device_mark(result.account_id, config),
+        known_device_mark(normalize_login_identifier(payload["username"]), config),
         max_age=KNOWN_DEVICE_SECONDS,
         httponly=True,
         secure=secure,

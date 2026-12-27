@@ -214,7 +214,9 @@ class PostgresLoginAuthService:
         source, source_allowed = _source_key(source_key)
         verification_password, password_allowed = self._verification_password(password)
         lookup_allowed = lookup_allowed and source_allowed and password_allowed
-        buckets = self._buckets(normalized, source)
+        # Guesses from elsewhere then never lock the person out of a browser they already signed in with.
+        known = is_known_device(known_device, normalized, self._device_policy)
+        buckets = self._buckets(f"{normalized}|known-device" if known else normalized, source)
 
         reservation = self._reserve_capacity(
             buckets,
@@ -360,7 +362,7 @@ class PostgresLoginAuthService:
                 now,
                 replacement=replacement,
                 prepared=prepared,
-                known_device=known_device,
+                known_device=known,
                 request_ref=request_ref,
                 source_class=source_class,
             )
@@ -622,7 +624,7 @@ class PostgresLoginAuthService:
         *,
         replacement: PasswordCredential | None,
         prepared: PreparedBrowserSession,
-        known_device: object,
+        known_device: bool,
         request_ref: str | None,
         source_class: str | None,
     ) -> tuple[IssuedBrowserSession | None, bool]:
@@ -716,7 +718,7 @@ class PostgresLoginAuthService:
                 session=issued,
                 credential_rehashed=replacement is not None,
             )
-            if not is_known_device(known_device, account_id, self._device_policy):
+            if not known_device:
                 queue_security_notice(
                     connection, SecurityNoticeKind.NEW_DEVICE, account_ids=[account_id],
                     detail=device_label(prepared.user_agent), now=now,

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _edits, _picked, _seed
@@ -163,6 +166,30 @@ def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(wa
     assert _kept(fixture, gone) == {"year": ("1998", None)}
     assert _kept(fixture, undone) == {"title": (f"Harbour Glass {undone}", "undone")}
     assert _kept(fixture, written) == {"title": (f"Harbour Glass {written}", None)}
+
+
+def test_live_a_track_without_an_album_is_edited_unless_it_lies_beside_an_album_with_ordered_covers(
+        watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    stray = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
+    beside = fixture.entry("Copper Tide/Paper Lanterns/09 Low Water.flac", album="")
+    held = [fixture.entry(f"Copper Tide/Paper Lanterns/CD1/0{number} Lantern.flac", album="Paper Lanterns")
+            for number in (1, 2)]
+    fixture.seed(stray, beside, *held)
+    _run(fixture, "update library.local_albums set metadata = metadata"
+                  " || jsonb_build_object('selected_covers', '[]'::jsonb, 'selected_covers_revision', 1)"
+                  " where title = 'Paper Lanterns'")
+
+    def edited(track):
+        entry = fixture.adapter.load_file_entries({track["path"]})[track["path"]]
+        fixture.adapter.validate_structural_tag_edit(
+            changed_paths={track["path"]}, previous_file_entries={track["path"]: entry},
+            updated_file_entries={track["path"]: {**entry, "artist": "Copper Tides"}}, changed_field_names={"artist"},
+            allow_targeted_identity=False)
+
+    edited(stray)
+    with pytest.raises(OrderedCoverSelectionConflict):
+        edited(beside)
 
 
 def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written(watcher_repair_inventory):

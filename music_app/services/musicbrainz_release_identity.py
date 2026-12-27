@@ -32,7 +32,7 @@ from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.album_one_copy import COPY_SECONDS, fold_copies, is_whole_album, one_copy
 from music_app.services.edition_placement import edition_placement, placement_releases, settled_placement
-from music_app.services.edition_title_normalization import split_edition, title_with_edition
+from music_app.services.edition_title_normalization import compared_title, split_edition
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
@@ -262,8 +262,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     # A stray copy of another local album's tracks (``stray_duplicate_of``) decides no release
     # of its own: Tag warnings shows it as a duplicate. Nothing is asked for it.
     copies = [_unresolved(album, "duplicate") for album in albums if album.get("duplicate_of")]
-    # Compared under the title and the edition of its tags, whichever of the two names the edition.
-    albums = [{**album, "title": title_with_edition(album["title"], album.get("edition"))} for album in albums]
+    # Compared under the title and the edition of its tags, whichever of the two names the edition or the version.
+    albums = [{**album, "title": compared_title(album["title"], album.get("edition"))} for album in albums]
     albums = [{**album, "tracks": marked_files(matchable_tracks(album.get("tracks") or []), album.get("title"))}
               for album in albums if not album.get("duplicate_of")]
     # Where no name says anything, the disc's track lengths may name its tracks (file-name evidence).
@@ -277,6 +277,8 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     mirror = _Mirror(client, budget)
     try:
         outcome = _resolve(context, albums, mirror)
+        for result in outcome.get("albums") or []:
+            _drop_half_decision(albums, result)
         local_name = str(context.get("local_name") or "")
         if local_name and outcome.get("classification") == "complete":
             rename = artist_rename(local_name, outcome.get("albums") or [], outcome.get("releases") or {}, mirror,
@@ -296,6 +298,22 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     add_bonus_joins(albums, outcome)
     outcome["albums"] = [*(outcome.get("albums") or []), *copies]
     return outcome
+
+
+def _drop_half_decision(albums: list[dict[str, object]], result: dict[str, object]) -> None:
+    """An album of two releases (a work in two parts, each sold by itself) has no one release: a less than certain one
+    that holds no song of two or more of its discs decides nothing, or its approval would name the album after a part."""
+    if result.get("state") != "release" or result.get("disc_position") \
+            or certainty_marker(result["state"], result.get("signals"))[0] is None:
+        return
+    album = next((album for album in albums if album.get("id") == result.get("local_album_id")), {})
+    paired = {pair.get("local_track_id") for pair in (result.get("edition") or {}).get("track_pairing") or []}
+    without = [disc for disc in local_discs(album.get("tracks") or [])
+               if len(disc) > 1 and not paired & {track.get("id") for track in disc}]
+    if paired and len(without) > 1:
+        refused = _unresolved(album, "tracks_differ")
+        result.clear()
+        result.update(refused)
 
 
 class _LeftoverMirror:
@@ -1168,16 +1186,27 @@ def one_disc_edition(album: dict[str, object], medium: dict[str, object], editio
     return editions[min(fitting)[2]] if fitting else None
 
 
+def _adds_words(album: dict[str, object], edition: dict[str, object]) -> bool:
+    """Whether an edition's title has words neither the album's title nor its edition tag has."""
+    return bool(set(fold(edition.get("title")).split())
+                - set(fold(f"{album.get('title') or ''} {album.get('edition') or ''}").split()))
+
+
 def better_fitting_disc(album: dict[str, object], current: dict[str, object], editions: list[dict[str, object]],
                         original_year: int | None) -> tuple[dict[str, object], int] | None:
     """One disc of a larger edition of the group whose lengths fit the files better than the edition chosen
     (``current``) does: it lists the album's songs and count, holds as many of the files, and has more of them
     within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. (edition, disc); of several, the best
-    fit, then the original year, then the earliest. None for an equal fit: no disc is then missing."""
+    fit, then the original year, then the earliest. None for an equal fit: no disc is then missing. Only for
+    an album naming its version ("Harbour (Instrumental)") a later reissue under a title of its own ("Harbour Night
+    Mixes Instrumental") gives way on an equal fit, to a disc of an edition of the group's original year, the year
+    the files are tagged with, that adds no word to the title."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     pairing = pair_tracks(tracks, current)["pairing"]
     held, (near, median) = len(pairing), _length_fit(pairing)
-    if near == len(tracks):
+    reissue = version_kinds(album.get("title")) and _adds_words(album, current) and original_year \
+        and album.get("year") == original_year < (year_of(current.get("date")) or 0)
+    if near == len(tracks) and not reissue:
         return None
     better = []
     for edition in editions:
@@ -1189,7 +1218,9 @@ def better_fitting_disc(album: dict[str, object], current: dict[str, object], ed
             disc = {"media": [medium]}
             paired = pair_tracks(tracks, disc)["pairing"]
             its_near, its_median = _length_fit(paired)
-            if len(paired) >= held and (its_near > near or its_near == near and its_median < median - _MEDIAN_ALIKE) \
+            original = reissue and year_of(edition.get("date")) == original_year and not _adds_words(album, edition)
+            closer = its_median < median + (_MEDIAN_ALIKE if original else -_MEDIAN_ALIKE)
+            if len(paired) >= held and (its_near > near or its_near == near and closer) \
                     and not _mostly_another_version(_paired_titles(tracks, disc, paired)):
                 better.append((its_near, its_median, edition, int(medium["position"])))
     if not better:

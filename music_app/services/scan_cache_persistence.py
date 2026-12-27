@@ -5689,6 +5689,7 @@ def assert_ordered_cover_edit_updates_allowed(
         _album_bucket_metadata(album.get("title"), album.get("edition"))
         for album in ordered_albums
     }
+    left_blank = []
     for entry in entries:
         previous = entry.get("previous_entry")
         if not isinstance(previous, dict):
@@ -5710,10 +5711,28 @@ def assert_ordered_cover_edit_updates_allowed(
             destination = _album_bucket_metadata(prospective.get("album"), prospective.get("edition"))
             # Owner/year depend on complete folder buckets, not one track. Use
             # native normalized title+edition as a conservative candidate set.
-            # Blank names may inherit contextual membership, which this scoped
-            # snapshot cannot establish. Never guess an ordered destination.
-            if destination in destination_names or (not destination[0] and ordered_ids):
+            if destination in destination_names:
                 raise OrderedCoverSelectionConflict(message)
+            if not destination[0]:
+                left_blank.append(entry["private_path"])
+    # A blank name joins only the album of the files beside it (infer_blank_album_membership).
+    if left_blank and ordered_ids and _an_album_has_files_beside(connection, left_blank, ordered_ids):
+        raise OrderedCoverSelectionConflict(message)
+
+
+def _an_album_has_files_beside(connection: Any, paths: list[str], album_ids: set[object]) -> bool:
+    """Whether one of the albums holds a file in the folders of ``paths``, their disc folders included."""
+    beside = _load_selected_file_entries(connection, paths, include_siblings=True)
+    held = _row_mapping(_first_row(connection.execute(
+        """select exists (
+             select 1 from library.local_track_files files
+             join library.local_tracks tracks on tracks.id = files.track_id
+             where files.private_path = any(%(beside)s::text[]) and files.scan_cache_stale is false
+               and tracks.album_id = any(%(album_ids)s::bigint[])
+           ) as holds_files_beside""",
+        {"beside": sorted(set(beside) - set(paths)), "album_ids": sorted(album_ids)},
+    )))
+    return held.get("holds_files_beside") is not False
 
 
 def _ordered_cover_edit_updates_conflict_sql() -> str:

@@ -10,6 +10,7 @@ from music_app.services.edition_title_normalization import (
     names_edition,
     split_edition,
     title_with_edition,
+    compared_title,
     with_edition,
 )
 
@@ -165,6 +166,21 @@ def test_a_title_names_the_editions_of_its_tag_again_and_no_other_word():
     assert title_with_edition("Harbour (Deluxe)", "Deluxe") == "Harbour (Deluxe)"
     assert title_with_edition("Harbour", "Japan") == title_with_edition("Harbour", None) == "Harbour"
     assert title_with_edition(None, "Deluxe") == ""
+
+
+def test_a_release_is_looked_for_under_the_version_the_edition_tag_alone_names():
+    assert compared_title("Harbour", "Instrumental") == "Harbour (Instrumental)"
+    assert compared_title("Harbour", "Orchestral Version") == "Harbour (Orchestral Version)"
+    assert compared_title("Harbour", "Live, 2011 Remaster") == "Harbour (Live) (2011 Remaster)"
+    # Said already, or said of songs beside the album's own.
+    assert compared_title("Harbour (Live)", "Live") == "Harbour (Live)"
+    for beside in ("Live Bonus Disc", "Album + Instrumentals", "with Demo Tracks", "Vocal and Instrumental"):
+        assert compared_title("Harbour", beside) == "Harbour"
+    assert compared_title("Harbour", "Deluxe Edition with Live Bonus Disc") == \
+        title_with_edition("Harbour", "Deluxe Edition with Live Bonus Disc")
+    assert compared_title("Harbour", "Japan") == compared_title("Harbour", None) == "Harbour"
+    # An album's folder is not named after it.
+    assert title_with_edition("Harbour", "Live") == "Harbour"
 
 
 def test_an_edition_written_bare_leaves_only_a_title_known_without_it():

@@ -1067,6 +1067,9 @@
         ]
       ]
     },
+    "library.musicbrainz_correction_decision_runs": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_correction_group_counts": {
       "kind": "aggregate"
     },

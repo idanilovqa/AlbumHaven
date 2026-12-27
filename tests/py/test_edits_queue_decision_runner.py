@@ -1,0 +1,69 @@
+"""The worker of the Edits Queue's Approve all and Undo all: batches to the end, a start that goes on, a clean end."""
+from __future__ import annotations
+
+import asyncio
+import threading
+from datetime import datetime, timezone
+
+from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
+
+NOW = datetime(2026, 11, 16, 10, 20, tzinfo=timezone.utc)
+
+
+class Runs:
+    """``batches``: what each call answers, True for more, an error to raise."""
+
+    def __init__(self, *batches):
+        self.batches, self.failed, self.threads = list(batches), [], set()
+
+    def decide_next(self, *, observed_at):
+        self.threads.add(threading.get_ident())
+        answer = self.batches.pop(0) if self.batches else False
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, 1
+
+    def fail(self, *, observed_at):
+        self.failed.append(observed_at)
+
+
+def _runner(runs):
+    return EditsQueueDecisionRunner(runs, now=lambda: NOW, retry_seconds=0)
+
+
+def test_a_run_is_decided_to_its_last_batch_off_the_event_loop():
+    runs = Runs(True, True, False, True)
+
+    asyncio.run(_runner(runs).decide_open_run())
+
+    assert runs.batches == [True] and runs.failed == []
+    assert threading.get_ident() not in runs.threads
+
+
+def test_a_batch_that_fails_twice_is_tried_again_and_a_third_failure_in_a_row_ends_the_run():
+    error = RuntimeError("deadlock")
+    recovered = Runs(error, error, True, error, error, False)
+    asyncio.run(_runner(recovered).decide_open_run())
+    assert recovered.batches == [] and recovered.failed == [], "each batch has its own tries"
+
+    ended = Runs(True, error, error, error, True)
+    asyncio.run(_runner(ended).decide_open_run())
+    assert ended.batches == [True] and ended.failed == [NOW]
+
+
+def test_a_start_goes_on_with_a_run_a_stop_left_open_and_a_request_wakes_the_worker():
+    async def scenario():
+        runs = Runs(True, False)
+        runner = _runner(runs)
+        runner.start()
+        while runs.batches:
+            await asyncio.sleep(0.01)
+        runs.batches = [True, False]
+        await asyncio.sleep(0.05)
+        assert runs.batches == [True, False], "nothing is asked while nothing was requested"
+        runner.wake()
+        while runs.batches:
+            await asyncio.sleep(0.01)
+        await runner.stop()
+
+    asyncio.run(asyncio.wait_for(scenario(), 10))

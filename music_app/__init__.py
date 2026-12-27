@@ -795,6 +795,7 @@ def create_asgi_app():
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
         _app.state.musicbrainz_corrections_writer = None
+        _app.state.edits_queue_decision_runner = None
 
         async def shutdown_resources() -> None:
             _app.state.library_warmup_thread.request_stop()
@@ -884,6 +885,11 @@ def create_asgi_app():
                     "musicbrainz corrections writer",
                     lambda: _app.state.musicbrainz_corrections_writer.stop()
                     if getattr(_app.state, "musicbrainz_corrections_writer", None) is not None else None,
+                ),
+                (
+                    "edits queue decisions",
+                    lambda: _app.state.edits_queue_decision_runner.stop()
+                    if getattr(_app.state, "edits_queue_decision_runner", None) is not None else None,
                 ),
                 (
                     "library watch supervisor",
@@ -1013,6 +1019,13 @@ def create_asgi_app():
                 # The Edits Queue's Write to files and Auto submit; it writes only with its switch on.
                 _app.state.musicbrainz_corrections_writer = MusicBrainzCorrectionsWriter(_app)
                 _app.state.musicbrainz_corrections_writer.start()
+                from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
+                from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
+
+                # The Edits Queue's Approve all and Undo all; it goes on with a run a stop left open.
+                _app.state.edits_queue_decision_runner = EditsQueueDecisionRunner(
+                    MusicBrainzCorrectionDecisionRuns(runtime.config))
+                _app.state.edits_queue_decision_runner.start()
             def after_targeted_reconciliation_commit(result) -> None:
                 invalidate_targeted_library_projections(
                     runtime.library_state,

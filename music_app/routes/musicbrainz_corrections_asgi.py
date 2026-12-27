@@ -22,6 +22,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     _request_object,
     _require_current_library_owner,
 )
+from music_app.routes.musicbrainz_correction_decisions_asgi import decision_runner
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, corrections_writer, file_writes_enabled
 from music_app.services.musicbrainz_corrections import (
     DATA_CORRECTION_LABEL,
@@ -110,7 +111,7 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "write_count": int(result.get("write_count") or 0),
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
-            "refreshing": _queue_progress(result.get("refreshing")),
+            "refreshing": _queue_progress(result.get("refreshing")), "deciding": result.get("deciding"),
             **_write_state(request)}
 
 
@@ -248,8 +249,9 @@ def _page_cursor(after: str) -> tuple[str, str] | None:
 
 @router.post("/rows/{action}")
 async def decide_rows(action: str, request: Request):
-    """Approve, unapprove or undo the picked rows of one Edits Queue section ({"section", "rows"}), or
-    every row of it ({"section", "all": true}); remembered."""
+    """Approve, unapprove or undo the picked rows of one Edits Queue section ({"section", "rows"}), remembered; or
+    every change of the queue this action is for ({"all": true}, or of one section with "section"): 202 with the run
+    that decides them in the background, refused while one goes."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
     section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
@@ -258,22 +260,47 @@ async def decide_rows(action: str, request: Request):
     picking = isinstance(body, Mapping) and set(body) in ({"section", "rows"}, {"section", "rows", "split_format"})
     rows = _picked_rows(body.get("rows")) if picking else None
     chosen = body.get("split_format") if picking and isinstance(body.get("split_format"), str) else None
-    everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
-    if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
+    everything = isinstance(body, Mapping) and set(body) <= {"section", "all"} and body.get("all") is True
+    named = section in ROW_ACTIONS[action][1] if action in ROW_ACTIONS else False
+    if action not in ROW_ACTIONS or not (named or (everything and "section" not in body)) \
+            or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
+    if everything:
+        return await _start_decision_run(request, action, section, actor.account_id)
     # Approving a split (alone, from its dialog) moves files, and a CUE sheet writes one: only where that is allowed.
-    if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
+    if action == "approve" and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Splitting files is not allowed here.")
     # A conversion replaces files with new ones, as a split does.
-    if action == "approve" and rows and any(row["field"] == CONVERT_FIELD for row in rows) \
+    if action == "approve" and any(row["field"] == CONVERT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Converting files is not allowed here.")
-    if action == "approve" and rows and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
+    if action == "approve" and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
                                    actor_account_id=actor.account_id, split_format=chosen)}
+
+
+async def _start_decision_run(request: Request, action: str, section: str | None, account_id: int):
+    runner = decision_runner(request.app)
+    if runner is None:
+        raise _unavailable()
+    run = await _call(request, "start_decision_run", action=action, section=section, actor_account_id=account_id)
+    if run is None:
+        going = await _call(request, "decision_run")
+        if going and going["running"]:
+            raise HTTPException(409, "The changes are already being approved or undone.")
+        return {"run": None}
+    runner.wake()
+    return JSONResponse({"run": run}, status_code=202)
+
+
+@router.get("/rows/run")
+async def get_decision_run(request: Request):
+    """How far the newest Approve all or Undo all is."""
+    await _require_current_library_owner(request)
+    return {"run": await _call(request, "decision_run")}
 
 
 @router.get("/split-plan")

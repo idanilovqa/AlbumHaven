@@ -165,6 +165,7 @@ class MusicBrainzCorrectionService:
         settings = self._repository.settings()
         return {"write_count": write_count, "settings": self._settings_payload(settings),
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
+                "deciding": _open_run(settings),
                 **({} if found is None else {"partial": found[1], "lookups": found[2]})}
 
     def write_count(self) -> int:
@@ -185,19 +186,30 @@ class MusicBrainzCorrectionService:
                                             rows=EDITS_QUEUE_PAGE_ROWS, **through_album)
         return _labelled_pages(pages, reached=bool(through_album))
 
-    def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
+    def start_decision_run(self, *, action: str, section: str | None,
+                           actor_account_id: int | None) -> dict[str, object] | None:
+        """Approve, unapprove or undo every change of one Edits Queue section, or with None of each section that
+        has this action, as one run in the background; None while another goes, or with nothing to decide."""
+        sections = list(ROW_ACTIONS[action][1]) if section is None else [section]
+        return _run_progress(self._repository.start(action=action, sections=sections,
+                                                    actor_account_id=actor_account_id, observed_at=self._now()))
+
+    def decision_run(self) -> dict[str, object] | None:
+        """The newest such run, going or ended."""
+        return _run_progress(self._repository.latest())
+
+    def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]],
                     actor_account_id: int | None, split_format: str | None = None) -> int:
-        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, or with None every
-        row of it; remembered. Only the albums of the decided rows are read and written. An album in one file,
+        """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section; remembered. Only the albums of the decided rows are read and written. An album in one file,
         approved alone from its dialog, keeps the plan the dialog showed (``approved_plan``); ``split_format`` is
         the format that dialog named."""
         _section(section)
         decision, states = ROW_ACTIONS[action]
         if section not in states:
             raise ValueError("This section has no such action.")
-        plan = self.approved_plan(rows, chosen=split_format) if decision == "approved" and rows else None
+        plan = self.approved_plan(rows, chosen=split_format) if decision == "approved" else None
         return self._repository.decide(
-            decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
+            decision=decision, from_states=states[section], rows=rows,
             actor_account_id=actor_account_id, observed_at=self._now(), plan=plan)
 
     def approved_plan(self, rows: list[Mapping[str, object]], *, chosen: str | None) -> dict[str, object] | None:
@@ -353,6 +365,22 @@ def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
     return {"checked": min(total, int(settings.get("refresh_checked") or 0)), "total": total} if total else None
 
 
+def _open_run(settings: Mapping[str, object]) -> dict[str, object] | None:
+    """The Approve all or Undo all going now (0930's open run, read with the settings), or None."""
+    if not settings.get("deciding_action"):
+        return None
+    return _run_progress({"action": settings["deciding_action"], "checked_changes": settings["deciding_checked"],
+                          "total_changes": settings["deciding_total"]})
+
+
+def _run_progress(run: Mapping[str, object] | None) -> dict[str, object] | None:
+    """What the queue shows of a run: what it does, how many changes it has passed, and whether it ended early."""
+    if run is None:
+        return None
+    return {"action": run["action"], "checked": int(run["checked_changes"]), "total": int(run["total_changes"]),
+            "running": run.get("completed_at") is None, "failed": run.get("failed") is True}
+
+
 def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
     """How far the measuring of one-file albums' files is (0466, read with the settings), or None: also while no lane
     in this process can measure (no FFmpeg, or the worker off), so nothing shows a count that never moves."""
@@ -365,10 +393,10 @@ def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None
 
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
-    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionDecisionRuns(config),
                                         song_starts=OneFileSteps(config).song_starts)
 
 

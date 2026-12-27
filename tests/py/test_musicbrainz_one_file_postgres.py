@@ -12,6 +12,7 @@ import pytest
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_one_file import CUE_EXISTS
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_runs_testing import decide_all
 from tests.py.test_musicbrainz_corrections_postgres import _corrections, _decide, _medium, _store_release, _credit
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -207,7 +208,7 @@ def test_approve_all_never_approves_a_split_row_and_it_is_approved_alone(monkeyp
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
-    service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None)
+    decide_all(service, action="approve", section="review")
     # The sheet row never waits for approval; the split row is left to its Split dialog.
     assert dict((row[0], row[-1]) for row in _one_file_rows(repository)) == {
         "one_file_cue": "applied", kind: "pending"}
@@ -222,7 +223,7 @@ def test_approve_all_never_approves_a_split_row_and_it_is_approved_alone(monkeyp
     # Album details read an approved row "applied" (the queue's own listing reads it "approved").
     assert service.decide_rows(action="approve", section="review", rows=[split], actor_account_id=None) == 1
     assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied"
-    service.decide_rows(action="unapprove", section="review", rows=None, actor_account_id=None)
+    decide_all(service, action="unapprove", section="review")
     assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "applied", \
         "nor does Approve all's unapprove clear it"
 

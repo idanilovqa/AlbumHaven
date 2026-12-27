@@ -836,7 +836,8 @@ test('Undo all discards the unanswered Edit Tags saves too', async () => {
   await context.loadUtilityEditsQueue(true);
   await context.decideEditsQueueTop('undo');
   assert.equal(JSON.stringify(discarded), '["save-1","save-2"]');
-  assert.equal(requests.filter(([method]) => method === 'POST').length, 2, 'and the stored rows of both sections');
+  assert.equal(JSON.stringify(requests.filter(([method]) => method === 'POST').map(([, , body]) => body)), '[{"all":true}]',
+    'and the stored rows of both sections, in one run');
 });
 
 test('one top Approve all and Undo all, rows with hollow Approve and Undo, no buttons per kind', async () => {
@@ -992,12 +993,59 @@ test('the top pair decides the selection, else all of the page (Approve: what wa
   await context.decideEditsQueueTop('undo');
 
   assert.deepEqual(posts(), [
-    ['/api/musicbrainz/corrections/rows/approve', { section: 'review', all: true }],
+    ['/api/musicbrainz/corrections/rows/approve', { all: true }],
     ['/api/musicbrainz/corrections/rows/approve', { section: 'review', rows: [picked(ARTIST_ROW)] }],
     ['/api/musicbrainz/corrections/rows/unapprove', { section: 'review', rows: [picked(ARTIST_ROW)] }],
-    ['/api/musicbrainz/corrections/rows/undo', { section: 'review', all: true }],
-    ['/api/musicbrainz/corrections/rows/undo', { section: 'applied', all: true }],
+    ['/api/musicbrainz/corrections/rows/undo', { all: true }],
   ]);
+});
+
+test('Undo all runs in the background: every button waits, only the progress repaints, and the end reads the queue again', async () => {
+  const run = { action: 'undo', checked: 0, total: 4300, running: true, failed: false };
+  const progress = { status: 200, body: { run: { ...run, checked: 1200 } } };
+  const { context, detail, requests, toasts } = queueContext({
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 202, body: { run } },
+    'GET /api/musicbrainz/corrections/rows/run': progress });
+  context.buildOnPageAlertHtml = ({ title, progress: { label, value } }) => `<div class="on-page-alert">${title} ${label} ${Math.round(value)}%</div>`;
+  await context.loadUtilityEditsQueue(true);
+  const buttons = () => [...detail.innerHTML.matchAll(/<button\b[^>]*data-edits-queue-(?:top-action|row-action|clear-applied|write)=[^>]*>/g)].map(([tag]) => tag);
+  assert.ok(buttons().some((tag) => !/ disabled/.test(tag)));
+
+  await context.decideEditsQueueTop('undo');
+
+  assert.match(text(detail.innerHTML), /Undoing changes 0 of 4,300 0%/);
+  assert.ok(buttons().length > 3 && buttons().every((tag) => / disabled/.test(tag)), 'no button acts while it runs');
+  const reads = requests.length;
+  const place = { outerHTML: '' };
+  detail.querySelector = (selector) => (selector === '[data-edits-queue-deciding]' ? place : null);
+  const listed = detail.innerHTML;
+  await context.timers.pop()();
+  assert.match(text(place.outerHTML), /Undoing changes 1,200 of 4,300 28%/);
+  assert.equal(detail.innerHTML, listed, 'the listed rows stay as they are');
+  assert.deepEqual(requests.slice(reads).map(([, url]) => url), ['/api/musicbrainz/corrections/rows/run']);
+
+  progress.body = { run: { ...run, checked: 4300, running: false } };
+  delete detail.querySelector;
+  await context.timers.pop()();
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 2, 'the end reads the queue again');
+  assert.doesNotMatch(text(detail.innerHTML), /Undoing changes/);
+  assert.ok(buttons().some((tag) => !/ disabled/.test(tag)));
+  assert.deepEqual(toasts, []);
+});
+
+test('a queue opened while a run goes shows it, and one that ended early says so', async () => {
+  const run = { action: 'approve', checked: 50, total: 80, running: true, failed: false };
+  const { context, detail, toasts } = queueContext({
+    'GET /api/musicbrainz/corrections/rows/run': { status: 200, body: { run: { ...run, running: false, failed: true } } } });
+  await context.loadUtilityEditsQueue(true);
+  context.setEditsQueueDeciding(run);
+  context.renderUtilityEditsQueue();
+  assert.match(text(detail.innerHTML), /Approving changes/);
+
+  await context.timers.pop()();
+
+  assert.deepEqual(toasts, [['error', 'The change could not be saved.']]);
+  assert.doesNotMatch(text(detail.innerHTML), /Approving changes/);
 });
 
 test('the look ups section lists queued look ups with their start time', async () => {

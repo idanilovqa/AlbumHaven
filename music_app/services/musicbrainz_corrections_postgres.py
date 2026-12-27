@@ -1612,8 +1612,6 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
       cross join lateral (select {_QUEUE_STATE_SQL} as state offset 0) queue
       where queue.state = any(%(from_states)s::text[]) and not {_CLEARED_SQL}
         and {_leaves_at_sql("queue.state", _DECIDED_AT_SQL)} > %(now)s
-        -- Approve all (and its unapprove) never decides an album in one file: each is decided from its Split dialog.
-        and not (%(approval)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}'))
 """
 
 # In _SYNC_SQL: which match of an album that shows an edition is to be read for its placement, MusicBrainz' (0765) where
@@ -1768,6 +1766,8 @@ _SETTINGS_SQL = _active_library_cte() + """
     select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
            refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total,
            measuring.checked as measuring_checked, measuring.total as measuring_total,
+           deciding.action as deciding_action, deciding.checked_changes as deciding_checked,
+           deciding.total_changes as deciding_total,
            -- The library's "Convert rare lossless formats to", as a conversion's row names it.
            (select chosen.settings_payload ->> 'rare_lossless_format' from library.library_root_settings chosen
             where chosen.library_id = active_library.library_id) as rare_lossless_format
@@ -1776,7 +1776,10 @@ _SETTINGS_SQL = _active_library_cte() + """
     left join lateral (
       select run.checked_albums, run.total_albums from library.musicbrainz_correction_refresh_runs run
       where run.library_id = active_library.library_id and run.completed_at is null order by run.id limit 1
-    ) refresh on true""" + MEASURING_PROGRESS_SQL + ";\n"
+    ) refresh on true
+    -- Approve all or Undo all while it runs (0930), by its index of open runs.
+    left join library.musicbrainz_correction_decision_runs deciding
+      on deciding.library_id = active_library.library_id and deciding.completed_at is null""" + MEASURING_PROGRESS_SQL + ";\n"
 # A repeated save of the same value keeps the hour it counts from.
 _SAVE_SETTINGS_SQL = _active_library_cte() + """
     , saved as (
@@ -2284,26 +2287,20 @@ class MusicBrainzCorrectionsPostgresRepository:
             return _row_mapping(connection.execute(_AUTO_SUBMIT_SQL).fetchone()) or {}
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
-               observed_at: datetime, rows: list[Mapping[str, object]] | None = None,
-               section: str | None = None, plan: Mapping[str, object] | None = None) -> int:
+               observed_at: datetime, rows: list[Mapping[str, object]],
+               plan: Mapping[str, object] | None = None) -> int:
         """Record ``decision`` ("approved" or "undone"), or with None clear an approval, for the picked
-        ``rows`` (each named by its change) or every row of one Edits Queue ``section``, in one of
-        ``from_states``. An approval of one album in one file keeps ``plan`` (0467: split_format, approved_starts,
+        ``rows`` (each named by its change) in one of ``from_states``. An approval of one album in one file keeps ``plan`` (0467: split_format, approved_starts,
         file_size_bytes, file_mtime_ns). Returns how many rows were decided."""
-        if (decision is not None and decision not in DECISIONS) or (rows is None) == (section is None):
-            raise ValueError("Name the rows or one section.")
+        if decision is not None and decision not in DECISIONS:
+            raise ValueError("Unknown decision.")
         tail = _CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
-                  "approval": decision in ("approved", None),
+                  "rows": json.dumps([dict(row) for row in rows]),
+                  "album_keys": sorted({str(row["album_key"]) for row in rows}),
                   **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
-        if rows is not None:
-            statement = _CHOSEN_ROWS_SQL + tail
-            params.update(rows=json.dumps([dict(row) for row in rows]),
-                          album_keys=sorted({str(row["album_key"]) for row in rows}))
-        else:
-            statement = _CHOSEN_SECTION_SQL + tail
-            params.update(section=section)
+        statement = _CHOSEN_ROWS_SQL + tail
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
@@ -2339,7 +2336,7 @@ class MusicBrainzCorrectionsPostgresRepository:
     def clear_applied(self, *, actor_account_id: int | None, observed_at: datetime) -> int:
         """Clear applied: every applied, written or undone row of the active library leaves the Edits Queue (the
         applied section's page index names the albums); rows waiting for approval stay. Returns how many left."""
-        params = {"section": "applied", "from_states": ["applied", "written", "undone"], "approval": False,
+        params = {"section": "applied", "from_states": ["applied", "written", "undone"],
                   "account_id": actor_account_id, "now": _aware_utc(observed_at)}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):

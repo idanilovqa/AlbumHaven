@@ -27,20 +27,16 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rows.first()).toContainText('→', { timeout: options.timeout || 60000 });
   }
 
-  // Every open kind lists its rows filled in (artist, album, field and change), none still loading, and only the
-  // rows near the screen are mounted however many are listed.
-  async expectOpenKindsFilledIn({ maxMounted }) {
-    const { openKindGroups, selectors } = this.utilityEditsQueueTab;
-    // parity-check: allow-read-only-measurement-evaluate -- read each open kind's mounted rows and their cells
-    const kinds = await openKindGroups.evaluateAll((groups, { row, filledCells }) => groups.map((group) => {
-      const rows = [...group.querySelectorAll(row)];
-      return {
-        kind: group.getAttribute('data-edits-queue-kind-group'),
-        loading: /Loading…/.test(group.textContent),
-        mounted: rows.length,
-        empty: rows.filter((item) => !filledCells.every((cell) => item.querySelector(cell)?.textContent.trim())).length,
-      };
-    }), selectors);
+  // Every open kind lists its rows filled in (artist, album, field and change), and only the rows near the screen are
+  // mounted however many are listed. The kinds on screen are filled in at once; those below it, which the page reads
+  // one after another once the queue is open, within `belowScreenMs`.
+  async expectOpenKindsFilledIn({ maxMounted, belowScreenMs = 10000 }) {
+    const stillLoading = async ({ onScreen }) => (await this.readOpenKinds())
+      .filter((kind) => kind.loading && (kind.onScreen || !onScreen)).map(({ kind }) => kind);
+    expect(await stillLoading({ onScreen: true }), 'no kind on screen is still loading').toEqual([]);
+    await expect.poll(() => stillLoading({ onScreen: false }),
+      { message: 'the kinds below the screen fill in by themselves', timeout: belowScreenMs }).toEqual([]);
+    const kinds = await this.readOpenKinds();
     expect(kinds.length, 'the open kinds').toBeGreaterThan(0);
     for (const { kind, loading, mounted, empty } of kinds) {
       expect({ kind, loading, empty }, `${kind} rows are filled in`).toEqual({ kind, loading: false, empty: 0 });
@@ -49,6 +45,23 @@ export class UtilityEditsQueueActions {
     const total = kinds.reduce((sum, { mounted }) => sum + mounted, 0);
     expect(total, 'only the rows near the screen are mounted').toBeLessThanOrEqual(maxMounted);
     return { kinds: kinds.length, mounted: total };
+  }
+
+  // Each open kind: whether it is still loading, whether a part of it is on screen, and its mounted rows.
+  async readOpenKinds() {
+    const { openKindGroups, selectors } = this.utilityEditsQueueTab;
+    // parity-check: allow-read-only-measurement-evaluate -- read each open kind's place, mounted rows and their cells
+    return openKindGroups.evaluateAll((groups, { row, filledCells }) => groups.map((group) => {
+      const rows = [...group.querySelectorAll(row)];
+      const { top, bottom } = group.getBoundingClientRect();
+      return {
+        kind: group.getAttribute('data-edits-queue-kind-group'),
+        loading: /Loading…/.test(group.textContent),
+        onScreen: top < window.innerHeight && bottom > 0,
+        mounted: rows.length,
+        empty: rows.filter((item) => !filledCells.every((cell) => item.querySelector(cell)?.textContent.trim())).length,
+      };
+    }), selectors);
   }
 
   // The text of each listed row of a kind, once its first row is filled in.

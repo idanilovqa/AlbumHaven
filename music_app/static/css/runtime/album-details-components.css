@@ -21,10 +21,9 @@
 .album-details-header__secondary { min-width: 0; }
 .album-details-header__release-type { flex: none; }
 .album-details-header__tag { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The edition is a secondary label: grey (the muted text colour) where the type label is blue, a little dimmed so it
-   reads at a glance without competing. This one rule is its whole look: the accent is its colour, the two shares
-   its strength. */
-.album-details-header__tag:not(.album-details-header__tag--missing) { --album-details-tag-accent: var(--appearance-muted, #9aa7b6); border-color: color-mix(in srgb, var(--album-details-tag-accent) 50%, transparent); color: color-mix(in srgb, var(--album-details-tag-accent) 88%, var(--panel, #141414)); font-weight: 600; }
+/* The edition is a secondary label: grey (the muted text colour) where the type label is blue. Its text is the full grey,
+   its outline three quarters of it. This one rule is its whole look. */
+.album-details-header__tag:not(.album-details-header__tag--missing) { --album-details-tag-accent: var(--appearance-muted, #9aa7b6); border-color: color-mix(in srgb, var(--album-details-tag-accent) 75%, transparent); color: var(--album-details-tag-accent); font-weight: 600; }
 .album-details-header .album-details-header__genres { flex-shrink: 1000; min-width: 6rem; }
 /* The artist's romanized name: desktop shows only its hover text; phones show this line (J3). */
 .album-details-header .album-details-header__romanized { display: none; color: var(--muted); }

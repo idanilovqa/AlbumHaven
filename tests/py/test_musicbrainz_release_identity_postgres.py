@@ -1400,6 +1400,61 @@ def test_the_tags_backfill_stops_its_batch_at_an_unanswered_lookup_and_asks_agai
     assert backfill_release_group_tags(repository, Down(), observed_at=NOW)["completed"] is False
 
 
+def test_the_refresh_looks_up_the_groups_asked_for_longest_ago_again_and_reads_no_other(monkeypatch):
+    from datetime import timedelta
+
+    from music_app.services import musicbrainz_release_identity_postgres as stored_module
+    from music_app.services.musicbrainz_release_identity import refresh_release_groups
+
+    setup_url, repository, _ids, _albums = _seed(monkeypatch)
+    gone, unused, fresh = (f"00000000-0000-4000-8000-0000000000f{n}" for n in (1, 2, 3))
+    with isolatedPostgres._connect(setup_url) as connection:
+        for mbid, days in ((GROUP, 40), (gone, 50), (unused, 60), (fresh, 29)):
+            connection.execute(
+                "insert into integration.musicbrainz_release_groups (mbid, title, genres, tags, refreshed_at)"
+                " values (%(mbid)s, 'Old', '[{\"name\": \"rock\", \"count\": 1}]', '[]', %(at)s)"
+                " on conflict (mbid) do update set title = excluded.title, genres = excluded.genres,"
+                " refreshed_at = excluded.refreshed_at", {"mbid": mbid, "at": NOW - timedelta(days=days)})
+        for key, mbid in (("rel-cedar", GROUP), ("rel-harbor", gone), ("rel-else", fresh)):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                " signals, decision_source, matcher_version, observed_at)"
+                " select library_id, album_key, 'release_group', %s, '{}', 'automatic', 6, %s"
+                " from library.local_albums where album_key = %s", (mbid, NOW, key))
+        connection.commit()
+
+    class Client:
+        calls = []
+
+        def lookup_release_group(self, mbid):
+            self.calls.append(mbid)
+            if mbid == gone:
+                return {"classification": "not_found"}
+            return {"classification": "complete", "release_group": {
+                "id": mbid, "title": "Old", "primary_type": "Album", "secondary_types": [],
+                "genres": [{"name": "jazz", "count": 3}], "tags": [{"name": "fusion", "count": 2}], "series": []}}
+
+    assert refresh_release_groups(repository, Client(), observed_at=NOW) == {"checked": 3, "stored": 1}
+    assert Client.calls == [gone, GROUP], "the oldest first; not the one no album uses, nor the fresh one"
+    assert refresh_release_groups(repository, Client(), observed_at=NOW) is None, "each once in 30 days"
+    with isolatedPostgres._connect(setup_url) as connection:
+        rows = {row["mbid"]: row for row in connection.execute(
+            "select mbid::text, genres, refreshed_at from integration.musicbrainz_release_groups").fetchall()}
+        assert rows[GROUP]["genres"] == [{"name": "jazz", "count": 3}]
+        assert rows[gone]["genres"] == rows[unused]["genres"] == [{"name": "rock", "count": 1}], "values stay"
+        assert rows[gone]["refreshed_at"] == rows[unused]["refreshed_at"] == rows[GROUP]["refreshed_at"] == NOW
+        assert rows[fresh]["refreshed_at"] == NOW - timedelta(days=29)
+        # Among many groups looked up lately, the read touches only the waiting ones.
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+            " select md5('refresh-' || n)::uuid, 'Lately', %s from generate_series(1, 20000) n", (NOW,))
+        connection.execute("analyze integration.musicbrainz_release_groups")
+        plan = json.dumps(connection.execute(
+            "explain (analyze, format json) " + stored_module._STALE_GROUPS, {"limit": 20, "now": NOW}).fetchone(),
+            default=str)
+    assert "musicbrainz_release_groups_refreshed_at_idx" in plan
+
+
 def test_a_groups_editions_mark_its_albums_only_when_its_releases_change(monkeypatch):
     from music_app.services.musicbrainz_release_identity_postgres import _store_group_editions
 

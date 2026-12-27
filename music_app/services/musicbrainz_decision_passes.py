@@ -9,22 +9,29 @@ looked up once, only with a client. Each runs one keyed batch per idle pass unti
 
 After them, and only with a client, the albums that show an edition and wait to learn where its own songs
 stand (0765) are read as they come, by their mark; without one the step does nothing.
+
+Last, the release groups last looked up more than 30 days ago are looked up again (0938), so albums' genres follow
+MusicBrainz: one batch of 20 a minute at most, the first ten minutes after the worker's first idle pass, never at
+start-up. Every batch is an idle step of its own, so queued work goes before the next one.
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from music_app.services.musicbrainz_release_identity import (
     GROUP_EDITIONS_BATCH,
     backfill_release_group_editions,
     backfill_release_group_tags,
     read_due_editions,
+    refresh_release_groups,
 )
 
 _LOG = logging.getLogger(__name__)
 BATCH_SIZE = 500
+REFRESH_AFTER_START = timedelta(minutes=10)
+REFRESH_EVERY = timedelta(minutes=1)
 # (repository method, result key, log line) for each pass, in the order they run.
 _PASSES = (
     ("repair_original_years", "original_year_repair",
@@ -46,6 +53,7 @@ class OneTimeDecisionPasses:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._batch_size = batch_size
         self._pending = list(_PASSES)
+        self._refresh_at: datetime | None = None
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         while self._pending:
@@ -60,9 +68,22 @@ class OneTimeDecisionPasses:
             return {"processed": True, "state": "succeeded", key: progress}
         read = read_due_editions(self._repository, self._client) if self._client is not None else None
         if read is None:
-            return {"processed": False}
+            return self._refresh_groups()
         _LOG.info("Edition placement: {groups} groups read, {left} albums left".format(**read))
         return {"processed": True, "state": "succeeded", "edition_placement": read}
+
+    def _refresh_groups(self) -> dict[str, object]:
+        now = self._now()
+        if self._refresh_at is None:
+            self._refresh_at = now + REFRESH_AFTER_START
+        if self._client is None or now < self._refresh_at:
+            return {"processed": False}
+        self._refresh_at = now + REFRESH_EVERY
+        refreshed = refresh_release_groups(self._repository, self._client, observed_at=now)
+        if refreshed is None:
+            return {"processed": False}
+        _LOG.info("Release-group refresh: {checked} groups checked, {stored} stored".format(**refreshed))
+        return {"processed": True, "state": "succeeded", "release_group_refresh": refreshed}
 
     def _backfill_release_group_editions(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
         if self._client is None:

@@ -3006,12 +3006,12 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.track_transliteration import apply_track_transliterations
 
         detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
-            _attach_album_detail_track_rows(
+            _apply_corrected_track_credits(_attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            ))), musicbrainz.get("credit_galleries")), track_sections),
+            )))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
@@ -11685,8 +11685,10 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
-# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
-# the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
+# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
+# matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
+# tracks, by its key; split where track_rows splits a credit: at a guest marker, "/" and ";"), keyed as
+# local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
       select jsonb_object_agg(artists.artist_key, artists.name)
       from (select array(
@@ -11697,6 +11699,12 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
               where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+              union
+              select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
+              from library.local_tracks corrected
+              cross join lateral regexp_split_to_table(
+                corrected.corrected_artist, '\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*', 'i') name
+              where corrected.album_id = album.id and corrected.corrected_artist is not null
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -12166,6 +12174,27 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
         if band and band.casefold() not in {str(name or "").strip().casefold()
                                             for name in (row.get("artist"), album.get("artist"))}:
             row["cover_of_artist"] = band
+    return album
+
+
+def _apply_corrected_track_credits(album: dict[str, object] | None) -> dict[str, object] | None:
+    """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist, as a
+    tag of the same text would: a guest the correction adds shows as "feat. …" under the title though the tag
+    names the album artist alone, and each name is a part of its own to link. Track rows only; the tags stay."""
+    from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
+
+    corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
+                 if isinstance(track, Mapping) and track.get("display_artist")}
+    if not corrected:
+        return album
+    for row in album.get("track_rows") or []:
+        track = corrected.get(str(row.get("path") or ""))
+        if track is None:
+            continue
+        parts = _track_row_display_values(
+            {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
+        row["secondary_artist"] = secondary_credit_text(parts)
+        row["secondary_credit"] = parts or None
     return album
 
 

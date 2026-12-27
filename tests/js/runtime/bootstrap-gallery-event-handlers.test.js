@@ -7237,6 +7237,26 @@ async function galleryLinkToViewAlreadyShown() {
   return { requests };
 }
 
+test('a series row leaves the Status page as an artist row does; another link leaves it open', () => {
+  const seriesLink = { href: 'http://localhost/albums?series=series-1', matches: selector => selector === '[data-sidebar-series]' };
+  const otherLink = { href: 'http://localhost/albums', matches: () => false };
+  for (const [name, link, shown, expected] of [
+    ['a series row on the Status page', seriesLink, true, 1],
+    ['a series row over a gallery', seriesLink, false, 0],
+    ['another link on the Status page', otherLink, true, 0],
+  ]) {
+    const { context } = capturedGalleryHandlers();
+    let left = 0;
+    context.abandonScanPageForNavigation = () => { left += 1; return true; };
+    context.state.ui.scanPageReturnContext = shown ? { view: {} } : null;
+    context.state.ui.forceScanPageVisible = false;
+
+    context.handleGalleryBootstrapClick(clickEvent({ 'a[data-nav="1"]': link }));
+
+    assert.equal(left, expected, name);
+  }
+});
+
 test('request capture: gallery links and similar-artist chips request their own view once per click', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick';
   await measureInteractionContract(id, {

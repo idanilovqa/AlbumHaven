@@ -62,8 +62,9 @@ def require_playback_membership(connection, actor):
 
 
 # The artist the app shows an album under (reads by key).
-_ALBUM_ARTIST_SQL = """(select artist.name from library.local_albums album
-                         join library.local_artists artist on artist.id = album.artist_id
+_ALBUM_ARTIST_SQL = """(select coalesce(nullif(album.metadata ->> 'album_artist', ''), artist.name)
+                         from library.local_albums album
+                         left join library.local_artists artist on artist.id = album.artist_id
                          where album.id = t.album_id) as album_artist"""
 
 

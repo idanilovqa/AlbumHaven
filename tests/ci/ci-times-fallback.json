@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036"
+    "functionalEstimated": "Not yet measured on a full run, so each carries its file's (or the suite's median) time until the first store is saved: FTC-TAGS-071, FTC-GALLERY-HDR-001, FTC-GALLERY-HDR-002, FTC-GENRE-PILLS-001, FTC-GENRE-PILLS-002, FTC-MBID-005, FTC-MBID-006, FTC-MBID-007, FTC-MBID-008, FTC-SERIES-NAV-002, FTC-SERIES-NAV-003, FTC-SERIES-NAV-004, FTC-MBTW-001, FTC-MBTW-002, FTC-MBTW-003, FTC-MBTW-004, FTC-MBTW-005, FTC-MBID-049, FTC-IAR-W31, FTC-MB-SPLIT-001, FTC-MB-SPLIT-002, FTC-MBID-021, FTC-MBID-022, FTC-MBID-023, FTC-MBID-024, FTC-MBID-025, FTC-MBID-031, FTC-COVERS-075, FTC-MBID-036"
   },
   "units": {
     "performance:album-title-search": [
@@ -2126,6 +2126,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place": [
+      60
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
       127.7
     ],
@@ -2150,13 +2153,16 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match": [
       16.6
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save": [
       16.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzLookup.functional.spec.js|FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result": [
       16.6
     ]
   },

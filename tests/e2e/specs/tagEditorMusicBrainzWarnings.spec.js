@@ -29,7 +29,7 @@ async function fileTags(album) {
   return snapshots.map(({ frames }) => ({ album: frames.TALB?.[0], albumArtist: frames.TPE2?.[0] }));
 }
 
-// Unlink removes the album's match and records no exception. The look up it queues may already have run and,
+// Unlink removes the album's match and records no exception. The look up it starts may already have run and,
 // with no provider match in the fixture, recorded the album as unresolved: either way it is matched to nothing.
 function expectUnlinked({ match, exceptions }) {
   expect([null, 'unresolved']).toContain(match);
@@ -183,14 +183,14 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
   });
 });
 
-test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album\'s match and queues its MusicBrainz look up', { tag: '@area:tag-edit' }, async ({
+test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album\'s match and starts its MusicBrainz look up', { tag: '@area:tag-edit' }, async ({
+  coverLookupActions,
   galleryActions,
   page,
   settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
   trackModalActions,
-  utilityEditsQueueActions,
   utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
@@ -205,16 +205,16 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     expectUnlinked(await readMatchAndExceptions({ artist: changed, album: ALBUM }));
   });
 
-  await stepLogger.step('Row 7.3: the album is queued for a MusicBrainz look up in the Edits Queue', async () => {
-    await galleryActions.goto('/?surface=albums');
-    await galleryActions.waitForGalleryReady();
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('edits-queue');
-    await utilityEditsQueueActions.expectLoaded();
-    await expect(utilityEditsQueueActions.utilityEditsQueueTab.lookups.filter({ hasText: ALBUM }).first()).toBeVisible();
+  await stepLogger.step('Row 7.3: the album\'s MusicBrainz look up has started: its card is in the notification drawer', async () => {
+    await coverLookupActions.openDrawer();
+    await expect(coverLookupActions.coverLookup.musicBrainzLookupCard(ALBUM).root).toHaveCount(1);
+    await coverLookupActions.closeDrawer();
   });
 
   await stepLogger.step('Row 7.3: the album stays under "Data Correction Needed" in Problematic Files until a match is picked', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady();
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');

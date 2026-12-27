@@ -5,7 +5,9 @@
 // afterwards, even on failure.
 import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 
-export const CORRECTED_VALUES_ARTIST = 'Functional Balance Artist 03';
+// Its album's titles are apart: most fixture albums name their tracks "… Track 1" to "… Track 18", where the first is
+// part of the tenth.
+export const CORRECTED_VALUES_ARTIST = 'Album Haven Last.fm Fixture';
 export const OUTSIDE_GUEST = 'Mira Halden';
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
@@ -64,7 +66,7 @@ export async function seedCorrectedTrackValuesFixture() {
       -- Two other artists with galleries of their own, whose names a credit line keeps in one piece.
       select artists.name, row_number() over (order by artists.name) as n from library.local_artists artists, album
       where artists.library_id = album.library_id and artists.name <> album.artist
-        and artists.name !~ '[/;,&]' and artists.name !~* '\\m(feat|featuring|with)\\M'
+        and artists.name ~ '^[A-Za-z]' and artists.name !~ '[/;,&]' and artists.name !~* '\\m(feat|featuring|with)\\M'
         and exists (select 1 from library.local_albums owned where owned.artist_id = artists.id)
       order by artists.name limit 2
     ), guest as (
@@ -132,7 +134,7 @@ export async function seedCorrectedTrackValuesFixture() {
     from album cross join guest where (select count(*) from shown) = 3`);
   const [album, guest, secondGuest, accentTag, guestTrack, threeNamesTrack, accented] = String(lines || '').split(/\r?\n/);
   if (!album || !accented || accented === accentTag) {
-    throw new Error(`${CORRECTED_VALUES_ARTIST} has no single-disc album of three numbered tracks to seed.`);
+    throw new Error(`${CORRECTED_VALUES_ARTIST} has no single-disc album of three numbered tracks with titles apart to seed.`);
   }
   return { album, guest, secondGuest, accentTag, accented, guestTrack, threeNamesTrack };
 }

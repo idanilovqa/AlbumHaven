@@ -108,7 +108,7 @@ class Repository:
 
     def search(self, *, sections, patterns, limit):
         self.calls.append((tuple(sections), list(patterns), limit))
-        return [album for album in self.found if album["section"] in sections], self.partial, []
+        return [album for album in self.found if album["section"] in sections], self.partial
 
 
 def _album(section, kind, key, rows=1, title=None):

@@ -2316,7 +2316,3 @@
 .edits-queue-move__label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
 .edits-queue-move__field { display: flex; flex: 1 1 auto; min-width: 0; max-width: 760px; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
-.edits-queue-list { display: flex; flex-direction: column; gap: 8px; }
-.edits-queue-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.edits-queue-entry-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.edits-queue-entry-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }

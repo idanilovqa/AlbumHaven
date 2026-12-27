@@ -5,6 +5,8 @@ const ARTIST_TREE_FOLDED_WIDTH = 64;
 const ARTIST_TREE_EXPANDED_WIDTH = 320;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
+// The pending resize is a fold's or an unfold's, not the view rail hiding or coming back in an unfolded panel.
+let artistTreeFoldInMotion = false;
 let desktopLibraryModeRailHideTimer = null;
 
 function setDesktopLibraryModeRailVisible(visible) {
@@ -726,7 +728,8 @@ function syncArtistTreeFoldVisibility(options = {}) {
   const isFolded = Boolean(canFold && state.ui.artistTreeFolded);
   // A re-sync while the fold motion runs (the compact view buttons also switch the tree, which re-renders it)
   // keeps the motion; only its settle ends it. Cancelling it mid-way made the buttons vanish (owner 2026-11-16).
-  const isTransitioning = Boolean(canFold && (options.transitioning ?? cancelPendingArtistTreeResize !== null));
+  // The view rail's own motion is no fold: taken for one, it swapped in the folded panel's buttons for good.
+  const isTransitioning = Boolean(canFold && (options.transitioning ?? artistTreeFoldInMotion));
   const isExpanding = Boolean(isTransitioning && !isFolded);
   // While folding, the expanded content stays on screen to fade out behind the moving edge.
   const isCollapsing = Boolean(isTransitioning && isFolded);
@@ -820,6 +823,7 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
+    artistTreeFoldInMotion = false;
   };
   const generation = ++artistTreeSettleGeneration;
   // Announces once, unless a later toggle has started since.
@@ -863,6 +867,7 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
+  artistTreeFoldInMotion = onSettled !== null;
 }
 
 // The Series mode's tree, the same for every gallery: read for the shown categories and kept until they or the

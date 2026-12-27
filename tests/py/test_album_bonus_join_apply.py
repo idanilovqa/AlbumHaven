@@ -206,6 +206,15 @@ def _line(record):
 _NAMES = {"id": 7, "bonus_title": "Solenium Extras", "main_title": "Solenium", "main_shown": None}
 
 
+def test_the_files_of_a_join_are_named_in_the_order_of_their_songs():
+    """Their track ids follow the order a scan stored the files in, which need not be that of the songs."""
+    songs = [_song(11, 5, BONUS, path="/music/extras/05.mp3"), _song(12, 4, BONUS, path="/music/extras/04.mp3"),
+             _song(13, 1, BONUS, disc_number=2, path="/music/extras/01.mp3")]
+    _step, entry = _line(_record(bonus_songs=songs, bonus_track_ids=[11, 12, 13],
+                                 bonus_signature=songs_signature(songs), **_NAMES))
+    assert entry["file_names"] == ["04.mp3", "05.mp3", "01.mp3"]
+
+
 def test_songs_left_on_the_joined_album_without_their_own_album_are_not_said_to_have_left_it():
     """The bonus album's row is gone and the join ends: the songs stay on the joined album, and the line says so."""
     stay = _applied(main_own_live=False, bonus_exists=False, song={"current_title": "Solenium"}, **_NAMES)

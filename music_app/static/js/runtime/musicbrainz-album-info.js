@@ -228,6 +228,10 @@ async function openMusicBrainzAlbumInfo(albumKey) {
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => saveMusicBrainzAlbumInfo(albumKey, info.revision, readChange()),
   });
-  if (saved === 'saved') showToast('MusicBrainz Info saved.', 'success', 2400);
+  if (saved === 'saved') {
+    showToast('MusicBrainz Info saved.', 'success', 2400);
+    // An emptied field unlinks the album, which starts its lookup: show that card now.
+    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+  }
   return saved;
 }

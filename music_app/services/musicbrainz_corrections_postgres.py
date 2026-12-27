@@ -30,7 +30,6 @@ from music_app.services.discogs_correction_source import SOURCE as DISCOGS, disc
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text, unopened_fills
-from music_app.services.musicbrainz_lookup_queue_postgres import search_lookups_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -51,9 +50,8 @@ from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
+from music_app.services.runtime_shutdown import DaemonThreadPoolExecutor
 
-# The most waiting look ups a search lists, each with one read of its album.
-SEARCH_LOOKUPS = 100
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 # The stored groups of each album's rows Write to files writes, whose totals are the button's count (0392): with
@@ -2081,22 +2079,20 @@ class MusicBrainzCorrectionsPostgresRepository:
             return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"])
 
     def search(self, *, sections: Iterable[str], patterns: list[str],
-               limit: int) -> tuple[list[dict[str, object]], bool, list[dict[str, object]]]:
+               limit: int) -> tuple[list[dict[str, object]], bool]:
         """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or
-        ``SEARCH_LOOKUPS`` look ups hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
+        those rows (each with the ``sort_title`` its page sorts by); and whether more than ``limit`` changes hold
+        them, so that this is only a part. Two statements, each by index."""
         with self._connect(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
                 _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
-            lookups = [_row_mapping(row) for row in connection.execute(
-                search_lookups_sql(len(patterns)), {**words, "limit": SEARCH_LOOKUPS + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
-        return albums, partial or len(lookups) > SEARCH_LOOKUPS, lookups[:SEARCH_LOOKUPS]
+        return albums, partial
 
     def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:
@@ -2516,6 +2512,9 @@ def _utc_now() -> datetime:
 
 _logger = logging.getLogger(__name__)
 _REFRESH_LOCK = threading.Lock()
+# One waiting thread runs every refresh: a save hands its request over, and never pays for starting a thread.
+# Its thread is a daemon and holds nothing a shutdown must wait for, so it is not among the drained executors.
+_REFRESH_EXECUTOR = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="albumhaven-musicbrainz-corrections")
 # A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
 # database with the save's last steps. The requests made meanwhile share its run.
 AFTER_SAVE_SECONDS = 1.0
@@ -2581,8 +2580,7 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             _REFRESH_RUNNING[url] = True
             return
         _REFRESH_RUNNING[url] = False
-    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds, between_requests), daemon=True,
-                     name="albumhaven-musicbrainz-corrections").start()
+    _REFRESH_EXECUTOR.submit(_refresh_until_settled, url, after_seconds, between_requests)
 
 
 def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:

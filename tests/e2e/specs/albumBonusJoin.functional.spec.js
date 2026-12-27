@@ -111,8 +111,11 @@ async function trackListsAtBothWidths({ page, galleryActions }, title) {
     await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
     await expect(mobile.albumRows).toHaveCount(fixture.main.songs.length + fixture.bonus.songs.length, { timeout: 60000 });
     lists[name] = await mobile.albumTrackList();
-    await page.keyboard.press('Escape');
+    // On a phone Album Details is a page of its own: its Back button leads back to the artist's albums.
+    if (name === 'phone') await mobile.backButton.click();
+    else await page.keyboard.press('Escape');
     await expect(mobile.albumDetails).toBeHidden();
+    await expect(mobile.galleryCards.getByRole('button', { name: title, exact: true })).toBeInViewport();
   }
   await page.setViewportSize(desktop);
   return lists;

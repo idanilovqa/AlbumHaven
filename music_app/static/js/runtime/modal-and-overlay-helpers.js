@@ -143,8 +143,8 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
-  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
+  if (!phone && typeof appendAlbumMenuMusicBrainzInfoItem === 'function') {
+    void appendAlbumMenuMusicBrainzInfoItem(menu, album);
   }
 }
 

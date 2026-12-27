@@ -58,8 +58,8 @@ async function mount(page, body, { width = 1440, height = 900 } = {}) {
     await page.addScriptTag({ path: path.join(root, file) });
   }
   await page.addScriptTag({ content: cardBuilder });
-  // The server's lookup list said a lookup can run (queue_available).
-  await page.addScriptTag({ content: 'musicBrainzLookups.queueAvailable = true;' });
+  // The server's lookup list said a lookup can run (lookups_available).
+  await page.addScriptTag({ content: 'musicBrainzLookups.lookupsAvailable = true;' });
 }
 
 test('F1: the album menu ends after its longest item, every item on its own row, in full MusicBrainz wording', async ({ page }) => {
@@ -73,8 +73,6 @@ test('F1: the album menu ends after its longest item, every item on its own row,
       '<button type="button" class="album-card-context-menu-item">Edit Tags</button>',
       '<button type="button" class="album-card-context-menu-item">Mark as a version</button>',
       ...buildAlbumMenuMusicBrainzItems(),
-      '<button type="button" class="album-card-context-menu-item">Search MusicBrainz for the artist</button>',
-      '<button type="button" class="album-card-context-menu-item">Search MusicBrainz for the album</button>',
     ].join('');
     const box = menu.getBoundingClientRect();
     const items = [...menu.querySelectorAll('button')].map((item) => {
@@ -114,7 +112,7 @@ test('G2: Problematic Files adds the lookups beside Assign MBID, and the pasted 
   });
   const detail = page.locator('#utility-problematic-detail');
   const buttons = detail.locator('.utility-detected-actions button');
-  await expect(buttons).toHaveText(['Search MusicBrainz for the artist', 'Queue MusicBrainz lookup for the artist', 'Assign MBID']);
+  await expect(buttons).toHaveText(['Search MusicBrainz for the artist', 'Assign MBID']);
   const field = await page.evaluate(() => {
     const control = document.querySelector('.musicbrainz-manual-field .search-field-control').getBoundingClientRect();
     const input = document.getElementById('musicbrainz-manual-artist').getBoundingClientRect();
@@ -144,8 +142,8 @@ test('G1: an album MusicBrainz has no info on shows its label and the album look
   await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
   await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MusicBrainz has no info');
   await expect(detail.locator('.utility-detected-actions button'))
-    .toHaveText(['Search MusicBrainz for the album', 'Queue MusicBrainz lookup for the album']);
-  await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(2);
+    .toHaveText(['Search MusicBrainz for the album']);
+  await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);
 });
 
 test('H1: a MusicBrainz lookup batch is the same card as a cover lookup, titled by its kind', async ({ page }) => {

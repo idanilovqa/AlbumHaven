@@ -80,23 +80,19 @@ class MusicBrainzEnrichmentApiService:
 
     def request_artist_sync(self, *, reason: str) -> dict[str, object] | None:
         """Starts the owner's sync (a background batch enqueues the artists); its progress."""
-        observed_at = self._now()
-        if self._lookups is not None:
-            # The library owner's queued lookups go first: they start now, at manual priority.
-            self._lookups.start_queued(observed_at=observed_at, due_only=False)
-        return self._repository.request_artist_sync(reason=reason, observed_at=observed_at)
+        return self._repository.request_artist_sync(reason=reason, observed_at=self._now())
 
     def read_artist_sync(self) -> dict[str, object]:
         return self._repository.read_artist_sync()
 
-    def request_lookup(self, *, target_kind: str, mode: str, actor_account_id: int,
+    def request_lookup(self, *, target_kind: str, actor_account_id: int,
                        local_artist_id: int | None = None, album_key: str | None = None) -> dict[str, object] | None:
-        return self._lookups.request(target_kind=target_kind, mode=mode, actor_account_id=actor_account_id,
+        return self._lookups.request(target_kind=target_kind, actor_account_id=actor_account_id,
                                      local_artist_id=local_artist_id, album_key=album_key,
                                      observed_at=self._now())
 
-    def list_lookups(self, **page: object) -> dict[str, object]:
-        return self._lookups.list_lookups(**page)
+    def list_lookups(self) -> dict[str, object]:
+        return self._lookups.list_lookups()
 
     def get_lookup_batch(self, *, batch_id: int) -> dict[str, object] | None:
         return self._lookups.get_batch(batch_id=batch_id)
@@ -106,9 +102,6 @@ class MusicBrainzEnrichmentApiService:
 
     def dismiss_lookup_batch(self, *, batch_id: int) -> dict[str, bool]:
         return {"dismissed": self._lookups.dismiss_batch(batch_id=batch_id, observed_at=self._now())}
-
-    def remove_queued_lookup(self, *, request_id: int) -> dict[str, bool]:
-        return {"removed": self._lookups.remove_queued(request_id=request_id)}
 
     def enqueue_artist(self, *, local_artist_id: int, reason: str) -> dict[str, bool]:
         return self._scheduler.schedule(reason, local_artist_id=local_artist_id)

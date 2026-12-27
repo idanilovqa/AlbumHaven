@@ -55,6 +55,7 @@ from music_app.services.library_browse_postgres import (
 from music_app.services.library_watch_health import LibraryWatchHealthService
 from music_app.services import deferred_missing_marks, problematic_index
 from music_app.services.private_track_search import build_private_track_search_contract
+from music_app.services.series_tree_projection import SeriesPagesChanged
 from music_app.services.library_warning_dismissals import PostgresLibraryWarningDismissals, warning_token
 from music_app.routes.bounded_json import read_bounded_json_object, JSONBodyTooLarge
 from music_app.services.view_search import build_search_highlights, collect_search_highlight_texts
@@ -610,6 +611,25 @@ async def dismiss_library_warning(request: Request) -> JSONResponse:
     return JSONResponse({"dismissed_token": token}, headers=headers)
 
 
+def _one_time_passes(config: dict[str, object], repository: object | None) -> dict[str, object]:
+    """What each running one-time pass has done, for /status; None where none runs. Read together off the event
+    loop: each comes from this process's memory, or in worker mode from the pass's row, and a hop to another
+    thread for each would make a poll beside a save wait for the interpreter that many times more."""
+    from music_app.services import (
+        empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits, one_time_grouping_passes)
+
+    return {
+        # The count of each library folder's files (migration 0362).
+        "folder_file_counts_backfill": folder_file_counts.backfill_progress(config),
+        # The retirement of empty album and artist rows (migration 0431), from this process's memory only.
+        "empty_album_retirement_backfill": empty_album_retirement_backfill.backfill_progress(config),
+        # The grouping passes (0464): their last progress line.
+        "grouping_passes": one_time_grouping_passes.progress(config),
+        # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.
+        "cover_credits_backfill": musicbrainz_cover_credits.backfill_progress(config) if repository else None,
+    }
+
+
 @router.get("/status")
 async def status(request: Request) -> JSONResponse:
     library_state = _library_state(request)
@@ -633,27 +653,7 @@ async def status(request: Request) -> JSONResponse:
     payload["problematic_index_in_progress"] = (
         await run_in_threadpool(problematic_index.in_progress, repository) if repository else False
     )
-    # The one-time count of each library folder's files (migration 0362): this process's memory, or in worker
-    # mode the backfill job's row (off the event loop).
-    from music_app.services.folder_file_counts import backfill_progress
-
-    payload["folder_file_counts_backfill"] = await run_in_threadpool(backfill_progress, _app_config(request))
-    # The one-time retirement of empty album and artist rows (migration 0431), from this process's memory only.
-    from music_app.services import empty_album_retirement_backfill
-
-    payload["empty_album_retirement_backfill"] = empty_album_retirement_backfill.backfill_progress(
-        _app_config(request))
-    # The one-time grouping passes (0464): their last progress line in this process, from memory only.
-    from music_app.services import one_time_grouping_passes
-
-    payload["grouping_passes"] = await run_in_threadpool(one_time_grouping_passes.progress, _app_config(request))
-    # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.
-    from music_app.services import musicbrainz_cover_credits
-
-    payload["cover_credits_backfill"] = (
-        await run_in_threadpool(musicbrainz_cover_credits.backfill_progress, _app_config(request))
-        if repository else None
-    )
+    payload.update(await run_in_threadpool(_one_time_passes, _app_config(request), repository))
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (
@@ -1011,11 +1011,7 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_startup_preview_payload(
                 query_params=page_params, library_state=library_state)
         except GalleryProjectionPending:
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending",
-                 "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+            return _gallery_pending_response("Gallery is being prepared.")
         except ValueError as error:
             restart = "restart required" in str(error)
             return JSONResponse({"ok": False, "error": str(error), "restart_required": restart},
@@ -1135,8 +1131,17 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
     )
 
 
+def _gallery_pending_response(message: str) -> JSONResponse:
+    return JSONResponse({"ok": False, "code": "gallery_projection_pending", "error": message},
+                        status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"})
+
+
 _SERIES_VIEW_PARAMS = {"series", "surface", "gallery_scope", "gallery_display", "gallery_display_mode",
-                       "gallery_scale_percent", "category"}
+                       "gallery_scale_percent", "category",
+                       # Its pages, and the albums already on screen when the view is read again.
+                       "gallery_page_size", "gallery_cursor", "gallery_through", "gallery_through_album", "omit_sidebar",
+                       # The gallery's own restart after a change names the group on screen: the series.
+                       "gallery_anchor_artist"}
 
 
 def _series_view_response(request: Request, inventory_mutation_revision: int) -> dict[str, object] | JSONResponse:
@@ -1148,8 +1153,15 @@ def _series_view_response(request: Request, inventory_mutation_revision: int) ->
     selection = select_runtime_persistence_adapter("library_browse", _app_config(request))
     if selection.effective_backend != PERSISTENCE_BACKEND_POSTGRES:
         return JSONResponse({"ok": False, "error": "Series need the PostgreSQL library."}, status_code=409)
-    payload = PostgresLibraryBrowseRepository(_app_config(request)).build_series_payload(
-        query_params=request.query_params)
+    try:
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_series_payload(
+            query_params=request.query_params)
+    except GalleryProjectionPending:
+        return _gallery_pending_response("The series are being prepared.")
+    except ValueError as error:
+        restart = isinstance(error, SeriesPagesChanged)
+        return JSONResponse({"ok": False, "error": str(error), **({"restart_required": True} if restart else {})},
+                            status_code=409 if restart else 400)
     payload["inventory_mutation_revision"] = inventory_mutation_revision
     # Projected and encoded with every other view-data page (_view_data_response).
     return payload

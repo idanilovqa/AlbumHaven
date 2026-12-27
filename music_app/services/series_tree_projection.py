@@ -5,8 +5,10 @@ visible local album and the series it belongs to is stored once (``series_tree_a
 trigger keeps albums per series and category set (``series_tree_counts``), and the tree is one
 read of a library's counts. Album changes are marked by the database journal and by triggers on
 MusicBrainz decisions and series links; the albums a mark names are evaluated again with the
-gallery's own visibility and eligible-track rules, so a stored row equals what the Series view
-counts. A series' name and kind are read live by key, so hiding or reclassifying one needs no mark.
+gallery's own visibility and eligible-track rules. Each row also has the album's place in the
+series' gallery (migration 0943), which reads one page of rows at a time (``read_page``) and its
+total from the counts; ``series_tree_revisions`` tells a later page that the series changed. A
+series' name and kind are read live by key, so hiding or reclassifying one needs no mark.
 
 Before a builder version's one-time backfill completes, the tree answers with its progress. The
 backfill runs in keyed batches over the library's album decisions in the background pass
@@ -16,6 +18,8 @@ MusicBrainz worker, which may be off.
 """
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -28,11 +32,16 @@ from music_app.services.runtime_shutdown import create_daemon_executor
 
 _LOGGER = logging.getLogger(__name__)
 
-# Bump when a stored row changes for the same library data; a different version backfills again.
-BUILDER_VERSION = "1"
+# Bump when a stored row changes for the same library data; a different version backfills again, over the stored
+# rows, which stay shown meanwhile (served_at). 2: each row's place in its series' gallery (migration 0943).
+BUILDER_VERSION = "2"
 # A read evaluates at most this many marked albums itself; a larger backlog is the drains'.
 INLINE_ALBUM_LIMIT = 50
 BATCH_SIZE = 500
+# One page of a series' gallery, as long as an Album Top's or a playlist's.
+PAGE_SIZE = 200
+# Two texts of 250 characters at most, up to four bytes each, in base64.
+_CURSOR_MAX_LENGTH = 4096
 JOB_KIND = "series.tree_maintenance"
 # On unless set to 0 (tests: a pass queued by one test's scan must not run inside another's measurement).
 ENABLED_KEY = "ALBUM_HAVEN_SERIES_TREE_PASS_ENABLED"
@@ -57,6 +66,11 @@ _TRY_LOCK_SQL = ("select pg_try_advisory_xact_lock(hashtext('library.series_tree
                  " as locked")
 
 
+# An album's place in its series' gallery; the album's id tells apart what is equal in all of them.
+_PLACE_COLUMNS = ("place_year", "place_number", "place_date", "place_title", "place_key")
+_PLACE = ", ".join((*_PLACE_COLUMNS, "album_id"))
+
+
 @cache
 def _evaluate_sql() -> str:
     """The series of the named albums, as the Series view counts them: decided (a release
@@ -64,6 +78,9 @@ def _evaluate_sql() -> str:
     category set (sorted; empty: uncategorized)."""
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql
 
+    places = ", ".join(_PLACE_COLUMNS)
+    stored = ", ".join(f"library.series_tree_albums.{column}" for column in _PLACE_COLUMNS)
+    excluded = ", ".join(f"excluded.{column}" for column in _PLACE_COLUMNS)
     return f"""
         with bootstrap_context as (select %(library_id)s::bigint as library_id),
         search_candidate_album_ids as materialized (
@@ -100,9 +117,11 @@ def _evaluate_sql() -> str:
                    union all
                    select jsonb_array_elements_text(coalesce(albums.metadata #> '{{root_provenance,categories}}',
                                                              '[]'::jsonb))
-                 ) named(category) order by category) as categories
+                 ) named(category) order by category) as categories,
+                 placed.place_year, placed.place_number, placed.place_date, placed.place_title, placed.place_key
           from memberships
           join library.local_albums albums on albums.id = memberships.album_id
+          cross join lateral library.series_tree_album_place(memberships.album_id, memberships.series_mbid) placed
           where exists (select 1 from eligible_album_tracks where eligible_album_tracks.album_id = memberships.album_id)
         ),
         removed as (
@@ -111,10 +130,12 @@ def _evaluate_sql() -> str:
             and not exists (select 1 from fresh where fresh.album_id = stored.album_id
                                                   and fresh.series_mbid = stored.series_mbid)
         )
-        insert into library.series_tree_albums (library_id, album_id, series_mbid, categories)
-        select library_id, album_id, series_mbid, categories from fresh
-        on conflict (library_id, album_id, series_mbid) do update set categories = excluded.categories
-          where library.series_tree_albums.categories is distinct from excluded.categories
+        insert into library.series_tree_albums (library_id, album_id, series_mbid, categories, {places})
+        select library_id, album_id, series_mbid, categories, {places} from fresh
+        on conflict (library_id, album_id, series_mbid) do update set categories = excluded.categories,
+            ({places}) = row({excluded})
+          where (library.series_tree_albums.categories, {stored})
+                is distinct from (excluded.categories, {excluded})
     """
 
 
@@ -135,25 +156,67 @@ _CLEAR_MARKS_SQL = """
 _STATE_SQL = f"""
     with selected as ({_LIBRARY_SQL})
     select selected.library_id, backfill.builder_version, backfill.total_albums, backfill.checked_albums,
-           backfill.completed_at,
+           backfill.completed_at, backfill.served_at,
            (select count(*) from (select 1 from library.series_tree_dirty_albums dirty
                                   where dirty.library_id = selected.library_id limit %(limit)s) waiting) as marks
     from selected
     left join library.series_tree_backfill backfill on backfill.library_id = selected.library_id
 """
+
+
+def _shown_categories_sql(stored: str) -> str:
+    """Whether a row's category set is shown: the gallery's rule, on the stored set."""
+    return f"""(%(category_count)s = 0 or {stored}.categories && %(visible_categories)s::text[]
+           or ({stored}.categories = '{{}}' and 'main_library' = any(%(visible_categories)s::text[])))"""
+
+
 # A library's counts for the shown categories, by series name (the client groups them by kind).
-_TREE_SQL = """
+_TREE_SQL = f"""
     select series.mbid::text as mbid, series.name, coalesce(series.owner_kind, series.computed_kind) as kind,
            series.owner_kind, sum(counts.album_count)::bigint as count
     from library.series_tree_counts counts
     join integration.musicbrainz_series series on series.mbid = counts.series_mbid
     where counts.library_id = %(library_id)s
       and coalesce(series.owner_kind, series.computed_kind) <> 'hidden'
-      and (%(category_count)s = 0 or counts.categories && %(visible_categories)s::text[]
-           or (counts.categories = '{}' and 'main_library' = any(%(visible_categories)s::text[])))
+      and {_shown_categories_sql("counts")}
     group by series.mbid, series.name, series.owner_kind, series.computed_kind
     order by lower(series.name), series.mbid
 """
+# One series, unless it is hidden, with its stored MusicBrainz facts, Wikipedia introduction and count.
+_SERIES_SQL = f"""
+    select series.mbid::text as series_mbid, series.name as series_name, series.series_type,
+           coalesce(series.owner_kind, series.computed_kind) as series_kind,
+           nullif(btrim(series.disambiguation), '') as disambiguation, series.member_count,
+           wikipedia.extract, wikipedia.url,
+           (select coalesce(sum(counts.album_count), 0)::bigint from library.series_tree_counts counts
+            where counts.library_id = %(library_id)s and counts.series_mbid = series.mbid
+              and {_shown_categories_sql("counts")}) as album_count,
+           (select revisions.revision from library.series_tree_revisions revisions
+            where revisions.library_id = %(library_id)s and revisions.series_mbid = series.mbid) as revision
+    from integration.musicbrainz_series series
+    left join integration.musicbrainz_series_wikipedia wikipedia on wikipedia.series_mbid = series.mbid
+    where series.mbid = %(series_mbid)s::uuid
+      and coalesce(series.owner_kind, series.computed_kind) <> 'hidden'
+"""
+_AT_CURSOR = ("(%(year)s::text collate \"C\", %(number)s::integer, %(date)s::text collate \"C\", %(title)s::text,"
+              " %(key)s::text, %(album_id)s::bigint)")
+_PLACE_SQL = f"""
+    select {_PLACE} from library.series_tree_albums
+    where library_id = %(library_id)s and album_id = %(album_id)s and series_mbid = %(series_mbid)s::uuid
+"""
+
+
+def _page_sql(bounds: str) -> str:
+    """The series' shown albums in its order, from series_tree_albums_place_idx."""
+    return f"""
+    select {_PLACE} from library.series_tree_albums stored
+    where stored.library_id = %(library_id)s and stored.series_mbid = %(series_mbid)s::uuid
+      and {_shown_categories_sql("stored")} {bounds}
+    order by {_PLACE}
+    limit %(limit)s
+"""
+
+
 _START_BACKFILL_SQL = """
     insert into library.series_tree_backfill (library_id, builder_version, total_albums, started_at)
     values (%(library_id)s, %(builder_version)s,
@@ -165,7 +228,7 @@ _START_BACKFILL_SQL = """
       where library.series_tree_backfill.builder_version is distinct from excluded.builder_version
 """
 _CLAIM_BACKFILL_SQL = """
-    select builder_version, after_album_key, completed_at from library.series_tree_backfill
+    select builder_version, after_album_key, completed_at, served_at from library.series_tree_backfill
     where library_id = %(library_id)s for update
 """
 _BACKFILL_BATCH_SQL = """
@@ -181,7 +244,8 @@ _BACKFILL_BATCH_SQL = """
 _ADVANCE_BACKFILL_SQL = """
     update library.series_tree_backfill
     set checked_albums = checked_albums + %(checked)s, after_album_key = %(after)s,
-        completed_at = case when %(completed)s then %(observed_at)s end
+        completed_at = case when %(completed)s then %(observed_at)s end,
+        served_at = case when %(completed)s then %(observed_at)s else served_at end
     where library_id = %(library_id)s
     returning total_albums, checked_albums, completed_at
 """
@@ -226,6 +290,11 @@ def drain(connection: Any, *, limit: int = BATCH_SIZE) -> int:
 
 
 def _ready(state: Mapping[str, object]) -> bool:
+    """Whether every album of a series is stored: some backfill finished, though a newer one may still run."""
+    return state.get("served_at") is not None
+
+
+def _backfilled(state: Mapping[str, object]) -> bool:
     return state.get("builder_version") == BUILDER_VERSION and state.get("completed_at") is not None
 
 
@@ -241,32 +310,143 @@ def read_tree(connection: Any, query_params: Mapping[str, object] | None, *,
     counts, after evaluating the few albums marked since (``queue`` hands a larger backlog to the
     background pass); before the backfill completes, ``{"series_sidebar": None, "indexing":
     progress}``, and the pass is queued."""
-    from music_app.services.library_browse_postgres import _root_sidebar_params, _root_sidebar_view_state
-
     with connection.transaction():
-        state = _row(connection.execute(_STATE_SQL, {"limit": INLINE_ALBUM_LIMIT + 1}).fetchone())
+        state = _current_state(connection, queue)
         library_id = state.get("library_id")
         if library_id is None:
             return {"series_sidebar": []}
         if not _ready(state):
-            queue()
             return {"series_sidebar": None, "indexing": _progress(state)}
-        waiting = int(state.get("marks") or 0)
-        if waiting > INLINE_ALBUM_LIMIT:
-            queue()
-        elif waiting and _row(connection.execute(
-                _TRY_LOCK_SQL, {"library_id": library_id}).fetchone()).get("locked"):
-            _drain(connection, library_id, INLINE_ALBUM_LIMIT)
-        rows = connection.execute(_TREE_SQL, {
-            "library_id": library_id, **_root_sidebar_params(_root_sidebar_view_state(query_params or {}))}).fetchall()
+        rows = connection.execute(_TREE_SQL, _shown_params(library_id, query_params)).fetchall()
     return {"series_sidebar": [{**item, "count": int(item["count"])} for item in map(_row, rows)]}
+
+
+def _current_state(connection: Any, queue: Callable[[], None]) -> dict[str, Any]:
+    """The library and its backfill, after evaluating the few albums marked since; ``queue`` takes an unfinished
+    backfill or a larger backlog to the background pass."""
+    state = _row(connection.execute(_STATE_SQL, {"limit": INLINE_ALBUM_LIMIT + 1}).fetchone())
+    library_id = state.get("library_id")
+    waiting = int(state.get("marks") or 0)
+    if library_id is None:
+        return state
+    if not _backfilled(state) or waiting > INLINE_ALBUM_LIMIT:
+        queue()
+    if _ready(state) and 0 < waiting <= INLINE_ALBUM_LIMIT and _row(connection.execute(
+            _TRY_LOCK_SQL, {"library_id": library_id}).fetchone()).get("locked"):
+        _drain(connection, library_id, INLINE_ALBUM_LIMIT)
+    return state
+
+
+def _shown_params(library_id: int, query_params: Mapping[str, object] | None) -> dict[str, object]:
+    from music_app.services.library_browse_postgres import _root_sidebar_params, _root_sidebar_view_state
+
+    return {"library_id": library_id, **_root_sidebar_params(_root_sidebar_view_state(query_params or {}))}
+
+
+class SeriesPagesPending(RuntimeError):
+    """The first backfill has not finished: which albums a series holds is not known yet."""
+
+
+class SeriesPagesChanged(ValueError):
+    """The series' albums or their order changed since the page the cursor ends."""
+
+
+def read_page(connection: Any, series_mbid: str, query_params: Mapping[str, object] | None, *,
+              queue: Callable[[], None] = lambda: None) -> dict[str, object] | None:
+    """One page of a series' gallery: ``series`` (its stored facts and ``album_count``), ``album_ids`` in the
+    series' order and ``gallery_page``. None for a hidden, unknown or empty series.
+
+    ``gallery_cursor`` is the last place shown, in the series as it was then (its revision): after a change of its
+    albums or their order the reading starts again (``SeriesPagesChanged``). A view that shows several pages is read
+    again whole, up to and with the place ``gallery_through`` or the album ``gallery_through_album``: as much as was
+    on screen, never more."""
+    params = query_params or {}
+    cursor = _cursor_place(params.get("gallery_cursor"))
+    with connection.transaction():
+        state = _current_state(connection, queue)
+        library_id = state.get("library_id")
+        if library_id is None:
+            return None
+        if not _ready(state):
+            raise SeriesPagesPending("The series are being prepared.")
+        base = {**_shown_params(library_id, params), "series_mbid": series_mbid}
+        # The revision is read before the page: a change in between restarts the next page, never hides itself.
+        series = _row(connection.execute(_SERIES_SQL, base).fetchone())
+        if not series or not series["album_count"]:
+            return None
+        revision = int(series["revision"] or 0)
+        places: list[tuple] = []
+        after = None
+        if cursor:
+            if cursor[0] != revision:
+                raise SeriesPagesChanged("The series changed; restart required.")
+            after = cursor[1:]
+        elif (through := _through(connection, base, params)) is not None:
+            places = _read_places(connection, base, f"and ({_PLACE}) <= {_AT_CURSOR}", through, None)
+            after = through
+        start = f"and ({_PLACE}) > {_AT_CURSOR}" if after is not None else ""
+        # A view read again needs no more albums, only whether there are any; one more tells it.
+        wanted = max(0, PAGE_SIZE - len(places))
+        following = _read_places(connection, base, start, after, wanted + 1)
+        places += following[:wanted]
+        has_more = len(following) > wanted
+    end = _cursor((revision, *places[-1])) if places else None
+    return {"series": series, "album_ids": [place[-1] for place in places], "gallery_page": {
+        "revision": f"{series_mbid}.{revision}", "page_size": PAGE_SIZE, "has_previous": False, "previous_cursor": None,
+        "has_more": has_more, "next_cursor": end if has_more else None, "end_cursor": end}}
+
+
+def _through(connection: Any, base: Mapping[str, object], params: Mapping[str, object]) -> tuple | None:
+    """The place a view is read again up to: the last one shown, or that of an album of the series."""
+    if (shown := _cursor_place(params.get("gallery_through"))) is not None:
+        return shown[1:]
+    album = str(params.get("gallery_through_album") or "")
+    if not album:
+        return None
+    if not album.isascii() or not album.isdecimal() or len(album) > 18:
+        raise ValueError("Invalid series album.")
+    row = _row(connection.execute(_PLACE_SQL, {**base, "album_id": int(album)}).fetchone())
+    return _place(row) if row else None
+
+
+def _read_places(connection: Any, base: Mapping[str, object], bounds: str, place: tuple | None,
+                 limit: int | None) -> list[tuple]:
+    at = {} if place is None else dict(zip(("year", "number", "date", "title", "key", "album_id"), place))
+    return [_place(_row(row)) for row in connection.execute(
+        _page_sql(bounds), {**base, **at, "limit": limit}).fetchall()]
+
+
+def _place(row: Mapping[str, object]) -> tuple:
+    return (*(row[column] for column in _PLACE_COLUMNS), int(row["album_id"]))
+
+
+def _cursor(place: tuple) -> str:
+    return base64.urlsafe_b64encode(json.dumps(place, ensure_ascii=False).encode()).decode().rstrip("=")
+
+
+def _cursor_place(cursor: object) -> tuple | None:
+    """The revision and the place a cursor names; None without one."""
+    if not cursor:
+        return None
+    try:
+        text = str(cursor)
+        if len(text) > _CURSOR_MAX_LENGTH:
+            raise ValueError
+        place = json.loads(base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True))
+        if not isinstance(place, list) or [type(value) for value in place] != [int, str, int, str, str, str, int] \
+                or not all(abs(place[index]) < limit for index, limit in ((0, 2**63), (2, 2**31), (6, 2**63))) \
+                or any("\0" in value for value in place if isinstance(value, str)):
+            raise ValueError
+    except ValueError as error:  # also a wrong encoding or no JSON
+        raise ValueError("Invalid gallery cursor.") from error
+    return tuple(place)
 
 
 def backfill_batch(connection: Any, *, limit: int = BATCH_SIZE, observed_at: datetime) -> dict[str, object] | None:
     """One keyed batch of the current builder version's one-time backfill: the next album
     decisions in key order are evaluated, and the cursor moves with them in one transaction. Its
-    progress, or None once the completion marker is set (a new builder version starts again,
-    replacing the stored rows)."""
+    progress, or None once the completion marker is set (a new builder version starts again
+    over the stored rows)."""
     limit = max(1, int(limit))
     with connection.transaction():
         library_id = _library_id(connection)
@@ -275,13 +455,13 @@ def backfill_batch(connection: Any, *, limit: int = BATCH_SIZE, observed_at: dat
         connection.execute(_LOCK_SQL, {"library_id": library_id})
         params = {"library_id": library_id, "builder_version": BUILDER_VERSION, "observed_at": observed_at}
         restarted = connection.execute(_START_BACKFILL_SQL, params).rowcount
-        if restarted:
-            # One-time and visible: a new builder version replaces every stored row of the library. It evaluates
-            # every decided album from here on, so the marks made before it are spent; a later change marks again.
+        state = _row(connection.execute(_CLAIM_BACKFILL_SQL, params).fetchone())
+        if restarted and not _ready(state):
+            # Rows no backfill finished are begun again. It evaluates every decided album from here on, so the marks
+            # made before it are spent; a later change marks again. Finished rows stay shown and are filled in place.
             connection.execute("delete from library.series_tree_albums where library_id = %(library_id)s", params)
             connection.execute("delete from library.series_tree_dirty_albums where library_id = %(library_id)s",
                                params)
-        state = _row(connection.execute(_CLAIM_BACKFILL_SQL, params).fetchone())
         if state.get("completed_at") is not None:
             return None
         rows = [_row(row) for row in connection.execute(_BACKFILL_BATCH_SQL, {

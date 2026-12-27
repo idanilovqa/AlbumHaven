@@ -205,6 +205,22 @@ test('GalleryCardInfo shows the album\'s genres on its tracks line: whole compac
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>'] }), /ui-metadata-pill--genre">&lt;b&gt;</);
 });
 
+// Album Details asks for its header labels' size: every pill of the list and its "…" carry it, and nothing compact.
+test('a pill list of the label size draws its pills and its "…" in that size, a card\'s stay compact', () => {
+  const context = loadGalleryCard();
+  const genres = ['folk', 'chamber pop', 'shoegaze', 'ambient', 'post-rock'];
+  const labels = context.buildMetadataPillListHtml(genres, { size: 'label' });
+  assert.match(labels, /data-metadata-pill-size="label"/);
+  assert.equal((labels.match(/ui-metadata-pill--label /g) || []).length, 5, 'four pills and "…"');
+  assert.doesNotMatch(labels, /ui-metadata-pill--compact/);
+  assert.match(labels, /<button type="button" class="ui-metadata-pill ui-metadata-pill--label ui-metadata-pill--gold ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all 5 genres">…<\/button>/);
+  const compact = context.buildMetadataPillListHtml(genres);
+  assert.match(compact, /data-metadata-pill-size="compact"/);
+  assert.doesNotMatch(compact, /ui-metadata-pill--label/);
+  assert.doesNotMatch(context.buildMetadataPillListHtml(genres, { wholeOnly: true, size: 'label' }), /ui-metadata-pill--label/, 'a card line is compact');
+  assert.doesNotMatch(context.buildMetadataPillListHtml(genres, { size: 'huge' }), /ui-metadata-pill--huge/, 'only a known size');
+});
+
 // The fit keeps the leading pills that fit whole and hides the rest; a line too narrow for the first shows none.
 test('a card\'s genre line keeps only the pills that fit whole inside it, and none rather than a cut one', () => {
   const context = loadGalleryCard();

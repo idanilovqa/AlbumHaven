@@ -77,18 +77,20 @@ function galleryArtistGenrePillsHtml(artistMusicBrainz) {
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
-// Metadata pill list (cards, Album Details): compact pills on one line. Album Details shows at most four whole ones, then a
-// "…" pill that opens the rest in a popover anchored to the list, so nothing around it moves or grows. A card
+// Metadata pill list (cards, Album Details): pills on one line, compact on a card and the size of a header label
+// (size: 'label') in Album Details. Album Details shows at most four whole ones, then a "…" pill that opens the
+// rest in a popover anchored to that pill, so nothing around it moves or grows. A card
 // (wholeOnly) shows only as many as its line holds whole, with no "…" and no popover. fitMetadataPillLists takes
 // away what does not fit.
 const METADATA_PILL_LIST_MAX = 4;
 // A card line never holds more compact pills than this, so a card renders no more.
 const METADATA_PILL_LINE_MAX = 8;
-function metadataPillHtml(value, tone) {
-  return `<span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
+const metadataPillSize = (size) => (size === 'label' ? 'label' : 'compact');
+function metadataPillHtml(value, tone, size) {
+  return `<span class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${escapeHtml(tone)} ui-metadata-pill--genre">${escapeHtml(value)}</span>`;
 }
 
-function buildMetadataPillListHtml(values, { className = '', wholeOnly = false } = {}) {
+function buildMetadataPillListHtml(values, { className = '', wholeOnly = false, size = 'compact' } = {}) {
   const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
   if (!names.length) return '';
   const tone = 'gold';
@@ -97,8 +99,8 @@ function buildMetadataPillListHtml(values, { className = '', wholeOnly = false }
     return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-fit="whole">${names.slice(0, METADATA_PILL_LINE_MAX).map((name) => metadataPillHtml(name, tone)).join('')}</div>`;
   }
   // Every list has its "…": the fit shows it for values the line leaves out, or for a first name it ellipsizes.
-  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
-  return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone)).join('')}${more}</div>`;
+  const more = `<button type="button" class="ui-metadata-pill ui-metadata-pill--${metadataPillSize(size)} ui-metadata-pill--${tone} ui-metadata-pill--more" data-metadata-pill-more aria-expanded="false" aria-label="Show all ${names.length} genre${names.length === 1 ? '' : 's'}"${names.length <= METADATA_PILL_LIST_MAX ? ' hidden' : ''}>…</button>`;
+  return `<div class="${listClass}" data-metadata-pill-list data-metadata-pill-tone="${tone}" data-metadata-pill-size="${metadataPillSize(size)}" data-metadata-pill-values="${escapeHtml(JSON.stringify(names))}">${names.slice(0, METADATA_PILL_LIST_MAX).map((name) => metadataPillHtml(name, tone, size)).join('')}${more}</div>`;
 }
 
 // Fits each newly rendered list once: every width is read before any pill is hidden, so a rendered window costs
@@ -152,33 +154,48 @@ function fitMetadataPillLists(root) {
     if (more) more.hidden = (shown >= total && !truncated) || (shown === 0 && moreWidth > width + 0.5);
     if (truncated && shown) list.dataset.metadataPillTruncated = '';
     list.dataset.metadataPillShown = String(shown);
+    bindMetadataPillListReveal(list, more);
   });
 }
 
+// The open list's own dismissal, on the window while it is open so it comes before every page and dialog handler:
+// a press outside the list closes it at once and still acts where it landed; Escape closes it and nothing else, so
+// the dialog under it stays open for the next Escape.
+let metadataPillDismissal = null;
 function closeMetadataPillPopover(list) {
   const popover = list?.querySelector?.(':scope > .ui-metadata-pill-popover');
   if (!popover) return;
   popover.remove();
+  delete list.dataset.metadataPillOpen;
   list.querySelector(':scope > [data-metadata-pill-more]')?.setAttribute('aria-expanded', 'false');
+  if (metadataPillDismissal?.list === list) {
+    window.removeEventListener('pointerdown', metadataPillDismissal.press, true);
+    window.removeEventListener('keydown', metadataPillDismissal.key, true);
+    metadataPillDismissal = null;
+  }
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(popover);
 }
 
-// "…" opens the values the line does not show; a second press, Escape or a press outside closes them.
-// The rest opens below, inside whatever clips the list: it is never taller than the room between the list and that
-// edge, and scrolls when it holds more.
-function fitMetadataPillPopover(list, popover) {
+// The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at
+// the pill's where it would otherwise leave that box; never taller than the room below, scrolling when it holds more.
+function fitMetadataPillPopover(list, popover, button) {
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
-  const edge = clip && clip !== document.body ? clip.getBoundingClientRect() : { bottom: window.innerHeight };
-  const own = (popover.offsetParent || list).getBoundingClientRect();
-  const room = Math.floor(edge.bottom - own.bottom - 8);
+  const edge = clip && clip !== document.body ? clip.getBoundingClientRect()
+    : { left: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight };
+  const origin = (popover.offsetParent || list).getBoundingClientRect();
+  const anchor = button.getBoundingClientRect();
+  const width = popover.getBoundingClientRect().width;
+  const left = anchor.left + width <= edge.right - 8 ? anchor.left : Math.max(edge.left + 8, anchor.right - width);
+  popover.style.left = `${left - origin.left}px`;
+  const room = Math.floor(edge.bottom - origin.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
 }
 
-function toggleMetadataPillPopover(button) {
+// how: 'pinned' (a press on "…": stays until dismissed) or 'reveal' (hover or keyboard focus: also closes on leave).
+function openMetadataPillPopover(button, how) {
   const list = button?.closest?.('[data-metadata-pill-list]');
-  if (!list) return;
-  if (list.querySelector(':scope > .ui-metadata-pill-popover')) { closeMetadataPillPopover(list); return; }
+  if (!list || list.querySelector(':scope > .ui-metadata-pill-popover')) return;
   const values = JSON.parse(list.dataset.metadataPillValues || '[]');
   const shown = list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more]):not([hidden])').length
     - (list.hasAttribute('data-metadata-pill-truncated') ? 1 : 0);
@@ -186,11 +203,48 @@ function toggleMetadataPillPopover(button) {
   popover.className = 'ui-metadata-pill-popover';
   popover.setAttribute('role', 'group');
   popover.setAttribute('aria-label', 'More genres');
-  popover.innerHTML = values.slice(shown).map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold')).join('');
+  popover.innerHTML = values.slice(shown)
+    .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
-  fitMetadataPillPopover(list, popover);
+  fitMetadataPillPopover(list, popover, button);
+  list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
+  if (metadataPillDismissal) closeMetadataPillPopover(metadataPillDismissal.list);
+  metadataPillDismissal = {
+    list,
+    press: (event) => { if (!list.contains(event.target)) closeMetadataPillPopover(list); },
+    key: (event) => {
+      if (event.key !== 'Escape') return;
+      // A list that left the page with its dialog takes no key from what is on screen now.
+      if (list.isConnected) { event.preventDefault(); event.stopImmediatePropagation(); }
+      closeMetadataPillPopover(list);
+    },
+  };
+  window.addEventListener('pointerdown', metadataPillDismissal.press, true);
+  window.addEventListener('keydown', metadataPillDismissal.key, true);
+}
+
+// A press on "…" keeps open what hover or focus revealed; a press on a kept-open list closes it.
+function toggleMetadataPillPopover(button) {
+  const list = button?.closest?.('[data-metadata-pill-list]');
+  if (!list) return;
+  if (!list.dataset.metadataPillOpen) openMetadataPillPopover(button, 'pinned');
+  else if (list.dataset.metadataPillOpen === 'pinned') closeMetadataPillPopover(list);
+  else list.dataset.metadataPillOpen = 'pinned';
+}
+
+// Hover over "…" and keyboard focus on it reveal the rest; leaving the list (its "…", pills and open rest) with the
+// pointer, or with the focus, closes what was only revealed, at once. Bound once per list, when it is fitted.
+const metadataPillRevealBound = new WeakSet();
+function bindMetadataPillListReveal(list, more) {
+  if (!more || metadataPillRevealBound.has(list)) return;
+  metadataPillRevealBound.add(list);
+  const closeRevealed = () => { if (list.dataset.metadataPillOpen === 'reveal') closeMetadataPillPopover(list); };
+  more.addEventListener('mouseenter', () => openMetadataPillPopover(more, 'reveal'));
+  more.addEventListener('focus', () => { if (more.matches(':focus-visible')) openMetadataPillPopover(more, 'reveal'); });
+  list.addEventListener('mouseleave', closeRevealed);
+  list.addEventListener('focusout', (event) => { if (!list.contains(event.relatedTarget)) closeRevealed(); });
 }
 
 function openMetadataPillList(root) {
@@ -233,15 +287,6 @@ function isHtmlAroundMetadataPillList(root, [before, after]) {
   if (!list || after === undefined) return !list && after === undefined && html === before;
   return html.length === before.length + list.outerHTML.length + after.length
     && html.startsWith(before) && html.endsWith(after);
-}
-
-// Escape closes an open "…" list and returns focus to its "…"; true when one was open.
-function closeOpenMetadataPillPopover() {
-  const list = openMetadataPillList(document);
-  if (!list) return false;
-  closeMetadataPillPopover(list);
-  list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
-  return true;
 }
 
 // The gallery bar wraps each pill for its header fit.

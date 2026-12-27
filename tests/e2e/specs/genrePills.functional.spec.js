@@ -1,7 +1,7 @@
 // FTC-GENRE-PILLS-001/002: an album's MusicBrainz genres as genre pills, through the real UI.
 // - A card shows only the compact pills its line holds whole, with no "…" and nothing over the cover; a line too
 //   narrow for the first genre shows none rather than a cut one.
-// - The Album Details header and the phone block under the cover show at most four compact pills on one line, then a
+// - The Album Details header and the phone block under the cover show at most four pills of their labels' size on one line, then a
 //   "…" pill. The "…" opens the rest as an overlay: nothing on the page moves.
 // - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
 //   genres is as tall as one without.
@@ -31,13 +31,13 @@ function expectCardLine(read, genres) {
   expect(read.popover).toBeNull();
 }
 
-// An Album Details list shows a leading run of the genres in compact pills, then "…"; its popover holds every genre
+// An Album Details list shows a leading run of the genres in pills of its labels' size, then "…"; its popover holds every genre
 // the line leaves out.
 function expectDetailsList(read, genres) {
   expect(read.pills.length).toBeGreaterThan(0);
   expect(read.pills.length).toBeLessThanOrEqual(MAX_PILLS);
   expect(read.pills).toEqual(genres.slice(0, read.pills.length));
-  expect(read.compact).toBe(true);
+  expect(read.label).toBe(true);
   expect(new Set(read.tops).size, 'the pills stay on one line').toBe(1);
   expect(read.more).toBe('…');
 }
@@ -109,6 +109,22 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           expectDetailsList(await pills.readList(header), EVERY_GENRE);
           const open = await expectRestInPopover(pills, header, EVERY_GENRE);
           expect(open.popoverBox.top, 'the rest opens below the header').toBeGreaterThanOrEqual(open.box.bottom - 1);
+        });
+
+        await stepLogger.step('Every label on the header line has the type label\'s height and shares one centre with the others', async () => {
+          const line = await pills.readAlbumDetailsLabelLine();
+          const kinds = line.map((item) => item.kind);
+          expect(kinds).toContain('type');
+          expect(kinds.filter((kind) => kind === 'genre').length).toBeGreaterThanOrEqual(2);
+          expect(kinds).toContain('more');
+          const type = line.find((item) => item.kind === 'type');
+          expect(type.height).toBeGreaterThan(0);
+          for (const label of line.filter((item) => item.kind !== 'year')) {
+            expect(label.height, `${label.kind}: the type label's height`).toBe(type.height);
+          }
+          // A label's box and its text share the line's centre; the year is text alone.
+          const centres = line.flatMap((item) => (item.kind === 'year' ? [item.textCentre] : [item.centre, item.textCentre]));
+          expect(Math.max(...centres) - Math.min(...centres), `one centre for ${kinds.join(', ')}`).toBeLessThanOrEqual(1);
         });
       } finally {
         await removeGenrePillsFixture();

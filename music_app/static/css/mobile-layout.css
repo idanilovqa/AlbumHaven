@@ -328,7 +328,7 @@
   .mobile-album-identity .album-details-header__secondary { display: block; font-size: 12px; line-height: 1.5; margin-top: 3px; overflow-wrap: anywhere; text-align: inherit; }
   /* Approved A and B have different action placement; the table is untouched. */
   .shell-main-surface.has-mobile-page { position: relative; }
-  .mobile-page-header[data-inline-album-layout="true"] { position: absolute; inset: 0 12px auto; z-index: 3; padding: 14px 0; background: var(--appearance-main-surface, var(--bg)); }
+  .mobile-page-header[data-inline-album-layout="true"] { position: absolute; inset: 0 12px auto; z-index: 3; padding: var(--app-page-header-top) 0 6px; background: var(--appearance-main-surface, var(--bg)); }
   .mobile-page-header[data-inline-album-layout="true"][data-album-identity-in-body="true"] { visibility: hidden; pointer-events: none; }
   .mobile-album-overview { flex: 0 0 auto; display: grid; align-items: start; gap: 12px; min-width: 0; width: 100%; }
   .mobile-album-overview__rail { grid-column: 1; grid-row: 1; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 32px; }
@@ -586,9 +586,7 @@
   #utility-modal.is-mobile-page[data-active-tab="loops"][data-mobile-loop-view="song"] .utility-sidebar,
   #utility-modal.is-mobile-page[data-active-tab="loops"][data-mobile-loop-view="song"] .utility-loop-detail-header { display: none; }
   #mobile-page-header[data-loop-song="true"] #mobile-settings-button { display: none; }
-  #mobile-page-header .mobile-loop-page-cover { position: static; width: 56px; height: 56px; flex: 0 0 56px; }
-  #mobile-page-header[data-loop-song="true"] .gallery-bar__title { min-height: 0; font-size: 17px; }
-  #mobile-page-header[data-loop-song="true"] .gallery-bar__summary { margin-top: 3px; font-size: 11px; line-height: 1.4; }
+  #mobile-page-header .mobile-loop-page-cover { position: static; width: 40px; height: 40px; flex: 0 0 40px; }
   #utility-modal.is-mobile-page .utility-loop-detail-header { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; padding: 12px 0; align-items: center; }
   #utility-modal.is-mobile-page .utility-detail-cover.utility-loop-sticky-cover { width: 56px; height: 56px; flex-basis: 56px; }
   .is-mobile-page .utility-loop-detail-header .utility-detail-title { margin: 0 0 2px; font-size: 15px; }
@@ -650,22 +648,26 @@
   /* Owner (2026-11-16): one phone GalleryBar for every header (Gallery, Settings, Album Details, Loose Tracks,
      collections, Cover Look Up). Slots, left to right: hamburger, Back, artbox, title (+ i), actions. The buttons,
      the i and the actions sit on the title line; tags and the summary sit on the line below. The actions stay on
-     the title line unless the title needs the room. An empty slot takes no space; spacing lives here only. */
+     the title line unless the title needs the room. An empty slot takes no space; spacing lives here only.
+     The two text lines stand where Album Details has them, on every screen: no page sets a line, a font size or an
+     offset of its own, or the text jumps from screen to screen (phoneHeaderTitlePosition.spec.js reads them all). */
   [data-gallery-bar-layout="mobile-primary"] {
+    --gallery-bar-title-line: 22px;
     display: grid;
+    grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(16px, auto);
     grid-template-columns: [menu] auto [back] auto [art] auto [text] minmax(0, 1fr) [actions] auto [end];
     align-items: start; gap: 2px 0; padding-bottom: 6px;
   }
   [data-gallery-bar-layout="mobile-primary"] > .gallery-bar__context { display: contents; }
   /* Hit areas remain 40px; they must not create a 40px text row above the counts. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__title {
-    grid-column: text; grid-row: 1; min-height: var(--gallery-bar-title-line, 24px);
-    line-height: var(--gallery-bar-title-line, 24px); align-items: center; gap: 4px;
+    grid-column: text; grid-row: 1; min-height: var(--gallery-bar-title-line);
+    line-height: var(--gallery-bar-title-line); align-items: center; gap: 4px;
   }
   /* 40px hit areas are centred on the title line without making it taller. */
   [data-gallery-bar-layout="mobile-primary"] > :is(.mobile-bar-action, .page-gallery-bar__back) {
     grid-row: 1; inline-size: 40px; min-inline-size: 40px;
-    margin-block: calc((var(--gallery-bar-title-line, 24px) - 40px) / 2); margin-inline-end: 6px;
+    margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2); margin-inline-end: 6px;
   }
   [data-gallery-bar-layout="mobile-primary"] > .mobile-bar-action:not(.page-gallery-bar__back) { grid-column: menu; }
   [data-gallery-bar-layout="mobile-primary"] > .page-gallery-bar__back { grid-column: back; }
@@ -674,12 +676,12 @@
   }
   /* Owner (MOBILE-SETTINGS-HEADER 4): the i sits right after the name; its 40px hit area overlaps the gaps. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__title .gallery-info-button {
-    margin-block: -8px; margin-inline: -12px -8px;
+    margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2); margin-inline: -12px -8px;
   }
   .family-artist-header > .gallery-info-button { margin-inline-start: -8px; }
   /* Owner (MOBILE-SETTINGS-HEADER 2): the subtext sits right under the title, as on the Gallery header. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__summary {
-    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: -4px 0 0;
+    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: -4px 0 0; line-height: 14px;
   }
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__context > .album-details-cover-source-markers {
     grid-column: text / end; grid-row: 3;
@@ -688,13 +690,13 @@
      the slot is exactly one title line tall and centres its overflowing buttons on it. */
   [data-gallery-bar-layout="mobile-primary"] > .gallery-bar__actions {
     grid-column: actions; grid-row: 1; justify-self: end; align-self: start;
-    block-size: var(--gallery-bar-title-line, 24px); align-items: center; overflow: visible; margin: 0;
+    block-size: var(--gallery-bar-title-line); align-items: center; overflow: visible; margin: 0;
   }
   /* Non-artist contexts may wrap. Artist headers stay two lines and move controls to row two first. */
   [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"] .gallery-bar__title { grid-row: 1; align-items: center; }
   [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"]:not(.is-name-wrapping) .gallery-bar__title { grid-column: text; }
 [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"].is-controls-below .gallery-bar__title { grid-column: text / end; }
-  /* Owner (11-09): the 40px buttons sit on the 24px title line without making it taller, so the count follows the
+  /* The 40px buttons sit on the title line without making it taller, so the count follows the
      title as closely as on web. */
   /* Owner (MOBILE-SETTINGS-HEADER 3): the buttons' top edge stays inside the header surface. */
   [data-gallery-bar-instance="gallery"][data-gallery-bar-layout="mobile-primary"]:not(.is-name-wrapping):not(.is-controls-below) > .gallery-bar__actions { grid-row: 1; margin-block: 4px -4px; }
@@ -702,12 +704,12 @@
   /* Owner (ARTIST-HEADER-LABELS, BUGFIX-17, 2026-11-24): exactly two lines. Line one: the name, the i and the whole
      country, centred on one line. Line two: the count under the name, a fat dot and only the top genre. Controls move
      to line two before the name is ellipsized; a genre that does not fit is dropped whole, never cut. */
-  [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] { grid-template-rows: 24px auto; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary {
     /* Owner (2026-11-18): labels stop before the title-line buttons; they never run underneath them. */
     display: flex; grid-column: text / actions; grid-row: 2; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;
     margin-inline-end: 8px;
-    margin-top: -4px; color: var(--muted); font-size: 12px; line-height: 20px; white-space: nowrap; overflow: hidden;
+    min-height: 20px; align-self: start;
+    margin-top: -4px; color: var(--muted); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden;
   }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }
@@ -865,21 +867,13 @@
   .mobile-page-header[data-gallery-bar-layout="mobile-primary"] :is(.gallery-bar__title, .gallery-bar__summary) {
     display: flex; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  /* The pinned album identity is two compact lines beside the 40px artwork.
-     Do not reserve the generic toolbar title's 40px minimum above its metadata. */
-  .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) { --gallery-bar-title-line: 22px; }
-  .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-title {
-    display: block; min-height: 0; line-height: 22px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  /* A long title ends in an ellipsis, which a flex title cannot draw. */
+  .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title { display: block; }
   /* One line for a title and its edition: the title shortens first. */
   .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-title.has-edition,
   .album-card[data-gallery-display="list"] .gallery-card-info--edition .album-title-button [data-gallery-metadata-text] { display: flex; gap: .25em; max-width: 100%; animation: none; }
   :is(#mobile-page-title > .album-details-header__name, .album-card[data-gallery-display="list"] .gallery-card__title-name) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   :is(#mobile-page-title > .album-details-header__edition, .album-card[data-gallery-display="list"] .gallery-card__edition) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
-  .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-summary {
-    line-height: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
 
   .album-card .gallery-card-info { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-content: start; align-items: center; }
   .album-card .gallery-card-info > .album-title { grid-column: 1 / -1; grid-row: 1; margin: 0; min-width: 0; }

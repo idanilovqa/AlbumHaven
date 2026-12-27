@@ -203,6 +203,22 @@ export class MobileLayoutPage {
     };
   }
 
+  /** Frame-recorder probes of the side bar while it collapses: the expanded panel, its heading, tree and rows,
+   *  and the marked button of the collapsed rail. */
+  get sideBarCollapseProbes() {
+    return {
+      panel: { selector: '#artist-tree-expanded' },
+      heading: { selector: '#library-navigation-heading', text: true },
+      tree: { selector: '#sidebar-list', attributes: ['data-navigation-tree'] },
+      rows: { selector: '#sidebar-list [data-navigation-tree-item], #sidebar-list .artist-link', count: true, text: true },
+      marked: {
+        selector: '#shell-navigation-compact [data-library-navigation-mode][aria-pressed="true"]',
+        count: true,
+        attributes: ['data-library-navigation-mode'],
+      },
+    };
+  }
+
   /** The phone Artists panel's Loose Tracks tab, which carries the search dot for loose-track matches. */
   get looseTracksTabSelector() {
     // The Loose Tracks search dot rides the Custom Collections view button, whose tree holds Loose Tracks.

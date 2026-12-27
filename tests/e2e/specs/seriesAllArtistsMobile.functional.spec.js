@@ -15,6 +15,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { expectSeriesTreeAnswers, orderSeriesAlbums, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
+import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 
 const tag = { tag: '@area:series' };
 
@@ -279,32 +280,6 @@ test.describe('FTC-MBID-040 a series chosen from a Loose Tracks page', () => {
     });
 });
 
-// Records, from now on, every change of the panel's heading and rows made while the panel is on screen, and every
-// collapsed-rail view button that becomes the pressed one.
-function watchSideBarCollapse(page) {
-  return page.evaluate(() => {
-    const panel = document.getElementById('artist-tree-expanded');
-    const heading = document.getElementById('library-navigation-heading');
-    const list = document.getElementById('sidebar-list');
-    const seen = { content: [], pressed: [] };
-    const shown = () => !panel.hidden && panel.getClientRects().length > 0;
-    const content = new MutationObserver(() => {
-      if (shown()) seen.content.push(`${heading.textContent}|${list.dataset.navigationTree}`);
-    });
-    content.observe(heading, { childList: true, characterData: true, subtree: true });
-    content.observe(list, { childList: true, attributes: true, attributeFilter: ['data-navigation-tree'] });
-    const pressed = new MutationObserver((records) => records.forEach((record) => {
-      if (record.target.getAttribute('aria-pressed') === 'true' && record.oldValue !== 'true') {
-        seen.pressed.push(record.target.getAttribute('data-library-navigation-mode'));
-      }
-    }));
-    document.querySelectorAll('#shell-navigation-compact [data-library-navigation-mode]').forEach((button) => {
-      pressed.observe(button, { attributes: true, attributeFilter: ['aria-pressed'], attributeOldValue: true });
-    });
-    window.sideBarCollapseSeen = seen;
-  });
-}
-
 test.describe('FTC-MBID-041 desktop side bar collapse over a browsed tree', () => {
   test('FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once', tag,
     async ({ navigationPanelActions, page, stepLogger }) => {
@@ -326,14 +301,20 @@ test.describe('FTC-MBID-041 desktop side bar collapse over a browsed tree', () =
           await expect(mobile.allArtistsTreeEntry).toBeVisible();
         });
         await stepLogger.step('Collapse: the panel keeps the Artists tree while it shows, and Series becomes the marked button once', async () => {
-          await watchSideBarCollapse(page);
+          const recorder = await startFrameStateRecorder(page, mobile.sideBarCollapseProbes);
           await navigationPanelActions.setArtistTreeFolded(true);
           await expect(mobile.collapsedRailViewButton('series')).toHaveAttribute('aria-pressed', 'true');
           await expect(mobile.collapsedRailViewButton('artists')).toHaveAttribute('aria-pressed', 'false');
           await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'series');
-          const seen = await page.evaluate(() => window.sideBarCollapseSeen);
-          expect(seen.content, 'the heading and rows did not change while the panel was on screen').toEqual([]);
-          expect(seen.pressed, 'the marked rail button changed once, to Series').toEqual(['series']);
+          const frames = await recorder.finish();
+          const shown = frames.filter(({ state }) => state.panel.visible).map(({ state }) => (
+            `${state.heading.text}|${state.tree['data-navigation-tree']}|${state.rows.count}|${state.rows.text}`));
+          expect(shown.length, 'the panel was on screen when the recording began').toBeGreaterThan(0);
+          expect([...new Set(shown)].slice(1), 'the heading and rows did not change while the panel was on screen').toEqual([]);
+          const marked = frames.map(({ state }) => state.marked['data-library-navigation-mode'] ?? null);
+          expect(Math.max(...frames.map(({ state }) => state.marked.count)), 'one rail button is marked at a time').toBeLessThanOrEqual(1);
+          expect(marked.filter((mode, index) => index > 0 && mode && mode !== marked[index - 1]),
+            'the marked rail button changed once, to Series').toEqual(['series']);
         });
         await stepLogger.step('The series gallery stayed, and the expanded side bar shows the Series tree with its series marked', async () => {
           await expect(mobile.galleryBar).toHaveAttribute('data-gallery-context-kind', 'series');

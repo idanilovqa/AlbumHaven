@@ -1,7 +1,7 @@
 """What MusicBrainz says of one loose track (Delivery 2, 0761).
 
-A loose track is matched by itself: by its named album and its place there, else by its artist's recording of that
-title. A title and a length alone fit many releases, so the rules are stricter than an album's, where the other songs
+A loose track is matched by itself: by its named album and its song there, else by its artist's recording of that
+title. The album tag is trusted, also where it is spelled nearly right. A title and a length alone fit many releases, so the rules are stricter than an album's, where the other songs
 agree too: the length is known on both sides, the title agrees, and both name the same version. The track stays a
 loose track whatever is found (``album_local_membership.keeps_loose_album``); no album decision is stored for it.
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
-from music_app.services.musicbrainz_evidence import _misspelt_with_its_length, version_kinds
+from music_app.services.musicbrainz_evidence import _misspelt_with_its_length, title_agreement, version_kinds
 from music_app.services.musicbrainz_track_order import same_track_title
 
 # Seconds a file and a recording may differ: up to the first the match is certain, up to the second it waits for a
@@ -25,29 +25,65 @@ def decide_loose_track(track: Mapping[str, object], *, recordings: Iterable[Mapp
                        editions: Iterable[Mapping[str, object]] = ()) -> dict[str, object]:
     """The ``state`` of one loose track ("certain", "review" or "none") with the ``title`` and the ``album`` to
     write, each None where the tag stays. ``editions``: those of the album the file names, each with its ``tracks``
-    (title, length in ms); ``recordings``: the artist's recordings of the title, for a file naming no album, each
-    with its ``length`` and the ``releases`` it is on."""
-    if str(track.get("album") or "").strip():
-        return _of_its_album(track, editions)
+    (title, length in ms), and ``near``, the album's title, where the tag spells it otherwise; ``recordings``: the
+    artist's recordings of the title, each with its ``length`` and the ``releases`` it is on. The named album decides
+    where it holds the song; a file naming none, or one that does not, is its artist's recording."""
+    album = str(track.get("album") or "").strip()
+    held = _of_its_album(track, editions) if album else None
+    if held:
+        return held
     fitting = [(apart, recording) for recording in recordings
                if (apart := _fits(track, recording)) is not None]
     if not fitting:
         return dict(_NOTHING)
     certain = [recording for apart, recording in fitting if apart <= CERTAIN_SECONDS]
     chosen = certain or [recording for _apart, recording in fitting]
-    return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen),
-            "album": _one_album(chosen)}
+    filled = _one_album(chosen) if not album else None
+    if album:
+        named = [(recording, title, how) for recording in chosen for title, how in _named_groups(album, recording)]
+        chosen = [recording for recording, _title, _how in named] or chosen
+        filled = _one_text(title for _recording, title, _how in named) \
+            if certain and named and all(how != "exact" for _recording, _title, how in named) else None
+    return {"state": "certain" if certain else "review", "title": _one_spelling(track, chosen), "album": filled}
 
 
-def _of_its_album(track: Mapping[str, object], editions: Iterable[Mapping[str, object]]) -> dict[str, object]:
-    songs = []
+def _of_its_album(track: Mapping[str, object], editions: Iterable[Mapping[str, object]]) -> dict[str, object] | None:
+    """The track as the song of the album it names; None where no edition holds the song. Up to ``REVIEW_SECONDS``
+    off it waits for a person, but not on an album only spelled nearly so."""
+    certain, waiting = [], []
     for edition in editions:
-        held = [song for song in edition.get("tracks") or []
-                if (apart := _fits(track, song)) is not None and apart <= CERTAIN_SECONDS]
-        if len(held) > 1:  # Two songs of one edition fit: which one the file is, is not known.
-            return dict(_NOTHING)
-        songs.extend(held)
-    return {"state": "certain", "title": _one_spelling(track, songs), "album": None} if songs else dict(_NOTHING)
+        held = [(apart, song) for song in edition.get("tracks") or [] if (apart := _fits(track, song)) is not None]
+        close = [song for apart, song in held if apart <= CERTAIN_SECONDS]
+        if len(close) > 1 or not close and len(held) > 1:
+            return dict(_NOTHING)  # Two songs of one edition fit: which one the file is, is not known.
+        if close:
+            certain.append((edition.get("near"), close[0]))
+        elif held and not edition.get("near"):
+            waiting.append((None, held[0][1]))
+    songs = certain or waiting
+    if not songs:
+        return None
+    names = [near for near, _song in songs]
+    return {"state": "certain" if certain else "review", "title": _one_spelling(track, [song for _near, song in songs]),
+            "album": _one_text(names) if all(names) else None}
+
+
+def _named_groups(album: str, recording: Mapping[str, object]) -> list[tuple[str, str]]:
+    """The release groups a recording is on that the album tag names, each title with how it agrees."""
+    titles = {str((release.get("release_group") or {}).get("title") or "") for release in recording.get("releases") or []}
+    return [(title, how) for title in sorted(titles) if title and (how := _names_album(album, title))]
+
+
+def _names_album(album: str, title: object) -> str | None:
+    """How an album tag names a release group's title: "exact", "fuzzy" or "typo"; None where it does not. A title
+    that only holds the other's words is another album."""
+    how = title_agreement(album, title)
+    return how if how in {"exact", "fuzzy", "typo"} else None
+
+
+def _one_text(values: Iterable[object]) -> str | None:
+    found = {str(value) for value in values}
+    return found.pop() if len(found) == 1 else None
 
 
 def _fits(track: Mapping[str, object], remote: Mapping[str, object]) -> float | None:
@@ -89,36 +125,48 @@ def _one_album(recordings: Iterable[Mapping[str, object]]) -> str | None:
 JOB_KIND = "musicbrainz_loose_track"
 # Raised when the rules above change what is decided, so every stored match is asked again.
 LOOSE_TRACK_MATCHER_VERSION = 1
-# Release groups of the named album whose editions are read: more of one exact title is no certain album.
-_MAX_ALBUM_GROUPS = 1
+# Release groups of the named album whose editions are read: an album and its single may share the title.
+_MAX_ALBUM_GROUPS = 3
+_ANSWERED = frozenset({"complete", "not_found", None})
 
 
-def search_evidence(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
-    """What ``decide_loose_track`` needs for ``track`` (its title, artist, album and ``artist_mbid``), asked of
-    MusicBrainz: the provider's classification ("complete" also where nothing was found) and the evidence."""
-    from music_app.services.musicbrainz_evidence import fold
+def match_loose_track(track: Mapping[str, object], client) -> tuple[str, dict[str, object]]:
+    """What MusicBrainz says of ``track`` (its title, artist, album and ``artist_mbid``): the provider's classification
+    ("complete" also where nothing was found) and the decision. The album the file names is asked first; its artist's
+    recordings where the file names none or that album does not hold the song."""
+    if str(track.get("album") or "").strip():
+        classification, editions = _named_editions(track, client)
+        if classification != "complete":
+            return classification, dict(_NOTHING)
+        held = _of_its_album(track, editions)
+        if held:
+            return "complete", held
+    found = client.search_recordings(track.get("title"), [track.get("artist_mbid")])
+    if found.get("classification") not in _ANSWERED and not found.get("recordings"):
+        return str(found.get("classification")), dict(_NOTHING)
+    return "complete", decide_loose_track(track, recordings=found.get("recordings") or [])
 
+
+def _named_editions(track: Mapping[str, object], client) -> tuple[str, list[dict[str, object]]]:
+    """The editions of the artist's release groups the album tag names: those of its very title, else those spelled
+    nearly so (``near``)."""
     album = str(track.get("album") or "").strip()
-    if not album:
-        found = client.search_recordings(track.get("title"), [track.get("artist_mbid")])
-        if found.get("classification") not in {"complete", "not_found", None} and not found.get("recordings"):
-            return str(found.get("classification")), {}
-        return "complete", {"recordings": found.get("recordings") or []}
     found = client.search_release_groups(album, track.get("artist"))
-    if found.get("classification") not in {"complete", "not_found"}:
-        return str(found.get("classification")), {}
-    groups = [group for group in found.get("release_groups") or []
-              if fold(group.get("title")) == fold(album)
-              and any(credit.get("artist_mbid") == track.get("artist_mbid") for credit in group.get("credits") or [])]
-    if len(groups) != _MAX_ALBUM_GROUPS:
-        return "complete", {"editions": []}
-    listing = client.release_group_editions(groups[0]["id"])
-    if listing.get("classification") not in {"complete", "not_found"}:
-        return str(listing.get("classification")), {}
-    return "complete", {"editions": [
-        {"title": release.get("title"),
-         "tracks": [song for medium in release.get("media") or [] for song in medium.get("tracks") or []]}
-        for release in listing.get("releases") or []]}
+    if found.get("classification") not in _ANSWERED:
+        return str(found.get("classification")), []
+    named = [(group, _names_album(album, group.get("title"))) for group in found.get("release_groups") or []
+             if any(credit.get("artist_mbid") == track.get("artist_mbid") for credit in group.get("credits") or [])]
+    groups = [(group, None) for group, how in named if how == "exact"] \
+        or [(group, group.get("title")) for group, how in named if how]
+    editions = []
+    for group, near in groups[:_MAX_ALBUM_GROUPS]:
+        listing = client.release_group_editions(group["id"])
+        if listing.get("classification") not in _ANSWERED:
+            return str(listing.get("classification")), []
+        editions.extend({"near": near, "tracks": [song for medium in release.get("media") or []
+                                                  for song in medium.get("tracks") or []]}
+                        for release in listing.get("releases") or [])
+    return "complete", editions
 
 
 def skipped_reason(track: Mapping[str, object]) -> str | None:
@@ -136,8 +184,8 @@ def skipped_reason(track: Mapping[str, object]) -> str | None:
 
 
 class LooseTrackProcessor:
-    """One job a step: claim, read the track by key, ask MusicBrainz, store what is certain. Nothing is written to
-    a file here."""
+    """One job a step: claim, read the track by key, ask MusicBrainz, store what is certain. With no job left, the
+    tracks asked longest ago are queued again (``queue_due``). Nothing is written to a file here."""
 
     def __init__(self, *, jobs, client, now) -> None:
         self._jobs, self._client, self._now = jobs, client, now
@@ -146,7 +194,12 @@ class LooseTrackProcessor:
         from music_app.services.enrichment_job_leases import RENEWED_LEASE
         from music_app.services.musicbrainz_enrichment import retry_delay
 
-        job = self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE)
+        def claim():
+            return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE)
+
+        job = claim()
+        if not job and self._jobs.queue_due(observed_at=self._now()):
+            job = claim()
         if not job:
             return {"processed": False}
         job_id = int(job["id"])
@@ -158,6 +211,8 @@ class LooseTrackProcessor:
 
         track = self._jobs.load(job_id=job_id, worker_id=worker_id)
         if not track or not track.get("loose"):
+            if track:
+                self._jobs.asked(track, observed_at=self._now())
             return finish("succeeded", "not_loose")
         if track.get("compared"):
             return finish("succeeded", "unchanged")
@@ -165,13 +220,13 @@ class LooseTrackProcessor:
         if reason:
             self._jobs.store(track, dict(_NOTHING), reason=reason, observed_at=self._now())
             return finish("succeeded", reason)
-        classification, evidence = search_evidence(track, self._client)
+        classification, decision = match_loose_track(track, self._client)
         if classification != "complete":
             delay = retry_delay(classification, attempt_count=int(job.get("attempt_count") or 1))
             if delay is None:
+                self._jobs.asked(track, observed_at=self._now())
                 return finish("exhausted", classification)
             return finish("retry_wait", classification, retry_at=self._now() + delay)
-        decision = decide_loose_track(track, **evidence)
         self._jobs.store(track, decision, reason="matched" if decision["state"] != "none" else "no_certain_song",
                          observed_at=self._now())
         return finish("succeeded", str(decision["state"]))

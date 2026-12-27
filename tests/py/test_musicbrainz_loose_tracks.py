@@ -106,6 +106,37 @@ def test_a_named_album_without_the_song_decides_nothing():
     assert _decide(_track(album="Salt Roads"), editions=[_edition(("Low Water", 200))]) == ("none", None, None)
 
 
+@pytest.mark.parametrize(("seconds", "state"), [(203, "certain"), (204, "review"), (215, "review"), (216, "none")])
+def test_a_song_some_seconds_off_on_its_named_album_waits_for_a_person(seconds, state):
+    editions = [_edition(("Harbour Glass", 200), ("Low Water", 210))]
+    assert _decide(_track(seconds=seconds, album="Salt Roads"), editions=editions)[0] == state
+
+
+def test_an_album_named_nearly_right_is_corrected_with_its_song_only_where_the_length_agrees():
+    near = {**_edition(("Harbour Glass", 200)), "near": "Salt Roads"}
+    assert _decide(_track("Harbuor Glass", album="Salt Raods"), editions=[near]) == (
+        "certain", "Harbour Glass", "Salt Roads")
+    assert _decide(_track("Harbour Glass", 209, album="Salt Raods"), editions=[near]) == ("none", None, None)
+    other = {**near, "near": "Salt Rods"}
+    assert _decide(_track(album="Salt Raods"), editions=[near, other]) == ("certain", None, None), "two albums, no name"
+
+
+def test_a_song_its_named_album_does_not_hold_is_looked_for_among_the_artists_recordings():
+    editions = [_edition(("Low Water", 200))]
+    elsewhere = _recording(releases=(_on("Second Tide", ALBUM),))
+    assert _decide(_track("Harbuor Glass", album="Salt Roads"), editions=editions, recordings=[elsewhere]) == (
+        "certain", "Harbour Glass", None), "the album tag stays"
+    both = [_recording("Harbour Glasz", releases=(_on("Second Tide", ALBUM),)), _recording()]
+    assert _decide(_track("Harbuor Glass", album="Salt Raods"), recordings=both) == (
+        "certain", "Harbour Glass", "Salt Roads"), "the recording on the album the tag nearly names"
+
+
+def test_two_fitting_songs_of_the_named_album_are_not_settled_by_a_recording():
+    editions = [_edition(("Harbour Glass", 200), ("Harbour Glass", 201))]
+    assert _decide(_track("Harbuor Glass", album="Salt Roads"), editions=editions, recordings=[_recording()]) == (
+        "none", None, None)
+
+
 # -- the search keeps what the decision needs --------------------------------------------------------------------------
 def test_a_recording_search_keeps_lengths_and_what_its_releases_are(monkeypatch):
     from music_app.services.musicbrainz_client import MusicBrainzClient
@@ -130,10 +161,20 @@ def test_a_recording_search_keeps_lengths_and_what_its_releases_are(monkeypatch)
 # -- the lane -----------------------------------------------------------------------------------------------------------
 class _Jobs:
     def __init__(self, track):
-        self.track, self.stored, self.finished = track, [], []
+        self.track, self.stored, self.finished, self.steps = track, [], [], []
+        self.queued, self.due = True, False
 
     def claim_due_job(self, **_claim):
-        return {"id": 7, "attempt_count": 1}
+        self.steps.append("claim")
+        return {"id": 7, "attempt_count": 1} if self.queued else None
+
+    def queue_due(self, *, observed_at):
+        self.steps.append("queue due")
+        self.queued = self.due
+        return int(self.due)
+
+    def asked(self, track, *, observed_at):
+        self.steps.append("asked")
 
     def load(self, **_job):
         return self.track
@@ -195,11 +236,43 @@ def test_a_track_naming_its_album_is_asked_by_that_albums_one_release_group():
     assert asked == ["search_release_groups", "release_group_editions"]
 
 
-def test_two_release_groups_of_the_named_title_decide_nothing_and_read_no_editions():
-    groups = [{"id": name, "title": "Salt Roads", "credits": [{"artist_mbid": ARTIST}]} for name in ("one", "two")]
-    stored, _finished, asked = _process(_stored_track(album="Salt Roads"), search_release_groups={
-        "classification": "complete", "release_groups": groups})
-    assert stored == [("none", None, None, "no_certain_song")] and asked == ["search_release_groups"]
+def _groups(*titles):
+    return {"classification": "complete", "release_groups": [
+        {"id": title, "title": title, "credits": [{"artist_mbid": ARTIST}]} for title in titles]}
+
+
+HELD = {"classification": "complete", "releases": [{"title": "Salt Roads", "media": [
+    {"tracks": [{"title": "Harbour Glass", "length": 200000}]}]}]}
+
+
+def test_two_release_groups_of_the_named_title_are_both_read():
+    """An album and its single of one name: the song is on both, spelled alike."""
+    stored, _finished, asked = _process(
+        _stored_track(album="Salt Roads"), search_release_groups=_groups("Salt Roads", "Salt roads"),
+        release_group_editions=HELD)
+    assert stored == [("certain", "Harbour Glass", None, "matched")]
+    assert asked == ["search_release_groups", "release_group_editions", "release_group_editions"]
+
+
+def test_a_misspelt_album_tag_finds_its_album_and_at_most_three_are_read():
+    stored, _finished, asked = _process(
+        _stored_track(album="Salt Raods"), search_release_groups=_groups("Salt Roads", "Low Water"),
+        release_group_editions=HELD)
+    assert stored == [("certain", "Harbour Glass", "Salt Roads", "matched")]
+    assert asked == ["search_release_groups", "release_group_editions"]
+    many = _groups(*["Salt Roads"] * 7)
+    asked = _process(_stored_track(album="Salt Roads"), search_release_groups=many, release_group_editions={
+        "classification": "complete", "releases": []}, search_recordings={"classification": "not_found"})[2]
+    assert asked == ["search_release_groups", *["release_group_editions"] * 3, "search_recordings"]
+
+
+@pytest.mark.parametrize("groups", [{"classification": "not_found", "release_groups": []}, _groups("Low Water")])
+def test_a_named_album_that_is_not_found_goes_on_to_the_artists_recordings(groups):
+    stored, finished, asked = _process(
+        _stored_track(album="Lost Tape"), search_release_groups=groups,
+        search_recordings={"classification": "complete", "recordings": [_recording()]})
+    assert stored == [("certain", "Harbour Glass", None, "matched")]
+    assert finished == [("succeeded", "certain")] and asked == ["search_release_groups", "search_recordings"]
 
 
 @pytest.mark.parametrize(("changes", "reason"), [
@@ -220,3 +293,34 @@ def test_an_unanswered_search_is_asked_again_later_and_stores_nothing():
     stored, finished, _asked = _process(_stored_track(), search_recordings={
         "classification": "rate_limited", "recordings": []})
     assert stored == [] and finished == [("retry_wait", "rate_limited")]
+
+
+@pytest.mark.parametrize(("due", "steps", "processed"), [
+    (True, ["claim", "queue due", "claim"], True), (False, ["claim", "queue due"], False)])
+def test_an_empty_queue_asks_the_oldest_tracks_again(due, steps, processed):
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    jobs = _Jobs(_stored_track())
+    jobs.queued, jobs.due = False, due
+    client = _Client(search_recordings={"classification": "complete", "recordings": [_recording()]})
+    result = LooseTrackProcessor(jobs=jobs, client=client, now=lambda: datetime(2026, 12, 26, tzinfo=timezone.utc)
+                                 ).process_next(worker_id="w")
+    assert jobs.steps == steps and result["processed"] is processed and len(jobs.stored) == int(processed)
+
+
+@pytest.mark.parametrize(("changes", "answer"), [
+    ({"loose": False}, {}), ({}, {"classification": "invalid_response", "recordings": []})])
+def test_a_track_whose_match_is_not_stored_again_still_counts_as_asked(changes, answer, monkeypatch):
+    """Otherwise it stays the oldest, and every idle step queues it again."""
+    from datetime import datetime, timezone
+
+    from music_app.services import musicbrainz_enrichment
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+
+    monkeypatch.setattr(musicbrainz_enrichment, "retry_delay", lambda *_args, **_options: None)
+    jobs = _Jobs(_stored_track(**changes))
+    LooseTrackProcessor(jobs=jobs, client=_Client(search_recordings=answer),
+                        now=lambda: datetime(2026, 12, 26, tzinfo=timezone.utc)).process_next(worker_id="w")
+    assert jobs.steps == ["claim", "asked"] and jobs.stored == []

@@ -47,8 +47,50 @@ def _decide(*pairs):
 def test_a_bonus_album_on_the_edition_that_holds_both_joins_the_main_album():
     decided = _decide((_album(1, "Glasswork", MAIN), _result(1, STANDARD)),
                       (_album(2, "Glasswork (Arcade Exclusive)", BONUS), _result(2, EXPANDED)))
+    # The edition lists the bonus songs after the album's own on its one disc: loose bonus tracks, no bonus disc.
     assert decided == {2: {"bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None,
-                           "release_mbid": EXPANDED["id"]}}
+                           "release_mbid": EXPANDED["id"], "bonus_disc": None,
+                           "bonus_places": [(1, 13), (1, 14), (1, 15), (1, 16)]}}
+
+
+def _two_discs(mbid):
+    release = _release(mbid, MAIN)
+    release["media"].append({"position": 2, "tracks": [
+        {"position": place, "title": song["title"], "length": int(song["duration_seconds"] * 1000),
+         "recording_id": f"rec-{song['title']}"} for place, song in enumerate(BONUS, start=1)]})
+    return release
+
+
+def _decide_on(edition, main_disc):
+    decided = bonus_join_decisions(
+        [_album(1, "Glasswork", MAIN), _album(2, "Glasswork Bonus Disc", BONUS)],
+        [{**_result(1, STANDARD), "main_disc": main_disc}, _result(2, edition)],
+        {STANDARD["id"]: STANDARD, edition["id"]: edition})
+    return decided[0]
+
+
+def test_bonus_songs_on_a_disc_of_their_own_after_the_main_discs_are_the_edition_s_bonus_disc():
+    edition = _two_discs("00000000-0000-4000-8000-000000000026")
+    decision = _decide_on(edition, {"main_disc_count": 1, "source": "single_disc"})
+    assert decision["state"] == "joined"
+    assert decision["bonus_places"] == [(2, 1), (2, 2), (2, 3), (2, 4)]
+    assert decision["bonus_disc"] == 2
+
+
+def test_a_disc_is_a_bonus_disc_only_by_the_matcher_s_main_disc_count():
+    edition = _two_discs("00000000-0000-4000-8000-000000000026")
+    # No count for the main album: every disc is a main disc, the songs are loose bonus tracks.
+    assert _decide_on(edition, None)["bonus_disc"] is None
+    # The main album's songs fill more discs than the matcher counts as main: not decided here.
+    spread = _two_discs("00000000-0000-4000-8000-000000000036")
+    spread["media"].insert(1, {"position": 2, "tracks": spread["media"][0]["tracks"][6:]})
+    spread["media"][0] = {"position": 1, "tracks": spread["media"][0]["tracks"][:6]}
+    spread["media"][2]["position"] = 3
+    for medium in spread["media"][:2]:
+        medium["tracks"] = [{**track, "position": place} for place, track in enumerate(medium["tracks"], start=1)]
+    decision = _decide_on(spread, {"main_disc_count": 1, "source": "fewest_discs"})
+    assert decision["state"] == "joined" and decision["bonus_disc"] is None
+    assert _decide_on(spread, {"main_disc_count": 2, "source": "original_release"})["bonus_disc"] == 3
 
 
 def test_an_album_with_no_larger_album_in_its_group_gets_no_decision():
@@ -119,7 +161,9 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
     assert outcome["bonus_joins"] == [{
         "bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None, "release_mbid": EXPANDED["id"],
         "bonus_track_ids": [13, 14, 15, 16], "bonus_signature": songs_signature(BONUS),
-        "main_signature": songs_signature(MAIN)}]
+        "main_signature": songs_signature(MAIN), "bonus_disc": None,
+        "bonus_places": [{"track_id": 13, "disc": 1, "position": 13}, {"track_id": 14, "disc": 1, "position": 14},
+                         {"track_id": 15, "disc": 1, "position": 15}, {"track_id": 16, "disc": 1, "position": 16}]}]
     # Each side's songs in any order give one signature; a retagged song another.
     assert songs_signature(list(reversed(BONUS))) == songs_signature(BONUS)
     assert songs_signature([{**BONUS[0], "title": "Retitled"}, *BONUS[1:]]) != songs_signature(BONUS)

@@ -1,0 +1,76 @@
+"""Album Details shows the bonus songs a bonus-only join put on an album apart from the album's own songs: as the
+edition's bonus disc, as a headed subsection (four or more), or closing the track list (one to three). Never
+inside a main disc's list. Pure: the stored rows of a join and the album's track rows."""
+from __future__ import annotations
+
+from music_app.services import library_browse_postgres as browse
+
+EDITION = "00000000-0000-4000-8000-000000000016"
+
+
+def _joined(count, **facts):
+    # The bonus album's files are tagged 1..count, as the main album's own first songs are.
+    return [{"path": f"Orrin Vale/Glasswork Bonus/{number:02d}.mp3", "join_id": 5, "release_mbid": EDITION,
+             "position": 11 + number, "bonus_disc": None, "disc_title": None, "edition": None, **facts}
+            for number in range(1, count + 1)]
+
+
+def _album(joined, main=11):
+    rows = [{"path": f"Orrin Vale/Glasswork/{number:02d}.mp3", "disc_number": None, "track_number": number}
+            for number in range(1, main + 1)]
+    rows += [{"path": item["path"], "disc_number": None, "track_number": index}
+             for index, item in enumerate(joined, start=1)]
+    return {"track_rows": rows}
+
+
+def _shown(joined, main=11):
+    album = browse._apply_track_sections(_album(joined, main), browse.joined_bonus_placements(joined))
+    return [row for row in album["track_rows"] if "Bonus" in row["path"]], album["track_rows"][:main]
+
+
+def test_a_bonus_disc_of_the_edition_is_its_own_disc_named_by_the_edition_or_bonus_disc():
+    bonus, main = _shown(_joined(4, bonus_disc=2))
+    assert [row["edition_disc"] for row in bonus] == [{"number": 2, "title": "Bonus Disc"}] * 4
+    assert not any(row.get("section") or row.get("release_set") for row in bonus)
+    assert not any(row.get("edition_disc") or row.get("release_set") or row.get("section") for row in main)
+
+    named, _main = _shown(_joined(4, bonus_disc=2, disc_title=" Harbour Sessions "))
+    assert [row["edition_disc"] for row in named] == [{"number": 2, "title": "Harbour Sessions"}] * 4
+
+
+def test_four_or_more_loose_bonus_songs_stand_under_a_heading_in_capitals_after_the_album_s_songs():
+    # Four songs the matched edition lists after the album's eleven.
+    bonus, main = _shown(_joined(4, edition="Deluxe Edition"))
+    assert [row["section"] for row in bonus] == ["DELUXE EDITION BONUS TRACKS"] * 4
+    assert all(row["release_set"] and row["edition_release_mbid"] == EDITION for row in bonus)
+    assert not any(row.get("edition_disc") for row in bonus)
+    assert not any(row.get("release_set") or row.get("section") for row in main)
+
+    unnamed, _main = _shown(_joined(5))
+    assert [row["section"] for row in unnamed] == ["BONUS FROM ANOTHER EDITION"] * 5
+
+
+def test_one_to_three_loose_bonus_songs_close_the_track_list_without_a_heading():
+    for count in (1, 2, 3):
+        bonus, main = _shown(_joined(count, edition="Deluxe Edition"))
+        assert [row["section"] for row in bonus] == [""] * count
+        assert all(row["release_set"] for row in bonus)
+        assert not any(row.get("release_set") or row.get("section") for row in main)
+
+
+def test_each_join_of_an_album_is_placed_by_its_own_songs_in_the_edition_s_order():
+    first = list(reversed(_joined(4, edition="Deluxe Edition")))
+    second = [{**item, "join_id": 6, "path": item["path"].replace("Bonus", "Bonus Live"), "edition": None}
+              for item in _joined(2)]
+    placed = browse.joined_bonus_placements(first + second)
+    assert [item["path"][-6:-4] for item in placed[:4]] == ["01", "02", "03", "04"]
+    assert [item["section"] for item in placed] == ["DELUXE EDITION BONUS TRACKS"] * 4 + [""] * 2
+
+
+def test_the_album_s_detail_statement_reads_an_applied_join_s_songs_by_the_main_album_s_key():
+    sql = " ".join(browse._ALBUM_PAGES_COLUMN.split())
+    assert "'joined_rows', joined.rows" in sql
+    assert ("where joins.library_id = album.library_id and joins.main_album_key = album.album_key "
+            "and joins.state = 'joined' and joins.applied_at is not null") in sql
+    # Only songs on this album's row: one the user moved elsewhere is that album's.
+    assert "joined_track.id = song.track_id and joined_track.album_id = album.id" in sql

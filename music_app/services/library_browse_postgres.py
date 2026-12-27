@@ -2887,6 +2887,19 @@ class PostgresLibraryBrowseRepository:
                 connection=connection,
             )
 
+    def album_cover_by_id(self, album_id: int) -> dict[str, object]:
+        """The album's cover as Album Details names it, from its row alone. Empty when the album is gone."""
+        with self._search_connection_context() as connection:
+            return _row_mapping(connection.execute(
+                """
+                select cover_path, metadata ->> 'remote_cover_url' as remote_cover_url,
+                  metadata ->> 'remote_cover_thumbnail_url' as remote_cover_thumbnail_url
+                from library.local_albums
+                where id = %(album_id)s
+                """,
+                {"album_id": album_id},
+            ).fetchone())
+
     def _build_album_detail_payload_with_connection(
         self,
         normalized_album_key: str,

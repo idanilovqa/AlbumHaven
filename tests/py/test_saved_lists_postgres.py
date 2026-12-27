@@ -206,3 +206,20 @@ def test_an_album_top_is_read_in_pages_of_the_gallerys_stored_albums_in_its_orde
     first, after = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=0)
     rest, end = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=after)
     assert [row["album_id"] for row in first + rest] == albums_of(db, saved) and len(first) == 2 and end is None
+
+
+@pytest.mark.parametrize("kind", [PLAYLIST, ALBUM_TOP])
+def test_adding_reads_the_list_once_however_many_songs_are_added(db, music, kind):
+    """A whole library's import into an empty table scanned the growing list again for every song."""
+    def reads():
+        return db.execute("""select coalesce(seq_scan, 0) + coalesce(idx_scan, 0) as reads from pg_stat_xact_user_tables
+                             where relid = 'app.saved_list_items'::regclass""").fetchone()["reads"]
+
+    everything = [track for album in music.albums.values() for track in album]
+    saved = saved_lists.create_list(db, music.account, music.id, kind, "All")
+    before = reads()
+    first = saved_lists.add_songs(db, saved, everything + everything[:2])
+    # Once for its last position and once for what it holds.
+    assert reads() - before <= 2
+    assert first == (len(everything) if kind == PLAYLIST else len(music.albums))
+    assert saved_lists.add_songs(db, saved, everything) == 0 and stored(db, music, saved)[0] == first

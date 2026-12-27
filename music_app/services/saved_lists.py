@@ -84,7 +84,8 @@ def delete_list(connection: Any, saved: Mapping[str, Any]) -> None:
 
 def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int]) -> int:
     """Adds songs at the end in the order given, each once; an Album Top takes the albums they are on. Says how many
-    entries were added. The caller holds the list's row lock."""
+    entries were added. The caller holds the list's row lock, so what the list already holds is read once ("not in"):
+    a check per song scanned the list again for each one while it grew."""
     if saved["kind"] == ALBUM_TOP:
         added = """insert into app.saved_list_items as items (list_id, position, track_id, artist, album)
                select %(list)s, last.position + row_number() over (order by listed.first), listed.track_id,
@@ -98,9 +99,10 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
                left join library.local_artists artists on artists.id = albums.artist_id
                cross join (select coalesce(max(position), 0) as position
                            from app.saved_list_items where list_id = %(list)s) last
-               where not exists (select 1 from app.saved_list_items items
-                                 join library.local_tracks held on held.id = items.track_id
-                                 where items.list_id = %(list)s and held.album_id = listed.album_id)"""
+               where listed.album_id not in (
+                 select held.album_id from app.saved_list_items items
+                 join library.local_tracks held on held.id = items.track_id
+                 where items.list_id = %(list)s and held.album_id is not null)"""
     else:
         added = """insert into app.saved_list_items as items (list_id, position, track_id, artist, album, title)
                select %(list)s, last.position + sent.number, tracks.id,
@@ -111,9 +113,8 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
                left join library.local_artists artists on artists.id = tracks.artist_id
                cross join (select coalesce(max(position), 0) as position
                            from app.saved_list_items where list_id = %(list)s) last
-               -- Not "on conflict": its check of every row took most of a whole library's import.
-               where not exists (select 1 from app.saved_list_items held
-                                 where held.list_id = %(list)s and held.track_id = tracks.id)"""
+               where tracks.id not in (select held.track_id from app.saved_list_items held
+                                       where held.list_id = %(list)s and held.track_id = any(%(songs)s))"""
     # Each song once here, not in the query: the planner then knows how many songs a whole library's list has.
     return _change_items(connection, saved, added, "+", list(dict.fromkeys(track_ids)))
 

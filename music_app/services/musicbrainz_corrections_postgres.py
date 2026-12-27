@@ -102,8 +102,8 @@ DECISIONS = frozenset({"undone", "approved"})
 COMPARE_RULES_VERSION = 17
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
-# from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a value: as an EXISTS
-# test the planner may read every clear instead.
+# from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
+# value: as an EXISTS test the planner may read every clear instead.
 _CLEARED_SQL = """coalesce((
       select cleared.cleared_at > '-infinity' from library.local_album_musicbrainz_correction_clears cleared
       where cleared.library_id = correction.library_id and cleared.album_key = correction.album_key

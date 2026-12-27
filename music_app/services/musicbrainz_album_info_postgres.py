@@ -154,6 +154,7 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         "tag_differs": not (name_keys(album["local_artist_name"]) & name_keys(first.get("artist_name")
                                                                               or first.get("name"))),
     }
+    connection.execute(_CLEAR_MATCHER_FLAGS_SQL, write)
     connection.execute(_UPSERT_RELEASE_DECISION_SQL, write)
     connection.execute(_UPSERT_IDENTITY_SQL, write)
     # Only a release that is these files' album moves it; one that differs is stored and leaves it where its tags say.
@@ -365,6 +366,19 @@ _UPSERT_RELEASE_DECISION_SQL = """
         decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,
         matcher_version = excluded.matcher_version, observed_at = excluded.observed_at,
         updated_at = excluded.updated_at;
+"""
+
+# Before the choice is stored: what the matcher said of the album ends with its decision, since it never decides an
+# album chosen by hand again. What it said of the release itself stays while that very release is chosen.
+_CLEAR_MATCHER_FLAGS_SQL = """
+    delete from library.musicbrainz_contribution_flags flags
+    where flags.library_id = %(library_id)s and flags.album_key = %(album_key)s
+      and flags.target_kind = 'album' and flags.source = 'automatic'
+      and (flags.reason in ('missing_from_musicbrainz', 'musicbrainz_no_matching_edition', 'musicbrainz_incomplete')
+           or (flags.reason in ('musicbrainz_tracklist_malformed', 'musicbrainz_track_length_missing')
+               and not exists (select 1 from library.local_album_musicbrainz_releases decided
+                               where decided.library_id = flags.library_id and decided.album_key = flags.album_key
+                                 and decided.release_mbid = %(release_mbid)s::uuid)));
 """
 
 _UPSERT_IDENTITY_SQL = """

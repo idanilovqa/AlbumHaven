@@ -216,6 +216,7 @@ PICKED = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "trac
     ("undo", {"section": "review", "rows": [PICKED, {**PICKED, "field": "album"}]}),
     ("approve", {"section": "review", "rows": [PICKED]}),
     ("unapprove", {"section": "review", "rows": [PICKED]}),
+    ("redo", {"section": "applied", "rows": [PICKED]}),
     # A split approved from its dialog names the format the dialog showed; anything but text is no format.
     ("approve", {"section": "review", "rows": [PICKED], "split_format": "mp3"}),
     ("approve", {"section": "review", "rows": [PICKED], "split_format": 5}),
@@ -287,6 +288,9 @@ def test_a_server_without_the_worker_records_no_run():
     ("undo", {"section": "applied", "rows": [{key: value for key, value in PICKED.items() if key != "field"}]}),
     ("approve", {"section": "applied", "all": True}),
     ("unapprove", {"section": "applied", "rows": [PICKED]}),
+    ("redo", {"section": "review", "rows": [PICKED]}),
+    ("redo", {"section": "applied", "all": True}),
+    ("redo", {"all": True}),
     ("skip", {"section": "review", "all": True}),
     ("delete", {"section": "review", "rows": [PICKED]}),
 ])
@@ -578,6 +582,16 @@ def test_a_loaded_detail_keeps_its_label_and_correction():
     assert corrections.calls == [("get_correction", {"album_key": "lumor"})]
 
 
+def test_a_loaded_detail_whose_only_correction_was_undone_keeps_its_label_and_rows():
+    undone = {**CORRECTION, "field": "title", "kind": "case", "mode": "auto", "state": "undone"}
+    detail = {"key": "lumor", "problem_reasons": ["Missing year"]}
+
+    project_correction_into_problematic_detail(_pf_request(Corrections([{**ALBUM, "corrections": [undone]}])), detail)
+
+    assert detail["problem_reasons"] == ["Missing year", "Data Correction Needed"]
+    assert [row["state"] for row in detail["musicbrainz_correction"]["corrections"]] == ["undone"]
+
+
 def test_a_loaded_detail_with_only_automatic_changes_gets_no_label():
     automatic = {**CORRECTION, "field": "title", "kind": "case", "mode": "auto", "state": "applied"}
     corrections = Corrections([{**ALBUM, "corrections": [automatic]}])
@@ -784,6 +798,21 @@ def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_with
     status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/undo",
                                json_body={"section": "review", "rows": [SPLIT]})
     assert status == 200
+
+
+@pytest.mark.parametrize("field", ["cue", "cue_replace"])
+def test_redoing_a_cue_sheet_needs_the_write_files_capability_and_lets_the_writer_try_it_again(field):
+    corrections = Corrections()
+    body = {"section": "applied", "rows": [{**SPLIT, "field": field, "current_value": "Harbor Lights.flac"}]}
+    path = "/api/musicbrainz/corrections/rows/redo"
+    assert request(app(owner(), corrections), "POST", path, json_body=body)[0] == 403 and corrections.calls == []
+
+    asked = []
+    built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
+                           "capability.admin"), corrections)
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(retry_sheets=asked.append)
+    assert request(built, "POST", path, json_body=body)[0] == 200
+    assert asked == [[SPLIT["album_key"]]]
 
 
 @pytest.mark.parametrize("field", ["cue", "cue_replace"])

@@ -107,6 +107,15 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Undone');
   }
 
+  // Redo on an undone row: its change is applied again, with its Undo.
+  async redoChange(kind, album, value) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button', { name: 'Redo', exact: true }).click();
+    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Applied');
+    await expect(row.getByRole('button')).toHaveText(['Undo']);
+  }
+
   // Type a search and press Enter; resolves once the list of what it found is drawn (the list before it cannot be
   // acted on meanwhile).
   async search(text) {

@@ -250,8 +250,8 @@ def _page_cursor(after: str) -> tuple[str, str] | None:
 
 @router.post("/rows/{action}")
 async def decide_rows(action: str, request: Request):
-    """Approve, unapprove or undo the picked rows of one Edits Queue section ({"section", "rows"}), remembered; or
-    every change of the queue this action is for ({"all": true}, or of one section with "section"): 202 with the run
+    """Approve, unapprove, undo or redo the picked rows of one Edits Queue section ({"section", "rows"}), remembered; or,
+    but for a Redo, every change of the queue this action is for ({"all": true}, or of one section with "section"): 202 with the run
     that decides them in the background, refused while one goes."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
@@ -264,7 +264,7 @@ async def decide_rows(action: str, request: Request):
     everything = isinstance(body, Mapping) and set(body) <= {"section", "all"} and body.get("all") is True
     named = section in ROW_ACTIONS[action][1] if action in ROW_ACTIONS else False
     if action not in ROW_ACTIONS or not (named or (everything and "section" not in body)) \
-            or (rows is None and not everything):
+            or (rows is None and not everything) or (everything and action == "redo"):
         raise HTTPException(400, "Invalid data correction request.")
     if everything:
         return await _start_decision_run(request, action, section, actor.account_id)
@@ -276,8 +276,8 @@ async def decide_rows(action: str, request: Request):
     if action == "approve" and any(row["field"] == CONVERT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Converting files is not allowed here.")
-    if action == "approve" and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
-            and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
+    sheets = {str(row["album_key"]): None for row in rows if row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD)}
+    if action in ("approve", "redo") and sheets and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
     decided = await _call(request, "decide_rows", action=action, section=section, rows=rows,
                           actor_account_id=actor.account_id, split_format=chosen)
@@ -286,6 +286,8 @@ async def decide_rows(action: str, request: Request):
     if action == "undo" and decided and writer is not None and any(
             str(row["album_key"]).startswith(LOOSE_KEY_PREFIX) for row in rows):
         writer.request_loose_put_backs(actor_account_id=actor.account_id)
+    if action == "redo" and decided and sheets and writer is not None:
+        writer.retry_sheets(list(sheets))
     return {"decided": decided}
 
 
@@ -530,7 +532,7 @@ def project_correction_problems_into_problematic_files(request: Request, payload
 
 def project_correction_into_problematic_detail(request: Request, payload: object) -> object:
     """A loaded album detail carries its label and its stored rows when a change waits for
-    approval; automatic changes alone are listed in the Edits Queue only."""
+    approval or was undone; automatic changes alone are listed in the Edits Queue only."""
     if not isinstance(payload, dict) or not payload.get("key") \
             or not _is_current_library_owner(getattr(request.state, "current_actor", None)):
         return payload
@@ -539,8 +541,9 @@ def project_correction_into_problematic_detail(request: Request, payload: object
     except Exception:
         _logger(request).warning("MusicBrainz data correction was unavailable for an album detail.")
         return payload
-    if isinstance(album, Mapping) and any(isinstance(row, Mapping) and row.get("mode") == "review"
-                                          for row in album.get("corrections") or ()):
+    if isinstance(album, Mapping) and any(
+            isinstance(row, Mapping) and (row.get("mode") == "review" or row.get("state") == "undone")
+            for row in album.get("corrections") or ()):
         _label(payload, _correction_payload(album))
     return payload
 

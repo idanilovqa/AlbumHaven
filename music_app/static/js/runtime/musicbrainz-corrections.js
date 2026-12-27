@@ -73,6 +73,15 @@ function musicBrainzCorrectionListItems() {
   return rows;
 }
 
+// An album that no longer needs its correction leaves the list and its count.
+function removeMusicBrainzCorrectionListItem(key) {
+  const pages = musicBrainzCorrectionPages;
+  const items = pages.items.filter((item) => item.key !== key);
+  if (items.length === pages.items.length) return;
+  pages.items = items;
+  state.utility.musicBrainzCorrectionAlbumCount = Math.max(0, Number(state.utility.musicBrainzCorrectionAlbumCount || 0) - 1);
+}
+
 function loadNextMusicBrainzCorrectionPage() {
   const pages = musicBrainzCorrectionPages;
   // A page that failed waits for the next reload; the render its failure causes never asks again.
@@ -389,9 +398,16 @@ function buildEditsQueueTopActionsHtml() {
 }
 
 // A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
-// automatically says so; both can be undone.
+// automatically says so; both can be undone, and an undone one redone.
 function buildEditsQueueRowActionsHtml(row) {
-  if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
+  // Undoing a written CUE sheet removes a file and redoing one writes it: only where writing files is allowed.
+  const filesAllowed = window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') === true;
+  if (row.state === 'undone') {
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}${
+      ButtonComponent.renderButton({ label: 'Redo', size: 'small',
+        disabled: editsQueueBusy() || !canReviewMusicBrainzCorrections() || (row.kind === 'one_file_cue' && !filesAllowed),
+        attributes: { 'data-edits-queue-row-action': 'redo', 'data-edits-queue-row-id': row.id } })}</span>`;
+  }
   // A finished split or conversion has no Undo: its old file has left the library.
   if (row.state === 'finished') {
     return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
@@ -406,8 +422,7 @@ function buildEditsQueueRowActionsHtml(row) {
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
-  // Undoing a written CUE sheet removes a file: only where writing files is allowed.
-  const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
+  const removesFile = row.state === 'written' && !filesAllowed;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueueBusy() || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
@@ -1554,22 +1569,26 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// An album's own fields (title, year, album artist) are applied together and undone together.
+// An album's own fields (title, year, album artist) are applied together, undone together and redone together.
 const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
-const editsQueueAlbumSetRow = (row) => row.mode === 'auto' && row.state === 'applied'
-  && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+const EDITS_QUEUE_ALBUM_SET_STATES = { undo: 'applied', redo: 'undone' };
+
+// What a change that left its album's proposals (its tag or its release changed since) answers to Redo.
+const EDITS_QUEUE_NOT_SUGGESTED = 'This change is no longer suggested, so there is nothing to redo.';
 
 // A row of an album's track order stands for the whole order: its listed rows go and update together. So do, on
-// Undo, the applied automatic rows of an album's own fields.
+// Undo and Redo, the automatic rows of an album's own fields that are applied or undone.
 function editsQueueWithWholeSets(rows, action) {
   const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
   const orders = keys((row) => row.kind === 'track_order');
-  const albums = action === 'undo' ? keys(editsQueueAlbumSetRow) : new Set();
+  const albumSetRow = (row) => row.mode === 'auto' && row.state === EDITS_QUEUE_ALBUM_SET_STATES[action]
+    && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+  const albums = keys(albumSetRow);
   if (!orders.size && !albums.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
     && ((row.kind === 'track_order' && orders.has(row.album_key))
-      || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
+      || (albumSetRow(row) && albums.has(row.album_key))))];
 }
 
 // Whether deciding `rows` moves an album's changes to another kind: its album artist and its tracks' artists change
@@ -1624,23 +1643,29 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
     return;
   }
   let sent = 0;
+  let decided = 0;
   for (const body of bodies) {
-    if (!await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
-      body: JSON.stringify(body) }, 'The change could not be saved.')) {
+    const answer = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify(body) }, 'The change could not be saved.');
+    if (!answer) {
       // Turns already sent are saved: show what is stored.
       if (sent) await loadUtilityEditsQueue(true);
       else renderUtilityEditsQueue();
       return;
     }
     sent += 1;
+    decided += Number(answer.decided || 0);
   }
   editsQueue.selected = new Set();
   const ids = new Set(rows.map((row) => row.id));
-  if (editsQueueArtistsRegroup(rows, ids)) {
+  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  // A redone change that needed approval waits, approved, in the other section: the list is read again.
+  const moved = action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto'));
+  if (moved || editsQueueArtistsRegroup(rows, ids)) {
     await loadUtilityEditsQueue(true);
     return;
   }
-  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
+  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
   Object.values(editsQueue.pages).forEach((page) => {
     page.rows = page.rows.flatMap((row) => {
       if (!ids.has(row.id)) return [row];

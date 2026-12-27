@@ -53,6 +53,8 @@ export class UtilityProblematicFilesTab extends BasePage {
       + '#utility-problematic-detail .musicbrainz-artist-problem .utility-album-problem-labels .alert-label, '
       + '#utility-problematic-detail [data-cue-sheet-problem] ~ .utility-album-problem-labels .alert-label',
     );
+    // An album's undone data corrections: their one Redo.
+    this.redoCorrectionButton = this.mainBody.detail.getByRole('button', { name: 'Redo', exact: true });
     this.detailCueSheetProblemMessage = page.locator('#utility-problematic-detail [data-cue-sheet-problem-message]');
     this.detailCueSheetSummary = page.locator('#utility-problematic-detail [data-cue-sheet-problem] .utility-detail-summary');
     this.detailTrackRows = page.locator(this.problematicTrackRowSelector);

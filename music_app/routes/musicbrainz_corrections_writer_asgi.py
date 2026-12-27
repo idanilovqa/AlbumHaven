@@ -213,6 +213,12 @@ class MusicBrainzCorrectionsWriter:
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._wake.set)
 
+    def retry_sheets(self, album_keys: list[str]) -> None:
+        """Albums whose CUE sheet was redone: each is tried again, also where nothing changed since its last try."""
+        for tried in [key for key in tuple(self._sheet_tried) if key[0] in album_keys]:
+            self._sheet_tried.pop(tried, None)
+        self.request_sheets(album_keys)
+
     def tag_job_running(self) -> bool:
         return self._tag_job is not None and bool(self._tag_job["running"])
 

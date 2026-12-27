@@ -178,6 +178,46 @@ def test_live_an_undone_title_that_was_never_written_owes_the_file_nothing(watch
     assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "undone")])]
 
 
+def _redo(edits, *tracks):
+    return edits.decide(decision="redo", from_states=("undone",), picked=[_picked(track) for track in tracks],
+                        actor_account_id=None, now=NOW)
+
+
+def test_live_redo_applies_a_certain_title_again_and_approves_one_that_needed_it(watcher_repair_inventory):
+    certain, review = _seed(watcher_repair_inventory, "certain", "review")
+    edits = _edits(watcher_repair_inventory)
+    edits.decide(decision="undone", from_states=("applied", "pending"), picked=[_picked(certain), _picked(review)],
+                 actor_account_id=None, now=NOW)
+
+    assert _redo(edits, certain, review) == 2
+
+    assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(certain, [("title", "applied")])]
+    assert _shown(edits.page(section="review", after=None, limit=5, now=NOW)[0]) == [(review, [("title", "approved")])]
+    assert [row["track_id"] for row in edits.due(limit=10)] == [review], "the certain one is still display only"
+    later = NOW + timedelta(days=400)
+    assert edits.counts(now=later)[0] == {"review": (1, 1)}, "an approved one waits for its write, whatever its undo said"
+
+
+def test_live_a_redone_title_is_written_again_once_its_old_value_was_put_back(watcher_repair_inventory):
+    put_back, asked_early = _seed(watcher_repair_inventory, "review", "review")
+    edits = _edits(watcher_repair_inventory)
+    both = [_picked(put_back), _picked(asked_early)]
+    edits.decide(decision="approved", from_states=("pending",), picked=both, actor_account_id=None, now=NOW)
+    for due in edits.due(limit=10):
+        edits.written(due, now=NOW)
+    edits.decide(decision="undone", from_states=("applied",), picked=both, actor_account_id=None, now=NOW)
+    first, second = edits.due(limit=10, put_backs_only=True)
+    edits.written(first, now=NOW)
+
+    # The second is redone while the writer is putting its old value back.
+    assert _redo(edits, put_back, asked_early) == 2
+    assert edits.due(limit=10, put_backs_only=True) == [], "no old value is owed any more"
+    assert [row["track_id"] for row in edits.due(limit=10)] == [put_back], "the other file still has the new title"
+    edits.written(second, now=NOW)
+
+    assert [row["track_id"] for row in edits.due(limit=10)] == [put_back, asked_early]
+
+
 def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(watcher_repair_inventory):
     certain, review = _seed(watcher_repair_inventory, "certain", "review")
     edits = _edits(watcher_repair_inventory)

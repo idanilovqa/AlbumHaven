@@ -78235,6 +78235,66 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Problematic Files offers Redo for undone changes, and the album leaves the list, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-problematic-files"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "Problematic Files offers Redo for undone changes, and the album leaves the list, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-problematic-files"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R27: with a long kind's end and the kinds below it on screen, a page arriving and a kind closing or opening never move the rows above",
     "profile": null,
     "setupScope": "suite",
@@ -89080,6 +89140,35 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-write-clear-undo",
       "filesystemCopy": "media/cases/edits-queue-write-clear-undo"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueRedo.spec.js",
+    "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-redo",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-redo"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-redo"
+    ],
+    "expectedContracts": [
+      "queue-redo-applies-the-change-again",
+      "problematic-files-redo-after-the-change-left-the-queue",
+      "redone-change-listed-in-the-queue-again",
+      "redone-album-leaves-problematic-files",
+      "rescan-keeps-the-redone-change"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-redo",
+      "filesystemCopy": "media/cases/edits-queue-redo"
     },
     "ownerApproval": "approved"
   },

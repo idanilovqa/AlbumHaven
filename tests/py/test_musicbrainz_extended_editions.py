@@ -95,6 +95,20 @@ def test_no_answer_without_the_editions_or_when_the_local_discs_are_not_the_edit
     assert _main(_edition(12, SONGS)) is None
 
 
+def test_every_source_the_rule_names_is_one_the_stored_decision_accepts():
+    import re
+    from pathlib import Path
+
+    migrations = Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+    last = [path.read_text(encoding="utf-8") for path in sorted(migrations.glob("*.sql"))
+            if "local_album_musicbrainz_releases_main_disc_source_check check" in path.read_text(encoding="utf-8")][-1]
+    accepted = set(re.findall(r"'(\w+)'", last.split("main_disc_source in (", 1)[1].split("));", 1)[0]))
+    named = {_main(_edition(2, SONGS[:5], SONGS[5:]))["source"], _main(_edition(3, SONGS, EXTRAS))["source"],
+             _main(_edition(6, SONGS[:6], SONGS[6:]), None, "Bonus CD")["source"]}
+    assert named == {"extended_edition", "standard_edition_songs", "medium_titles"} and named <= accepted
+    assert {"single_disc", "fewest_discs", "original_release"} <= accepted
+
+
 def test_the_editions_answer_wins_over_the_fewest_discs_and_falls_back_to_them():
     extended = _edition(13, SONGS[:5], SONGS[5:])
     discs = [[{"title": title} for title in SONGS[:5]], [{"title": title} for title in SONGS[5:]]]

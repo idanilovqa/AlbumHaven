@@ -264,8 +264,10 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
-    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
+    with persistence_stage('publication.facts'):
+        _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -273,14 +275,16 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
-    relations.replace_artist_search_projection_in_transaction(
-        connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
-    replace_artist_family_projection_in_transaction(
-        connection, legacy_views, relations_last_built=stamp, legacy=True)
+    with persistence_stage('publication.search_tables'):
+        relations.replace_artist_search_projection_in_transaction(
+            connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
+        replace_artist_family_projection_in_transaction(
+            connection, legacy_views, relations_last_built=stamp, legacy=True)
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 

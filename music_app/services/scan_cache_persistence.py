@@ -72,7 +72,7 @@ from music_app.services.ordered_cover_references import (
     project_selected_cover_metadata,
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
-from music_app.services.edit_tag_timings import persistence_lap, persistence_stage
+from music_app.services.edit_tag_timings import collect_persistence_stages, persistence_lap, persistence_stage
 from music_app.services.relation_projection_postgres import (
     RELATION_PROJECTION_BUILDER_VERSION,
     RELATION_PROJECTION_METADATA_KEY,
@@ -3674,7 +3674,11 @@ class PostgresScanCacheAdapter:
         newer_cover_selections: dict[str, dict[str, object]] = {}
         # A cancelled scan's publication is never committed (the commit guard). `cancellation` makes that end the
         # work early: asked between the steps below, and its request ends the statement running on this connection.
-        with self._connect_to_database() as connection, cancellation.bound(connection):
+        with (
+            collect_persistence_stages() as stages,
+            self._connect_to_database() as connection,
+            cancellation.bound(connection),
+        ):
             cancellation.check()
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
@@ -3744,8 +3748,10 @@ class PostgresScanCacheAdapter:
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             cancellation.check()
-            connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
-            connection.execute(relation_projection_advisory_lock_sql())
+            with persistence_stage("publication.lock_wait"):
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
+                locked_at = perf_counter()
+                connection.execute(relation_projection_advisory_lock_sql())
             cancellation.check()
             _ensure_bootstrap_context(connection)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
@@ -3966,21 +3972,22 @@ class PostgresScanCacheAdapter:
                     duration_ms=(perf_counter() - publication_started_at) * 1000,
                     source_row_count=len(relation_source_rows),
                 )
-                replace_artist_family_projection_in_transaction(
-                    connection,
-                    relation_views_payload,
-                    relations_last_built=_float_or_zero(
-                        resolved_relations_last_built
-                    ),
-                )
-                replace_artist_search_projection_in_transaction(
-                    connection,
-                    relation_views_payload,
-                    metadata=projection_metadata,
-                    relations_last_built=_float_or_zero(
-                        resolved_relations_last_built
-                    ),
-                )
+                with persistence_stage("publication.search_tables"):
+                    replace_artist_family_projection_in_transaction(
+                        connection,
+                        relation_views_payload,
+                        relations_last_built=_float_or_zero(
+                            resolved_relations_last_built
+                        ),
+                    )
+                    replace_artist_search_projection_in_transaction(
+                        connection,
+                        relation_views_payload,
+                        metadata=projection_metadata,
+                        relations_last_built=_float_or_zero(
+                            resolved_relations_last_built
+                        ),
+                    )
                 committed_relation_state = {
                     "relation_views": deserialize_relation_views(
                         relation_views_payload
@@ -4030,7 +4037,9 @@ class PostgresScanCacheAdapter:
             cancellation.check()
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.gallery_projection_postgres import finish_full_relation_publication
-                finish_full_relation_publication(connection, self._config, deserialize_relation_views(relation_views_payload))
+                with persistence_stage("publication.gallery"):
+                    finish_full_relation_publication(
+                        connection, self._config, deserialize_relation_views(relation_views_payload))
             def prepare_publication_commit():
                 if before_commit is not None:
                     before_commit(connection)
@@ -4052,6 +4061,13 @@ class PostgresScanCacheAdapter:
             cancellation.unbind()
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
+        _LOGGER.info(
+            "Library publication files=%s albums=%s lock_wait_ms=%.0f lock_held_ms=%.0f facts_ms=%.0f entries_ms=%.0f "
+            "search_tables_ms=%.0f gallery_ms=%.0f",
+            len(track_file_rows), len(album_rows), stages["publication.lock_wait"],
+            (perf_counter() - locked_at) * 1000,
+            *(stages.get(f"publication.{part}", 0.0) for part in ("facts", "entries", "search_tables", "gallery")),
+        )
         if deferred_missing_job is not None:
             deferred_missing_marks.queue(
                 self._config, deferred_missing_job, connect=self._connect_to_database,

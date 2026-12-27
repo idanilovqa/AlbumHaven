@@ -58,6 +58,16 @@ def test_a_disc_with_a_name_of_its_own_bears_that_name_and_never_bonus_disc_besi
         assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4, own
 
 
+def test_a_disc_is_named_by_what_follows_its_number_or_by_its_part_of_a_common_title():
+    for own, main, tag, shown in (
+            ("Glasswork - Cd2 - Live In Marrow", "Glasswork - Cd1", None, "Live In Marrow"),
+            ("Ember/Ash", "Ember/Ash", "Ash", "Ash"),
+            ("Ember/Ash", "Ember/Ash", "Deluxe Edition", "Bonus Disc"),
+            ("Glasswork", "Glasswork", "Remastered", "Bonus Disc")):
+        bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=own, main_title=main, edition=tag))
+        assert [row["edition_disc"] for row in bonus] == [{"number": 2, "title": shown}] * 4, own
+
+
 def test_without_an_edition_the_songs_stand_in_the_order_of_their_own_numbers():
     joined = [{**item, "position": None, "release_mbid": None, "track_number": number}
               for item, number in zip(_joined(4), (14, 12, 15, 13))]

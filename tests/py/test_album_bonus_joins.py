@@ -207,16 +207,98 @@ def test_an_extra_disc_an_edition_names_joins_the_album_though_its_song_titles_p
         assert _pair(BONUS, edition, title=NAMED)["reason"] == "not_on_one_edition"
 
 
-def test_neither_folder_nor_name_joins_against_the_edition_or_two_main_discs():
+def test_no_folder_joins_against_the_edition_and_no_disc_name_of_an_edition_without_a_title_two_main_discs():
     strange = [{**song, "title": f"Unlisted take {song['id']}", "duration_seconds": 900 + 40 * song["id"]}
                if song["id"] <= 2 else song for song in MAIN]
     assert _pair(_in(IN_THE_ALBUM), main=strange, title=NAMED)["reason"] == "not_on_one_edition"
     for edition in (_two_discs("00000000-0000-4000-8000-000000000026"), _named_disc(NAMED)):
-        decided = bonus_join_decisions(
-            [_album(1, "Glasswork", MAIN), _album(2, NAMED, _in(IN_THE_ALBUM))],
-            [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
-            {edition["id"]: edition})
-        assert [(item["bonus_album_id"], item["reason"]) for item in decided] == [(2, "main_disc")]
+        assert _discs("Glasswork", NAMED, edition=edition) == {2: ("apart", None, "main_disc")}
+        # In the album's own folder a disc with a name of its own is its extra disc.
+        assert _discs("Glasswork", NAMED, edition=edition, bonus=_in(IN_THE_ALBUM)) == {2: ("joined", 1, 2)}
+
+
+def _discs(main_title, bonus_title, *, edition=None, main=MAIN, bonus=BONUS, main_facts=None, **facts):
+    """The decisions for two albums the matcher holds for discs 1 and 2 of one release."""
+    edition = edition or {**_two_discs("00000000-0000-4000-8000-000000000026"), "title": "Glasswork"}
+    decided = bonus_join_decisions(
+        [{**_album(1, main_title, main), **(main_facts or {})}, {**_album(2, bonus_title, bonus), **facts}],
+        [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
+        {edition["id"]: edition})
+    return {item["bonus_album_id"]: (item["state"], item["main_album_id"], item["bonus_disc"] or item["reason"])
+            for item in decided}
+
+
+def test_copies_of_the_album_s_songs_in_another_folder_do_not_hide_its_own_folder():
+    # Two discs in the album's folder, five of the songs again in a folder of loose songs, the extra disc in "CD3".
+    main = [{**song, "disc_number": 1 + (song["id"] > 6), "folder": f"Orrin Vale/Glasswork/CD{1 + (song['id'] > 6)}"}
+            for song in MAIN]
+    copies = [{**song, "id": 100 + song["id"], "folder": "Various/Road songs"} for song in main[:5]]
+    bonus = _in("Orrin Vale/Glasswork/CD3 Bonus")
+    for edition in (OWN, EXPANDED):
+        decision = _pair(bonus, edition, title="The Glasswork Tapes", main=[*main, *copies])
+        assert (decision["state"], decision["main_album_id"], decision["bonus_disc"]) == ("joined", 1, 3)
+    assert _discs("Glasswork", "The Glasswork Tapes", main=[*main, *copies], bonus=bonus) == {2: ("joined", 1, 3)}
+    # The folder's number holds though the album's own songs carry no disc number.
+    untagged = [{**song, "disc_number": None} for song in main]
+    assert _pair(bonus, OWN, title="The Glasswork Tapes", main=untagged)["bonus_disc"] == 3
+    # A folder that holds only copies of some songs is not the album's.
+    beside = _in("Orrin Vale/Glasswork II/Tapes")
+    stray = [{**song, "folder": "Orrin Vale/Glasswork II"} for song in copies]
+    assert _pair(beside, OWN, title="The Tapes", main=[*main, *stray])["reason"] == "not_on_one_edition"
+
+
+def test_an_album_kept_in_two_whole_copies_still_gets_its_extra_disc():
+    copy = [{**song, "id": 100 + song["id"], "folder": "Backup/Glasswork"} for song in MAIN]
+    named = {**_two_discs("00000000-0000-4000-8000-000000000026", "Cień Sessions"), "title": "Glasswork"}
+    decision = _pair(_in("Orrin Vale/Cien Sessions"), named, title="Cien Sessions", main=[*MAIN, *copy])
+    assert (decision["state"], decision["main_album_id"], decision["bonus_disc"]) == ("joined", 1, 2)
+    bonus = _in("Orrin Vale/Cien Sessions")
+    assert _discs("Glasswork", "Cien Sessions", edition=named, main=[*MAIN, *copy], bonus=bonus) == {2: ("joined", 1, 2)}
+    # The files' titles pair with nothing: the disc's name and number of songs say it.
+    foreign = {**_named_disc("Cień Sessions"), "title": "Glasswork (Expanded)"}
+    assert _discs("Glasswork", "Cien Sessions", edition=foreign, main=[*MAIN, *copy], bonus=bonus) == {2: ("joined", 1, 2)}
+
+
+def test_the_named_albums_of_a_box_are_no_extra_discs_of_one_another():
+    box = {**_two_discs("00000000-0000-4000-8000-000000000026", NAMED), "title": "Orrin Vale: The First Years"}
+    assert _discs("Glasswork", NAMED, edition=box) == {2: ("apart", None, "main_disc")}
+
+
+def test_a_disc_number_in_the_title_says_which_is_the_album_and_which_its_extra_disc():
+    first, second = "Glasswork - Cd1", "Glasswork - Cd2 - Live In Marrow"
+    folders = {"main": _in("Orrin Vale/Glasswork/Cd1", MAIN), "bonus": _in("Orrin Vale/Glasswork/Cd2")}
+    assert _discs(first, second, **folders) == {2: ("joined", 1, 2)}
+    assert _discs(first, "Glasswork [Limited Edition] (CD 2: Live In Marrow)", **folders) == {2: ("joined", 1, 2)}
+    # Never the wrong way round, whatever the edition's order and the size: disc 1 is no extra of disc 2.
+    turned = _release("00000000-0000-4000-8000-000000000056", BONUS)
+    turned["media"].append({"position": 2, "title": "Bonus Disc", "tracks": _release("x", MAIN)["media"][0]["tracks"]})
+    assert 1 not in {key for key, (state, *_rest) in _discs(first, second, edition=turned, **folders).items()
+                     if state == "joined"}
+    swapped = bonus_join_decisions(
+        [_album(1, first, BONUS), _album(2, second, MAIN)], [_result(1, EXPANDED), _result(2, EXPANDED)],
+        {EXPANDED["id"]: EXPANDED})
+    assert [item for item in swapped if item["bonus_album_id"] == 1 and item["state"] == "joined"] == []
+
+
+def test_two_main_discs_without_a_name_or_each_with_one_stay_as_they_are():
+    for first, second in (("Glasswork - Cd1", "Glasswork - Cd2"), ("Glasswork (CD 1)", "Glasswork (CD 2) [Remastered]"),
+                          ("Glasswork Volume 1", "Glasswork Volume 2"), ("Glasswork CD1 - Day", "Glasswork CD2 - Night"),
+                          ("Glasswork CD1", "Marrow CD2 - Night")):
+        assert _discs(first, second) == {2: ("apart", None, "main_disc")}, (first, second)
+
+
+def test_the_name_of_an_extra_disc():
+    from music_app.services.album_bonus_joins import own_disc_name
+
+    for title, main, edition, name in (
+            ("Glasswork - Cd2 - Live In Marrow", "Glasswork - Cd1", None, "Live In Marrow"),
+            ("CD2 - Lantern Sessions", "Glasswork", None, "Lantern Sessions"),
+            ("Glasswork CD2 (Bonus Disc)", "Glasswork CD1", None, ""), ("Glasswork CD2 Bonus", "Glasswork", None, ""),
+            ("Glasswork [Deluxe Edition] CD2", "Glasswork", None, ""), ("CD2", "Glasswork", None, ""),
+            ("Ember/Ash", "Ember/Ash", "Ash", "Ash"), ("Ember / Ash (Ash)", "Ember / Ash (Ember)", "ash", "ash"),
+            ("Ember/Ash", "Ember/Ash", "Deluxe Edition", ""), ("Ember/Ash", "Ember/Ash", None, ""),
+            ("Glasswork", "Glasswork", "Remastered", ""), ("Glasswork", "Glasswork", "Glasswork", "")):
+        assert own_disc_name(title, main, edition) == name, title
 
 
 def test_two_bonus_albums_numbered_on_from_each_other_both_join_the_main_album():

@@ -17,16 +17,19 @@ whatever their sizes:
   edition that holds B's songs and some of M's but lacks two or more denies it (``not_on_one_edition``).
 - Without an edition of both, numbers after M's last join by themselves. Numbers from 1 say nothing alone, as
   every album has them: B's title or edition tag must call it a bonus (``_BONUS_NAME``), and M's must not; or B
-  has a name of its own (``own_disc_name``) and is plainly M's disc: every song of B lies in a folder inside M's
-  album folder (``_inside``), or an edition of B or M has a later disc of B's name and number of songs.
+  has a name of its own (``own_disc_name``) and is plainly M's disc (``_plain_disc``): every song of B lies in a
+  folder inside M's album folder, B's title gives it a later disc number of M's title ("Glasswork - CD2 - Live"),
+  or an edition of B or M, named as M is, has a later disc of B's name and number of songs.
 - Two albums the matcher holds for two discs of one release are its main discs (``main_disc``) unless the
-  edition or B's name calls the later one a bonus; a folder or a disc's name does not.
+  edition or B's name calls the later one a bonus or B is plainly M's disc with a name of its own.
+- The disc number in a title or folder ("CD2") puts the discs in order: a disc is never the bonus of a later one.
+- A copy of a song of M in another folder counts as that song: it neither hides M's folder nor lacks in an edition.
 - Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
 
 Each B that joins, or that has a larger album in its group, gets one decision: ``joined`` (with M and the edition
 if one confirms it) or ``apart`` (with the reason). The decision is stored (library.album_bonus_joins, 0476); the
-separation pass applies it. ``bonus_disc`` is the disc a bonus disc is shown as: the edition's own for it when
-that comes after M's discs, else the next after them. Without it the songs are loose bonus tracks.
+separation pass applies it. ``bonus_disc`` is the disc a bonus disc is shown as: the number in its own title or
+folder, else the edition's own for it, when that comes after M's discs; else the next after them. Without it the songs are loose bonus tracks.
 """
 from __future__ import annotations
 
@@ -46,6 +49,10 @@ SAME_RECORDING_SECONDS = 2.0
 _BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
 # The bonus words a disc's own name carries in brackets: "Lantern Sessions (Bonus Disc)".
 _BONUS_NOTE = re.compile(r"\s*[\[(][^\])]*\b(?:bonus|extras?)\b[^\])]*[\])]", re.IGNORECASE)
+# A disc's number in an album's title or folder, and what a name is written between.
+_DISC_NUMBER = re.compile(r"(?<![A-Za-z0-9])(?:cd|disc|disk)\s*[-_.]?\s*(\d{1,2})(?![A-Za-z0-9])", re.IGNORECASE)
+_BRACKETED = re.compile(r"[\[(][^\])]*[\])]")
+_AROUND = " -–—:.,;()[]"
 # How many songs of the main album its edition may lack.
 _MAIN_SONGS_UNLISTED = 1
 
@@ -116,27 +123,82 @@ def _named_bonus(album: Mapping[str, object]) -> bool:
     return bool(_BONUS_NAME.search(f"{album.get('title') or ''} {album.get('edition') or ''}"))
 
 
-def own_disc_name(title: object, main_title: object) -> str:
-    """The name of its own an extra disc's album has, without a bracketed "(Bonus Disc)"; empty when its title is
-    the main album's with or without more ("Glasswork (Deluxe Edition)")."""
-    name = _BONUS_NOTE.sub("", str(title or "")).strip()
-    main = fold(main_title)
-    return "" if main and f"{fold(name)} ".startswith(f"{main} ") else name
+def _titled_disc(title: object) -> tuple[str, int | None, str]:
+    """What a title says of its disc: the album before the disc's number, the number, and the disc's name after it:
+    "Glasswork - CD2 - Live In Marrow". Without a number the whole title is the album's."""
+    text = str(title or "")
+    number = _DISC_NUMBER.search(text)
+    if not number:
+        return text.strip(), None, ""
+    name = _BRACKETED.sub("", text[number.end():]).strip(_AROUND)
+    return (text[:number.start()].strip(_AROUND), int(number.group(1)),
+            "" if fold(name) in {"bonus", "extra", "extras"} else name)
 
 
-def _inside(main_album: Mapping[str, object], bonus: list[Mapping[str, object]]) -> bool:
-    """Whether every bonus song lies in a folder inside the main album's folder: the one folder of its songs, or the
-    one above their disc folders, named by the album's title. A folder at the library root is none: it may be the
-    artist's, whose name may be the title too."""
-    folders = set()
-    for song in main_album["tracks"]:
-        parts = str(song.get("folder") or "").split("/")
-        folders.add("/".join(parts[:-1] if DISC_FOLDER.search(parts[-1]) else parts))
-    album_folder = folders.pop() if len(folders) == 1 else ""
-    parent, _, name = album_folder.rpartition("/")
-    title = fold(main_album.get("title"))
-    return bool(parent and title and f" {title} " in f" {fold(name)} ") and all(
-        str(song.get("folder") or "").startswith(f"{album_folder}/") for song in bonus)
+def _album_name(title: object) -> str:
+    """The album's name in a title, folded: without a disc's number and name and without bracketed words."""
+    album, _number, _name = _titled_disc(title)
+    return fold(_BRACKETED.sub("", album)) or fold(album)
+
+
+def own_disc_name(title: object, main_title: object, edition: object = None) -> str:
+    """The name of its own an extra disc's album has: what follows the disc's number in its title, else its title
+    without a bracketed "(Bonus Disc)", empty when that is the main album's with or without more ("Glasswork (Deluxe
+    Edition)"). An ``edition`` tag is a name only where it is one part of the title: "Ash" of "Ember/Ash"."""
+    main = _album_name(main_title)
+    album, number, name = _titled_disc(title)
+    if not (number and name and (not album or f"{fold(album)} ".startswith(f"{main} "))):
+        name = _BONUS_NOTE.sub("", album if number else str(title or "")).strip()
+    if name and not (main and f"{fold(name)} ".startswith(f"{main} ")):
+        return name
+    parts = [fold(part) for part in _BRACKETED.sub("", str(title or "")).split("/")]
+    return str(edition).strip() if len(parts) > 1 and fold(edition) and fold(edition) in parts else ""
+
+
+def _disc_number(album: Mapping[str, object]) -> int | None:
+    """The disc number in the album's title, else the one its songs' folders all name."""
+    number = _titled_disc(album.get("title"))[1]
+    if number:
+        return number
+    found = {_DISC_NUMBER.search(str(song.get("folder") or "").rpartition("/")[2]) for song in album["tracks"]}
+    numbers = {int(match.group(1)) if match else None for match in found}
+    return numbers.pop() if len(numbers) == 1 else None
+
+
+def _album_folder(song: Mapping[str, object]) -> str:
+    """The song's folder, or the one above it when that is a disc's folder."""
+    folder = str(song.get("folder") or "")
+    parent, _, name = folder.rpartition("/")
+    return parent if DISC_FOLDER.search(name) else folder
+
+
+def _without_copies(songs: list[Mapping[str, object]]) -> list[tuple[Mapping[str, object], set[str]]]:
+    """Each song once, with the album folders that hold it or a copy of it."""
+    kept: list[tuple[Mapping[str, object], set[str]]] = []
+    several = len({_album_folder(song) for song in songs}) > 1
+    for song in songs:
+        folder = _album_folder(song)
+        folders = next((folders for other, folders in kept if folder not in folders and _same_recording(song, other)),
+                       None) if several else None
+        if folders is None:
+            kept.append((song, {folder}))
+        else:
+            folders.add(folder)
+    return kept
+
+
+def _inside(main_album: Mapping[str, object], main: list[tuple[Mapping[str, object], set[str]]],
+            bonus: list[Mapping[str, object]]) -> bool:
+    """Whether every bonus song lies in a folder inside the main album's folder: one that holds every song of it,
+    itself or in its disc folders, and is named by the album's title. A folder at the library root is none: it may be
+    the artist's, whose name may be the title too."""
+    title = _album_name(main_album.get("title"))
+    for folder in set.intersection(*(folders for _song, folders in main)):
+        parent, _, name = folder.rpartition("/")
+        if parent and title and f" {title} " in f" {fold(name)} " and all(
+                str(song.get("folder") or "").startswith(f"{folder}/") for song in bonus):
+            return True
+    return False
 
 
 def _disc_named(name: str, songs: int, edition: Mapping[str, object]) -> int | None:
@@ -146,12 +208,34 @@ def _disc_named(name: str, songs: int, edition: Mapping[str, object]) -> int | N
     return found[0] if len(found) == 1 and found[0] > 1 else None
 
 
+def _plain_disc(main_album: Mapping[str, object], bonus_album: Mapping[str, object], name: str,
+                main: list[tuple[Mapping[str, object], set[str]]], editions: list[Mapping[str, object]], *,
+                two_discs: bool) -> tuple[bool, int | None]:
+    """(whether the album of this ``name`` is plainly the main album's extra disc, its place on an edition). A box is
+    named by none of its albums, so its discs' names say nothing; of ``two_discs`` of one release, an edition without
+    a title says nothing either."""
+    if not name:
+        return False, None
+    title = _album_name(main_album.get("title"))
+    for edition in editions:
+        named = fold(edition.get("title"))
+        if (f"{named} ".startswith(f"{title} ") if named and title else not two_discs) and (
+                disc := _disc_named(name, len(bonus_album["tracks"]), edition)):
+            return True, disc
+    album, number, after = _titled_disc(bonus_album.get("title"))
+    _main_album, main_number, main_after = _titled_disc(main_album.get("title"))
+    by_title = bool(album and after and not main_after and (number or 0) > (main_number or 1)
+                    and _album_name(bonus_album.get("title")) == title)
+    return by_title or _inside(main_album, main, list(bonus_album["tracks"])), None
+
+
 def _fit(main_side: tuple[Mapping[str, object], Mapping[str, object]],
          bonus_side: tuple[Mapping[str, object], Mapping[str, object]],
          releases: Mapping[str, Mapping[str, object]]) -> tuple[str | None, dict[str, object] | None]:
     """(None, the join's edition, places and disc) when the one album is the other's bonus; else (the reason, None)."""
     (main_album, main_result), (bonus_album, bonus_result) = main_side, bonus_side
-    main, bonus = list(main_album["tracks"]), list(bonus_album["tracks"])
+    once = _without_copies(list(main_album["tracks"]))
+    main, bonus = [song for song, _folders in once], list(bonus_album["tracks"])
     if any(_same_recording(song, other) for song in bonus for other in main):
         return "songs_overlap", None
     numbers = _numbering(main, bonus)
@@ -159,13 +243,19 @@ def _fit(main_side: tuple[Mapping[str, object], Mapping[str, object]],
         return "bonus_numbers_unclear", None
     if _numbering(bonus, main) == "after":
         return "not_on_one_edition", None  # The other way round: this album's songs come first.
+    number, main_number = _disc_number(bonus_album), _disc_number(main_album)
+    if numbers == "from_one" and number and main_number and number < main_number:
+        return "main_disc", None
     named = _named_bonus(bonus_album) and not _named_bonus(main_album)
-    own_name = "" if numbers == "after" else own_disc_name(bonus_album.get("title"), main_album.get("title"))
-    denied, named_disc = None, None
-    for edition in filter(None, (releases.get(str(result.get("release_mbid") or ""))
-                                 for result in (bonus_result, main_result))):
-        if own_name:
-            named_disc = named_disc or _disc_named(own_name, len(bonus), edition)
+    editions = [edition for result in (bonus_result, main_result)
+                if (edition := releases.get(str(result.get("release_mbid") or "")))]
+    plain, named_disc = (False, None) if numbers == "after" else _plain_disc(
+        main_album, bonus_album, own_disc_name(bonus_album.get("title"), main_album.get("title"),
+                                               bonus_album.get("edition")),
+        once, editions, two_discs=_two_main_discs(main_result, bonus_result))
+    named = named or plain
+    denied = None
+    for edition in editions:
         bonus_places, main_places = _places(bonus, edition), _places(main, edition, unlisted=len(main) - 1)
         if bonus_places is None or not main_places:
             continue
@@ -180,13 +270,11 @@ def _fit(main_side: tuple[Mapping[str, object], Mapping[str, object]],
             denied = denied or "main_disc"
         else:
             return None, {"release_mbid": str(edition.get("id")), "bonus_places": bonus_places,
-                          "bonus_disc": _bonus_disc(main, main_places, bonus_places) if numbers == "from_one" else None}
-    if not denied and not named and own_name and (named_disc or _inside(main_album, bonus)):
-        denied, named = ("main_disc", False) if _two_main_discs(main_result, bonus_result) else (None, True)
+                          "bonus_disc": _bonus_disc(main, main_places, bonus_places, number) if numbers == "from_one" else None}
     if denied or not (numbers == "after" or named):
-        return denied or "not_on_one_edition", None
+        return denied or ("main_disc" if _two_main_discs(main_result, bonus_result) else "not_on_one_edition"), None
     return None, {"release_mbid": None, "bonus_places": None, "bonus_disc": None if numbers == "after" else
-                  _bonus_disc(main, [], [(named_disc, 1)] if named_disc else [])}
+                  _bonus_disc(main, [], [(named_disc, 1)] if named_disc else [], number)}
 
 
 def _two_main_discs(main_result: Mapping[str, object], bonus_result: Mapping[str, object]) -> bool:
@@ -206,19 +294,21 @@ def _main_disc(edition: Mapping[str, object], bonus_places: list[tuple[int, int]
 
 
 def _bonus_disc(main: list[Mapping[str, object]], main_places: list[tuple[int, int]],
-                bonus_places: list[tuple[int, int]]) -> int:
-    """The disc a bonus disc is shown as (see the module)."""
+                bonus_places: list[tuple[int, int]], number: int | None) -> int:
+    """The disc a bonus disc is shown as (see the module); ``number`` is the one its title or folder names."""
     last = max([_whole(song.get("disc_number")) or 1 for song in main] + [disc for disc, _position in main_places])
+    if number and number > last:
+        return number
     discs = {disc for disc, _position in bonus_places}
     return max(discs) if len(discs) == 1 and max(discs) > last else last + 1
 
 
 def _same_recording(song: Mapping[str, object], other: Mapping[str, object]) -> bool:
-    if not same_track_title(song.get("title"), other.get("title")):
-        return False
     seconds, others = float(song.get("duration_seconds") or 0), float(other.get("duration_seconds") or 0)
-    # Another version is told apart by its length; without lengths, the same title is the same song.
-    return not (seconds and others) or abs(seconds - others) <= SAME_RECORDING_SECONDS
+    # Another version is told apart by its length; without lengths, the same title is the same song. The lengths
+    # first: they settle nearly every pair without comparing titles.
+    return not (seconds and others and abs(seconds - others) > SAME_RECORDING_SECONDS) \
+        and same_track_title(song.get("title"), other.get("title"))
 
 
 def _places(songs: list[Mapping[str, object]], edition: Mapping[str, object], *,

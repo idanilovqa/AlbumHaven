@@ -63,7 +63,7 @@ async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
 }
 
 // A measured page carries no long-task observer.
-test.use({ longTaskEvidence: false });
+test.use({ longTaskEvidence: false, readsCoverBytes: false });
 
 // Opt-in 400x2 diagnostic: set ALBUM_HAVEN_GALLERY_ARTWORK_SOAK=1 for a local/release run.
 

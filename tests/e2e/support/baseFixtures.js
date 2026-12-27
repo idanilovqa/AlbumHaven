@@ -670,6 +670,7 @@ export const test = base.extend({
     storageState,
     initialArtistTreeFolded,
     longTaskEvidence,
+    readsCoverBytes,
   }, use, testInfo) => {
     const sessions = [];
     const fixtureBrowser = browser;
@@ -710,7 +711,7 @@ export const test = base.extend({
               restoreInterceptionGuard,
               galleryActions: new GalleryActions(new GalleryPage(page, testInfo)),
               artistPageSettingsActions: new ArtistPageSettingsActions(new ArtistPageSettings(page, testInfo)),
-              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo)),
+              coverLookupActions: new CoverLookupActions(new CoverLookup(page, testInfo), { readsCoverBytes }),
               searchToolbarActions: new SearchToolbarActions(new SearchToolbar(page, testInfo)),
               tagEditorActions: new TagEditorActions(new TagEditor(page, testInfo)),
               trackModalActions: new TrackModalActions(new TrackModal(page, testInfo)),

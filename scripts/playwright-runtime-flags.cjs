@@ -1,5 +1,11 @@
 const rawArgv = process.argv.slice(2);
 const DEFAULT_PLAYWRIGHT_BROWSER = 'chromium';
+// What every Chrome a test launches is started with. The configs get it from resolveBrowserProjectUse; a launch that
+// sets its own arguments starts them with these (tests/js/chrome-launch-arguments.test.js).
+//   --disable-stack-profiler: for its first 30 s Chrome for Testing samples its own main thread every 100 ms, as the
+//   Chrome people use does not at every start, and a sample taken while a screenshot is encoded can crash the browser
+//   (0xC0000005 in ntdll.dll, https://github.com/microsoft/playwright/issues/43327). Playwright 1.61 does not pass it.
+const CHROME_LAUNCH_ARGS = Object.freeze(['--disable-stack-profiler']);
 
 function consumeBooleanFlag(flagName, args) {
   let found = false;
@@ -67,11 +73,12 @@ function normalizeBrowserSelection(rawValue, env = process.env) {
 function resolveBrowserProjectUse(browser, env = process.env) {
   const selectedBrowser = normalizeBrowserSelection(browser, {});
   const serviceWorkers = env.PLAYWRIGHT_SERVICE_WORKERS === 'allow' ? 'allow' : 'block';
-  const base = { browserName: 'chromium', serviceWorkers };
+  const launchOptions = { args: [...CHROME_LAUNCH_ARGS] };
+  const base = { browserName: 'chromium', serviceWorkers, launchOptions };
   if (selectedBrowser === 'chrome') {
     const verifiedChromeExecutable = String(env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
     if (verifiedChromeExecutable) {
-      return { ...base, launchOptions: { executablePath: verifiedChromeExecutable } };
+      return { ...base, launchOptions: { ...launchOptions, executablePath: verifiedChromeExecutable } };
     }
     return { ...base, channel: 'chrome' };
   }
@@ -115,6 +122,7 @@ function resolveRuntimeFlags(argv = rawArgv, env = process.env) {
 }
 
 module.exports = {
+  CHROME_LAUNCH_ARGS,
   DEFAULT_PLAYWRIGHT_BROWSER,
   normalizeBrowserSelection,
   resolveBrowserProjectUse,

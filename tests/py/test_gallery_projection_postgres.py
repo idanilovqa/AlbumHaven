@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from tests.py.fake_server_cursor import NamedCursors
 from tests.py.test_root_gallery_pagination import (
     LONG_ARTIST_THEN_SHORT_ONES, long_artist_then_short_rows, walk_from_anchor,
 )
@@ -1096,7 +1097,7 @@ def test_full_relation_publication_reads_missing_albums_once_for_every_header(mo
     headers = [{"scope_key": key, "view_state": {"scope": key}, "source_generation": 3} for key in ("a", "b", "c")]
     loads, patched = [], []
 
-    class Connection:
+    class Connection(NamedCursors):
         def execute(self, sql, params=None):
             text = " ".join(str(sql).split())
             rows = []

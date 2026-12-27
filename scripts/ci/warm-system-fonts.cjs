@@ -26,6 +26,7 @@
 //      services and Chrome's fallback path).
 const fs = require('node:fs');
 const path = require('node:path');
+const { CHROME_LAUNCH_ARGS } = require('../playwright-runtime-flags.cjs');
 
 // Japanese, Simplified and Traditional Chinese, and Korean system fonts on Windows, then the families
 // the app's CSS names or its first load falls back to: Segoe UI (all weights) with its symbol and emoji
@@ -75,7 +76,7 @@ function readFontFiles(directory) {
 
 async function layOutInNewBrowser(chromium, executablePath) {
   const started = performance.now();
-  const browser = await chromium.launch({ executablePath, headless: true });
+  const browser = await chromium.launch({ executablePath, headless: true, args: [...CHROME_LAUNCH_ARGS] });
   try {
     const page = await browser.newPage();
     await page.setContent('<!doctype html><meta charset="utf-8"><body></body>');

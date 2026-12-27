@@ -87388,6 +87388,31 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/gallerySidebarPublicationWait.functional.spec.js",
+    "case": "FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a search opened before the gallery is published read its tree once each",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "gallery:whole-library-scope-unpublished"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "library-and-artist-pages-read-the-tree-once-per-publication",
+      "search-page-asks-for-no-tree",
+      "cleared-search-shows-the-published-tree"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-pages-publication-wait"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/settingsUnderBackgroundChurn.functional.spec.js",
     "case": "FTC-UTIL-PROBLEMS-024 an open Problematic Files detail stays put and list items open within budget while a stale gallery header is present",
     "profile": "functional-core",

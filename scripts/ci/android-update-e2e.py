@@ -399,18 +399,32 @@ def installer_button(device: Device):
     return None
 
 
+def expect_no_failure(origin: Origin, before: str):
+    """The app never leaves a failed state by itself, so a wait that sees one ends there, with the app's own reason."""
+    states = origin.reported("state")
+    failed = next((state for state in states if state.startswith("failed")), None)
+    expect(failed is None, f"the update failed before {before}: {failed}; states: {states}")
+
+
 def press_update_once(device: Device, origin: Origin, decline_overlay: bool):
+    def unless_failed(what: str, condition, seconds: float = 90):
+        def checked():
+            expect_no_failure(origin, what)
+            return condition()
+
+        return wait(what, checked, seconds)
+
     device.shell(f"am start -W -n {ACTIVITY}")
     if decline_overlay:
         # The first Update asks once for "Appear on top"; the user comes back without allowing it.
-        wait("the Appear on top setting", lambda: "com.android.settings" in device.shell("dumpsys window | grep mCurrentFocus"))
+        unless_failed("the Appear on top setting", lambda: "com.android.settings" in device.shell("dumpsys window | grep mCurrentFocus"))
         device.shell("input keyevent KEYCODE_BACK")
-    button = wait("Android's install confirmation", lambda: installer_button(device), 180)
+    button = unless_failed("Android's install confirmation", lambda: installer_button(device), 180)
     expect(origin.reported("pressed") == ["updates.download"], f"Update pressed {origin.reported('pressed')}")
     states = origin.reported("state")
     for state in ("available", "downloading", "verifying", "installing"):
         expect(state in states, f"no {state} state in {states}")
-    expect("failed" not in states, f"the update failed: {states}")
+    expect_no_failure(origin, "its confirmation was used")
     return button
 
 
@@ -527,8 +541,10 @@ def failure_details(device: Device) -> str:
     related = [
         line for line in log
         # The app's lines, and DownloadManager's own: its pauses, retries, requests and the status it ended with.
+        # ConfigUpdater names DownloadManager in hundreds of lines after boot, which pushed those out of the
+        # extract (CI run 51597668939).
         if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver|DownloadManager|DownloadProvider|DownloadThread|DownloadJob",
-                     line, re.IGNORECASE) and "missing application info" not in line
+                     line, re.IGNORECASE) and "missing application info" not in line and "ConfigUpdater" not in line
     ]
     notifications = [
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line

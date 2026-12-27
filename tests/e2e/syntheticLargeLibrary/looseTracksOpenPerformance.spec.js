@@ -29,6 +29,9 @@ const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).
 )));
 
 test.describe('FTC-LOOSE-PERF-001P synthetic-large Loose Tracks open', () => {
+  // No cover bytes are checked here, and reading them would hold up the phone's timed presses.
+  test.use({ readsCoverBytes: false });
+
   test('library-wide and one artist Loose Tracks open on desktop and phone within budget and without freezing', async ({
     artistPageSettingsActions,
     freshBrowserSession,

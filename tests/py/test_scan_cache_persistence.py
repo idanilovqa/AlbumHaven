@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+from tests.py.fake_server_cursor import NamedCursors
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +122,7 @@ def test_load_separate_release_keys_accepts_dict_rows():
     assert _load_separate_release_keys(connection) == {"artist::album"}
 
 
-class FakeConnection:
+class FakeConnection(NamedCursors):
     def __init__(self, *, snapshot_rows=None, file_rows=None, bootstrap_ready=True, relation_ready=False):
         from music_app.services import relation_projection_postgres as relations
         from music_app.services import scoped_relation_projection as scoped
@@ -250,7 +251,7 @@ class FakeConnection:
             or normalized.startswith("select id,album_key from library.local_albums")
             or normalized.startswith("delete from library.local_relation_")
             or normalized.startswith("insert into library.local_relation_")
-            or normalized.startswith("with desired as")
+            or (normalized.startswith("select ") and " from library.local_relation_" in normalized and "order by" in normalized)
         ):
             return self.projection_connection.execute(sql, params)
         if "bootstrap_context_ready" in sql:

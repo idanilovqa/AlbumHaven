@@ -175,7 +175,10 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     const homeMs = await stepLogger.step(
       'Supersede startup hydration through the visible Home control',
       async () => measureActionTime(
-        () => navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true }),
+        () => {
+          homeBreakdown.noteClockStart();
+          return navigationPanelActions.clickAllArtists({ expectArtistQueryCleared: true });
+        },
         () => Promise.all([
           navigationPanelActions.waitForSidebarSelection('', { timeout: 120000 }),
           galleryActions.waitForInitialAllArtistsSections({
@@ -197,6 +200,13 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
       'Cold Home gallery',
       homeTimeline,
     );
+    // Recorded in every run and judged by no budget.
+    await selectedArtistColdLocalReport.recordTimingCheckpoint({
+      key: 'recorded-measure',
+      label: 'Cold Home press sent, from the start of its clock',
+      timingMs: homeTimeline.pressAfterClockStartMs,
+      details: { metricId: 'selected-artist.coldHomePressSentMs', homeMs },
+    });
     await expect.poll(
       // parity-check: allow-read-only-measurement-evaluate -- observe startup hydration completion
       () => page.evaluate(() => ({

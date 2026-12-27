@@ -36,7 +36,7 @@ function withPlanLanes(contract) {
 }
 
 const EXPECTED_SUITE_COUNTS = new Map([
-  ['gallery-search-visual', 167],
+  ['gallery-search-visual', 168],
   ['cover-providers', 75],
   ['metadata-mutations', 64],
   ['playback-utilities', 123],
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 429 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 430 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 429 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 429);
+  assert.equal(cases.length, 430);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1281,12 +1281,12 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const validator = loadValidator();
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = planLanes()[0];
-  // Two readers that share one invocation: the same config, project, app environment and setup group.
+  // Two readers that share one invocation: the same config, project, app environment and setup group. Which lane
+  // holds such a pair changes with the packing, so the first lane that has one is taken.
   const invocationOf = ({ invocation, ownedCase }) => JSON.stringify([
-    sourceShard.invocations.indexOf(invocation), ownedCase.appEnvironment || {}, matrixByCase.get(ownedCase.case).setupGroup,
+    invocation.config, invocation.project, ownedCase.appEnvironment || {}, matrixByCase.get(ownedCase.case).setupGroup,
   ]);
-  const readOnlyCases = sourceShard.invocations
+  const pairIn = (lane) => lane.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
     .filter(({ ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
@@ -1295,7 +1295,9 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
     .filter((reader, _, readers) => readers.filter((other) => invocationOf(other) === invocationOf(reader)).length > 1)
     .filter((reader, _, readers) => invocationOf(reader) === invocationOf(readers[0]))
     .slice(0, 2);
-  assert.equal(readOnlyCases.length, 2, 'two readers to share the fixture');
+  const sourceShard = planLanes().find((lane) => pairIn(lane).length === 2);
+  assert.ok(sourceShard, 'a lane with two readers to share the fixture');
+  const readOnlyCases = pairIn(sourceShard);
   const shard = {
     ...sourceShard,
     invocations: readOnlyCases.map(({ invocation, ownedCase }) => ({

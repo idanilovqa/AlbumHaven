@@ -257,30 +257,27 @@ def test_postgres_manual_versions_loads_normalized_links():
 
 
 def test_postgres_rule_state_loads_complete_legacy_album_exclusion_groups():
-    connection = FakeConnection(
-        {
-            "ignored_repairs": [
-                {
-                    "album_key": "neal morse::?",
-                    "album_title": "?",
-                    "legacy_repair_keys": ["X:/SyntheticMusic/01.mp3::album", "X:/SyntheticMusic/02.mp3::album"],
-                }
-            ]
-        }
-    )
+    keys = ["X:/SyntheticMusic/01.mp3::album", "X:/SyntheticMusic/02.mp3::album"]
+    group = {"album_key": "neal morse::?", "album_title": "?", "legacy_repair_keys": keys}
 
-    groups = _adapter(connection).load_complete_legacy_album_exclusion_groups()
+    class Connection(FakeConnection):
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            return FakeCursor([group]) if params else cursor
 
-    assert groups == [
-        {
-            "album_key": "neal morse::?",
-            "album_title": "?",
-            "legacy_repair_keys": ["X:/SyntheticMusic/01.mp3::album", "X:/SyntheticMusic/02.mp3::album"],
-        }
-    ]
-    sql = _sql_text(connection)
-    assert "library.ignored_repairs" in sql
-    assert "count(distinct legacy_rows.private_path) = active_album_file_counts.active_file_count" in " ".join(sql.split())
+    connection = Connection({"ignored_repairs": [{"repair_key": key} for key in keys]})
+
+    assert _adapter(connection).load_complete_legacy_album_exclusion_groups() == [group]
+    # The album statement is given the old rules and starts from them.
+    assert connection.operations[-1][1] == (keys,)
+
+
+def test_postgres_rule_state_without_a_legacy_album_exclusion_reads_no_album():
+    connection = FakeConnection({"ignored_repairs": []})
+
+    assert _adapter(connection).load_complete_legacy_album_exclusion_groups() == []
+    assert len(connection.operations) == 2, "the library context, then the look for old rules"
+    assert "library.local_" not in _sql_text(connection)
 
 
 def test_ignored_repairs_migrates_complete_legacy_album_rules_to_one_album_rule(monkeypatch):

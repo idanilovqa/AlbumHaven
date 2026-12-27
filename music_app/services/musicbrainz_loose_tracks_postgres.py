@@ -87,6 +87,10 @@ _SORT_CHANGES_SQL = """
 """
 # A certain change is listed as applied from the moment it is found, and leaves the Edits Queue with the applied rows
 # (0768); one that waits for a person stays until it is decided.
+# Another value found where the user undid one, the tag unchanged, waits for approval however certain it is, and so does
+# every later one there (0949).
+_AFTER_UNDO = """(kept.current_value = excluded.current_value
+                      and (kept.after_undo or kept.decision is not distinct from 'undone'))"""
 _STORE_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
       library_id, track_id, field, state, current_value, proposed_value, sort_title, leaves_at)
@@ -97,14 +101,16 @@ _STORE_CHANGES_SQL = f"""
     from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
       as found(field, state, current_value, proposed_value)
     on conflict (library_id, track_id, field) do update
-      set state = excluded.state, current_value = excluded.current_value, proposed_value = excluded.proposed_value,
-          sort_title = excluded.sort_title, leaves_at = excluded.leaves_at, decision = null, decided_at = null,
+      set state = case when {_AFTER_UNDO} then 'review' else excluded.state end, after_undo = {_AFTER_UNDO},
+          leaves_at = case when {_AFTER_UNDO} then 'infinity' else excluded.leaves_at end,
+          current_value = excluded.current_value, proposed_value = excluded.proposed_value,
+          sort_title = excluded.sort_title, decision = null, decided_at = null,
           decided_by_account_id = null, written_at = null, put_back_at = null
       -- The same change found again keeps its decision and its time in the queue; an undone one is not proposed again,
       -- a written one the file shows stays for its Undo, and an old value still owed to the file is put back first.
       where not (
         (kept.current_value, kept.proposed_value) = (excluded.current_value, excluded.proposed_value)
-          and (kept.state = excluded.state or kept.decision is not distinct from 'undone')
+          and (kept.state = excluded.state or kept.after_undo or kept.decision is not distinct from 'undone')
         or kept.written_at is not null and kept.decision is distinct from 'undone'
           and kept.proposed_value = excluded.current_value
         or kept.pending_write is not distinct from 'put_back')

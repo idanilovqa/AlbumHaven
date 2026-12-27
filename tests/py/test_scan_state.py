@@ -1688,10 +1688,10 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     revisions = iter([8, 10] if interleaved else [8, 9])
 
     def persist_targeted_inventory_mutation(
-        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision,
+        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision, caller,
     ):
         # Covers saved after the scan began win over its batches (P9-CI-033): each batch carries its start.
-        assert expected_cover_mutation_revision == 4
+        assert expected_cover_mutation_revision == 4 and caller == "scan_batch"
         published.append((root_id, sorted(rebase_under_lock({}))))
         return {"inventory_mutation_revision": next(revisions)}
 

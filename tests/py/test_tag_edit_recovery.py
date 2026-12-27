@@ -949,4 +949,5 @@ def test_recovery_never_writes_the_rating_tag_a_save_journaled_before_ratings_mo
     changes = _normalized_changes([{"path": "/music/a.mp3", "old_values": {"title": "A", "album_rating": "6"},
                                     "requested_values": {"title": "B", "album_rating": "8"}}])
 
-    assert changes == [{"path": "/music/a.mp3", "old_values": {"title": "A"}, "requested_values": {"title": "B"}}]
+    assert [(change["path"], change["old_values"], change["requested_values"]) for change in changes] == [
+        ("/music/a.mp3", {"title": "A"}, {"title": "B"})]

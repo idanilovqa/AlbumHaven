@@ -423,7 +423,7 @@ class RealServerPhone : AutoCloseable {
         val ratio = box.getDouble("ratio")
         assertTrue(
             "tap on $selector",
-            device.click(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
+            instrumentation.pressScreen(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
         )
     }
 

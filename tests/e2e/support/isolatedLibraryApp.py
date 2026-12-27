@@ -6588,10 +6588,11 @@ def main() -> None:
                 worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
                 print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
                 worker_killed = worker_exit != 0
-                if worker_exit != 0:
-                    # The worker's own log names why; the temp root is removed below.
-                    log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-                    print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
+                # The worker's own log names why it was killed, or at which step a clean stop met it; the temp root
+                # is removed below.
+                log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_tail = log_tail[-40:] if worker_killed else log_tail[-8:]
+                print(f"Background worker exited with {worker_exit}:\n" + "\n".join(log_tail), file=sys.stderr)
             except Exception as cleanup_exc:
                 cleanup_failure = cleanup_exc
                 if original_failure is not None:

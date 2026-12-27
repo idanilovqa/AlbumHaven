@@ -614,7 +614,7 @@ class OneFileSteps(FileConversion):
                                                    media_durations={}, checked=False)
                         if read is not None:
                             with self._connect(self._database_url) as connection:
-                                connection.execute(inventory_publication_advisory_lock_sql())
+                                connection.execute(inventory_publication_advisory_lock_sql(caller="musicbrainz_one_file"))
                                 self._publish_cue(connection, read)
         return None
 

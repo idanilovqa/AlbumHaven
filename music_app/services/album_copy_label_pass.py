@@ -99,10 +99,10 @@ def apply(connection, config, *, report: Callable[[str], None], batch_files: int
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
 
-    publish = publish or publish_affected_relation_projection
+    publish_relations = publish or publish_affected_relation_projection
     read_albums: set[int] = set()
     while True:
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="copy_label_pass"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if context is None:
@@ -144,7 +144,7 @@ def apply(connection, config, *, report: Callable[[str], None], batch_files: int
             connection.execute(_MARK_SQL, {"library_id": library_id, "album_ids": cleared_albums})
             keys = [row["album_key"] for row in connection.execute(
                 _ALBUM_KEYS_SQL, {"album_ids": cleared_albums}).fetchall()]
-            publish(connection, album_ids=cleared_albums, album_keys=keys, reason=REASON, config=config,
+            publish_relations(connection, album_ids=cleared_albums, album_keys=keys, reason=REASON, config=config,
                     context=context)
         progress = passes.advance(connection, library_id, PASS, resume_after=file_ids[-1], done=len(batch),
                                   changed=len(unlabelled))

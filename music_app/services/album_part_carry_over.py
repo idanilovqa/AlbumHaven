@@ -388,9 +388,9 @@ def carry_pass(connection, config, *, report, batch_albums: int = PASS_BATCH_ALB
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
 
-    publish = publish or publish_affected_relation_projection
+    publish_relations = publish or publish_affected_relation_projection
     while True:
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="part_carry_over"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if context is None:
@@ -427,7 +427,7 @@ def carry_pass(connection, config, *, report, batch_albums: int = PASS_BATCH_ALB
                            f"-> {item['part_key']}")
             carry_to_parts(connection, library_id, pairs, proven_only=True)
             if took:
-                publish(connection, album_ids=sorted(parts[key][1] for key in took), album_keys=sorted(took),
+                publish_relations(connection, album_ids=sorted(parts[key][1] for key in took), album_keys=sorted(took),
                         reason="album_part_carry_pass", config=config, context=context)
         progress = passes.advance(connection, library_id, PASS, resume_after=int(batch[-1]["id"]),
                                   done=len(batch), changed=len(took))

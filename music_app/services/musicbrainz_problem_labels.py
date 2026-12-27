@@ -50,11 +50,15 @@ RETIRED_EDITION_LABEL = "MBID: No matching edition"
 # matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
 EDITION_PART_LABEL = "MBID: Edition split across albums"
 EDITION_PART_SIGNAL = "release_part_elsewhere"
+# The album is its decided release title for title, with lengths that differ a little in one way: all in one
+# proportion (another playback speed) or all longer or all shorter by seconds (the matcher's signals on the decision).
+LENGTHS_DIFFER_LABEL = "MBID: Lengths differ slightly"
+LENGTHS_DIFFER_SIGNALS = ("speed_shifted", "length_offset")
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
-                    BONUS_DISC_LABEL})
+                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -445,6 +449,13 @@ _EDITION_PARTS_SQL = f"""
         and own.state = 'release' and '{EDITION_PART_SIGNAL}' = any(own.signals)
       group by own.disc_position, own.release_mbid
 """
+# The album's decision, by its key, when it names a release under one of the signals.
+_LENGTHS_DIFFER_SQL = f"""
+      select 1 from library.local_album_musicbrainz_releases decided
+      where decided.library_id = albums.library_id and decided.album_key = albums.album_key
+        and decided.state = 'release'
+        and decided.signals && array[{", ".join(f"'{signal}'" for signal in LENGTHS_DIFFER_SIGNALS)}]::text[]
+"""
 
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
@@ -490,6 +501,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                select %(edition_part)s::text, 1 where edition_parts.others is not null
                union
                select %(remote)s::text, 2 where copied.tracks is not null
+               union
+               select %(lengths_differ)s::text, 2 where exists ({_LENGTHS_DIFFER_SQL})
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
@@ -562,7 +575,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_RARE_EDITION_SQL})
       or exists ({_ONE_FILE_SQL})
       or exists ({_EDITION_MISSING_SQL})
-      or exists ({_EDITION_PARTS_SQL}))
+      or exists ({_EDITION_PARTS_SQL})
+      or exists ({_LENGTHS_DIFFER_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -581,7 +595,7 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
-                    "bonus_disc": BONUS_DISC_LABEL}
+                    "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:

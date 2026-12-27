@@ -5436,7 +5436,7 @@ class PostgresLibraryBrowseRepository:
         try:
             with self._connect_to_database() as connection:
                 set_local_lock_wait(connection, timeout_seconds)
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="publication_wait"))
             return True
         except Exception as error:
             if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available
@@ -13347,12 +13347,58 @@ def _artist_musicbrainz_projection_columns_sql() -> str:
     """.strip()
 
 
+def _artist_fact_joins_sql(*, library_id: str, artist_id: str) -> str:
+    """The two facts that hang on the artist alone, each at most one row by its key: the certain Discogs identity
+    that stands in for an artist MusicBrainz lacks, and a settled collaboration's credit (D2, 0399), whose members
+    each link to MusicBrainz on their own."""
+    return f"""
+        left join library.local_artist_discogs_identities discogs_identity
+          on discogs_identity.library_id = {library_id}
+         and discogs_identity.local_artist_id = {artist_id}
+         and discogs_identity.state = 'found'
+         and discogs_identity.certainty_tier is null
+        left join integration.discogs_artists discogs_identity_artist
+          on discogs_identity_artist.id = discogs_identity.discogs_artist_id
+        left join library.local_artist_musicbrainz_matches collaboration_match
+          on collaboration_match.library_id = {library_id}
+         and collaboration_match.local_artist_id = {artist_id}
+         and collaboration_match.state = 'collaboration'
+        left join library.local_artist_musicbrainz_collaborations artist_collaboration
+          on artist_collaboration.library_id = collaboration_match.library_id
+         and artist_collaboration.local_artist_id = collaboration_match.local_artist_id
+         and artist_collaboration.status = 'auto'
+    """.strip()
+
+
+# For a statement with ``target_artists``: the artist facts, read once per artist of the request and not once per
+# album row. Every row such a statement joins them on is one of those artists.
+_TARGET_ARTIST_FACTS_CTE = f"""
+        target_artist_facts as materialized (
+          select
+            target_artists.id as local_artist_id,
+            discogs_identity.discogs_artist_id,
+            discogs_identity.genres,
+            discogs_identity_artist.country,
+            artist_collaboration.credit
+          from target_artists
+          {_artist_fact_joins_sql(library_id="target_artists.library_id", artist_id="target_artists.id")}
+        )"""
+
+
 def _artist_musicbrainz_projection_joins_sql(
     *,
     library_id: str,
     artist_id: str,
     album_id: str,
+    target_artist_facts: bool = False,
 ) -> str:
+    # The aliases the projection columns read, filled from the statement's target_artist_facts.
+    artist_fact_joins = f"""
+        left join target_artist_facts discogs_identity
+          on discogs_identity.local_artist_id = {artist_id}
+        left join lateral (select discogs_identity.country) discogs_identity_artist on true
+        left join lateral (select discogs_identity.credit) artist_collaboration on true
+    """.strip() if target_artist_facts else _artist_fact_joins_sql(library_id=library_id, artist_id=artist_id)
     # A split name's proven album takes its own MusicBrainz artist; the query defines
     # split_album_groups (_split_album_groups_cte_sql).
     artist_mbid = "coalesce(artist_match.artist_mbid, artist_group.artist_mbid)"
@@ -13368,14 +13414,7 @@ def _artist_musicbrainz_projection_joins_sql(
         left join lateral (
           select keyed.* from integration.musicbrainz_artists keyed where keyed.mbid = {artist_mbid} offset 0
         ) musicbrainz_artist on true
-        -- An artist MusicBrainz lacks: its certain Discogs identity stands in (two primary-key reads).
-        left join library.local_artist_discogs_identities discogs_identity
-          on discogs_identity.library_id = {library_id}
-         and discogs_identity.local_artist_id = {artist_id}
-         and discogs_identity.state = 'found'
-         and discogs_identity.certainty_tier is null
-        left join integration.discogs_artists discogs_identity_artist
-          on discogs_identity_artist.id = discogs_identity.discogs_artist_id
+        {artist_fact_joins}
         left join lateral (
           select
             (array_agg(countries.country_code order by countries.country_code))[1] as country_code,
@@ -13419,23 +13458,14 @@ def _artist_musicbrainz_projection_joins_sql(
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true
-        -- A settled collaboration's credit (D2, 0399): each member links to MusicBrainz on its own.
-        left join library.local_artist_musicbrainz_matches collaboration_match
-          on collaboration_match.library_id = {library_id}
-         and collaboration_match.local_artist_id = {artist_id}
-         and collaboration_match.state = 'collaboration'
-        left join library.local_artist_musicbrainz_collaborations artist_collaboration
-          on artist_collaboration.library_id = collaboration_match.library_id
-         and artist_collaboration.local_artist_id = collaboration_match.local_artist_id
-         and artist_collaboration.status = 'auto'
     """.strip()
 
 
 def _album_genre_sql(album_id: str, *, album: str = "") -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
     most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
-    the genre they name (moods, junk and unclassified tags never show); each name once, at most
-    20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
+    the genre they name (moods, junk and unclassified tags never show, nor a name voted below zero); each name once,
+    at most 20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
     artist lookup runs only when the release group has none. ``album`` names the caller's own local_albums row,
     which is then not read again."""
     genre_album = (f"(select {album}.library_id, {album}.album_key, {album}.artist_id) genre_album" if album
@@ -13451,6 +13481,8 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
                     from jsonb_array_elements(case when jsonb_typeof(release_group.genres) = 'array'
                                                    then release_group.genres else '[]'::jsonb end)
                       with ordinality as genre(value, position)
+                    -- A name voted below zero is one its listeners turned down: not shown (as for the artist's genre).
+                    where coalesce((genre.value ->> 'count')::integer, 0) >= 0
                     union all
                     select coalesce(classes.genre_name, btrim(tag.value ->> 'name')), 1,
                            coalesce((tag.value ->> 'count')::integer, 0), tag.position
@@ -13459,7 +13491,7 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
                       with ordinality as tag(value, position)
                     join integration.musicbrainz_tag_classes classes
                       on classes.tag_normalized = lower(normalize(btrim(tag.value ->> 'name'), NFC))
-                    where classes.tag_class = 'genre'
+                    where classes.tag_class = 'genre' and coalesce((tag.value ->> 'count')::integer, 0) >= 0
                   ) candidate
                   where candidate.name <> ''
                   order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position
@@ -13703,7 +13735,7 @@ def _selected_artist_sql() -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},{_TARGET_ARTIST_FACTS_CTE},
         selected_artist_albums as (
           select distinct
             target_artists.id as artist_id,
@@ -13811,6 +13843,7 @@ def _selected_artist_sql() -> str:
             library_id="selected_artist_albums.library_id",
             artist_id="selected_artist_albums.artist_id",
             album_id="selected_artist_albums.album_id",
+            target_artist_facts=True,
         )}
         join library.local_tracks
           on library.local_tracks.library_id = selected_artist_albums.library_id
@@ -14317,7 +14350,7 @@ def _selected_artist_preview_sql() -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},{_TARGET_ARTIST_FACTS_CTE},
         search_candidate_album_ids as materialized (
           select distinct
             library.local_albums.library_id,
@@ -14405,6 +14438,7 @@ def _selected_artist_preview_sql() -> str:
             library_id="matched_album_rows.library_id",
             artist_id="matched_album_rows.artist_id",
             album_id="matched_album_rows.album_id",
+            target_artist_facts=True,
         )}
         left join track_rollups
           on track_rollups.album_id = matched_album_rows.album_id
@@ -14442,7 +14476,7 @@ def _artist_preview_rows_sql(*, family_only: bool = False) -> str:
             on bootstrap_context.library_id = library.local_artists.library_id
           where library.local_artists.artist_key = any(%(artist_keys)s::text[])
         ),
-        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},
+        {_split_album_groups_cte_sql(artist_filter_sql=_TARGET_ARTISTS_SPLIT_FILTER)},{_TARGET_ARTIST_FACTS_CTE},
         search_candidate_album_ids as materialized (
           select distinct
             library.local_albums.library_id,
@@ -14518,6 +14552,7 @@ def _artist_preview_rows_sql(*, family_only: bool = False) -> str:
             library_id="matched_album_rows.library_id",
             artist_id="matched_album_rows.artist_id",
             album_id="matched_album_rows.album_id",
+            target_artist_facts=True,
         )}
         left join track_rollups
           on track_rollups.album_id = matched_album_rows.album_id
@@ -14932,9 +14967,11 @@ def _search_preview_sql(
           )) is true
         ),
         -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
-        -- always is, since the album is theirs.
+        -- always is, since the album is theirs. One row per album and artist: the albums' rows look themselves up in
+        -- it as one hashed list, where a join to a list per album was planned row by row (every found album
+        -- against every other, for a word in thousands of titles).
         search_found_artists as materialized (
-          select found.album_id, array_agg(found.artist_id) as artist_ids
+          select found.album_id, found.artist_id
           from (
             select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
             from display_artist_matches
@@ -14966,7 +15003,6 @@ def _search_preview_sql(
                    not in ('various artists', 'various')
                )
           ) as found
-          group by found.album_id
         ),
         matched_album_rows as (
           select
@@ -15003,8 +15039,6 @@ def _search_preview_sql(
           left join library.local_artists
             on library.local_artists.library_id = library.local_albums.library_id
            and library.local_artists.id = library.local_albums.artist_id
-          left join search_found_artists
-            on search_found_artists.album_id = library.local_albums.id
           left join lateral (
             select
               jsonb_agg(
@@ -15015,7 +15049,10 @@ def _search_preview_sql(
                    'featured_kind', library.local_album_featured_artists.featured_kind,
                    'found_by_search', (
                      library.local_album_featured_artists.featured_kind = 'owner'
-                     or coalesce(credited_artists.id = any(search_found_artists.artist_ids), false)
+                     or coalesce((library.local_albums.id, credited_artists.id) in (
+                       select search_found_artists.album_id, search_found_artists.artist_id
+                       from search_found_artists
+                     ), false)
                    ),
                    'artist_mbid', coalesce(artist_match.artist_mbid, artist_group.artist_mbid)::text,
                    'artist_canonical_name', musicbrainz_artist.canonical_name,

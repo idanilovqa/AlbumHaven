@@ -489,6 +489,7 @@ class TargetedLibraryReconciler:
                   deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
                   deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
                   moves=tuple(normalized_moves),
+                  caller="reconciliation",
                   **(
                       {"publication_guard": effective_publication_guard}
                       if effective_publication_guard is not None

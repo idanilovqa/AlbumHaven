@@ -132,6 +132,7 @@ from music_app.services.utility_rules import (
 )
 from music_app.services.edit_workflows import (
     ALBUM_IDENTITY_EDIT_FIELDS,
+    HeldFilePatience,
     handle_edit_tags_request,
     handle_repair_album_request,
     previous_tag_values,
@@ -1397,6 +1398,7 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
         changed_field_names: set[str],
     ) -> None:
         failures: list[str] = []
+        restore_patience = HeldFilePatience()
         exception_rollbacks: dict[str, str] = {}
         for path in sorted(changed_paths):
             previous_entry = previous_file_entries.get(path)
@@ -1421,7 +1423,9 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
             if not reverse_repairs:
                 continue
             try:
-                restore_media_tag_values(_apply_repairs_worker, path, reverse_repairs)
+                restore_media_tag_values(
+                    _apply_repairs_worker, path, reverse_repairs, patience=restore_patience,
+                )
             except Exception as exc:
                 failures.append(f"{path}: {exc}")
         if exception_rollbacks:
@@ -2749,6 +2753,11 @@ async def _run_edit_tags_payload(
         "narrow_tag_edit_intent": (
             lambda intent_id, unsaved_paths: PostgresTagEditIntentRepository(config).narrow_changes(
                 intent_id, unsaved_paths=unsaved_paths,
+            )
+        ),
+        "settle_failed_tag_edit_intent": (
+            lambda intent_id, left_alone: PostgresTagEditIntentRepository(config).settle_failed_save(
+                intent_id, left_alone=left_alone,
             )
         ),
         "mark_tag_edit_files_verified": (

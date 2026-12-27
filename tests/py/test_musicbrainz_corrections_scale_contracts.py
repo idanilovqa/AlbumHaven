@@ -82,6 +82,9 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
+        if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
+            # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
+            return 2 * params["limit"]
         paged = isinstance(params.get("limit"), int) and "limit %(limit)s" in sql
         keyset = "> (%(after_title)s, %(after_key)s)" in sql
         if paged and keyset:
@@ -115,7 +118,7 @@ class _Library:
             "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
-            "leaves_at": "infinity",
+            "leaves_at": "infinity", "origin": "rows",
             "changed_at": None, "kept": True, "before_through": False,
             "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None, "titles": None,
         }])
@@ -189,6 +192,11 @@ def test_correction_refresh_contract_reads_only_changed_albums_at_production_alb
 
 def test_edits_queue_contract_reads_stored_totals_at_production_album_count():
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits?section=applied"),
+                       **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue"))
+
+
+def test_edits_queue_search_contract_reads_only_what_it_found_at_production_album_count():
+    measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits?section=applied&query=harbor%20bells"),
                        **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue"))
 
 

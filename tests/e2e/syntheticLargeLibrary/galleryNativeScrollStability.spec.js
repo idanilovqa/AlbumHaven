@@ -4,6 +4,7 @@ import {
   GalleryRegressions,
   nativeScrollDisplacementMatchesCommand,
   nativeScrollStepsMatchCommand,
+  nativeScrollTallerRowsMet,
 } from '../poms/galleryRegressions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { waitForLibraryStartupEntryVisible } from '../helpers/realAppBenchmarkHelpers.js';
@@ -127,6 +128,7 @@ async function observeGesture(
     });
   }
   expectGestureStable(samples, direction, commandedDistance, maximumForwardStep);
+  return samples;
 }
 
 test.describe('FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability', () => {
@@ -211,10 +213,18 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stabili
   });
 });
 
-// Deep in the gallery, the rows above the view have never been drawn. Wheeling up draws them, some taller than the
-// height the gallery estimated; the card in view must follow the wheel alone. Each stretch ends at rest, where the
-// gallery measures what it drew. A failure prints the evidence: the displacement against the commanded distance is
-// the size of the jump.
+// Deep in the gallery, the rows above the view have never been drawn. Scrolling up draws them, some taller than the
+// height the gallery estimated; the card in view must follow the wheel or the finger alone. Each stretch ends at rest,
+// where the gallery measures what it drew. A failure prints the evidence: the displacement against the commanded
+// distance is the size of the jump.
+
+function expectATallerRowWasMet(stretches, testInfo) {
+  const taller = nativeScrollTallerRowsMet(stretches);
+  testInfo.annotations.push({ type: 'taller rows met', description: JSON.stringify(taller.slice(0, 12)) });
+  expect(taller.length, 'no taller row was met: every row drawn above the view had the height the gallery estimated')
+    .toBeGreaterThan(0);
+}
+
 test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before', () => {
   test.use({ viewport: { width: 1280, height: 844 }, isMobile: false, hasTouch: false });
 
@@ -226,13 +236,51 @@ test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not 
     if (!box) throw new Error('Gallery scroll surface is not visible.');
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const [stretches, steps, wheel] = [14, 4, 96];
+    const observed = [];
     for (let stretch = 0; stretch < stretches; stretch += 1) {
-      await observeGesture(ui, testInfo, `cards-desktop-wheel-up-stretch-${stretch + 1}`, -1, steps * wheel, wheel, async () => {
+      observed.push(await observeGesture(ui, testInfo, `cards-desktop-wheel-up-stretch-${stretch + 1}`, -1, steps * wheel, wheel, async () => {
         for (let step = 0; step < steps; step += 1) {
           await page.mouse.wheel(0, -wheel);
           await ui.waitForAnimationFrame();
         }
-      });
+      }));
     }
+    expectATallerRowWasMet(observed, testInfo);
+  });
+});
+
+// The same on a phone, by the finger: each drag pulls the gallery down by a fifth of its height and rests. Holding
+// the card in view changes the scroll position under the finger, which must not shorten or stop the drag.
+test.describe('FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('phone Cards follow the finger alone while rows first drawn above the view take their real height', async ({
+    galleryActions, navigationPanelActions, page,
+  }, testInfo) => {
+    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, true, 'cards');
+    const box = await ui.galleryScroll.boundingBox();
+    if (!box) throw new Error('Gallery scroll surface is not visible.');
+    const cdp = await page.context().newCDPSession(page);
+    const x = Math.round(box.x + box.width / 2);
+    const point = y => ({ x, y, radiusX: 1, radiusY: 1, force: 1, id: 1 });
+    const upperY = Math.round(box.y + box.height * 0.46);
+    const lowerY = Math.round(box.y + box.height * 0.68);
+    const commandedDistance = lowerY - upperY;
+    const maximumForwardStep = Math.ceil(commandedDistance / TOUCH_MOVE_STEPS);
+    const observed = [];
+    try {
+      for (let drag = 0; drag < 14; drag += 1) {
+        observed.push(await observeGesture(
+          ui, testInfo, `cards-phone-drag-up-${drag + 1}`, -1, commandedDistance, maximumForwardStep,
+          () => dispatchNativeTouchSwipe(
+            ui, cdp, point, upperY + TOUCH_ACTIVATION_DISTANCE, lowerY + TOUCH_ACTIVATION_DISTANCE,
+          ),
+          () => activateNativeTouchSwipe(ui, cdp, point, upperY, upperY + TOUCH_ACTIVATION_DISTANCE),
+        ));
+      }
+    } finally {
+      await cdp.detach();
+    }
+    expectATallerRowWasMet(observed, testInfo);
   });
 });

@@ -221,6 +221,7 @@ def publish_scan_folders(
         active_file_entries=entries,
         rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
         expected_cover_mutation_revision=expected_cover_mutation_revision,
+        caller="scan_batch",
     )
 
 

@@ -540,7 +540,9 @@ def test_a_refresh_that_finds_a_new_change_waiting_for_approval_raises_one_notif
 
     with isolatedPostgres._connect(setup_url) as connection:
         # Both albums are new to the comparison: rel-harbor waits again, and rel-cedar now holds an undone change.
+        # Their counts go too: they belong to the album since 0769, no longer to its comparison.
         connection.execute("delete from library.local_album_musicbrainz_corrections")
+        connection.execute("delete from library.local_album_musicbrainz_correction_groups")
     repository.refresh(album_ids=ids, observed_at=latest)
     assert repository.matcher_notice() == {"raised_at": latest, "albums": 2}, "one notification for several albums"
     with isolatedPostgres._connect(setup_url) as connection:

@@ -93,8 +93,8 @@ class _PausingConnection:
         if pause is not None:
             pause.backend_pid = connection.info.backend_pid
 
-    def execute(self, query, params=None):
-        cursor = self._connection.execute(query, params)
+    def execute(self, query, params=None, **options):
+        cursor = self._connection.execute(query, params, **options)
         text = str(query).lower()
         if self._pause is not None and not self._written and (
                 "insert into library.ignored_repairs" in text or "insert into library.separate_releases" in text

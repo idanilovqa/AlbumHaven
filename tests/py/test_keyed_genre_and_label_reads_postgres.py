@@ -64,6 +64,12 @@ def test_the_genre_read_looks_the_artists_tags_up_by_the_albums_own_artist():
     assert "musicbrainz_artist_display_genres" not in browse._album_genre_sql("1")
 
 
+def test_the_genre_read_leaves_out_names_voted_below_zero_in_a_groups_genres_and_its_genre_tags():
+    read = " ".join(browse._album_genre_sql("1").split())
+    assert "where coalesce((genre.value ->> 'count')::integer, 0) >= 0 union all" in read
+    assert "where classes.tag_class = 'genre' and coalesce((tag.value ->> 'count')::integer, 0) >= 0" in read
+
+
 def test_a_page_looks_each_artists_musicbrainz_row_up_by_the_artists_own_key():
     """Joined on a key of two outer-joined rows, the planner hashed or merged every stored artist (1,052 rows read
     at 1,000 artists, 4,007 at 4,000) for a page of fifty."""

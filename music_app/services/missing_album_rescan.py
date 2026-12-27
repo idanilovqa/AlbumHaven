@@ -235,7 +235,7 @@ class MissingAlbumRescan:
         if not moves:
             return
         with self._connect(self._database_url) as connection:
-            connection.execute(inventory_publication_advisory_lock_sql())
+            connection.execute(inventory_publication_advisory_lock_sql(caller="missing_album_rescan"))
             repointed = repoint_track_files(connection, moves)
         if repointed:
             self._hand_journaled_albums_to_owner()

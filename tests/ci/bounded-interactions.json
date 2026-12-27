@@ -7009,6 +7009,44 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#editsQueueSearchBox",
+      "action": "Search the Edits Queue as typed: a keystroke re-arms one timer and reads nothing; the pause, Enter or the search button reads the found changes once and draws them",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:input",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:event:keydown",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#editsQueueSearchBox:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 0,
+        "domMutations": 1,
+        "domQueries": 3,
+        "markupBytes": 6500
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 8
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: typing in the Edits Queue search box keeps one timer and reads nothing; its pause reads once and draws what was found, however long the queue is",
+      "performanceTargets": [],
+      "rollback": "Remove the search field from the Edits Queue controls (editsQueueSearchBox, mountEditsQueueSearch and the template in primary-modals.html); the queue then lists every change again and this entry is removed with it."
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#loadEditsQueueKindPage",
       "action": "readEditsQueueJson requests installed by loadEditsQueueKindPage",
       "entrypoints": [
@@ -7164,9 +7202,31 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueLookups",
-      "action": "Read the waiting look ups of the Edits Queue, one page of at most 100 per request, each after the last one read",
+      "action": "Read the first page of the waiting look ups of the Edits Queue (at most 100) when it opens and after an action, however long the queue is",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueLookups:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/lookups"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups",
+      "action": "Read the next page of the waiting look ups (at most 100), after the last one listed, when the end of their list comes into view; one read at a time",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readMoreEditsQueueLookups:request:readEditsQueueJson"
       ],
       "owners": [
         "music_app/static/js/runtime/musicbrainz-corrections.js"
@@ -7388,6 +7448,41 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd",
+      "action": "The end of the Edits Queue's listed look ups comes into view: the next page (at most 100) is read once and its entries are added below the listed ones; nothing else is drawn",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#watchEditsQueueLookupsEnd:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "renderCommits": 0,
+        "domMutations": 1,
+        "domQueries": 5,
+        "markupBytes": 6000,
+        "observers": 1
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: the end of the look ups coming into view reads one page and adds only its entries, however many are listed",
+      "performanceTargets": [],
+      "rollback": "Read every page of the look ups in readEditsQueueLookups again and remove watchEditsQueueLookupsEnd and readMoreEditsQueueLookups; their entries are removed with them."
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",
@@ -25051,7 +25146,25 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 61,
+        "open_calls": 0,
+        "media_parses": 0,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "testIdentity": "test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "rollback": "Revert the recovery that leaves files alone whose tag write broke off, with its contract."
     },
     {
       "id": "py:services/tag_edit_recovery.py#reconcile_unfinished_tag_edit_intents_on_startup",

@@ -749,6 +749,26 @@ def test_a_match_with_uncertain_evidence_is_asked_and_only_one_with_tracks_over_
     assert certain not in asked
 
 
+def test_albums_decided_before_the_length_label_are_marked_once_and_no_other(seeded):
+    from pathlib import Path
+
+    from music_app.services.musicbrainz_problem_labels import LENGTHS_DIFFER_SIGNALS
+
+    url, _repository, artists, _albums = seeded
+    listed = {_release_with(url, signal, artists["matched"]) for signal in LENGTHS_DIFFER_SIGNALS}
+    _release_with(url, "plain", artists["matched"])
+    with isolatedPostgres._connect(url) as connection:
+        for key in LENGTHS_DIFFER_SIGNALS:
+            connection.execute("update library.local_album_musicbrainz_releases set signals = array[%s]"
+                               " where album_key = %s", (key, f"dl-{key}"))
+        connection.execute("delete from library.problematic_index_dirty_albums")
+        connection.execute((Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                            / "0941_mark_albums_whose_lengths_differ_for_problematic_index.sql").read_text("utf-8"))
+        marked = {row["album_id"] for row in connection.execute(
+            "select album_id from library.problematic_index_dirty_albums").fetchall()}
+    assert marked == listed
+
+
 def test_g8_an_answer_keeps_what_musicbrainz_lacks(seeded):
     url, repository, artists, albums = seeded
     job, due = _queue_and_load(repository, artists["matched"])

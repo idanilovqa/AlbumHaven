@@ -13,6 +13,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from itertools import permutations
 
+from music_app.services.filename_evidence import TRACK_WORDS
 from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, same_work, works_differ
 from music_app.services.suite_titles import album_suites, parse_suite_title, strip_suite, suite_name_in, suite_runs
 from music_app.services.track_transliteration import romaji_reads_as
@@ -1476,7 +1477,7 @@ _LENGTHS_ONLY_TRACKS = 4
 # Every length in place proves a release whose album title agrees from this many tracks.
 _LENGTH_PROVEN_TRACKS = 3
 _PLACEHOLDER_TRACK_TITLE = re.compile(
-    r"^\s*(?:(?:track|piste|titel|trac|audio\s*track)\s*\d*|untitled|unknown|\d+)?\s*$", re.IGNORECASE)
+    rf"^\s*(?:(?:{TRACK_WORDS}|audio\s*track)\s*\d*|untitled|unknown|\d+)?\s*$", re.IGNORECASE)
 # A guest named in a title ("Song (feat. Guest)").
 GUEST = re.compile(r"\s*[(\[]\s*(?:feat|ft|featuring|with|performed by)\b[^)\]]*[)\]]", re.IGNORECASE)
 

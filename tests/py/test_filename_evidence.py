@@ -154,6 +154,12 @@ def test_parsing_is_deterministic_and_pure():
     ("artist", "Unknown Artist", True), ("artist", "[unknown]", True), ("artist", "", True),
     ("artist", "Example Band", False), ("artist", "Unknown Mortal Orchestra", False),
     ("title", "Track 01", True), ("title", "track1", True), ("title", "Untitled", True), ("title", "", True),
+    ("album", "Álbum desconocido (15/03/2008 9:40:44)", True), ("album", "Unknown Album (3/15/2008 9:40:44 AM)", True),
+    ("album", "Album inconnu", True), ("album", "Unbekanntes Album", True), ("album", "Неизвестный альбом", True),
+    ("album", "Unknown Album (Deluxe Edition)", False), ("album", "Álbum desconocido y otros cuentos", False),
+    ("artist", "Artista desconocido", True), ("artist", "Unbekannter Künstler", True),
+    ("artist", "Неизвестный исполнитель", True), ("title", "Pista 9", True), ("title", "Faixa 02", True),
+    ("title", "Дорожка 3", True), ("title", "Pista", False), ("title", "Pista de baile", False),
     ("title", "Audio Track 3", True), ("title", "Harbour Lights", False), ("title", "Untitled Song", False),
 ])
 def test_placeholders(field, value, placeholder):

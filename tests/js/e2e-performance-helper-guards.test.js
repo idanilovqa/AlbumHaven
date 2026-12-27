@@ -1086,18 +1086,21 @@ test('focused search browse measures first-use and repeated artist readiness fro
 test('direct Artist Tree timing anchors highlight and gallery readiness to the click and measures covers separately', () => {
   const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/allArtistsResponsiveness.spec.js');
   const measurementStart = spec.indexOf('const selectedArtistStartedAt = startClock();');
-  const click = spec.indexOf('await selectSidebarArtistAtAndVerify(', measurementStart);
-  const highlightWait = spec.indexOf('await navigationPanelActions.waitForSidebarSelection(', click);
-  const highlightTiming = spec.indexOf('selectedArtistSelectionMs = performance.now() - selectedArtistStartedAt;', highlightWait);
-  const galleryWait = spec.indexOf('await galleryActions.waitForSelectedArtistGallery(', highlightTiming);
-  const galleryTiming = spec.indexOf('selectedArtistGalleryMs = performance.now() - selectedArtistStartedAt;', galleryWait);
+  // Both ends wait in the page from before the click, so drawing a quick answer's gallery does not hold them back.
+  const sharedEnd = spec.indexOf('return performance.now() - selectedArtistStartedAt;', measurementStart);
+  const ends = spec.indexOf('[selectedArtistSelectionMs, selectedArtistGalleryMs] = await Promise.all([', sharedEnd);
+  const highlightWait = spec.indexOf('endOf(navigationPanelActions.waitForSidebarSelection(selectedArtistName', ends);
+  const galleryWait = spec.indexOf('endOf(galleryActions.waitForSelectedArtistGallery(selectedArtistName', highlightWait);
+  const click = spec.indexOf('selectSidebarArtistAtAndVerify(navigationPanelActions', galleryWait);
+  const galleryTiming = spec.indexOf(']);', click);
   const coversWait = spec.indexOf('await galleryActions.waitForVisibleGalleryCoversLoaded(', galleryTiming);
   const coversTiming = spec.indexOf('selectedArtistCoversMs = performance.now() - selectedArtistStartedAt;', coversWait);
 
   assert.ok(measurementStart >= 0, 'the click must own one shared timing origin');
   assert.ok(click > measurementStart, 'the click must follow the shared timing origin');
-  assert.ok(highlightWait > click && highlightTiming > highlightWait, 'highlight timing must end at visible selection');
-  assert.ok(galleryWait > highlightTiming && galleryTiming > galleryWait, 'gallery timing must end at structural readiness');
+  assert.ok(sharedEnd > measurementStart && ends > sharedEnd, 'both ends must be read from the shared timing origin');
+  assert.ok(highlightWait > ends && click > highlightWait, 'highlight timing must end at visible selection, watched for from before the click');
+  assert.ok(galleryWait > highlightWait && click > galleryWait, 'gallery timing must end at structural readiness, watched for from before the click');
   assert.ok(coversWait > galleryTiming && coversTiming > coversWait, 'decoded-cover timing must remain separate');
   assert.match(spec, /key: 'selected-artist-visible-covers'/);
   assert.match(spec, /selectedArtistCoversMs,/);

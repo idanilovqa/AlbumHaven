@@ -2,6 +2,11 @@
 
 ## 0.12.230 - 2026-12-27
 
+- Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.
+- Full rescan: the artist connections are saved in small portions, so searches and pages beside it wait less.
+- Full rescan: an artist's album count in the gallery is corrected if it was wrong.
+- Saving the playback position and opening Problematic Files no longer wait while the app catches up on the changes of a whole library folder.
+- Edit Tags: a save no longer sets off a recalculation of the whole gallery while an earlier change is still being worked in.
 - Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
 - Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
 - Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.

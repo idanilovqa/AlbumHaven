@@ -14,6 +14,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { underTodaysNames } = require('./performance-measure-names.cjs');
+const { renamedMeasures } = require('../../tests/ci/performance-limit-rules.json');
+
 const RATIO = 1.5;
 // Under this many milliseconds above the largest one, a time is listed apart: one slow frame does that.
 const SMALL_MS = 50;
@@ -69,7 +72,7 @@ function processorOfArtifact(directory) {
 // processors holds, for each value, the processor of the job that measured that largest number.
 // failed names the reports with a failed case: such a case can end before all its values are taken, so its log must be read.
 // onlyPassed leaves out a report whose case failed: its values must not widen what counts as usual.
-function valuesOfRun(directory, { onlyPassed = false } = {}) {
+function valuesOfRun(directory, { onlyPassed = false, renamed = renamedMeasures } = {}) {
   const run = { values: new Map(), processors: new Map(), judged: new Set(), reports: new Set(), failed: new Set() };
   for (const artifact of fs.readdirSync(directory).filter((name) => name.startsWith('performance-result-')).sort()) {
     const history = path.join(directory, artifact, 'history');
@@ -81,7 +84,7 @@ function valuesOfRun(directory, { onlyPassed = false } = {}) {
       for (const stamp of fs.readdirSync(runs)) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
-        const metrics = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const metrics = underTodaysNames(JSON.parse(fs.readFileSync(file, 'utf8')), renamed);
         if (metrics.status !== 'passed' || metrics.rawMetrics?.benchmarkValidation?.failureCategory) {
           run.failed.add(report);
           if (onlyPassed) continue;

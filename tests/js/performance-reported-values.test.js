@@ -44,6 +44,14 @@ test('each value is printed with the processor it was measured on, a run without
   assert.match(text, /\| 298\.3 \(EPYC 9V74\) \| 9\.9 \| 21\.5 \(XEON 8573C\), 30 \(EPYC 7763\), 28 \|/u);
 });
 
+test('a value of an older run is compared under the name it has today', (t) => {
+  const renamed = { 'target.coldMs': 'target.firstMs' };
+  const usual = valuesOfRun(runWith(t, { raw: { coldMs: 20 }, rows: [row('coldMs', 20)] }), { renamed });
+  const run = valuesOfRun(runWith(t, { raw: { firstMs: 200 }, rows: [row('firstMs', 200)] }), { renamed });
+  const { outliers, unknown } = compare(run, [usual]);
+  assert.deepEqual([outliers.map(({ id, before }) => [id, before]), unknown], [[['target.firstMs', [20]]], []]);
+});
+
 test('of two jobs that measured one value, the processor of the larger number is printed', (t) => {
   const directory = runWith(t, { raw: { pressMs: 40 } });
   const first = path.join(directory, 'performance-result-target-1');

@@ -31,6 +31,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
 
   test(`${PROBLEMATIC_CASE_ID} immediate Problematic Files stays responsive while search and problem filters update the detail view`, async ({
     galleryActions,
+    managedAppLifecycle,
     page,
     settingsModalAppBarActions,
     stepLogger,
@@ -46,15 +47,15 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
       await galleryActions.goto();
       await utilityProblematicFilesActions.waitForIndexReady();
       // The read must not compete with the end of the start-up warm-up, or it is slow in a run where they meet.
-      // Cold is the page: its first open, with no list held. The server is not: the warm-up's last step queues the
-      // index pass, which builds the first album's detail once. Opening during the warm-up is not measured here.
+      // New is the page: its first open, with no list held. The server is warm: the warm-up's last step queues the
+      // index pass, which builds the first album's detail once. The last step opens it during the warm-up instead.
       await waitForStartupWarmupComplete(galleryActions.galleryPage);
 
       const {
-        coldProblematicApiMs,
-        coldFirstVisibleMs,
+        firstOpenProblematicApiMs,
+        firstOpenVisibleMs,
         problematicResponseBytes,
-      } = await stepLogger.step('Measure the cold native Problematic Files API response', async () => {
+      } = await stepLogger.step("Measure the API response of the page's first Problematic Files open", async () => {
         const networkEvidence = await measureProblematicFilesSettingsOpenWithNetworkEvidence(
           page,
           settingsModalAppBarActions,
@@ -64,7 +65,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
             detailPathname: PROBLEMATIC_FILE_DETAIL_PATHNAME,
             onFirstVisible: (elapsed) => utilityProblematicFilesLocalReport.recordTextCheckpoint({
               key: 'problematic-files-cold-first-visible-observed',
-              label: 'Cold Problematic Files first visible populated detail (diagnostic)',
+              label: 'First visible populated detail of the first Problematic Files open (diagnostic)',
               valueText: `${elapsed} ms from the Settings click boundary`,
             }),
           },
@@ -103,7 +104,7 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
 
         await utilityProblematicFilesLocalReport.recordTimingCheckpoint({
           key: 'problematic-files-cold-api',
-          label: 'Cold native Problematic Files API response fully received',
+          label: 'API response of the first Problematic Files open fully received',
           timingMs: requestDurationMs,
           details: {
             phase: 'cold_problematic_files_native_fetch',
@@ -115,12 +116,12 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         });
         utilityProblematicFilesLocalReport.recordTextCheckpoint({
           key: 'problematic-files-response-bytes',
-          label: 'Cold Problematic Files API response body size',
+          label: 'API response body size of the first Problematic Files open',
           valueText: `${responseBytes} bytes`,
         });
         return {
-          coldProblematicApiMs: requestDurationMs,
-          coldFirstVisibleMs: networkEvidence.firstVisibleMs,
+          firstOpenProblematicApiMs: requestDurationMs,
+          firstOpenVisibleMs: networkEvidence.firstVisibleMs,
           problematicResponseBytes: responseBytes,
         };
       });
@@ -477,8 +478,8 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
 
       const rawMetrics = {
         firstVisibleMs,
-        coldFirstVisibleMs,
-        coldProblematicApiMs,
+        firstOpenVisibleMs,
+        firstOpenProblematicApiMs,
         problematicResponseBytes,
         problematicReadyMs,
         problematicReadyPerformanceStatus: problematicReadyOutcome.status,
@@ -508,6 +509,49 @@ test.describe(`${PROBLEMATIC_CASE_ID} utility-problematic-files responsiveness`,
         benchmarkResults: benchmarkEvaluation.results,
         benchmarkFailures: benchmarkEvaluation.failures,
       });
+
+      await stepLogger.step('Open Problematic Files right after a start, before the warm-up has ended', async () => {
+        const watched = capture;
+        capture = null;
+        await watched.dispose();
+        await page.goto('about:blank');
+        await managedAppLifecycle.restart();
+        await galleryActions.goto();
+        const atPress = await galleryActions.readStatusPayload();
+        const { summaryResponse, firstVisibleMs: visibleMs } = await measureProblematicFilesSettingsOpenWithNetworkEvidence(
+          page,
+          settingsModalAppBarActions,
+          utilityProblematicFilesActions,
+          { summaryPathname: PROBLEMATIC_FILES_PATHNAME, detailPathname: PROBLEMATIC_FILE_DETAIL_PATHNAME },
+        );
+        const timingMs = await readCompletedResponseDurationMs(summaryResponse);
+        const payload = await summaryResponse.json();
+        const afterwards = await galleryActions.readStatusPayload();
+        expect(summaryResponse.ok(), `HTTP ${summaryResponse.status()}`).toBe(true);
+        expect(payload.projection_cache_status, 'Expected the read right after a start to use the persisted index.').toBe('indexed');
+        expect(payload.items).toHaveLength(50);
+        if (atPress.startup_warmup_complete === true) {
+          // Then it was no open during the start: the value would be another thing under this name.
+          utilityProblematicFilesLocalReport.recordTextCheckpoint({
+            key: 'problematic-files-during-startup-missed',
+            label: 'Problematic Files opened right after a start',
+            valueText: `not recorded: the warm-up had ended before the open (${timingMs} ms)`,
+          });
+          return;
+        }
+        // Recorded in every run and judged by no budget yet.
+        await utilityProblematicFilesLocalReport.recordTimingCheckpoint({
+          key: 'recorded-measure',
+          label: 'Problematic Files API response, opened right after a start',
+          timingMs,
+          details: {
+            metricId: 'utility-problematic-files-isolated-postgres.duringStartupProblematicApiMs',
+            firstVisibleMs: visibleMs,
+            warmupEndedDuringTheOpen: afterwards.startup_warmup_complete === true,
+          },
+        });
+      });
+
       expectTimingBudgetOutcome(
         expect,
         problematicReadyOutcome,

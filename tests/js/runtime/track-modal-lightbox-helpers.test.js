@@ -284,6 +284,17 @@ function loadHelper(options = {}) {
         selectedIndex: 0,
       };
     },
+    decodedCoverDisplaySrc: () => options.heldCover || '',
+    coverLoads: [],
+    loadTrackModalCoverImage(image, coverSrc) {
+      context.coverLoads.push({ image, coverSrc });
+    },
+    retainedCovers: [],
+    galleryCoverPreviewCache: {
+      retainImageObjectUrl(image, objectUrl) {
+        context.retainedCovers.push({ image, objectUrl });
+      },
+    },
     hideVersionContextMenuCalls: 0,
     hideVersionContextMenu() {
       context.hideVersionContextMenuCalls += 1;
@@ -2457,7 +2468,7 @@ async function run() {
     assert.equal(context.fetchCalls.length, 1);
     assert.deepEqual(context.modalSchedulingEvents, ['fetch-album-details']);
     // The shell shows the card's already-loaded preview (owner 2026-11-19), not a placeholder.
-    assert.match(trackModalCover.innerHTML, /<img src="\/cover\.png"/);
+    assert.match(trackModalCover.innerHTML, /<img data-production-cover-src="\/cover\.png"/);
     assert.deepEqual(galleryImages.map((image) => image.src), ['/cover/one', '/cover/two']);
     assert.deepEqual(galleryImages.map((image) => image.dataset.modalSuspendedSrc), [undefined, undefined]);
 
@@ -2580,7 +2591,7 @@ async function run() {
     assert.equal(elements.editTags.dataset.albumKey, 'alpha');
     assert.match(elements.subtitle.textContent, /Loading album details/);
     assert.match(elements.list.innerHTML, /Loading album details/);
-    assert.match(elements.cover.innerHTML, /<img src="\/cover\.png"/);
+    assert.match(elements.cover.innerHTML, /<img data-production-cover-src="\/cover\.png"/);
     assert.equal(elements.missingWarning.hidden, true);
     assert.equal(elements.missingWarning.innerHTML, '');
     assert.equal(context.buildAlbumDisplayCoverUrlCalls.length, 1, 'the shell resolves only the card preview URL');
@@ -4427,20 +4438,27 @@ test('a new settled range replaces queued prefetches and navigation cancels them
   assert.equal(context.fetchCalls.length, 4, 'a scroll drops the queue; only in-flight requests finish');
 });
 
-test('the loading shell shows the gallery card cover and title at once', () => {
-  const { context, trackModalCover } = loadHelper({
-    onFetchAlbumDetails: () => new Promise(() => {}),
-  });
+// FTC-COVERS-014: a card clicked before its details answered. An <img> given the card's address requests the same
+// cover a second time.
+for (const heldCover of ['blob:gallery-card-cover', '']) {
+  test(`the loading shell never requests the card's cover address itself (${heldCover ? 'held' : 'not held'} by the preview cache)`, () => {
+    const { context, trackModalCover } = loadHelper({ heldCover, onFetchAlbumDetails: () => new Promise(() => {}) });
+    const image = new FakeHtmlElement('loading-cover');
+    trackModalCover.querySelector = selector => (selector === '.track-modal-cover-visual img' ? image : null);
 
-  context.openTrackModal({
-    key: 'alpha', name: 'Album Alpha', album_artist: 'Artist', year: '1999', preview_only: true, cover_ref: 'alpha.jpg',
-  });
+    context.openTrackModal({
+      key: 'alpha', name: 'Album Alpha', album_artist: 'Artist', year: '1999', preview_only: true, cover_ref: 'alpha.jpg',
+    });
 
-  assert.equal(context.getTrackModalElements().title.textContent, 'Artist - Album Alpha - 1999');
-  assert.match(trackModalCover.innerHTML, /<img[^>]+src="\/cover\.png"/,
-    'the shell reuses the gallery preview URL that Album Details renders, already in the browser cache');
-  assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
-});
+    assert.equal(context.getTrackModalElements().title.textContent, 'Artist - Album Alpha - 1999');
+    const [html] = trackModalCover.innerHTML.match(/<img[^>]*>/);
+    assert.equal((html.match(/ src="([^"]*)"/) || [])[1] || '', heldCover);
+    assert.match(html, / data-production-cover-src="\/cover\.png"/, 'the details\' render reuses this image by its address');
+    assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
+    assert.deepEqual(context.coverLoads, heldCover ? [] : [{ image, coverSrc: '/cover.png' }]);
+    assert.deepEqual(context.retainedCovers, heldCover ? [{ image, objectUrl: heldCover }] : []);
+  });
+}
 
 test('a trackless details answer is never kept, so the next open asks again (FTC-ALBUM-DETAILS-021)', async () => {
   // After some Artist edits the server briefly answers an album with no rows until its relation projection
@@ -4684,7 +4702,7 @@ test('Album Details loading its details again keeps the album\'s saved covers in
   const covers = ['one', 'two', 'three'].map((id) => ({
     selection_id: id, image_url: `/cover?library_id=1&album_id=7&selection_id=${id}`,
   }));
-  const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
+  const { context } = loadHelper({ heldCover: 'blob:gallery-card-cover', onFetchAlbumDetails: () => new Promise(() => {}) });
   const { syncMobileAlbumComposition } = context;
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-details-components.js'), 'utf8'), context);
   context.syncMobileAlbumComposition = syncMobileAlbumComposition;
@@ -4696,7 +4714,7 @@ test('Album Details loading its details again keeps the album\'s saved covers in
   const cover = context.getTrackModalElements().cover.innerHTML;
   assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/);
   assert.match(cover, /class="album-details-cover-stack" data-album-details-cover-count="3"/);
-  assert.match(cover, /<img src="\/cover\.png"/, 'the front stays the card preview already loaded');
+  assert.match(cover, /<img src="blob:gallery-card-cover" data-production-cover-src="\/cover\.png"/, 'the front stays the card preview already loaded');
   for (const id of ['two', 'three']) {
     assert.ok(cover.includes(`/cover?library_id=1&album_id=7&selection_id=${id}&size=480`), `${id} shows behind it`);
   }

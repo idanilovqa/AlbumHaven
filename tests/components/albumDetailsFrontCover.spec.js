@@ -96,6 +96,41 @@ async function holdCardCover(page) {
   };
 }
 
+// FTC-COVERS-014: a card clicked before its details answered draws the loading shell. The card's cover, already loaded,
+// is not requested again by the shell, by the details' render, or by the close.
+test('opening before the details answer requests the card cover no second time', async ({ page }) => {
+  await mountAlbumDetails(page);
+  await loadRuntime(page);
+  const requests = [];
+  await page.route(`${origin}/cover/front-ref**`, (route) => {
+    requests.push(route.request().url());
+    return route.fulfill({ contentType: 'image/png', body: coverPng, headers: { 'cache-control': 'no-store' } });
+  });
+  const single = { selected_covers: [], cover_revision: '9' };
+  await page.evaluate(async ({ card }) => {
+    // Cache Storage exists only on a secure origin; the page's cache here keeps its entries in memory.
+    const entries = new Map();
+    galleryCoverPreviewCache.openPromise = Promise.resolve({
+      match: async key => entries.get(key)?.clone(),
+      put: async (key, response) => { entries.set(key, response); },
+      delete: async key => entries.delete(key),
+    });
+    const image = document.createElement('img');
+    document.getElementById('artist-groups').append(image);
+    await loadGalleryCoverPreviewImage(image, buildAlbumDisplayCoverUrl(card));
+    await image.decode();
+    openTrackModalShell(card);
+  }, { card: { ...cardAlbum, ...single } });
+  const cover = page.locator('#track-modal-cover .track-modal-cover-visual img');
+  await expect.poll(() => cover.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
+  await expect(cover).toHaveAttribute('src', /^blob:/);
+  await page.evaluate(details => openTrackModal(details), { ...detailsAlbum, ...single });
+  await expect(cover).toBeVisible();
+  await page.evaluate(() => closeTrackModal());
+  await expect(page.locator('#track-modal')).toBeHidden();
+  expect(requests).toHaveLength(1);
+});
+
 // The shell shows the card's cover; the cached details render before that image has arrived. Each open uses a new
 // cover revision, so the browser cannot answer the card cover from its memory cache.
 async function openWithCachedDetails(page, coverRevision) {

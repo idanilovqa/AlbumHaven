@@ -3044,6 +3044,11 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+        // The loading view's picture, decoded before the details came, still takes the sharp tier here.
+        if (mountedCoverImage.getAttribute('data-loading-view-cover') === '1') {
+          mountedCoverImage.removeAttribute('data-loading-view-cover');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');

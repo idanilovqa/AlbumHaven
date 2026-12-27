@@ -1963,11 +1963,12 @@ def shown_rows_column_sql(album: str = "album") -> str:
 
 def artist_not_shown_sql(album: str) -> str:
     """Whether the album row ``album`` has a changed album artist it does not show (waiting, undone or kept): its
-    release's credit, the same name, is not shown then either."""
-    return f"""({album}.corrected_album_artist is null and exists (
-      select 1 from library.local_album_musicbrainz_correction_rows correction
+    release's credit, the same name, is not shown then either. Read as a value, by the album's key: as an EXISTS test
+    the planner may read every change of a small library once instead."""
+    return f"""({album}.corrected_album_artist is null and coalesce((
+      select true from library.local_album_musicbrainz_correction_rows correction
       where correction.library_id = {album}.library_id and correction.album_key = {album}.album_key
-        and correction.field = 'album_artist'))"""
+        and correction.field = 'album_artist' limit 1), false))"""
 
 
 def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, object]]:

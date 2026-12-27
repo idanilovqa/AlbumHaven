@@ -191,7 +191,15 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     def named(**track):
         return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
 
+    def credited(name):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update integration.musicbrainz_releases set artist_credit = %s::jsonb where mbid = %s", (
+                json.dumps([{"name": name, "artist_name": "Robin Example", "join_phrase": ""}]), RELEASE))
+
     assert named(path=path) == {**tagged, "path": path}, "a waiting change is not shown on an uncertain match"
+    credited("Robin Ex.")
+    assert named(path=path) == {**tagged, "path": path}, "nor is the release's own credit while the change waits"
+    credited("Robin Example")
     # The album artist and each of its two tracks' artists.
     assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 3
     shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
@@ -205,6 +213,12 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert decide_album(service, "undo", "rel-cedar", "review") == 3
 
     assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
+    credited("Robin Ex.")
+    assert named(path=path) == {**tagged, "path": path}, "undone, the release's own credit is not sent either"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows"
+                           " where album_key = 'rel-cedar' and field = 'album_artist'")
+    assert named(path=path)["album_artist"] == "Robin Ex.", "with no change of the album artist its credit is"
 
 
 def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):

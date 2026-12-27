@@ -296,6 +296,15 @@ word-break: break-word;
 }
 /* An edition stays in one piece: after the title where the title's last line has room for it, else on the next line. */
 .album-card[data-gallery-display="cards"] .gallery-card__edition { white-space: nowrap; }
+/* Set by fitGalleryCardEditions where that next line would be a third one: the title keeps its two lines, never
+   shortened for the edition, and the edition takes a line of its own below them, so the card is one line taller. */
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] { display: block; -webkit-line-clamp: unset; }
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__title-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__edition {
+  display: block; overflow: hidden; text-overflow: ellipsis;
+}
 /* Set by syncGalleryCardMetadataMotion on a phone: a title cut at two lines fills both instead of ending early. */
 .album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped,
 .album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped [data-gallery-metadata-text] { word-break: break-all; }

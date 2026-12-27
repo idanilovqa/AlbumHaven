@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, startLooks, stopClock } from '../helpers/clockScope.js';
-import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { authenticatedPageGet, authenticatedPageGetRequest } from '../helpers/authenticatedPageRequest.js';
 import {
   REMIXES_ALBUM,
   REMIXES_FILENAMES,
@@ -73,9 +73,11 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
       responses.push({ label, status: response.status() });
       return response;
     };
+    // Signed in once, before the first probe: reading the browser's cookies took up to 104 ms of a probe's clock.
+    let statusRequest = null;
     const probeStatus = async (key, label) => {
       const startedAt = performance.now();
-      const response = observe(label, await authenticatedPageGet(page, '/status', { timeout: 30000 }));
+      const response = observe(label, await page.request.get(statusRequest.target, statusRequest.options));
       const durationMs = performance.now() - startedAt;
       expect(response.ok(), `${label} returned HTTP ${response.status()}`).toBe(true);
       return record(key, durationMs);
@@ -213,6 +215,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
         originalTitle = String(album.tracks.find((track) => trackFilename(track) === TITLE_TRACK).title);
         expect(originalTitle).not.toBe('');
         await expectRemixesPhysicalState(expect, { titles: { [TITLE_TRACK]: originalTitle } });
+        statusRequest = await authenticatedPageGetRequest(page, '/status', { timeout: 30000 });
         await probeStatus('statusProbeMs', 'baseline /status');
       });
       const editedTitle = `${originalTitle}${EDITED_TITLE_SUFFIX}`;

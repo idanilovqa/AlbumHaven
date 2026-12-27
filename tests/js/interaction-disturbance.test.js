@@ -218,6 +218,17 @@ test('the picture check inside notification-history\'s clock does not look up th
   assert.match(read('tests/e2e/actions/coverLookupActions.js'), /const coverPath = options\.findsCoverFile === false\n\s+\? null\n\s+: await this\.coverReferences\.coverPathForReference\(coverReferenceFromUrl\(src\)\);/u);
 });
 
+// Main's run 52129009607: the read of the browser's cookies before a /status took 104 ms of its 149, the request 25.
+test('the /status probes of the consecutive saves read the browser\'s cookies before the clock', () => {
+  const spec = read('tests/e2e/syntheticLargeLibrary/editTagsApiConsecutivePerformance.spec.js');
+  const probe = spec.slice(spec.indexOf('const probeStatus ='), spec.indexOf('const mediaSnapshot ='));
+  assert.match(probe, /const startedAt = performance\.now\(\);\n\s+const response = observe\(label, await page\.request\.get\(statusRequest\.target, statusRequest\.options\)\);/u);
+  assert.doesNotMatch(probe, /authenticatedPage/u);
+  const prepared = spec.indexOf("statusRequest = await authenticatedPageGetRequest(page, '/status', { timeout: 30000 });");
+  assert.ok(prepared > spec.indexOf("galleryActions.goto('/')"), 'once the app is open');
+  assert.ok(prepared < spec.indexOf("await probeStatus('statusProbeMs', 'baseline /status')"), 'before the first probe');
+});
+
 // Seen on 2026-12-27: a timed album open waited 527 ms for its button while four of these reads ran.
 test('a case that checks no cover bytes reads none, and says so when asked for them', async () => {
   const { EventEmitter } = require('node:events');

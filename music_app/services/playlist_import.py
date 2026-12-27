@@ -94,11 +94,12 @@ def _files_by_name(connection: Any, library_id: int, names: Sequence[str]) -> di
     files: dict[str, list[_File]] = defaultdict(list)
     for row in connection.execute(
             """select files.private_path, files.track_id, tracks.title, coalesce(albums.title, '') as album
-               from library.local_track_files files
+               from unnest(%s::text[]) as sought(name)
+               join library.local_track_files files
+                 on lower(btrim(regexp_replace(coalesce(files.private_path, ''), '^.*[\\\\/]', ''))) = sought.name
                join library.local_tracks tracks on tracks.id = files.track_id
                left join library.local_albums albums on albums.id = tracks.album_id
-               where lower(btrim(regexp_replace(coalesce(files.private_path, ''), '^.*[\\\\/]', ''))) = any(%s)
-                 and tracks.library_id = %s and files.scan_cache_stale is false""", (list(names), library_id)):
+               where tracks.library_id = %s and files.scan_cache_stale is false""", (list(names), library_id)):
         parts = _parts(_spelled(row["private_path"]))
         files[parts[-1]].append(_File(parts, row["track_id"], row["title"], row["album"]))
     return files

@@ -256,6 +256,7 @@ async function mountScrollableArtistInfo(page) {
     };
     window.ensureGalleryMainState = () => ({ sources: {}, albumTypes: [] });
     window.prefetchGallerySourceTotalsForAllScopes = () => {};
+    window.resolveViewAlbumTop = () => '';
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/gallery-main-components.js') });

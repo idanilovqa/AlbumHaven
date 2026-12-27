@@ -454,8 +454,8 @@ for (const width of [1440, 390]) {
       expect(kinds.at(-1)).toBe('more');
     }
     expect(expectOneCentrePerLine(items)).toHaveLength(1);
-    // The edition is a secondary label: grey where the type label is blue and a genre gold, with an outline and text
-    // strong enough to read at a glance.
+    // The edition is a secondary label: grey where the type label is blue and a genre gold, its text the full muted grey
+    // and its outline three quarters of it.
     const look = (selector) => page.locator(selector).first().evaluate((node) => {
       const style = getComputedStyle(node); return { color: style.color, border: style.borderTopColor }; });
     const [type, edition, genre] = [await look('.album-details-header__release-type'), await look('.album-details-header__tag'), await look('.album-details-header__genres .ui-metadata-pill--genre')];
@@ -470,7 +470,13 @@ for (const width of [1440, 390]) {
     expect(spread(edition.color), 'grey text: its channels lie close together').toBeLessThan(60);
     expect(spread(edition.border), 'a grey outline').toBeLessThan(60);
     expect(spread(type.color), 'the type label stays coloured').toBeGreaterThan(100);
-    expect(channels(edition.border).alpha, 'an outline that shows').toBeGreaterThanOrEqual(0.45);
+    const muted = await page.evaluate(() => {
+      const probe = document.querySelector('.album-details-header').appendChild(document.createElement('i'));
+      probe.style.color = 'var(--appearance-muted, #9aa7b6)';
+      const { color } = getComputedStyle(probe); probe.remove(); return color; });
+    expect(channels(edition.color).rgb.map(Math.round), 'text of the full muted grey').toEqual(channels(muted).rgb.map(Math.round));
+    expect(channels(edition.color).alpha).toBe(1);
+    expect(channels(edition.border).alpha, 'an outline of three quarters').toBeCloseTo(0.75, 2);
     expect(light(edition.color), 'text that reads on the dark panel').toBeGreaterThan(125);
     await page.evaluate(() => document.querySelector('.album-details-header__tag').insertAdjacentHTML('afterend', '<span class="album-details-header__tag album-details-header__tag--missing">Missing</span>'));
     expect((await look('.album-details-header__tag--missing')).color, 'Missing keeps its warning colour').not.toBe(edition.color);

@@ -287,6 +287,28 @@ def test_root_startup_preview_rows_carry_the_card_genre():
     assert _normalized(browse._selected_artist_preview_sql()).count("as album_genres") == 1
 
 
+def test_an_album_of_loose_tracks_alone_shows_no_genres_in_album_details_and_has_no_card():
+    from music_app.services import library_browse_postgres as browse
+
+    def songs(*labels):
+        return [{**_stored_artist_row(), "album_genres": ["heavy metal"], "track_id": number, "track_key": f"song-{number}",
+                 "track_title": f"Song {number}", "track_number": number, "duration_seconds": 200,
+                 "file_private_path": f"/music/song-{number}.flac",
+                 "file_entry": {"title": f"Song {number}", "local_album_membership_problem": label}}
+                for number, label in enumerate(labels, start=1)]
+
+    def details(rows):
+        [album] = browse._selected_artist_album_payloads(rows, "Кипелов", retain_rejected_if_empty=True)
+        return len(album["tracks"]), album.get("musicbrainz_genres")
+
+    loose = "Duplicate track outside album folder"
+    assert details(songs(loose, loose)) == (2, None)
+    assert browse._selected_artist_album_payloads(songs(loose, loose), "Кипелов") == []
+    # One song that belongs to the album, and it is an album with its genres; the obsolete label sets nothing apart.
+    assert details(songs(loose, None)) == (1, ["heavy metal"])
+    assert details(songs("Mixed album metadata in one folder")) == (1, ["heavy metal"])
+
+
 def test_album_payloads_carry_the_card_genres_only_when_there_are_some():
     from music_app.services import library_browse_postgres as browse
 

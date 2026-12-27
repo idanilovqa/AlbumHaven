@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { compare, formatComparison, unlimited, valuesOfRun } = require('../../scripts/ci/performance-reported-values.cjs');
+const { compare, formatComparison, unlimited, valuesOfRun, withStampDelays } = require('../../scripts/ci/performance-reported-values.cjs');
 
 const row = (key, actual, hardCeiling = 100) => ({ key, metricId: `target.${key}`, actual, units: 'ms', hardCeiling });
 
@@ -50,6 +50,19 @@ test('a value of an older run is compared under the name it has today', (t) => {
   const run = valuesOfRun(runWith(t, { raw: { firstMs: 200 }, rows: [row('firstMs', 200)] }), { renamed });
   const { outliers, unknown } = compare(run, [usual]);
   assert.deepEqual([outliers.map(({ id, before }) => [id, before]), unknown], [[['target.firstMs', [20]]], []]);
+});
+
+test('an outlier is printed with how late the log was stamped while its clock ran', (t) => {
+  const run = valuesOfRun(runWith(t, {
+    rows: [{ ...row('openMs', 300), checkpointKey: 'open' }], raw: { otherMs: 400 },
+    checkpoints: [{ key: 'open', timingMs: 300, recordedAt: '2026-01-01T00:00:10.000Z' }],
+  }));
+  const { outliers } = compare(run, [valuesOfRun(runWith(t, { rows: [row('openMs', 100)], raw: { otherMs: 100 } }))]);
+  const at = Date.parse('2026-01-01T00:00:10.000Z');
+  const delays = [{ at: at - 5000, delayMs: 90 }, { at: at - 200, delayMs: 21 }, { at: at - 100, delayMs: 13 }, { at, delayMs: 2 }];
+  const text = formatComparison('2', { outliers: withStampDelays(outliers, run.clocks, () => delays), unknown: [] }, ['1']);
+  assert.match(text, /\| target\.openMs \| 300, log stamps 13 ms late \|/u);
+  assert.match(text, /\| targetLocal: otherMs \| 400 \|/u);
 });
 
 test('of two jobs that measured one value, the processor of the larger number is printed', (t) => {

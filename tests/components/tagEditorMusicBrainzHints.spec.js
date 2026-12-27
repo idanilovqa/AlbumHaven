@@ -187,3 +187,34 @@ test('the footer keeps its height with or without the note', async ({ page }) =>
   expect(withNote).toBe(without);
 });
 
+
+// The alert is the shared one in its dialog form: it reads as part of the form, not above it.
+test('the panel is no larger than the dialog\'s own text', async ({ page }) => {
+  await mountEditor(page);
+  await input(page, 'album').fill('Rehearsal Room Sessions');
+  const panel = page.locator('[data-tag-editor-musicbrainz-panel]');
+  await expect(panel).toHaveClass(/on-page-alert--dialog/);
+  const shown = await panel.evaluate((alert) => {
+    const size = (element) => parseFloat(getComputedStyle(element).fontSize);
+    const icon = alert.querySelector('.on-page-alert__icon');
+    const title = alert.querySelector('.on-page-alert__title');
+    return {
+      field: size(document.querySelector('[data-tag-field="album"]')),
+      title: size(title),
+      titleWeight: Number(getComputedStyle(title).fontWeight),
+      message: size(alert.querySelector('.on-page-alert__message')),
+      line: size(alert.querySelector('.musicbrainz-differs-list li span')),
+      iconWidth: icon.getBoundingClientRect().width,
+      iconSquare: getComputedStyle(icon).backgroundColor,
+      height: alert.getBoundingClientRect().height,
+    };
+  });
+  expect(shown.title).toBeLessThanOrEqual(shown.field);
+  expect(shown.titleWeight).toBe(600);
+  expect(shown.message).toBeLessThan(shown.title);
+  expect(shown.line).toBeLessThan(shown.title);
+  expect(shown.iconWidth).toBeLessThanOrEqual(18);
+  expect(shown.iconSquare).toBe('rgba(0, 0, 0, 0)');
+  // A heading, one message line and one field's line.
+  expect(shown.height).toBeLessThanOrEqual(80);
+});

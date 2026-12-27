@@ -353,7 +353,8 @@ def test_live_the_worker_scan_reads_the_stored_library_once_and_again_only_after
 
     def between_the_load_and_the_scan(*args):
         if published_meanwhile:
-            fixture.adapter.persist_targeted_inventory_mutation({saved["path"]: saved}, [])
+            fixture.adapter.persist_targeted_inventory_mutation(
+                root_id=fixture.roots[0]["id"], active_file_entries={saved["path"]: saved})
         return announce(*args)
 
     monkeypatch.setattr(worker_library, "announce_cover_state", between_the_load_and_the_scan)

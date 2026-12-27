@@ -11,8 +11,8 @@ import base64
 import functools
 import json
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -27,10 +27,32 @@ from tests.py.test_shared_folder_cover_choice_postgres import (  # noqa: F401
 pytestmark = pytest.mark.parametrize("shared", ["one_album_folder"], indirect=True)
 
 
+_PROCESS = threading.local()
+
+
+@contextmanager
+def _in_the_server():
+    _PROCESS.name = "server"
+    try:
+        yield
+    finally:
+        _PROCESS.name = "worker"
+
+
 @pytest.fixture(autouse=True)
 def two_processes(monkeypatch):
-    """No folder lock is shared, as between the server and the worker."""
-    monkeypatch.setattr(cover_workflow, "_acquire_local_cover_selection_lock", lambda folder: (str(folder), Lock()))
+    """The server and the worker each lock their own copy of a folder's lock. One process that takes its copy twice
+    would wait for itself, so that fails here instead."""
+    locks, guard = {}, threading.Lock()
+
+    def acquire(folder):
+        process = getattr(_PROCESS, "name", "worker")
+        with guard:
+            lock = locks.setdefault((process, str(folder)), threading.Lock())
+        assert lock.acquire(timeout=JOIN_SECONDS), f"the {process} waits for its own folder lock"
+        return f"{process}:{folder}", lock
+
+    monkeypatch.setattr(cover_workflow, "_acquire_local_cover_selection_lock", acquire)
 
 
 def _persist(shared):
@@ -112,7 +134,8 @@ def test_live_the_users_save_wins_over_an_automatic_write_under_way(shared, save
 
     def run_save():
         try:
-            save()
+            with _in_the_server():
+                save()
         except BaseException as error:  # shown by the test's own thread
             failures.append(error)
 
@@ -158,15 +181,21 @@ def test_live_an_ordered_save_keeps_its_downloaded_cover_over_an_automatic_write
         "references": [{"kind": "remote", "candidate_id": "candidate", "candidate_generation": str(generation)}],
     }
     downloads = []
-    result = _run_job(shared, monkeypatch, under_lock=lambda: downloads.append(routes._download_online_cover_choices(
-        shared.config, album_id=shared.b["id"], album_root=shared.target.parent, payload=payload)))
+
+    def download():
+        with _in_the_server():
+            downloads.append(routes._download_online_cover_choices(
+                shared.config, album_id=shared.b["id"], album_root=shared.target.parent, payload=payload))
+
+    result = _run_job(shared, monkeypatch, under_lock=download)
     assert result["downloaded"] == 1, "the automatic job wrote nothing, so this proves nothing"
     offer_the_candidate()  # the job recorded its own search
 
-    saved = persist_ordered_cover_selection_for_config(
-        shared.config, track_paths=set(shared.paths_b), album_root=shared.target.parent,
-        expected_album_id=shared.b["id"], **payload, downloads=downloads[0].paths,
-        settle_written=downloads[0].settle_written)
+    with _in_the_server():
+        saved = persist_ordered_cover_selection_for_config(
+            shared.config, track_paths=set(shared.paths_b), album_root=shared.target.parent,
+            expected_album_id=shared.b["id"], **payload, downloads=downloads[0].paths,
+            settle_written=downloads[0].settle_written)
 
     assert saved["changed"] is True
     _assert_the_users_cover_stands(

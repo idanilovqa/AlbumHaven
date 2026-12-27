@@ -34,7 +34,7 @@ from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import (
-    _UPSERT_GROUP,
+    _UPSERT_GROUP_WITH_CREDIT,
     _UPSERT_RELEASE,
     _group_params,
     _release_params,
@@ -120,9 +120,8 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
                                                 "observed_at": observed})
     group_mbid = decision["release_group_mbid"]
     group_row = {**group, "id": group_mbid}
-    connection.execute(_UPSERT_GROUP, _group_params(group_row, observed))
-    connection.execute(_GROUP_CREDIT_SQL, {"mbid": group_mbid, "artist_credit": json.dumps(group.get("artist_credit")
-                                                                                           or [])})
+    connection.execute(_UPSERT_GROUP_WITH_CREDIT, {
+        **_group_params(group_row, observed), "artist_credit": json.dumps(group.get("artist_credit") or [])})
     if release is not None:
         release_row = {**release, "id": decision["release_mbid"], "release_group_id": group_mbid}
         connection.execute(_UPSERT_RELEASE, _release_params(release_row, {group_mbid: group_row}, observed))
@@ -327,11 +326,6 @@ _INSERT_ARTIST_SQL = """
             %(disambiguation)s, %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
             %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (mbid) do nothing;
-"""
-
-_GROUP_CREDIT_SQL = """
-    update integration.musicbrainz_release_groups set artist_credit = %(artist_credit)s::jsonb
-    where mbid = %(mbid)s::uuid and artist_credit is distinct from %(artist_credit)s::jsonb;
 """
 
 _GROUP_EDITIONS_SQL = """

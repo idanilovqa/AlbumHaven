@@ -199,6 +199,15 @@
       ],
       "account": "account_id"
     },
+    "integration.release_catalog": {
+      "kind": "global"
+    },
+    "integration.release_refresh_state": {
+      "kind": "global"
+    },
+    "integration.release_shop_links": {
+      "kind": "global"
+    },
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"
     },
@@ -394,6 +403,9 @@
     },
     "library.library_folder_checks": {
       "kind": "global"
+    },
+    "library.added_releases": {
+      "account": "added_by_account_id"
     },
     "library.library_memberships": {
       "account": "account_id"

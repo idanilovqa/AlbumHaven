@@ -42,9 +42,14 @@ def catalog(runtime_url):
 def owned(runtime_url):
     """A unique artist, a library and two accounts; everything is removed afterwards."""
     artist = f"Artist {uuid.uuid4().hex[:10]}"
+    handle = "releases-" + artist[-10:]
     with isolatedPostgres._connect(runtime_url) as connection:
         accounts = [
-            connection.execute("insert into app.accounts (display_name) values (%s) returning id", (f"{artist} {n}",)).fetchone()["id"]
+            connection.execute(
+                "insert into app.accounts (display_name, account_kind, username_display, username_normalized,"
+                " contact_email, contact_email_normalized) values (%s, 'managed_user', %s, %s, %s, %s) returning id",
+                (f"{artist} {n}", *(f"{name}-{n}" for name in (handle, handle)), *(f"{handle}-{n}@example.test",) * 2),
+            ).fetchone()["id"]
             for n in (1, 2)
         ]
         library = connection.execute(

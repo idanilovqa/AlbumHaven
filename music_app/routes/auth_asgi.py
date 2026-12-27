@@ -677,10 +677,10 @@ async def get_android_app_links(request: Request) -> Response:
             "relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
             "target": {
                 "namespace": "android_app", "package_name": package,
-                "sha256_cert_fingerprints": [_fingerprint(digest) for digest in sorted(signing_certificates(channel))],
+                "sha256_cert_fingerprints": [_fingerprint(digest) for digest in digests],
             },
         }
-        for channel, package in PACKAGES.items() if signing_certificates(channel)
+        for channel, package in PACKAGES.items() if (digests := sorted(signing_certificates(channel)))
     ]
     if not apps or passkey_site_for(request, config) is None:
         return JSONResponse({"detail": "Not Found"}, status_code=404)

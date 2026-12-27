@@ -597,6 +597,41 @@ def test_search_primary_remote_cover_uses_only_configured_apple_service(monkeypa
     assert [item["resolver"] for item in trace] == ["_search_apple"]
 
 
+def test_the_first_automatic_search_builds_the_ssl_context_before_any_time_limit_starts(monkeypatch):
+    from music_app.services import cover_provider_deadline
+
+    now = [100.0]
+    clock = SimpleNamespace(perf_counter=lambda: now[0], time=time.time)
+    monkeypatch.setattr(cover_refresh_provider, "time", clock)
+    monkeypatch.setattr(cover_provider_deadline, "time", clock)
+    monkeypatch.setattr(cover_provider_http, "_HTTP_SSL_CONTEXT", None)
+
+    def slow_build():
+        now[0] += 4.0
+        return "ssl-context"
+
+    monkeypatch.setattr(cover_provider_http, "_build_http_ssl_context", slow_build)
+    # The album's limit equals one provider's, so time taken from either shows in what the provider has left.
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_ALBUM_BUDGET_SECONDS", 7.0)
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 7.0)
+    monkeypatch.setattr(cover_refresh_provider.Config, "ENABLED_MUSIC_SERVICES", frozenset({"deezer"}))
+    monkeypatch.setattr(cover_refresh_provider.Config, "COVER_PROVIDER_GROUPS", frozenset({"music_services"}))
+    left = []
+
+    def search(*_args, **_kwargs):
+        cover_provider_http._http_ssl_context()  # what the provider's first request does
+        left.append(cover_provider_deadline.remaining_automatic_cover_seconds(float("inf")))
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_deezer", search)
+
+    cover_refresh_provider.search_primary_remote_cover(
+        "Artist", "Album", None, 2001, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=False,
+    )
+
+    assert left == [7.0]
+
+
 def test_search_primary_remote_cover_keeps_default_automatic_services(monkeypatch):
     calls: list[str] = []
 

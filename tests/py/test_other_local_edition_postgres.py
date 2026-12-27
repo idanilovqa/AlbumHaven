@@ -702,11 +702,12 @@ def test_a_tag_save_calls_the_flags_triggers_only_where_it_changes_an_edition(
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             return connection.execute(sql)
 
-    name = "library.capture_local_edition_changes()"
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        kept = connection.execute(f"select pg_get_functiondef('{name}'::regprocedure) as body").fetchone()["body"]
-    run(f"create or replace function {name} returns trigger language plpgsql as"
-        " $$ begin raise exception 'the flag was looked at'; end $$")
+    # The albums' own trigger and the look every trigger asks for, the one of moved songs too.
+    kept = [run(f"select pg_get_functiondef('library.{name}'::regprocedure) as body").fetchone()["body"]
+            for name in ("capture_local_edition_changes()", "mark_local_album_editions(bigint)")]
+    for body in kept:
+        head = body[:body.index("AS $function$")].replace("LANGUAGE sql", "LANGUAGE plpgsql")
+        run(head + "as $$ begin raise exception 'the flag was looked at'; end $$")
     try:
         if called:
             with pytest.raises(Exception, match="the flag was looked at"):
@@ -714,4 +715,5 @@ def test_a_tag_save_calls_the_flags_triggers_only_where_it_changes_an_edition(
         else:
             _save(fixture, entries[:1], **changed)
     finally:
-        run(kept)
+        for body in kept:
+            run(body)

@@ -77541,22 +77541,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card shows only the whole compact genre pills its tracks line holds, no \"…\", keeping its height",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-card-whole-only",
-      "genre-row-keeps-card-height"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
     "case": "cards in a row line their genre lines up at the bottom, a taller card beside them or not",
     "profile": null,
     "setupScope": "suite",
@@ -77640,21 +77624,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-phone-rows-aligned"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/metadataPillList.spec.js",
-    "case": "a genre wider than its card line shows no pill rather than a cut one, and the order stays",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "genre-pills-card-none-rather-than-cut"
     ],
     "ownerApproval": "approved"
   },
@@ -77823,6 +77792,96 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "album-details-labels-one-centre"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card shows its first genre and the number of the others in one label on its tracks line, keeping its height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a card shows its first genre and the number of the others in one label on its tracks line, keeping its height"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (dark, solid-black)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (dark, solid-black)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (dark, no palette)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (dark, no palette)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (light, solid-white)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (light, solid-white)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "the number has the label's own readable colour (light, no palette)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the number has the label's own readable colour (light, no palette)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "at 390 px a card whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
     ],
     "ownerApproval": "approved"
   },
@@ -126092,6 +126151,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "with every track selected the album hint shows and Use this writes every track"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "the panel is no larger than the dialog's own text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the panel is no larger than the dialog's own text"
     ],
     "ownerApproval": "approved"
   },

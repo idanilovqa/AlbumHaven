@@ -48,7 +48,7 @@
 #app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
 
 .identity-confirmation-passkey {
-  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 44px;
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 44px; margin-top: 12px;
   border: 1px solid var(--line, var(--border)); border-radius: 10px; color: inherit;
   background: var(--surface-2, var(--panel-2)); font: inherit; font-weight: 700; cursor: pointer;
 }

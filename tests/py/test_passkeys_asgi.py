@@ -9,7 +9,9 @@ import pytest
 from music_app.services.auth_session_csrf import matches_session_csrf
 from music_app.services.auth_sessions_postgres import IssuedBrowserSession
 from music_app.services.auth_tokens import issue_opaque_token
-from music_app.services.passkeys_postgres import PasskeySignIn, PasskeySite, TooManyPasskeys, passkey_site
+from music_app.services.passkeys_postgres import (
+    PasskeySignIn, PasskeySite, PostgresPasskeyService, TooManyPasskeys, passkey_site,
+)
 from music_app.services.two_step_sign_in_postgres import FactorChange, Passkey, TwoStepOverview
 from tests.py import test_account_asgi as account, test_auth_asgi as sign_in
 from tests.py.test_auth_asgi import auth_asgi  # noqa: F401
@@ -194,3 +196,14 @@ def test_the_dialog_learns_what_it_can_ask_for(passkeys, host):
     app.state.two_step_service = account.TwoStep(TwoStepOverview(True, NOW, 10, passkeys))
     body = account._request(app, "GET", "/account/confirm-identity", session=account._session())[2]
     assert json.loads(body) == {"code_needed": "app", "passkey_host": host}
+
+
+def test_the_browser_is_told_which_passkeys_the_account_has_and_how_they_connect():
+    from types import SimpleNamespace
+    import webauthn
+
+    rows = [{"credential_id": memoryview(b"1"), "transports": ["hybrid", "internal"]}, {"credential_id": b"2", "transports": []}]
+    connection = SimpleNamespace(execute=lambda *_args: SimpleNamespace(fetchall=lambda: rows))
+    held = PostgresPasskeyService.__new__(PostgresPasskeyService)._descriptors(connection, 41)
+    options = json.loads(webauthn.options_to_json(webauthn.generate_authentication_options(rp_id="music.test", allow_credentials=held)))
+    assert [(item["id"], item.get("transports")) for item in options["allowCredentials"]] == [("MQ", ["hybrid", "internal"]), ("Mg", None)]

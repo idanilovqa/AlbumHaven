@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 import webauthn
 from webauthn.helpers import base64url_to_bytes
 from webauthn.helpers.structs import (
-    AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement,
+    AuthenticatorSelectionCriteria, AuthenticatorTransport, PublicKeyCredentialDescriptor, ResidentKeyRequirement,
+    UserVerificationRequirement,
 )
 
 from music_app.services.auth_audit_postgres import (
@@ -203,10 +204,12 @@ class PostgresPasskeyService(AccountSecondSteps):
         return True
 
     def _descriptors(self, connection, account_id: int) -> list[PublicKeyCredentialDescriptor]:
-        return [PublicKeyCredentialDescriptor(id=bytes(row["credential_id"]), transports=row["transports"] or None)
-                for row in connection.execute(
-                    "select credential_id, transports from app.auth_passkeys where account_id = %s order by id",
-                    (account_id,)).fetchall()]
+        rows = connection.execute(
+            "select credential_id, transports from app.auth_passkeys where account_id = %s order by id", (account_id,),
+        ).fetchall()
+        return [PublicKeyCredentialDescriptor(
+            id=bytes(row["credential_id"]), transports=[AuthenticatorTransport(way) for way in row["transports"]] or None)
+            for row in rows]
 
     @staticmethod
     def _new_challenge(connection, session_id: int, now: datetime) -> bytes:
@@ -245,6 +248,6 @@ def _credential_id(credential: object) -> bytes | None:
 
 
 def _transports(credential: Mapping[str, Any]) -> list[str]:
-    known = {"usb", "nfc", "ble", "smart-card", "internal", "cable", "hybrid"}
+    known = {way.value for way in AuthenticatorTransport}
     named = credential["response"].get("transports")
     return sorted({item for item in named if isinstance(item, str)} & known) if isinstance(named, list) else []

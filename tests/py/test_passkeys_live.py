@@ -64,7 +64,7 @@ def test_live_the_first_passkey_gives_recovery_codes_and_then_signs_in_alone(per
     assert signed_in.username == "auth.race"
     assert signed_in.session.session_id in _open_sessions(person) and elsewhere.session_id not in _open_sessions(person)
     assert person.two_step.overview(person.id).passkeys[0].last_used_at == person.clock[0]
-    assert "PASSKEY_VERIFIED" in _reasons(person)
+    assert "passkey_verified" in _reasons(person)
 
     # The second one leaves the recovery codes as they are.
     _second, change = person.add(signed_in.session)
@@ -91,7 +91,7 @@ def test_live_an_answer_that_does_not_fit_signs_nobody_in(person, wrong):
 
     assert person.use(answer) is None
     assert _open_sessions(person) == before
-    assert ("PASSKEY_MISMATCH" in _reasons(person)) is (wrong != "unknown")
+    assert ("passkey_mismatch" in _reasons(person)) is (wrong != "unknown")
 
 
 @pytest.mark.parametrize("answer", [None, [], "text", {}, {"rawId": 7}, {"rawId": "!"}, {"rawId": "é"}, {"rawId": "a"}])
@@ -160,7 +160,7 @@ def test_live_a_passkey_confirms_it_is_them(person):
     assert confirm(passkey.use(question(begun))) is False  # That question is over.
     assert confirm(passkey.use(question(person.passkeys.begin_confirming(**who)))) is True
     person.add(session)
-    assert {"IDENTITY_CONFIRMED", "IDENTITY_CONFIRMATION_INVALID"} <= set(_reasons(person))
+    assert {"identity_confirmed", "identity_confirmation_invalid"} <= set(_reasons(person))
 
 
 def test_live_a_passkey_belongs_to_one_account_and_is_renamed_and_removed_by_its_owner(person):

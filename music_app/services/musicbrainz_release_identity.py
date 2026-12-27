@@ -176,7 +176,8 @@ from music_app.services.tracklist_sections import (
 # 17: the main album's discs are read from the release group's editions (``edition_main_discs``): a later disc is a
 # bonus disc only when the discs before it hold every song of the standard edition and it holds none of them.
 # 18: lengths in place prove a release under other titles with a few of them off or a near album title; a small edition
-# an album opens with is its closest; the same songs in another order are the same track list.
+# an album opens with is its closest; the same songs in another order are the same track list; songs titled as the
+# release at their own places are those songs, though a length fits another better.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a

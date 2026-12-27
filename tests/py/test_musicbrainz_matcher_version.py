@@ -17,10 +17,11 @@ PINNED_VERSION = 18
 # 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
 # 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
 # 18: lengths in place prove a release with a few off or under a near title; an edition an album opens with;
-# an album titled in another language is its release group by its lengths.
+# an album titled in another language is its release group by its lengths; songs titled as the release at their own
+# places are those songs, though a length fits another better.
 # Also 18: joined bonus albums (0484) are set aside and put back; an album without one is decided as before;
 # refresh_release_groups (0938) looks release groups up again for their genres and decides nothing.
-PINNED_FINGERPRINT = "4ebce94d1e897283434c6d97371bea28e4c969f8b2265fc3da2d48879b3fc548"
+PINNED_FINGERPRINT = "376ed6bcdebef884869b46166e5493ef2ec25ef9d780b05e9421b9a575e4fada"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

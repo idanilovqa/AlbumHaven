@@ -412,6 +412,49 @@ test('TrackSelectionController supports desktop range drag and additive taps', (
   }
 });
 
+// A windowed list mounts only the rows near the screen: a range is every listed row between its ends all the same.
+test('a range takes every listed row between its ends, mounted or not, by Shift-click, Shift-Space and drag', () => {
+  const listed = ['zero', 'one', 'a', 'two', 'b', 'c', 'three', 'four', 'last'];
+  const start = () => {
+    const context = loadTrackTable();
+    const harness = createSelectionHarness(context);
+    let reads = 0;
+    const order = [...listed];
+    const controller = new context.TrackSelectionController(harness.root, { rowOrder: () => { reads += 1; return [...order]; } });
+    const click = (row, options = {}) => { harness.dispatch('pointerdown', row, options); harness.dispatch('pointerup', row, options); };
+    return { harness, order, controller, click, reads: () => reads, selected: () => Array.from(controller.getSelectedPaths()).sort((a, b) => listed.indexOf(a) - listed.indexOf(b)) };
+  };
+
+  const clicked = start();
+  clicked.click(clicked.harness.rows[0], { ctrlKey: true });
+  assert.equal(clicked.reads(), 0, 'a single row needs no order');
+  clicked.click(clicked.harness.rows[2], { shiftKey: true });
+  assert.deepEqual(clicked.selected(), ['one', 'a', 'two', 'b', 'c', 'three']);
+  assert.equal(clicked.reads(), 1);
+  // The first click's row may have left the window since.
+  clicked.harness.rows.splice(0, 2);
+  clicked.controller.refreshRows();
+  clicked.click(clicked.harness.rows[1], { shiftKey: true });
+  assert.deepEqual(clicked.selected(), ['one', 'a', 'two', 'b', 'c', 'three', 'four']);
+
+  const upward = start();
+  upward.click(upward.harness.rows[2], { ctrlKey: true });
+  upward.harness.dispatch('keydown', upward.harness.rows[1], { key: ' ', shiftKey: true });
+  assert.deepEqual(upward.selected(), ['two', 'b', 'c', 'three']);
+
+  // A drag that turns back gives up what it left; a page that arrives meanwhile moves nothing it holds.
+  const dragged = start();
+  dragged.harness.dispatch('pointerdown', dragged.harness.rows[0]);
+  dragged.harness.dispatch('pointermove', dragged.harness.rows[3]);
+  assert.deepEqual(dragged.selected(), ['one', 'a', 'two', 'b', 'c', 'three', 'four']);
+  dragged.order.unshift('new');
+  dragged.controller.refreshRows();
+  dragged.harness.dispatch('pointermove', dragged.harness.rows[1]);
+  dragged.harness.dispatch('pointerup', dragged.harness.rows[1]);
+  assert.deepEqual(dragged.selected(), ['one', 'a', 'two']);
+  assert.equal(dragged.reads(), 1, 'one read a drag, not one a crossed row');
+});
+
 test('TrackSelectionController caches rows, suppresses native drag selection, and clears in one action', () => {
   const context = loadTrackTable();
   const harness = createSelectionHarness(context);

@@ -2524,6 +2524,28 @@ test('the queue read again keeps the rows it shows of the kinds below its first 
   assert.equal(vm.runInContext("Object.keys(editsQueue.pages).join()", context), 'applied:case');
 });
 
+// "Approve selected (N)" and "Undo selected (N)" act on the selection, so its ranges follow the list as it is shown.
+test('a range in the Edits Queue runs through every loaded change of the open kinds, as the list shows them', async () => {
+  const { context } = queueContext({});
+  vm.runInContext(`
+    const change = (kind, index) => ({ id: kind + index, album_key: 'album ' + index, album_title: 'Album ' + index, artist_name: 'Glass Orchard',
+      field: 'title', disc_number: 1, track_number: 1, track_title: 'song', current_value: kind + index, proposed_value: 'Song ' + index, kind,
+      section: 'applied', state: 'applied' });
+    editsQueue.kinds = ['case', 'spacing', 'accents'].map((kind) => ({ kind, sections: ['applied'] }));
+    editsQueue.pages = Object.fromEntries(editsQueue.kinds.map(({ kind }) => ['applied:' + kind, { rows: [0, 1, 2].map((index) => change(kind, index)) }]));
+    editsQueue.collapsed = new Set(['spacing']);`, context);
+  const order = () => vm.runInContext('JSON.stringify(editsQueueRowOrder())', context);
+  assert.equal(order(), JSON.stringify(['case0', 'case1', 'case2', 'accents0', 'accents1', 'accents2']), 'a closed kind shows no change to select');
+  vm.runInContext("editsQueue.view = 'flat'", context);
+  assert.equal(order(), vm.runInContext("JSON.stringify(editsQueueListRows('flat').map((row) => row.id))", context));
+  assert.equal(JSON.parse(order()).length, 9);
+
+  // The queue gives its selection that order.
+  vm.runInContext(`TrackSelectionController = class { constructor(root, options) { this.options = options; } sync() {} };
+    installEditsQueueSelection({});`, context);
+  assert.equal(vm.runInContext('JSON.stringify(editsQueue.selection.options.rowOrder())', context), order());
+});
+
 test('the flat view fills the same way, and the chain ends when the Edits Queue is left', async () => {
   const kinds = ['case', 'spacing', 'accents', 'small_edit'];
   const flat = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)) });

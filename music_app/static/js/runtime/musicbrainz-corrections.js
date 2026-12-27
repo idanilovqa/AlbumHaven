@@ -1013,6 +1013,12 @@ function editsQueueListRows(key) {
   return rows.map((row) => ({ ...row, key: row.id }));
 }
 
+// Every loaded change in the order the lists show them, mounted or not; a closed kind shows none.
+function editsQueueRowOrder() {
+  const keys = editsQueue.view === 'flat' ? ['flat'] : (editsQueue.kinds || []).map((group) => group.kind).filter(editsQueueKindOpen);
+  return keys.flatMap((key) => editsQueueListRows(key).map((row) => row.id));
+}
+
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
 function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
@@ -1065,7 +1071,7 @@ function installEditsQueueSelection(root) {
   if (!root || typeof TrackSelectionController !== 'function') return;
   const listed = new Set(editsQueueListedRows().map((row) => row.id));
   editsQueue.selected = new Set([...editsQueue.selected].filter((id) => listed.has(id)));
-  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
+  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', rowOrder: editsQueueRowOrder, onChange: (ids) => {
     if (editsQueue.selection !== selection) return;
     editsQueue.selected = new Set(ids);
     const detail = getUtilityModalElements().detail;

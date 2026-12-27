@@ -733,26 +733,63 @@ test('a rare edition says what makes it rare under Detected problems, then the r
   assert.ok(listed.indexOf('It is kept as it is.</p>') < listed.indexOf(`<div class="utility-detected-table">${table}</div>`));
 });
 
-test('an album of one file holding a whole release suggests splitting it, with the release linked', () => {
+test('an album of one file holding a whole release suggests splitting it', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['File split suggested'],
     musicbrainz_one_file: { album_key: 'k', release_mbid: GERMAN, track_count: 9, total_seconds: 3137,
       musicbrainz_url: `https://musicbrainz.org/release/${GERMAN}` } });
   assert.match(html, /<p class="utility-detail-meta">This file is the whole release by length \(52:17\)\. Split it into its 9 tracks\?<\/p>/);
-  assert.match(html, new RegExp(`<div class="utility-detected-actions">[^]*data-open-musicbrainz-url="https://musicbrainz.org/release/${GERMAN}"`));
+  assert.doesNotMatch(html, /utility-detected-actions|musicbrainz\.org/, 'the release page is the header\'s to link');
 });
 
-test('an edition MusicBrainz lacks says where it is known, with the Discogs release when there is one', () => {
+test('an edition MusicBrainz lacks says where it is known', () => {
   const { context } = loadContext();
   const reasons = ['MBID: Edition missing on MusicBrainz'];
   const discogs = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
     musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/14129724' } });
   assert.match(discogs, /<p class="utility-detail-meta">MusicBrainz lacks this edition; Discogs has it\.<\/p>/);
-  assert.match(discogs, /<div class="utility-detected-actions"><a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/14129724"/);
+  assert.doesNotMatch(discogs, /utility-detected-actions|discogs\.com/, 'the Discogs page is the header\'s to link');
   const files = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: reasons,
     musicbrainz_edition_missing: { source: 'files_edition', discogs_url: null } });
   assert.match(files, /<p class="utility-detail-meta">MusicBrainz lacks this edition; your files hold it\.<\/p>/);
   assert.doesNotMatch(files, /discogs|utility-detected-actions/);
+});
+
+test('a detail links the pages its findings name once, in its header, Discogs before MusicBrainz', () => {
+  const release = `https://musicbrainz.org/release/${GERMAN}`;
+  const discogs = 'https://www.discogs.com/release/14129724';
+  const link = (service, href) => `<a class="ui-external-link ui-external-link--${service} ui-external-link--icon-only" href="${href}"`;
+  const item = (findings) => ({ key: 'musicbrainz-album:a', entity_kind: 'musicbrainz_album', name: 'Example',
+    album_artist: 'Example Artist', problem_reasons: [], ...findings });
+  const detail = (findings) => {
+    const { context } = loadContext({ item: item(findings) });
+    context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
+    const html = context.buildMusicBrainzAlbumProblemDetail(item(findings));
+    const [header, body] = html.split('<div class="utility-album-problem-labels">');
+    assert.doesNotMatch(body, /ui-external-link--(?:discogs|musicbrainz)|utility-detected-actions/, 'nothing below the header');
+    return header;
+  };
+  const gaps = { musicbrainz_edition_gaps: { musicbrainz_url: release, missing_tracks: [], missing_discs: [] } };
+  const missing = { musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: discogs } };
+  const actions = '<div class="utility-detail-header-actions"><div class="utility-detail-service-actions">';
+
+  assert.ok(detail({ ...gaps, ...missing }).includes(`${actions}${link('discogs', discogs)}`));
+  const both = detail({ ...gaps, ...missing });
+  assert.ok(both.indexOf(link('discogs', discogs)) < both.indexOf(link('musicbrainz', release)));
+  assert.equal(both.split('ui-external-link--icon-only').length - 1, 2);
+  const onlyMusicBrainz = detail(gaps);
+  assert.ok(onlyMusicBrainz.includes(`${actions}${link('musicbrainz', release)}`) && !onlyMusicBrainz.includes('discogs'));
+  const onlyDiscogs = detail(missing);
+  assert.ok(onlyDiscogs.includes(`${actions}${link('discogs', discogs)}`) && !onlyDiscogs.includes('musicbrainz.org'));
+  assert.doesNotMatch(detail({}), /utility-detail-header-actions/, 'no page named: no empty button row');
+
+  // The album detail's own header keeps its two buttons: each opens the named page, else searches for the album.
+  const { context } = loadContext();
+  const search = context.buildDetailServiceLinksHtml({ name: 'Example' }, { search: true });
+  assert.match(search, /aria-label="Find on Discogs"[^]*aria-label="Find on MusicBrainz"/);
+  const named = context.buildDetailServiceLinksHtml({ name: 'Example', ...gaps, ...missing }, { search: true });
+  assert.ok(named.startsWith(link('discogs', discogs)) && named.includes(link('musicbrainz', release)));
+  assert.doesNotMatch(named, /Find on/);
 });
 
 test('an album holding one disc of an edition names the album holding the other and the choice', () => {

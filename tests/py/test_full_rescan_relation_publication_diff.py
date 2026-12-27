@@ -247,7 +247,7 @@ def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
 
 @pytest.fixture
 def isolated_library(tmp_path):
-    from music_app.services import gallery_projection_postgres
+    from music_app.services import gallery_projection_postgres, scoped_relation_projection
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 
     if not (os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) and os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV)):
@@ -261,6 +261,8 @@ def isolated_library(tmp_path):
     patches = pytest.MonkeyPatch()
     # Queued publications run where a step asks for them instead.
     patches.setattr(gallery_projection_postgres, "_queue", lambda *_a, **_k: None)
+    # A few rows a page, so that 200 albums cross many pages.
+    patches.setattr(scoped_relation_projection, "_PAGE_ROWS", 7)
 
     def build(seed: int) -> RelationLibrary:
         library = RelationLibrary(runtime_url, tmp_path / f"music-{seed}", seed)

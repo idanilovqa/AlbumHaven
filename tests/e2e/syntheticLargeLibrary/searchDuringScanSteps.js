@@ -72,6 +72,17 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
       const played = album.tracks.find((entry) => trackFilename(entry) === REMIXES_FILENAMES[0]);
       const title = String(track.title);
       const rounds = [];
+      // The edit's mark in the title the library shows, and in the file's own title frame.
+      const mark = (text) => (/\(edit \d+\)/.exec(text) || ['none'])[0];
+      const titles = async () => {
+        const shown = (await readDdtAlbumPayload(page, REMIXES_ALBUM)).tracks.find((entry) => entry.path === track.path);
+        const bytes = fs.readFileSync(track.path).subarray(0, 262144);
+        return {
+          shown: mark(String(shown?.title)),
+          inFile: [bytes.toString('latin1'), bytes.toString('utf16le'), bytes.subarray(1).toString('utf16le')]
+            .map(mark).find((found) => found !== 'none') || 'none',
+        };
+      };
       const round = async (phase, number) => {
         const row = { phase, number, at: new Date().toISOString() };
         let startedAt = performance.now();
@@ -94,8 +105,10 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         }
         row.completedMs = Math.round(performance.now() - startedAt);
         row.result = status;
-        const shown = (await readDdtAlbumPayload(page, REMIXES_ALBUM)).tracks.find((entry) => entry.path === track.path);
-        row.shown = String(shown?.title).slice(title.length);
+        row.answered = payload.save_task_status;
+        row.changed = payload.changed_count;
+        row.skipped = payload.skipped_files?.length;
+        Object.assign(row, await titles());
         rounds.push(row);
         console.log(`[save-during-scan] ${JSON.stringify(row)}`);
       };
@@ -106,6 +119,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         await round('publication', number);
         await new Promise((resolve) => { setTimeout(resolve, 2000); });
       }
+      console.log(`[save-during-scan-end] ${JSON.stringify({ lastSaved: number, ...await titles() })}`);
       for (let more = 0; more < 3; more += 1) await round('after the scan', number + more + 1);
       return { ...presses, later: presses };
     },

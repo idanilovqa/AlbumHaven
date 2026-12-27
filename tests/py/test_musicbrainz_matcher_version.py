@@ -19,7 +19,7 @@ PINNED_VERSION = 18
 # 18: lengths in place prove a release with a few off or under a near title; an edition an album opens with.
 # Also 18: joined bonus albums (0484) are set aside and put back; an album without one is decided as before;
 # refresh_release_groups (0938) looks release groups up again for their genres and decides nothing.
-PINNED_FINGERPRINT = "f0bff29844282b1ef9b8f37fd6c682ec9974c891eb6f0f4c2ba38406ddaf902e"
+PINNED_FINGERPRINT = "a6f021eb6c4661f0166edd8bdb43d70203bd13a5874092aac1f91bbc341253f4"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

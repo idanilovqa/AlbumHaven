@@ -31,11 +31,24 @@ _SIDE_TRACK = re.compile(r"^[A-H]\d{1,2}\s*[-–._ ]\s*(.+)$")
 # A recorder's or camera's own file name ("AUD-2003", "DSC_0001", "REC001"): no title.
 _DEVICE_NAME = re.compile(r"^[a-z]{2,5}[-_]?\d{3,}$", re.IGNORECASE)
 _LETTER = re.compile(r"[^\W\d_]")
+# What ripping programs write where they know no name, in the languages they are used in: English, Spanish,
+# Portuguese, French, German, Italian, Dutch, Swedish, Polish, Russian. One that names a track always numbers it.
+TRACK_WORDS = r"track|trac|pista|faixa|piste|titel|spur|traccia|spår|utwór|ścieżka|дорожка|трек"
+UNKNOWN_ARTISTS = (
+    "unknown artist", "artista desconocido", "intérprete desconocido", "artista desconhecido", "artiste inconnu",
+    "interprète inconnu", "unbekannter künstler", "unbekannter interpret", "artista sconosciuto", "onbekende artiest",
+    "okänd artist", "nieznany wykonawca", "nieznany artysta", "неизвестный исполнитель", "неизвестный артист")
+_UNKNOWN_ALBUMS = (
+    "unknown", "unknown album", "álbum desconocido", "álbum desconhecido", "album inconnu", "unbekanntes album",
+    "album sconosciuto", "onbekend album", "okänt album", "nieznany album", "неизвестный альбом")
 # Question marks alone are a title no tag reader could read (matcher 12).
-_PLACEHOLDER_TITLE = re.compile(r"^(track\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
+_PLACEHOLDER_TITLE = re.compile(
+    rf"^((?:{TRACK_WORDS})\s*\d+|untitled|unknown|audio\s*track\s*\d*|\?+)$", re.IGNORECASE)
 _MAX_TRACK_NUMBER = 199
-_PLACEHOLDER_ALBUM = re.compile(r"^\[?(unknown(\s+album)?|untitled)\]?$", re.IGNORECASE)
-_PLACEHOLDER_ARTIST = re.compile(r"^\[?unknown(\s+artist)?\]?$", re.IGNORECASE)
+# A player adds the day and time it read the disc: "Unknown Album (3/15/2008 9:40:44 AM)".
+_PLACEHOLDER_ALBUM = re.compile(
+    rf"^\[?({'|'.join(_UNKNOWN_ALBUMS)}|untitled)\]?(\s*\(\d[\d./-]+ [\d:.]+(\s*[ap]\.?\s?m\.?)?\))?$", re.IGNORECASE)
+_PLACEHOLDER_ARTIST = re.compile(rf"^\[?(unknown|{'|'.join(UNKNOWN_ARTISTS)})\]?$", re.IGNORECASE)
 
 _DASH = "[-–—]"
 # A year, also with a collection's ordering letter ("2008a").

@@ -214,3 +214,55 @@ def test_one_song_opening_a_release_of_the_next_year_by_its_exact_title_and_leng
     assert decided(versions, year=2022)["state"] != "release"
     assert decided([("Wren Harbour", 1121), *versions[1:]])["state"] != "release"
     assert decided([versions[2], *versions[:2]])["state"] != "release"
+
+
+def test_albums_past_the_few_a_job_samples_wait_for_the_next_job_instead_of_being_called_missing():
+    from music_app.services import musicbrainz_release_identity as identity
+    count = identity._MAX_SAMPLED_ALBUMS + 2
+    # The first few have no song to search by; the next ones are found by their songs once a job reaches them.
+    albums = [{**_album([("Intro", 60), ("Outro", 200)] if number <= identity._MAX_SAMPLED_ALBUMS else SONGS), "id": number}
+              for number in range(1, count + 1)]
+    results = [identity._unresolved(album, "no_title_match") for album in albums]
+    identity._sample_unresolved(albums, results, {}, _Mirror(Client(), 40), credited=lambda release: True)
+    assert [result["diagnostic"] for result in results] == \
+        ["no_title_match"] * identity._MAX_SAMPLED_ALBUMS + ["budget_exhausted"] * 2
+
+    # The next job asks the waiting ones first.
+    waiting = albums[-2:]
+    results = [identity._unresolved(album, "no_title_match") for album in waiting]
+    identity._sample_unresolved(waiting, results, {}, _Mirror(Client(), 40), credited=lambda release: True)
+    assert [result["state"] for result in results] == ["release", "release"]
+
+
+def test_an_album_the_credit_searches_did_not_reach_waits_unless_its_songs_found_it():
+    from music_app.services import musicbrainz_release_identity as identity
+    albums = [{**_album([("Intro", 60), ("Outro", 200)]), "id": 1}, {**_album(), "id": 2}]
+    results = [identity._unresolved(album, "no_title_match") for album in albums]
+    identity._sample_unresolved(albums, results, {}, _Mirror(Client(), 40), credited=lambda release: True, unasked=[0, 1])
+    assert [(result["state"], result["diagnostic"]) for result in results] == [
+        ("unresolved", "budget_exhausted"), ("release", None)]
+
+
+def test_an_album_whose_tags_name_neither_artist_nor_album_never_takes_a_release_titled_like_the_placeholder():
+    from music_app.services import musicbrainz_release_identity as identity
+
+    class Titled(Client):
+        def search_releases(self, title, **_options):
+            self.asked.append(("releases", title))
+            return {"classification": "complete", "releases": [
+                {"id": ALBUM_RELEASE, "title": "Unknown Album", "date": "2004", "track_count": 0,
+                 "release_group_id": GROUP, "release_group_title": "Unknown Album", "credits": []}]}
+
+    client = Titled()
+    result, release = identity._credited_release({"id": 7, "title": "Unknown Album", "year": 2004, "tracks": []},
+                                                 "Various Artists", _Mirror(client, 20))
+    assert result["diagnostic"] == "no_title_match" and release is None and client.asked == []
+
+
+def test_an_undecided_album_of_remixes_keeps_why_it_is_undecided():
+    # Compared with no release at all, it was called another version of one: neither its turn nor "missing" was kept.
+    from music_app.services import musicbrainz_release_identity as identity
+    remixes = _album([(f"{song} (Night Remix)", seconds) for song, seconds in SONGS[1:5]], title="Lantern Gate Remixes")
+    for diagnostic in ("budget_exhausted", "no_title_match"):
+        outcome = identity._complete([remixes], [identity._unresolved(remixes, diagnostic)], _Mirror(Client(), 40), {})
+        assert [result["diagnostic"] for result in outcome["albums"]] == [diagnostic]

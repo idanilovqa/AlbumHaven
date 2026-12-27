@@ -13,6 +13,8 @@ from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichme
 from music_app.services.musicbrainz_lookup_queue_postgres import (
     ARTIST_NOT_FOUND_LABEL,
     MANUAL_LOOKUP_PRIORITY,
+    NO_FILES_LABEL,
+    ONLY_LOOSE_TRACKS_LABEL,
     RELEASE_NOT_FOUND_LABEL,
     MusicBrainzLookupQueuePostgresRepository,
     start_album_lookup,
@@ -258,3 +260,30 @@ def test_invalid_requests_never_reach_the_database(kwargs):
         connect=lambda _url: (_ for _ in ()).throw(AssertionError("no database")))
     with pytest.raises(ValueError):
         lookups.request(actor_account_id=None, observed_at=NOW, **kwargs)
+
+
+@pytest.mark.parametrize(("entry", "label"), [
+    ({"stale": True}, NO_FILES_LABEL),
+    ({"stale": False, "file_entry": {"local_album_membership_problem": "Missing album"}}, ONLY_LOOSE_TRACKS_LABEL),
+    ({"stale": False}, RELEASE_NOT_FOUND_LABEL)])
+def test_an_album_that_is_never_compared_says_why_instead_of_blaming_musicbrainz(monkeypatch, entry, label):
+    from psycopg.types.json import Jsonb
+
+    setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        album = connection.execute(
+            "select id, library_id from library.local_albums where album_key = 'rel-harbor'").fetchone()
+        root = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/lookup-root', 'main_library', true) returning id", (album["library_id"],)).fetchone()["id"]
+        connection.execute(
+            "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select id, %s, '/lookup-root/' || id || '.flac', %s from library.local_tracks where album_id = %s",
+            (root, Jsonb({"scan_cache": entry}), album["id"]))
+    asked = lookups.request(target_kind="album", mode="search", album_key="rel-harbor", actor_account_id=None,
+                            observed_at=NOW)
+    _finish_jobs(setup_url)
+    lookups.advance(observed_at=NOW)
+
+    (item,) = lookups.get_batch(batch_id=asked["batch_id"])["items"]
+    assert (item["outcome"], item["problem_label"]) == ("not_matched", label)

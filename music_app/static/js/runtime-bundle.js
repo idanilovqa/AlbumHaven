@@ -60061,6 +60061,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
   files_convert: 'Album in a rare lossless format: conversion suggested',
   whole_album: 'Whole albums to review',
+  // A loose track's own change, listed by the track: it has no album to hang on.
+  loose_track: 'Loose Tracks',
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
@@ -60492,13 +60494,17 @@ function editsQueueTableRow(row, { moves = false } = {}) {
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
-              : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+              // A loose track's tag that holds nothing reads "none".
+              : window.AlertComponent.buildAlertLabelChangeHtml({
+                from: row.kind === 'loose_track' ? row.current_value || 'none' : row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
   const selected = editsQueue.selected.has(row.id);
-  const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
+  // A loose track has no number in an album: its title alone names it.
+  const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ')
+    : row.kind === 'loose_track' ? row.track_title || '' : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
     : editsQueueFieldLabel(row.field);
@@ -60571,7 +60577,7 @@ function buildEditsQueueCorrectionsHtml() {
     : 'Off: files are written only when you click Write to files.';
   const kinds = groups.map((group) => ({
     title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
-    count: `${group.albums} album${group.albums === 1 ? '' : 's'}, ${editsQueueChangeCount(group.rows)}`,
+    count: `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${group.albums === 1 ? '' : 's'}, ${editsQueueChangeCount(group.rows)}`,
     open: editsQueueKindOpen(group.kind),
     bodyHtml: buildEditsQueueKindTableHtml(group), attributes: { 'data-edits-queue-kind-group': group.kind } }));
   const flat = editsQueue.view === 'flat' && groups.length;

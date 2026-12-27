@@ -51,9 +51,11 @@ def test_every_title_agreeing_with_lengths_longer_by_a_consistent_rip_offset_is_
     assert "durations" in _offset_signals([-8, -6, -6, -5, -4, -4, -7]), "shorter by one offset alike"
 
 
-def test_lengths_off_both_ways_or_past_ten_seconds_are_no_rip_offset():
+def test_lengths_off_both_ways_or_past_fifteen_seconds_are_no_rip_offset():
     assert "durations" not in _offset_signals([6, -5, 6, 5, -4, 4, 7])
-    assert "durations" not in _offset_signals([14, 13, 12, 13, 14, 12, 13])
+    assert "durations" not in _offset_signals([19, 18, 17, 18, 19, 17, 18])
+    # Matcher 16: up to 15 s one way agrees.
+    assert "length_offset" in _offset_signals([14, 13, 12, 13, 14, 12, 13])
 
 
 def test_a_bonus_track_from_another_edition_is_proposed_that_editions_title():

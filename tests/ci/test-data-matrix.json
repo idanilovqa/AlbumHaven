@@ -125228,6 +125228,96 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with both pages links them at the top right of its header in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-both-pages-links-them-at"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with only the MusicBrainz release links them at the top right of its header in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-only-the-musicbrainz-rel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with only the Discogs edition links them at the top right of its header in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-only-the-discogs-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with both pages links them at the top right of its header in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-both-pages-links-them-at"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with only the MusicBrainz release links them at the top right of its header in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-only-the-musicbrainz-rel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/utilityDetailServiceLinks.spec.js",
+    "case": "a detail with only the Discogs edition links them at the top right of its header in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-detail-with-only-the-discogs-edition"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/compactProgressAlert.spec.js",
     "case": "a compact alert with progress is as wide as the table below it, its label on one line over a full-width bar",
     "profile": null,

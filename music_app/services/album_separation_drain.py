@@ -99,8 +99,8 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
         _CONTEXT, _first_row, publish_affected_relation_projection)
 
     refresh = refresh or refresh_album_separation_parts
-    publish = publish or publish_affected_relation_projection
-    connection.execute(relations.inventory_publication_advisory_lock_sql())
+    publish_relations = publish or publish_affected_relation_projection
+    connection.execute(relations.inventory_publication_advisory_lock_sql(caller="album_separation"))
     connection.execute(relations.relation_projection_advisory_lock_sql())
     held_from = time.perf_counter()  # every save waits for these two locks: a batch says how long it held them
     context = _first_row(connection.execute(_CONTEXT))
@@ -120,7 +120,7 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
         if changed:
             published = [int(row["id"]) for row in connection.execute(
                 _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
-            publish(connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config,
+            publish_relations(connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config,
                     context=context)
     except relations.RelationReconciliationRequired:
         connection.rollback()

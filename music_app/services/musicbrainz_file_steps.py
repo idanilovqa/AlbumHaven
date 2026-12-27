@@ -457,7 +457,7 @@ class FileStepsPostgres:
         from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
         PostgresScanCacheAdapter(dict(self._config)).persist_targeted_inventory_mutation(
-            root_id=root_id, active_file_entries={}, deleted_paths=(path,))
+            root_id=root_id, active_file_entries={}, deleted_paths=(path,), caller="musicbrainz_file")
 
     def remove_broken(self, *, library_id: int, album_key: str, track: Mapping[str, object]) -> str | None:
         """Take an approved broken file out of the library: its path ignored, its track retired and the file moved to

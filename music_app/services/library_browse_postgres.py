@@ -5436,7 +5436,7 @@ class PostgresLibraryBrowseRepository:
         try:
             with self._connect_to_database() as connection:
                 set_local_lock_wait(connection, timeout_seconds)
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="publication_wait"))
             return True
         except Exception as error:
             if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available
@@ -13464,8 +13464,8 @@ def _artist_musicbrainz_projection_joins_sql(
 def _album_genre_sql(album_id: str, *, album: str = "") -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
     most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
-    the genre they name (moods, junk and unclassified tags never show); each name once, at most
-    20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
+    the genre they name (moods, junk and unclassified tags never show, nor a name voted below zero); each name once,
+    at most 20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
     artist lookup runs only when the release group has none. ``album`` names the caller's own local_albums row,
     which is then not read again."""
     genre_album = (f"(select {album}.library_id, {album}.album_key, {album}.artist_id) genre_album" if album
@@ -13481,6 +13481,8 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
                     from jsonb_array_elements(case when jsonb_typeof(release_group.genres) = 'array'
                                                    then release_group.genres else '[]'::jsonb end)
                       with ordinality as genre(value, position)
+                    -- A name voted below zero is one its listeners turned down: not shown (as for the artist's genre).
+                    where coalesce((genre.value ->> 'count')::integer, 0) >= 0
                     union all
                     select coalesce(classes.genre_name, btrim(tag.value ->> 'name')), 1,
                            coalesce((tag.value ->> 'count')::integer, 0), tag.position
@@ -13489,7 +13491,7 @@ def _album_genre_sql(album_id: str, *, album: str = "") -> str:
                       with ordinality as tag(value, position)
                     join integration.musicbrainz_tag_classes classes
                       on classes.tag_normalized = lower(normalize(btrim(tag.value ->> 'name'), NFC))
-                    where classes.tag_class = 'genre'
+                    where classes.tag_class = 'genre' and coalesce((tag.value ->> 'count')::integer, 0) >= 0
                   ) candidate
                   where candidate.name <> ''
                   order by lower(candidate.name), candidate.source, candidate.votes desc, candidate.position

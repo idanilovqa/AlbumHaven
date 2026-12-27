@@ -6,6 +6,7 @@ doing the work a warm-up would compete with.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition, get_ident
@@ -19,6 +20,8 @@ _changed = Condition()
 _in_flight = 0
 # Set while a request's own code runs (its threadpool work inherits it), so request code never waits for requests.
 _handling_request: ContextVar[bool] = ContextVar("album_haven_handling_request", default=False)
+# What a long in-memory loop calls at its pause points (`checking_at_pauses`); None: nothing.
+_pause_check: ContextVar[Callable[[], None] | None] = ContextVar("album_haven_pause_check", default=None)
 # Seconds each thread inside counting_steps_aside() has waited for requests in flight (a catch-up pass's progress
 # lines, LIBROOTS-027); a thread leaves the map when it leaves the block, so it holds only the passes running now.
 _aside_seconds: dict[int, float] = {}
@@ -143,6 +146,18 @@ def pause_every(count: int, interval: int = 250) -> None:
     if count > 0 and count % interval == 0:
         step_aside()
         sleep(0)
+        if (check := _pause_check.get()) is not None:
+            check()
+
+
+@contextmanager
+def checking_at_pauses(check: Callable[[], None]) -> Iterator[None]:
+    """Inside the block, `pause_every` on this thread also calls `check()`, which may raise to end the loop."""
+    token = _pause_check.set(check)
+    try:
+        yield
+    finally:
+        _pause_check.reset(token)
 
 
 def wait_until_idle(timeout_seconds: float, stop=None) -> bool:

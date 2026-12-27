@@ -239,7 +239,7 @@ class _ProjectionConnection:
             return _Cursor()
         if sql.startswith('delete from library.local_relation_dirty_albums'):
             return _Cursor()
-        if sql == projection.inventory_publication_advisory_lock_sql():
+        if sql == projection.inventory_publication_advisory_lock_sql(caller="relation_rebuild"):
             self.database.events.append("inventory_advisory_lock")
             return _Cursor([])
         if "pg_advisory_xact_lock" in sql:
@@ -1938,7 +1938,7 @@ def test_relation_projection_shapes_sources_before_short_locked_publication(monk
 
     locks = [sql for sql, _params in database.executed if "pg_advisory_xact_lock" in sql]
     assert locks == [
-        projection.inventory_publication_advisory_lock_sql(),
+        projection.inventory_publication_advisory_lock_sql(caller="relation_rebuild"),
         projection.relation_projection_advisory_lock_sql(),
     ]
 

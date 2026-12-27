@@ -24,7 +24,9 @@ _OWNER_SYNC_REASON = "library_menu_sync"
 # gives each album the artist it certainly matches, with no margin (owner, 2026-11-08).
 # Version 5 reads every release's title, partial and typo titles with their tracks,
 # other scripts and code pages, and compares a split artist's undecided albums (2026-11-09).
-MATCHER_VERSION = 5
+# Version 6: albums that are certainly a release credited under another name say who the artist is where no
+# album's credit names it, and a match under another spelling is settled when all its albums are certain.
+MATCHER_VERSION = 6
 # Local "artists" that name no artist: never matched, never a problem.
 PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
                              "unknown", "unknown artist", "[unknown]", "artist unknown")
@@ -720,7 +722,8 @@ class MusicBrainzEnrichmentPostgresRepository:
     def load_album_credit_evidence(self, *, local_artist_id: int) -> dict[str, object]:
         """The artist's name, match row (None if never checked), the MBID the library owner undid for it and
         the MBID of its album-credit match still to confirm, and each of its albums matched to a
-        MusicBrainz release, with that release's credit."""
+        MusicBrainz release, with that release's credit; ``elsewhere`` holds those certainly matched to a release
+        credited under another name."""
         params = {"local_artist_id": _positive_id(local_artist_id)}
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(_album_credit_evidence_sql(), params).fetchall()]
@@ -729,10 +732,13 @@ class MusicBrainzEnrichmentPostgresRepository:
                           if first.get("match_state") else None),
                 "undone_mbid": first.get("undone_mbid"), "unconfirmed_mbid": first.get("unconfirmed_mbid"),
                 "local_name": first.get("local_name"),
-                "albums": [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
-                            "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
-                            "songs": int(row["songs"] or 0), "longest_track_seconds": float(row["longest_track_seconds"] or 0), "credits": list(row["credits"] or [])}
-                           for row in rows if row.get("local_album_id")]}
+                **{name: [{"local_album_id": row["local_album_id"], "local_title": row["local_title"],
+                           "release_group_mbid": row["release_group_mbid"], "release_mbid": row["release_mbid"],
+                           "songs": int(row["songs"] or 0),
+                           "longest_track_seconds": float(row["longest_track_seconds"] or 0),
+                           "whole": bool(row.get("whole")), "credits": list(row["credits"] or [])}
+                          for row in rows if row.get("local_album_id") and bool(row.get("credited_elsewhere")) is other]
+                   for name, other in (("albums", False), ("elsewhere", True))}}
 
     def settle_album_credit_match(self, *, local_artist_id: int, artist_mbid: str, evidence_summary: str,
                                   observed_at: datetime) -> bool:
@@ -1209,6 +1215,9 @@ def _album_credit_evidence_sql() -> str:
            undone.artist_mbid::text as undone_mbid, unconfirmed.artist_mbid::text as unconfirmed_mbid,
            albums.id as local_album_id, albums.title as local_title,
            decisions.release_group_mbid::text as release_group_mbid, decisions.release_mbid::text as release_mbid,
+           'artist_differs' = any(decisions.signals) as credited_elsewhere,
+           (decisions.certainty_tier is null
+            and decisions.signals @> array['track_list', 'track_count', 'durations']) as whole,
            (select count(distinct lower(tracks.title)) from library.local_tracks tracks
             where tracks.album_id = albums.id and tracks.library_id = albums.library_id) as songs,
            (select coalesce(max(tracks.duration_seconds), 0)::float from library.local_tracks tracks
@@ -1239,11 +1248,12 @@ def _album_credit_evidence_sql() -> str:
      and unconfirmed.artist_mbid = matches.artist_mbid
     left join library.local_albums albums
       on albums.library_id = artists.library_id and albums.artist_id = artists.id
-    -- An album matched to another artist's release has a wrong artist tag, and one read through
-    -- file names says nothing of its artist either: no evidence here.
+    -- An album read through file names says nothing of its artist, and one matched to a release credited under
+    -- another name only where that match is certain (``elsewhere``): no evidence here otherwise.
     left join library.local_album_musicbrainz_releases decisions
       on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
-     and decisions.state = 'release' and not (decisions.signals && array['artist_differs', 'file_names'])
+     and decisions.state = 'release' and not ('file_names' = any(decisions.signals))
+     and (not ('artist_differs' = any(decisions.signals)) or decisions.certainty_tier is null)
     where albums.id is null or decisions.album_key is not null
     order by albums.id
 """

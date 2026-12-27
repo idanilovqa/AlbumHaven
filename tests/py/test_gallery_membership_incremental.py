@@ -86,7 +86,7 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
     scope_key = gallery.gallery_projection_scope_key(state)
 
     class Connection:
-        def execute(self, sql, params=None):
+        def execute(self, sql, params=None, **_options):
             calls.append((sql, params))
             # 6.5 (11-23): every header is patched in one statement; a refusal is that header's false.
             if "patch_gallery_membership" in sql:

@@ -96,6 +96,23 @@ def test_no_matching_edition_and_an_edition_musicbrainz_lacks_are_one_label():
     assert not hasattr(labels, "NO_MATCHING_EDITION_LABEL")
 
 
+def test_lengths_that_differ_slightly_are_a_label_of_the_albums_decided_release():
+    slightly = labels.LENGTHS_DIFFER_LABEL
+    assert slightly == "MBID: Lengths differ slightly" and slightly in labels.LABELS
+    assert labels.LABEL_PARAMETERS["lengths_differ"] == slightly
+    assert labels.LENGTHS_DIFFER_SIGNALS == ("speed_shifted", "length_offset")
+    # Read from the album's own decision row, and only when it names a release; the backfill lists such albums too.
+    read = " ".join(labels._LENGTHS_DIFFER_SQL.split())
+    assert "decided.library_id = albums.library_id and decided.album_key = albums.album_key" in read
+    assert "decided.state = 'release'" in read
+    assert "decided.signals && array['speed_shifted', 'length_offset']::text[]" in read
+    assert labels._LENGTHS_DIFFER_SQL in labels._ALBUM_LABELS_ROW_SQL
+    assert labels._LENGTHS_DIFFER_SQL in labels.LABELLED_ALBUM_IDS_SQL
+    [(_id, item)] = labels.labelled_items([], {8: _album(8, slightly)})
+    assert item["problem_reasons"] == [slightly]
+    assert labels.owner_view(item, False)["problem_reasons"] == []
+
+
 def test_the_old_label_name_filters_as_the_one_label():
     from music_app.services.library_browse_postgres import _problematic_filter_reason
 

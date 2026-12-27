@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.filename_evidence import is_placeholder
-from music_app.services.musicbrainz_album_credit_match import collaboration_credit, credited_artist, is_generic_artist
+from music_app.services.musicbrainz_album_credit_match import (
+    collaboration_credit, credited_artist, evidence_albums, is_generic_artist)
 from music_app.services.musicbrainz_evidence import (
     _CERTAIN_SIGNALS,
     has_non_latin_letters,
@@ -163,7 +164,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         if evidence.get("unconfirmed_mbid"):
             self._settle_same_name(local_artist_id, evidence["local_name"], str(evidence["unconfirmed_mbid"]))
             return False
-        found = credited_artist(evidence["match"], evidence["albums"])
+        found = credited_artist(evidence["match"], evidence_albums(evidence))
         if found is None:
             self._settle_collaboration(local_artist_id, evidence)
             return False
@@ -186,13 +187,14 @@ class MusicBrainzArtistEnrichmentProcessor:
         if relation == "collaboration" and not same_collaboration(evidence["local_name"], artist.get("canonical_name")):
             return False
         # Credited under the local artist's own name (the matcher's name keys,
-        # aliases included), the match is the matcher's alone; another name stays to confirm.
+        # aliases included), the match is the matcher's alone; so is one under another spelling whose albums
+        # are all that artist's releases with certainty (matcher 6). Another name stays to confirm.
         same_name = relation == "same"
         row = self._repository.record_automatic_outcome(
             local_artist_id=local_artist_id, state="matched", artist=artist, confidence=1,
             evidence_summary=_SAME_NAME_CREDITS if same_name else _CREDITS,
             observed_at=self._now(), album_evidence=found["album_evidence"],
-            album_credit_status="auto" if same_name else "unconfirmed")
+            album_credit_status="auto" if same_name or found["whole"] else "unconfirmed")
         return not (row or {}).get("protected")
 
     def _settle_collaboration(self, local_artist_id: int, evidence: dict[str, object]) -> None:

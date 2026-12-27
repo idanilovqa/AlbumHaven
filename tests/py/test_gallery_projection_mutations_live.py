@@ -603,7 +603,7 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
     fixture.seed(fixture.first, fixture.second, added, startup_baseline=False)
     concurrent = fixture.entry("Concurrent/Fourth/four.flac", artist="Concurrent", album="Fourth")
     refresh_locked, target_attempted = Event(), Event()
-    inventory_lock = relations.inventory_publication_advisory_lock_sql()
+    inventory_lock = relations.inventory_publication_advisory_lock_sql().split(" /*")[0]
     relation_lock = relations.relation_projection_advisory_lock_sql()
     lock_order = {False: [], True: []}
 
@@ -622,13 +622,13 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
         def __getattr__(self, name):
             return getattr(self.connection, name)
 
-        def execute(self, query, params=None):
-            statement = str(query)
+        def execute(self, query, params=None, **options):
+            statement = str(query).split(" /*")[0]  # without the caller's name
             if statement in (inventory_lock, relation_lock):
                 lock_order[self.targeted].append(statement)
             if self.targeted and statement == inventory_lock:
                 target_attempted.set()
-            result = self.connection.execute(query, params)
+            result = self.connection.execute(query, params, **options)
             if not self.targeted and statement == inventory_lock:
                 refresh_locked.set()
                 assert target_attempted.wait(10)
@@ -702,15 +702,15 @@ def test_targeted_publication_coexists_with_legacy_relation_only_publisher(galle
         def __getattr__(self, name):
             return getattr(self.connection, name)
 
-        def execute(self, query, params=None):
+        def execute(self, query, params=None, **options):
             statement = str(query)
-            if not self.targeted and statement == relations.inventory_publication_advisory_lock_sql():
+            if not self.targeted and statement == relations.inventory_publication_advisory_lock_sql(caller="relation_rebuild"):
                 # Emulate the old publisher protocol using real SQL everywhere else.
                 return self.connection.execute("select 1")
             if self.targeted and statement == relations.relation_projection_advisory_lock_sql():
                 # The fixed writer waits before touching metadata or family rows.
                 release_publisher.set()
-            result = self.connection.execute(query, params)
+            result = self.connection.execute(query, params, **options)
             if self.targeted and statement == persistence._increment_inventory_mutation_revision_sql():
                 # Without the early relation lock, reproduce metadata/family inversion.
                 release_publisher.set()
@@ -859,11 +859,11 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
             def __init__(self, connection):
                 self.connection, self.bounds = connection, []
 
-            def execute(self, query, params=None):
+            def execute(self, query, params=None, **options):
                 text = str(query)
                 if "library.gallery_membership_artists" in text or "library.gallery_membership_entries" in text:
                     self.bounds.append((text, dict(params or {})))
-                return self.connection.execute(query, params)
+                return self.connection.execute(query, params, **options)
 
             def __getattr__(self, name):
                 return getattr(self.connection, name)

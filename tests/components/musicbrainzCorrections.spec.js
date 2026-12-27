@@ -1370,6 +1370,99 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   await expect.poll(roomBelow, 'which goes as the user scrolls up').toBeLessThanOrEqual(room + 1);
 });
 
+// Every open kind mounted a screen of rows, however far below the screen it stood: twelve kinds held 364 rows. A kind
+// far below now holds a few, and its rows are there in every painted frame once it comes into view: by a scroll, by a
+// jump, and when the long kind above it is closed.
+for (const [name, viewport] of VIEWPORTS) {
+  test(`R27: twelve open kinds mount only the rows near the screen, and none is ever seen empty, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate(async (phone) => {
+      if (!phone) {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).slice(0, 12);
+      const albums = (kind) => Array.from({ length: 50 }, (_, index) => ({ album_key: `${kind} ${index}`, album_title: `album ${index}`,
+        artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+          current_value: `song ${index}`, proposed_value: `Song ${index}`, kind, state: 'applied' }] }));
+      window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {},
+        sections: { review: { kinds: [], pages: {} }, applied: { kinds: kinds.map((kind) => ({ kind, albums: 50, rows: 50 })),
+          pages: Object.fromEntries(kinds.map((kind) => [kind, { albums: albums(kind), next_after: null }])) } } }) });
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      await loadUtilityEditsQueue(true);
+      window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+      // After `act`, each painted frame's empty stretch: the tallest part of an unmounted rows' spacer on screen.
+      window.emptyOnScreen = async (act, frames = 4) => {
+        let worst = 0;
+        act();
+        for (let frame = 0; frame < frames; frame += 1) {
+          // A message sent from a frame is handled after that frame was painted.
+          await new Promise((resolve) => requestAnimationFrame(() => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = resolve;
+            port2.postMessage(null);
+          }));
+          const screen = queueScroller.getBoundingClientRect();
+          document.querySelectorAll('[data-edits-queue-kind-group][open] [data-problematic-virtual-spacer]').forEach((node) => {
+            const { top, bottom } = node.getBoundingClientRect();
+            worst = Math.max(worst, Math.min(bottom, screen.bottom, innerHeight) - Math.max(top, screen.top, 0));
+          });
+        }
+        return worst;
+      };
+    }, Boolean(viewport.phone));
+    const kinds = page.locator('[data-edits-queue-kind-group]');
+    await expect(kinds).toHaveCount(12);
+    const mounted = () => kinds.evaluateAll((groups) => groups.map((group) => group.querySelectorAll('[data-edits-queue-row]').length));
+    const opened = await mounted();
+    expect(Math.min(...opened), 'every kind shows its first rows').toBeGreaterThan(0);
+    expect(opened.reduce((sum, count) => sum + count, 0), `${opened}`).toBeLessThanOrEqual(200);
+
+    // Down through three kinds, half a screen a frame.
+    const scrolled = await page.evaluate(async () => {
+      const end = document.querySelectorAll('[data-edits-queue-kind-group]')[3].getBoundingClientRect().top;
+      let worst = 0;
+      for (let gone = 0; gone < end; gone += innerHeight / 2) {
+        worst = Math.max(worst, await emptyOnScreen(() => { queueScroller.scrollTop += innerHeight / 2; }, 1));
+      }
+      return worst;
+    });
+    expect(scrolled, 'no empty stretch while scrolling').toBeLessThanOrEqual(1);
+
+    // A jump to the ninth kind.
+    expect(await page.evaluate(() => emptyOnScreen(() => {
+      document.querySelectorAll('[data-edits-queue-kind-group]')[8].scrollIntoView({ block: 'start' });
+    })), 'nor after a jump').toBeLessThanOrEqual(1);
+    await expect(kinds.nth(8).locator('[data-edits-queue-row]').first()).toContainText('album 0');
+
+    // Back at the top, closing the first two kinds brings the third up without a scroll.
+    await page.evaluate(() => { queueScroller.scrollTop = 0; });
+    for (const index of [0, 1]) {
+      expect(await page.evaluate((nth) => emptyOnScreen(() => {
+        document.querySelectorAll('[data-edits-queue-kind-group] > summary')[nth].click();
+      }), index), `nor when kind ${index + 1} is closed`).toBeLessThanOrEqual(1);
+    }
+    await expect(kinds.nth(2).locator('[data-edits-queue-row]').first()).toBeInViewport();
+    const closed = await mounted();
+    expect(closed.slice(2).reduce((sum, count) => sum + count, 0), `${closed}`).toBeLessThanOrEqual(200);
+
+    // A change far down its kind, brought in by the search for it, stands on the screen.
+    const found = await page.evaluate(async () => {
+      const kind = editsQueue.kinds[10].kind;
+      const row = editsQueueListRows(kind)[30];
+      const missing = !document.querySelector(`[data-edits-queue-row="${CSS.escape(row.id)}"]`);
+      editsQueue.lists.get(kind).reveal(row.id);
+      return { id: row.id, missing };
+    });
+    expect(found.missing, 'it was not mounted').toBe(true);
+    await expect.poll(() => page.evaluate((id) => {
+      const { top, bottom } = document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)?.getBoundingClientRect() || {};
+      return top >= 0 && bottom <= innerHeight;
+    }, found.id), 'and stands on the screen').toBe(true);
+  });
+}
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.

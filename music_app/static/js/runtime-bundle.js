@@ -43408,7 +43408,10 @@ function mountAlertsAppearanceEditor(detail) {
     const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
-    // The list's scroll offset and visible extent along its axis.
+    // The list's scroll offset and visible extent along its axis. `reach`: how much of that extent the list mounts.
+    // One a page scrolls mounts its whole first screen of rows until it lies a screen below what is seen, then less
+    // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
+    // that comes near are there before it is seen.
     const readViewport = () => {
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
       if (scrollsItself) {
@@ -43416,8 +43419,11 @@ function mountAlertsAppearanceEditor(detail) {
           ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
           : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
       }
-      return { offset: Math.max(0, -list.getBoundingClientRect().top), viewport: Number(global.innerHeight) };
+      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
     };
+    const mountedRange = ({ offset, viewport, reach = viewport }) => (
+      calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));
 
     // Whether the list ends on screen, in a page scrolled down, so more rows would push what follows it.
     const endInView = () => {
@@ -43441,14 +43447,9 @@ function mountAlertsAppearanceEditor(detail) {
       frame = 0;
       if (disposed) return;
       const stride = getStride();
-      const { offset, viewport } = readViewport();
-      const range = calculateRange({
-        count: items.length,
-        offset,
-        viewport,
-        stride,
-        overscan,
-      });
+      const place = readViewport();
+      const { offset, viewport } = place;
+      const range = mountedRange(place);
       const beforeSize = range.start * stride;
       const afterSize = (items.length - range.end) * stride;
       const dimension = horizontal ? 'width' : 'height';
@@ -43510,7 +43511,7 @@ function mountAlertsAppearanceEditor(detail) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
       if (remeasures > 0) {
-        const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
+        const settled = mountedRange(readViewport());
         if (settled.start !== range.start || settled.end !== range.end) {
           renderPass(remeasures - 1, past);
           return;
@@ -43628,7 +43629,10 @@ function mountAlertsAppearanceEditor(detail) {
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();
 
-    return { render, reveal, sync, dispose };
+    // What stands above the list grew or shrank without a scroll: mount its window in the next frame, before its paint.
+    const moved = () => schedule();
+
+    return { render, reveal, sync, moved, dispose };
   }
 
   global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent, visibleBottom };
@@ -60797,6 +60801,11 @@ function buildEditsQueueHtml() {
   return `<div class="edits-queue"><div class="edits-queue-body">${body}</div></div>`;
 }
 
+// The kinds' lists stand below one another: one that opens, closes, gains or loses rows moves the others.
+function moveEditsQueueLists(changed = null) {
+  editsQueue.lists.forEach((list) => { if (list !== changed) list.moved(); });
+}
+
 function disposeEditsQueueLists() {
   editsQueue.lists.forEach((list) => list.dispose());
   editsQueue.lists.clear();
@@ -60825,6 +60834,8 @@ function renderUtilityEditsQueue() {
   tables.addEventListener?.('click', (event) => {
     const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
     if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+    // The kinds below it come up with the click, before the toggle event.
+    if (heading) moveEditsQueueLists();
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
@@ -60958,6 +60969,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
+    moveEditsQueueLists(list);
     flashEditsQueueFoundRow();
     return;
   }
@@ -60974,6 +60986,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });
+  moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }
@@ -60987,6 +61000,7 @@ function toggleEditsQueueKind(kind, open) {
   }
   editsQueueClosedKinds().delete(kind);
   mountEditsQueueList(kind);
+  moveEditsQueueLists(editsQueue.lists.get(kind));
   return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind)));
 }
 

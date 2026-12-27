@@ -194,8 +194,12 @@ def _json_pages(records):
 
 def _delete_undesired_rows(connection, table, key, library_id, desired):
     """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
-    Returns the row id of each stored row that stays, by key: the caller holds the publication locks, so no other
-    writer moves a row before `_write_changed_rows_sql` reads it there."""
+    Returns the row id of each stored row that stays, by key, for `_write_changed_rows_sql`.
+
+    A row is deleted at its row id, and only while it has an undesired key. One that moved since its page was read is
+    not there: when fewer rows than asked for are deleted, the page is deleted again by key."""
+    names = ','.join(name for name, _type in key)
+    unwanted = f"unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})"
     wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
     undesired, kept = [], {}
     for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS, ('ctid',)):
@@ -205,10 +209,19 @@ def _delete_undesired_rows(connection, table, key, library_id, desired):
             if row_key in wanted:
                 kept[row_key] = str(row['ctid'])
             else:
-                undesired.append(str(row['ctid']))
+                undesired.append((str(row['ctid']), *row_key))
     for start in range(0, len(undesired), _PAGE_ROWS):
-        connection.execute(f'delete from {table} where library_id=%(library_id)s and ctid = any(%(row_ids)s::tid[])',
-                           {'library_id': library_id, 'row_ids': undesired[start:start + _PAGE_ROWS]})
+        row_ids, *columns = zip(*undesired[start:start + _PAGE_ROWS])
+        parameters = {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}}
+        # `+ 0` and `is true` leave the row ids as the only way in: an index would read the library for every page.
+        deleted = connection.execute(f"""delete from {table} where ctid = any(%(row_ids)s::tid[])
+              and library_id + 0 = %(library_id)s and (({names}) in (select {names} from {unwanted})) is true""",
+            {**parameters, 'row_ids': list(row_ids)})
+        if deleted.rowcount < len(row_ids):
+            connection.execute(f"""delete from {table} where ctid = any(array(
+                  select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
+                    and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
+                  from {unwanted}))""", parameters)
     return kept
 
 
@@ -216,15 +229,16 @@ def _write_changed_rows_sql(table, columns, key):
     """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
     ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is read
     at its row id (``stored_at``): by its key, a table whose statistics are older than its rows was read whole for
-    every record."""
+    every record. A row that moved is not there, and one with another key does not compare equal: both are written.
+    The library and the key are compared with the values, not in the subquery's ``where``, so no index is chosen."""
     names = [name for name, _type in columns]
     key_names = [name for name, _type in key]
     compared = [name for name in names if name not in key_names]
     return f"""insert into {table} (library_id,{','.join(names)})
         select %(library_id)s,{','.join('desired.' + name for name in names)}
         from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)},stored_at tid)
-        where (select ({','.join('stored.' + name for name in compared)})
-              is not distinct from ({','.join('desired.' + name for name in compared)})
+        where (select (stored.library_id,{','.join('stored.' + name for name in names)})
+              is not distinct from (%(library_id)s,{','.join('desired.' + name for name in names)})
             from {table} stored where stored.ctid=desired.stored_at) is not true
         on conflict (library_id,{','.join(key_names)}) do update
           set {','.join(f'{name}=excluded.{name}' for name in compared)}"""

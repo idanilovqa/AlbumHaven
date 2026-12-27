@@ -114,7 +114,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/api/musicbrainz/lookups/target"): "library.problems.read",
     ("GET", "/api/musicbrainz/lookups/batches/{batch_id}"): "library.problems.read",
     ("POST", "/api/musicbrainz/lookups/batches/{batch_id}/dismiss"): "catalogue.enrichment.request",
-    ("DELETE", "/api/musicbrainz/lookups/{request_id}"): "catalogue.enrichment.request",
     ("GET", "/api/musicbrainz/corrections"): "library.problems.read",
     ("GET", "/api/musicbrainz/corrections/albums"): "library.problems.read",
     ("GET", "/api/musicbrainz/corrections/edits"): "library.problems.read",

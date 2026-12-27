@@ -5,18 +5,13 @@ const ROW = '[data-edits-queue-row]';
 const KIND_GROUP = '[data-edits-queue-kind-group]';
 const MANUAL_EDIT = { selector: '.ui-status-badge', hasText: /^Manual edit$/ };
 
-// Settings → Edits Queue (MusicBrainz Delivery 2): one page, a table per Data Correction kind under the controls line,
-// and the queued MusicBrainz look ups as its last section while any are queued.
+// Settings → Edits Queue (MusicBrainz Delivery 2): one page, a table per Data Correction kind under the controls line.
 export class UtilityEditsQueueTab extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
     this.rows = page.locator(ROW);
     this.controls = page.locator('.edits-queue-controls');
     this.body = page.locator('.edits-queue-body');
-    this.lookUpsSection = page.locator('[data-edits-queue-lookups]');
-    this.lookups = this.lookUpsSection.locator('.edits-queue-entry[data-edits-queue-lookup]');
-    // The page's sections in order: the kinds, then the look ups.
-    this.sections = page.locator(`${KIND_GROUP}, [data-edits-queue-lookups]`);
     // Rows of the user's own Edit Tags saves, which the server never answered.
     this.manualEditRows = page.locator(ROW).filter({ has: page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
     this.openKindGroups = page.locator(`${KIND_GROUP}[open]`);
@@ -75,10 +70,6 @@ export class UtilityEditsQueueTab extends BasePage {
 
   rowSelector(id) {
     return `${ROW}[data-edits-queue-row="${String(id).replace(/["\\]/g, '\\$&')}"]`;
-  }
-
-  removeLookUpButton(title) {
-    return this.body.getByRole('button', { name: `Remove ${title} from the queue` });
   }
 
   viewButton(name) {

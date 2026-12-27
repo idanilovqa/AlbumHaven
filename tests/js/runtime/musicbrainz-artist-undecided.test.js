@@ -89,7 +89,7 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   assert.match(html, />No sampled recordings</);
   assert.match(assignButton(html), /ui-button--primary/);
   assert.doesNotMatch(assignButton(html), /disabled/);
-  assert.doesNotMatch(html, /MusicBrainz has no info|Queue MusicBrainz lookup/);
+  assert.doesNotMatch(html, /MusicBrainz has no info/);
 });
 
 test('evidence that favours neither pre-selects no one, and Assign waits for a choice (P2)', () => {

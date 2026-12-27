@@ -1,5 +1,5 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
-import { queueMusicBrainzLookup, seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
+import { seedMusicBrainzCorrections } from '../helpers/musicbrainzCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
@@ -909,13 +909,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     await stepLogger.step('Scroll into the first kind: its next page and a kind below opening never move the row on screen', async () => (
       utilityEditsQueueActions.expectPlaceKeptWhileLoadingAndExpanding('case')
     ));
-    // The look ups once showed only an error while none was stored (every read answered 503).
-    await stepLogger.step('With nothing queued the Edits Queue has no look ups section, and no error', async () => (
-      utilityEditsQueueActions.expectNoLookUpsWaiting()
-    ));
-    const queued = await stepLogger.step('Queue one MusicBrainz look up in the isolated database', async () => (
-      queueMusicBrainzLookup()
-    ));
     await stepLogger.step('On a phone the Edits Queue page keeps its controls at the top the same way', async () => {
       const desktop = page.viewportSize();
       await page.setViewportSize({ width: 390, height: 844 });
@@ -923,8 +916,6 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         await galleryActions.goto('/?mobile_page=utilities&utility_tab=edits-queue');
         await utilityEditsQueueActions.openKindFirstPage('case');
         await utilityEditsQueueActions.expectControlsPinnedWhileScrolling();
-        // Loaded again, the page's last section lists the look up just queued.
-        await utilityEditsQueueActions.expectLookUpWaiting(queued.albumTitle);
       } finally {
         await page.setViewportSize(desktop);
       }

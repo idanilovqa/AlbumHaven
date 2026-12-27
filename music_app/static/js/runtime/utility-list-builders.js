@@ -4554,9 +4554,7 @@ function buildMusicBrainzArtistProblemDetail(item) {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
-  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonsHtml({
-    subject: 'artist', hasMbid: Boolean(detail.artist_mbid), disabled: ui.busy,
-  }) : ''}${actions}`;
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -4575,14 +4573,12 @@ function buildMusicBrainzArtistProblemDetail(item) {
     <div class="utility-detected-actions">${actions}</div>`;
 }
 
-// G: the album menu's lookups for an artist or album entry: queue it, or search now while it
-// has no MBID.
-function buildMusicBrainzLookupButtonsHtml({ subject, hasMbid = false, disabled = false, attributes = {} }) {
+// G: the album menu's lookup for an artist or album entry, also when it already has a match.
+function buildMusicBrainzLookupButtonHtml({ subject, disabled = false, attributes = {} }) {
   if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
-  const button = (mode, label) => ButtonComponent.renderButton({
-    label, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': mode },
+  return ButtonComponent.renderButton({
+    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': subject },
   });
-  return `${hasMbid ? '' : button('search', `Search MusicBrainz for the ${subject}`)}${button('queue', `Queue MusicBrainz lookup for the ${subject}`)}`;
 }
 
 function isMusicBrainzAlbumProblem(item) {
@@ -4605,7 +4601,7 @@ const MUSICBRAINZ_EDITION_WORDING = {
   combineSuggestion: 'Suggested: join these files into one track',
 };
 
-// An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
+// An album MusicBrainz has no info on (S5): its label and lookup. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
@@ -4877,8 +4873,8 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {
-  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags, or queue it for the next MusicBrainz sync.</p>
-    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonsHtml({
+  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags.</p>
+    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
       subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
     })}</div>`;
 }
@@ -5250,12 +5246,9 @@ function handleMusicBrainzArtistProblemEvent(event) {
     );
     return true;
   }
-  const lookup = target?.closest?.('[data-musicbrainz-lookup]');
-  if (lookup) {
+  if (target?.closest?.('[data-musicbrainz-lookup]')) {
     event.preventDefault();
-    void requestMusicBrainzLookup({
-      targetKind: 'artist', mode: lookup.dataset.musicbrainzLookup, localArtistId: item.local_artist_id,
-    });
+    void requestMusicBrainzLookup({ targetKind: 'artist', localArtistId: item.local_artist_id });
     return true;
   }
   if (target?.closest?.('[data-musicbrainz-keep-current]')) {

@@ -257,3 +257,12 @@ def test_an_album_whose_tags_name_neither_artist_nor_album_never_takes_a_release
     result, release = identity._credited_release({"id": 7, "title": "Unknown Album", "year": 2004, "tracks": []},
                                                  "Various Artists", _Mirror(client, 20))
     assert result["diagnostic"] == "no_title_match" and release is None and client.asked == []
+
+
+def test_an_undecided_album_of_remixes_keeps_why_it_is_undecided():
+    # Compared with no release at all, it was called another version of one: neither its turn nor "missing" was kept.
+    from music_app.services import musicbrainz_release_identity as identity
+    remixes = _album([(f"{song} (Night Remix)", seconds) for song, seconds in SONGS[1:5]], title="Lantern Gate Remixes")
+    for diagnostic in ("budget_exhausted", "no_title_match"):
+        outcome = identity._complete([remixes], [identity._unresolved(remixes, diagnostic)], _Mirror(Client(), 40), {})
+        assert [result["diagnostic"] for result in outcome["albums"]] == [diagnostic]

@@ -781,7 +781,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
         if release:
             release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                       original_year=year_of(group.get("first_release_date")))
-        if _is_another_version(album, result, release or {}, group):
+        if result["state"] != "unresolved" and _is_another_version(album, result, release or {}, group):
             # The plain album's group is no more this album than its release is.
             refused = _unresolved(album, "title_only")
             result.clear()

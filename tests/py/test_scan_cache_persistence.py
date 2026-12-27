@@ -3308,6 +3308,18 @@ def test_every_track_write_passes_an_images_disc_to_its_sheets_tracks():
         assert persistence._cue_tracks_follow_image_disc_cte(source) in sql
 
 
+@pytest.mark.parametrize("updates_release_year", [False, True])
+def test_an_album_save_that_writes_no_disc_leaves_the_sheets_step_out(updates_release_year):
+    from music_app.services import scan_cache_persistence as persistence
+
+    without = persistence._persist_structural_album_tag_edit_sql(
+        updates_release_year=updates_release_year, writes_disc=False)
+    whole = persistence._persist_structural_album_tag_edit_sql(updates_release_year=updates_release_year)
+    assert "cue_" not in without
+    step = persistence._cue_tracks_follow_image_disc_cte("updated_tracks")
+    assert _normalized_sql(whole.replace(f"{step},", "")) == _normalized_sql(without), "nothing else differs"
+
+
 def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     from music_app.services import scan_cache_persistence
 

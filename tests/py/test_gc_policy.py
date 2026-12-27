@@ -1,6 +1,10 @@
 import gc
+from threading import Event, Thread
+
+import pytest
 
 from music_app.services import gc_policy
+from music_app.services.scan_cache_persistence import ScanCacheReadStopped
 
 
 def test_freezing_start_up_objects_collects_first_then_moves_every_survivor_out_of_later_passes(monkeypatch):
@@ -52,13 +56,39 @@ def test_no_full_pass_runs_inside_the_block_and_what_it_built_is_frozen_at_its_e
         gc.unfreeze()
 
 
-def test_the_usual_passes_come_back_when_the_work_fails():
+def test_work_that_fails_or_is_stopped_leaves_the_collector_as_it_found_it():
+    before, frozen = gc.get_threshold(), gc.get_freeze_count()
+    with pytest.raises(ScanCacheReadStopped), gc_policy.without_full_passes():
+        raise ScanCacheReadStopped()
+    assert gc.get_threshold() == before
+    assert gc.get_freeze_count() == frozen
+
+
+def test_two_threads_whose_work_overlaps_put_the_usual_threshold_back_only_at_the_last_end():
     before = gc.get_threshold()
-    try:
+    first_in, second_in, first_out = Event(), Event(), Event()
+    seen = {}
+
+    def first():
         with gc_policy.without_full_passes():
-            raise RuntimeError("the read failed")
-    except RuntimeError:
-        pass
+            first_in.set()
+            assert second_in.wait(10)
+        seen["one still works"] = gc.get_threshold()[2]
+        first_out.set()
+
+    def second():
+        assert first_in.wait(10)
+        with gc_policy.without_full_passes():
+            second_in.set()
+            assert first_out.wait(10)
+
+    threads = [Thread(target=first), Thread(target=second)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(20)
     finally:
         gc.unfreeze()
+    assert seen["one still works"] > 1_000_000
     assert gc.get_threshold() == before

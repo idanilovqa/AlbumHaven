@@ -37,18 +37,22 @@ def without_full_passes() -> Iterator[None]:
 
     At its end what exists is frozen, as after start-up, or the next full pass would walk all of it at once. It is
     not collected first: that is the same pass. A reference cycle that is garbage at that moment stays until the
-    process ends; everything else is still freed by its reference count."""
+    process ends; everything else is still freed by its reference count. Work that fails or is stopped freezes
+    nothing: what it built is let go."""
     global _holders, _usual_threshold
     with _holding:
         if _holders == 0:
             young, middle, _usual_threshold = gc.get_threshold()
             gc.set_threshold(young, middle, _NO_FULL_PASS)
         _holders += 1
+    finished = False
     try:
         yield
+        finished = True
     finally:
         with _holding:
             _holders -= 1
             if _holders == 0:
-                gc.freeze()
+                if finished:
+                    gc.freeze()
                 gc.set_threshold(*gc.get_threshold()[:2], _usual_threshold)

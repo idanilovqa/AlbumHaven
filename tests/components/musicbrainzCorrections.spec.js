@@ -728,7 +728,7 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
   const row = queueRow(detail, 'Lantern Sng');
   for (const column of ['artist', 'album', 'track', 'field', 'change']) await expect(row.locator(`[data-cdt-column="${column}"]`)).toBeHidden();
   const summary = row.locator('[data-cdt-column="summary"]');
-  // Two lines: what changes, ending with its source; then its field and the change.
+  // What changes, ending with its source; then its field, and the change under it.
   await expect(summary.locator('> div')).toHaveCount(2);
   await expect(summary.locator('.edits-queue-row-title__text')).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
   await expect(summary.locator('> div').first().locator('.ui-external-link')).toHaveCount(1);
@@ -741,7 +741,8 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
   expect(icon.left, 'the source at the end of the first line').toBeGreaterThanOrEqual(title.right);
   expect(Math.abs((icon.top + icon.bottom) / 2 - (title.top + title.bottom) / 2)).toBeLessThanOrEqual(4);
   expect(field.top).toBeGreaterThanOrEqual(title.bottom - 1);
-  expect(Math.abs(field.bottom - from.bottom), 'the field beside its change').toBeLessThanOrEqual(3);
+  expect(from.top, 'the field on a line of its own over its change').toBeGreaterThanOrEqual(field.bottom - 1);
+  expect(Math.abs(field.left - from.left)).toBeLessThanOrEqual(1);
   // No column header over the one-cell rows: each table's first row starts at its top edge.
   for (const table of await detail.locator('.compact-data-table').all()) {
     const [frame, first] = await Promise.all([table, table.locator('[data-edits-queue-row]').first()].map(box));
@@ -758,6 +759,25 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
   await expect(row).toHaveAttribute('aria-selected', 'true');
   await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Approve selected' })).toBeVisible();
 });
+
+for (const width of [360, 390]) {
+  test(`R4: at ${width} px a row's old and new value share one line where they fit, and nothing leaves the screen`, async ({ page }) => {
+    await mount(page, { width, height: 844, phone: true });
+    await showQueue(page);
+    const detail = page.locator('#utility-problematic-detail');
+    const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
+    const summary = queueRow(detail, 'Lantern Sng').locator('[data-cdt-column="summary"]');
+    const [from, to] = await Promise.all([summary.locator('.alert-label-change__from'), summary.locator('.alert-label')].map(box));
+    expect(Math.abs((from.top + from.bottom) / 2 - (to.top + to.bottom) / 2), 'old and new on one line').toBeLessThanOrEqual(4);
+    for (const line of await detail.locator('.edits-queue-row-change--field').all()) {
+      const [field, change] = await Promise.all([line.locator('.edits-queue-row-field'), line.locator('.edits-queue-row-change__text')]
+        .map((part) => part.count().then((count) => (count ? box(part) : null))));
+      if (field) expect(change.top).toBeGreaterThanOrEqual(field.bottom - 1);
+      expect(change.right).toBeLessThanOrEqual(width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
 
 // A phone's folder row: one compact unit, its Move to line hanging from its change.
 test('R4: on a phone a folder row reads as one unit (album and field, source beside its folder) with its Move to line attached under it', async ({ page }) => {

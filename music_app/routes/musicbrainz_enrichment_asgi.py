@@ -591,6 +591,7 @@ async def list_lookups(request: Request, after: str = Query(default="", max_leng
     return {
         **more,
         "queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()],
+        "queued_count": result.get("queued_count"),
         "queue_starts_at": result.get("queue_starts_at"),
         "batches": [_fields(row, _BATCH_FIELDS) for row in result.get("batches") or ()],
         # False while no lookup can be queued (the enrichment service is not running): the menus offer none.

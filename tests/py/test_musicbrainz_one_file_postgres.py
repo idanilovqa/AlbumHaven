@@ -436,11 +436,8 @@ def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypat
         repository.refresh(album_ids=[album_id], observed_at=NOW)  # A decision's own albums.
     finally:
         one_file_sheet_requests.listen(None)
-    # A batch holds a number of marks, not of albums: an album with more marks than one batch holds is handed over
-    # with each batch its marks fill, and the writer keeps one request per album (its request_sheets). So each
-    # refresh hands the album over, and nothing but it.
-    assert marked and all(keys == ["rel-cedar"] for keys in marked)
-    assert [keys for keys in handed if keys][len(marked):] == [["rel-cedar"]]
+    assert marked == [["rel-cedar"]], "once, however many marks the album has"
+    assert [keys for keys in handed if keys] == [["rel-cedar"], ["rel-cedar"]]
 
 
 def test_corrections_written_into_a_sheet_record_its_inactive_copy_for_undo(monkeypatch):

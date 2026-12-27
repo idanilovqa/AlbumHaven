@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from music_app.services.musicbrainz_corrections_search import name_queued_lookup
 from music_app.services.musicbrainz_enrichment_postgres import (
     _JOB_KIND as ARTIST_JOB_KIND,
     _active_library_cte,
@@ -69,6 +70,8 @@ class MusicBrainzLookupQueuePostgresRepository:
                 row = _row_mapping(connection.execute(_REQUEST_SQL, params).fetchone())
                 if not row.get("id"):
                     return None
+                if row["state"] == "queued":
+                    name_queued_lookup(connection, row["id"])
                 if mode == "search" and row["state"] == "queued":
                     started = _row_mapping(connection.execute(_START_ONE_SQL, {
                         "request_id": row["id"], "now": observed,
@@ -104,8 +107,12 @@ class MusicBrainzLookupQueuePostgresRepository:
                 "after_at": requested_at, "after_id": request_id, "limit": QUEUED_PAGE + 1}).fetchall()]
             batches = [] if after else [_row_mapping(row) for row in connection.execute(
                 _RECENT_BATCHES_SQL, {"limit": _RECENT_BATCHES}).fetchall()]
+            # How many wait in all, with the first page: counted only when they do not all fit it, by the index of
+            # the waiting ones (0194), never by reading the requests.
+            count = None if after else len(queued) if len(queued) <= QUEUED_PAGE else int(_row_mapping(
+                connection.execute(_QUEUED_COUNT_SQL).fetchone())["queued"])
         page = queued[:QUEUED_PAGE]
-        return {"queued": page, "queue_starts_at": page[0]["requested_at"] + QUEUE_DELAY if page and not after else None,
+        return {"queued": page, "queued_count": count, "queue_starts_at": page[0]["requested_at"] + QUEUE_DELAY if page and not after else None,
                 "queued_next": (page[-1]["requested_at"], int(page[-1]["request_id"])) if len(queued) > len(page) else None,
                 "batches": batches}
 
@@ -148,9 +155,11 @@ def queue_album_lookup(connection: Any, *, album_key: str, actor_account_id: int
                        observed_at: datetime) -> None:
     """Queue one album's lookup in the caller's transaction ("Queue" mode, so it starts with the
     next batch); a waiting or running lookup for it is kept."""
-    connection.execute(_REQUEST_SQL, {
+    row = connection.execute(_REQUEST_SQL, {
         "target_kind": "album", "mode": "queue", "observed_at": _aware_utc(observed_at),
-        "account_id": actor_account_id, "local_artist_id": None, "album_key": str(album_key)})
+        "account_id": actor_account_id, "local_artist_id": None, "album_key": str(album_key)}).fetchone()
+    if row is not None:
+        name_queued_lookup(connection, _row_mapping(row)["id"])
 
 # The target in the active library; an album names its own artist.
 _REQUEST_SQL = _active_library_cte() + """
@@ -315,6 +324,10 @@ _FINISH_BATCHES_SQL = _active_library_cte() + """
 # A page of the waiting lookups, walked by their index (library_id, requested_at) first; then only the page's artists
 # and albums are looked up, each by its key (offset 0 keeps the planner from joining them as sets).
 _FIRST_PAGE = datetime.min.replace(tzinfo=timezone.utc)
+_QUEUED_COUNT_SQL = _active_library_cte() + """
+    select count(*) as queued from ops.musicbrainz_lookup_requests
+    where library_id = (select library_id from active_library) and state = 'queued';
+"""
 _QUEUED_SQL = _active_library_cte() + """
     select page.id as request_id, page.target_kind, page.local_artist_id,
            artists.name as artist_name, page.album_key, albums.title as album_title,
@@ -337,6 +350,14 @@ _QUEUED_SQL = _active_library_cte() + """
     ) albums on true
     order by page.requested_at, page.id;
 """
+
+
+def search_lookups_sql(words: int) -> str:
+    """The waiting look ups whose stored names hold every typed word (%(word0)s …), oldest first, by the trigram index
+    of the waiting ones (0935); at most %(limit)s, and only theirs are looked up."""
+    holds = " and ".join(f"search_text like %(word{number})s" for number in range(words))
+    return _QUEUED_SQL.replace("and (requested_at, id) > (%(after_at)s, %(after_id)s)", "and " + holds)
+
 
 # Batches with their counts: the recent ones still shown as cards, or one by its id (dismissed or not). The
 # batches are picked first, so only theirs are counted.

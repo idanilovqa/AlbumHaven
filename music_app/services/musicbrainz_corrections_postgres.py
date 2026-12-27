@@ -29,7 +29,8 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
-from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text
+from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text, unopened_fills
+from music_app.services.musicbrainz_lookup_queue_postgres import search_lookups_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -611,6 +612,11 @@ _LOCK_SQL = """
 _MARKS_SQL = """
     select id, album_id, run_id from library.musicbrainz_correction_refresh_marks
     where id > %(after)s order by id limit %(limit)s;
+"""
+# The later marks of a batch's albums, by 0934's index: one comparison answers every mark an album has.
+_ALBUMS_LATER_MARKS_SQL = """
+    select id, album_id, run_id from library.musicbrainz_correction_refresh_marks
+    where album_id = any(%(album_ids)s::bigint[]) and id > %(after)s;
 """
 # A run's marks cleared by a batch are its albums checked; the run completes with its last (0456).
 _CHECK_RUNS_SQL = """
@@ -1984,8 +1990,10 @@ class MusicBrainzCorrectionsPostgresRepository:
         while True:
             foreground_requests.step_aside()
             with _transaction(connection):
+                # Counted before the lock: a user's change never waits for it.
+                unopened = unopened_fills(connection)
                 connection.execute(_LOCK_SQL)
-                if not fill_search_texts(connection):
+                if not fill_search_texts(connection, unopened=unopened):
                     return
 
     def _changed(self, album_keys: tuple[str, ...]) -> None:
@@ -2062,20 +2070,23 @@ class MusicBrainzCorrectionsPostgresRepository:
             listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
             return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"])
 
-    def search(self, *, sections: Iterable[str], patterns: list[str], limit: int) -> tuple[list[dict[str, object]], bool]:
+    def search(self, *, sections: Iterable[str], patterns: list[str],
+               limit: int) -> tuple[list[dict[str, object]], bool, list[dict[str, object]]]:
         """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by), and whether more than ``limit`` changes hold
-        them, so that this is only a part. Two statements, both by index."""
+        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or look ups
+        hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
         with self._connect(self._database_url) as connection:
-            found = [_row_mapping(row) for row in connection.execute(_search_albums_sql(len(patterns)), {
-                **{f"word{number}": pattern for number, pattern in enumerate(patterns)},
-                "limit": int(limit) + 1}).fetchall()]
+            words = {**{f"word{number}": pattern for number, pattern in enumerate(patterns)}, "limit": int(limit) + 1}
+            found = [_row_mapping(row) for row in connection.execute(
+                _search_albums_sql(len(patterns)), words).fetchall()]
+            lookups = [_row_mapping(row) for row in connection.execute(
+                search_lookups_sql(len(patterns)), words).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
-        return albums, partial
+        return albums, partial or len(lookups) > int(limit), lookups[:int(limit)]
 
     def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:
@@ -2349,8 +2360,11 @@ class MusicBrainzCorrectionsPostgresRepository:
                     with _transaction(connection):
                         marks = [_row_mapping(row) for row in connection.execute(
                             _MARKS_SQL, {"after": after, "limit": REFRESH_BATCH_MARKS}).fetchall()]
+                        later = [_row_mapping(row) for row in connection.execute(_ALBUMS_LATER_MARKS_SQL, {
+                            "album_ids": sorted({int(mark["album_id"]) for mark in marks}),
+                            "after": marks[-1]["id"]}).fetchall()] if marks else []
                     if marks:
-                        compared, changed = self._refresh_marked(connection, marks, now)
+                        compared, changed = self._refresh_marked(connection, marks + later, now)
                         total += compared
                         synced.extend(changed)
                     if len(marks) < REFRESH_BATCH_MARKS:

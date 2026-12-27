@@ -11779,7 +11779,9 @@ _ALBUM_SERIES_COLUMN = """(
                'ordering_number', membership.ordering_number)
              order by lower(membership.series_name), membership.series_mbid)
       from library.local_album_musicbrainz_series membership
-      where membership.library_id = album.library_id and membership.album_key = album.album_key)"""
+      where membership.library_id = album.library_id and membership.album_key = album.album_key
+        -- An album of loose tracks alone shows no release, so none of its release's series either.
+        and not exists (select 1 from album_decision decision where decision.out_of_scope))"""
 
 
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,

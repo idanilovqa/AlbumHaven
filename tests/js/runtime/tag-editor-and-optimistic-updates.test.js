@@ -6153,6 +6153,20 @@ test('an unchanged cover is reused when the loader recorded its absolute URL', a
   assert.equal(loaderCalls.length, 1, 'an unchanged cover needs no second load');
 });
 
+test('the loading view\'s cover, decoded before the details came, gets the load handling once', async () => {
+  const { album, context, cover, image, loaderCalls } = await openDecodedTrackModalCover();
+  image.setAttribute('data-loading-view-cover', '1');
+  const handled = [];
+  context.handleTrackModalCoverImageLoad = shown => handled.push(shown);
+
+  context.renderTrackModalRelease({ ...album });
+  context.renderTrackModalRelease({ ...album });
+
+  assertDecodedCoverStillShown(cover, image);
+  assert.deepEqual(handled, [image], 'it takes the sharp tier on a dense screen');
+  assert.equal(loaderCalls.length, 1);
+});
+
 test('another album never keeps the previous album\'s decoded cover', async () => {
   const { context, cover, image } = await openDecodedTrackModalCover();
   const other = { key: 'other', name: 'Other Album', album_artist: 'Artist Alpha', cover_ref: 'other-cover', tracks: [] };

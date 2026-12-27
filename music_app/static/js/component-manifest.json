@@ -1133,6 +1133,7 @@
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
+        "js/runtime/gallery-cover-preview-cache.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",

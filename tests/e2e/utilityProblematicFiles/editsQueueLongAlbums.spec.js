@@ -64,7 +64,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         details: { ...seeded, read: opened.read },
       });
     }
-    const slowest = slowestTimingOutcome(timings.map(([, outcome]) => outcome));
+    const slowest = slowestTimingOutcome(timings, USABLE_BUDGET);
     editsQueueLongAlbumsLocalReport.setMetricsPayload({ editsQueueUsableMs: slowest.actualMs });
     editsQueueLongAlbumsLocalReport.recordTerminalTimingOutcome(USABLE_BUDGET.metricId, 'editsQueueUsableMs', slowest);
     editsQueueLongAlbumsLocalReport.recordContractCompletion();

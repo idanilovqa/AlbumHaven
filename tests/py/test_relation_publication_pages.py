@@ -12,12 +12,13 @@ import json
 import pytest
 
 from music_app.services import scoped_relation_projection as publication
+from tests.py.fake_server_cursor import NamedCursors
 
 _LARGEST_PARAMETER = 300_000
 
 
-class _Connection:
-    """Answers the reads of stored keys page by page and keeps every parameter it is sent."""
+class _Connection(NamedCursors):
+    """Answers the read of the stored keys and keeps every parameter it is sent."""
 
     def __init__(self, stored_keys=()):
         self.stored = list(stored_keys)
@@ -26,11 +27,8 @@ class _Connection:
     def execute(self, sql, params=None):
         statement = " ".join(str(sql).split())
         self.sent.append((statement, dict(params or {})))
-        page = []
-        if statement.startswith("select"):
-            limit = params["page_rows"]
-            page, self.stored = self.stored[:limit], self.stored[limit:]
-        return type("Cursor", (), {"fetchall": lambda _self: page, "fetchone": lambda _self: {"changed": 0}})()
+        rows = self.stored if statement.startswith("select") else []
+        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: {"changed": 0}})()
 
     def rows_sent(self):
         return [row for _statement, params in self.sent for row in json.loads(_text(params.get("rows")) or "[]")]

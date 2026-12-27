@@ -516,51 +516,42 @@ def test_a_rescan_logs_an_artist_left_over_without_any_membership(isolated_libra
     assert "Not repaired: 1 artists without a membership" in caplog.text
 
 
-def test_membership_pages_read_the_keys_index(isolated_library):
-    """20,000 memberships in one scope, analysed: every page reads one range of the primary key, no longer than a page."""
+@pytest.mark.parametrize("statistics", ["not analyzed since it grew", "analyzed"])
+def test_membership_pages_read_the_scope_once(isolated_library, statistics):
+    """20,000 memberships in one scope: 21 pages read each row once. With a statement per page, a table without
+    statistics was fetched and sorted anew for every page."""
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services.keyset_pages import pages_by_key
 
+    table = "library.gallery_membership_entries"
+    rows_read = """select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
+                   from pg_stat_xact_user_tables where relid = %s::regclass"""
     setup_url, build = isolated_library
     library = build(_SEEDS[0])
     library.add_album()
     library.full_rescan()
     _build_missing_gallery_scopes(library)
-    statements = []
-
-    class Recording:
-        def execute(self, sql, params):
-            statements.append((sql, params))
-            return connection.execute(sql, params)
-
     with isolatedPostgres._connect(setup_url) as connection:
         header = connection.execute("select library_id, scope_key from library.gallery_membership_headers limit 1").fetchone()
-        connection.execute("""insert into library.gallery_membership_entries
-            select %(library_id)s, %(scope_key)s, 'artist ' || number / 3, 'album ' || number, array['a'], 'a', 2000, 'a', '{}'
+        connection.execute(f"""insert into {table}
+            select %(library_id)s, %(scope_key)s, 'artist ' || number / 3, 'album ' || number, array['a'], 'a', 2000, 'a', '{{}}'
             from generate_series(1, 20000) number""", header)
-        connection.execute("analyze library.gallery_membership_entries")
-        pages = pages_by_key(Recording(), "library.gallery_membership_entries", dict(header),
-                             gallery._MEMBERSHIP_KEY, 1000, gallery._MEMBERSHIP_COLUMNS)
-        assert sum(len(page) for page in pages) >= 20_000
-        plans = [next(iter(connection.execute("explain (analyze, format json) " + sql, params).fetchone().values()))
-                 for sql, params in statements]
+        if statistics == "analyzed":
+            connection.execute(f"analyze {table}")
+        stored = connection.execute(f"""select artist_id, album_key from {table}
+            where library_id=%(library_id)s and scope_key=%(scope_key)s order by artist_id, album_key""", header).fetchall()
+        held = connection.execute(f"select count(*) as n from {table}").fetchone()["n"]
+        before = connection.execute(rows_read, (table,)).fetchone()["read"]
+        pages = list(pages_by_key(connection, table, dict(header), gallery._MEMBERSHIP_KEY, 1000,
+                                  gallery._MEMBERSHIP_COLUMNS))
+        read = connection.execute(rows_read, (table,)).fetchone()["read"] - before
         connection.rollback()
 
-    def nodes(plan):
-        yield plan
-        for child in plan.get("Plans", ()):
-            yield from nodes(child)
-
-    reads = [[node for node in nodes(plan[0]["Plan"]) if "Relation Name" in node or "Index Name" in node] for plan in plans]
-    shapes = [[(node["Node Type"], node["Actual Rows"], node.get("Rows Removed by Filter", 0)) for node in page]
-              for page in reads]
-    print("each page's reads:", *shapes, sep="\n")
-    assert len(plans) >= 20
-    for page, shape in zip(reads, shapes):
-        assert {node["Index Name"] for node in page if "Index Name" in node} == {"gallery_membership_entries_pkey"}, shape
-        assert all(rows + removed <= 1000 for _node, rows, removed in shape), shape
-    condition = next(node["Index Cond"] for node in reads[1] if "Index Cond" in node)
-    assert all(name in condition for name in ("library_id", "scope_key", "artist_id", "album_key")), condition
+    print(f"{statistics}: {len(pages)} pages, {read} rows read, {len(stored)} in the scope, {held} in the table")
+    assert max(map(len, pages)) <= 1000 and len(pages) >= 20
+    assert [(row["artist_id"], row["album_key"]) for page in pages for row in page] == [
+        (row["artist_id"], row["album_key"]) for row in stored]
+    assert len(stored) <= read <= held, "a row was read more than once"
 
 
 def test_a_full_rescan_rewrites_only_the_changed_albums_gallery_rows(isolated_library):

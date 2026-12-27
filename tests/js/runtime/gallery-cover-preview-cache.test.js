@@ -318,6 +318,34 @@ test('LRU eviction waits for an attached image to finish using its object URL', 
   assert.deepEqual(revoked, ['blob:preview-1']);
 });
 
+test('a picture Album Details shows keeps its object URL after its card is evicted, until Album Details closes', async () => {
+  let shown = '';
+  const { context } = createContext({
+    document: () => ({ querySelectorAll: () => [], querySelector: () => (shown ? { getAttribute: () => shown } : null) }),
+  });
+  const revoked = [];
+  const previewCache = new context.GalleryCoverPreviewCache({
+    cacheStorage: { async keys() { return []; }, async open() { return { async match() { return null; }, async put() {} }; } },
+    fetchImpl: async (url) => createResponse(String(url)),
+    urlApi: { createObjectURL: blob => `blob:${blob.id}`, revokeObjectURL: url => revoked.push(url) },
+    locationOrigin: 'http://127.0.0.1:4173',
+    maxActiveObjectUrls: 1,
+  });
+  const cover = name => `http://127.0.0.1:4173/cover/${name}?size=480&v=initial`;
+  const image = new context.HTMLImageElement();
+  shown = (await previewCache.resolve(cover('opened'))).displayUrl;
+  previewCache.retainImageObjectUrl(image, shown);
+
+  await previewCache.resolve(cover('second'));
+  previewCache.releaseImageObjectUrl(image);
+  await previewCache.resolve(cover('third'));
+  assert.deepEqual(revoked, [`blob:${cover('second')}`], 'loaded and evicted, but still on screen');
+
+  shown = '';
+  await previewCache.resolve(cover('fourth'));
+  assert.deepEqual(revoked.sort(), ['opened', 'second', 'third'].map(name => `blob:${cover(name)}`));
+});
+
 test('gallery preview cache reports unavailable storage and falls back to the production URL', async () => {
   const { context, warnings } = createContext();
   const productionUrl = 'http://127.0.0.1:4173/cover/fallback?size=480&v=initial';

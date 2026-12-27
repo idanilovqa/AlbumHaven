@@ -121157,6 +121157,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "opening before the details answer requests the card cover no second time (picture held)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "opening-before-the-details-answer-requests-the-card-cover-no-second-time-picture-held"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "opening before the details answer requests the card cover no second time (picture only stored)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "opening-before-the-details-answer-requests-the-card-cover-no-second-time-picture-only-stored"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsOrderedCovers.spec.js",
     "case": "ordered covers keep front art size and rear art outside the track table",
     "profile": null,

@@ -45,7 +45,10 @@ FRESH = """
        and albums.album_key not in (select album_key from library.local_album_musicbrainz_releases where state = 'release')
       where albums.id in (select tracks.album_id from library.local_tracks tracks
                           join library.local_track_files files on files.track_id = tracks.id
-                          where not files.scan_cache_stale)
+                          where not files.scan_cache_stale
+                          union all
+                          select tracks.album_id from library.local_tracks tracks
+                          join library.cue_track_segments segments on segments.track_id = tracks.id)
     )
     select one.album_key from albums one join albums other on other.id <> one.id and (
       one.release_group = other.release_group and one.release <> other.release
@@ -238,6 +241,30 @@ def test_a_new_album_is_an_edition_once_it_has_files(library):
     assert library.flagged() == ["rel-cedar", "rel-new"]
 
 
+def test_a_new_album_cut_from_a_cue_sheet_is_an_edition_once_its_songs_are(library):
+    """Its songs have no files of their own: the sheet's segments are what the library holds."""
+    library.run(
+        "with album as (insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+        " select library_id, artist_id, 'rel-cue', title, '{\"edition\": \"Remastered\"}'::jsonb"
+        " from library.local_albums where album_key = 'rel-cedar' returning id, library_id, artist_id)"
+        " insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number,"
+        " metadata) select library_id, id, artist_id, 'rel-cue-' || place, 'Song', 1, place, '{}'::jsonb"
+        " from album, generate_series(1, 2) place")
+    assert library.flagged() == []
+    library.run(
+        "with root as (select id, library_id from library.library_roots order by id desc limit 1),"
+        " program as (insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
+        " source_bytes, revision_sha256, is_valid, is_active) select library_id, id, 'external', 'fixture-root/one.cue',"
+        " 'x'::bytea, repeat('a', 64), true, true from root returning id),"
+        " media as (insert into library.cue_media_sources (library_id, library_root_id, private_path)"
+        " select library_id, id, 'fixture-root/one.flac' from root returning id)"
+        " insert into library.cue_track_segments (track_id, program_id, media_source_id, program_ordinal, start_frame,"
+        " end_frame, source_revision_sha256) select tracks.id, program.id, media.id, tracks.track_number,"
+        " tracks.track_number * 1000, tracks.track_number * 1000 + 900, repeat('a', 64)"
+        " from library.local_tracks tracks, program, media where tracks.track_key like 'rel-cue-%%'")
+    assert library.flagged() == ["rel-cedar", "rel-cue"]
+
+
 def _add_files(connection, songs):
     connection.execute(
         "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
@@ -266,9 +293,9 @@ def test_the_files_a_scan_adds_are_looked_at_once_per_album_and_statement(librar
         with connection.transaction(force_rollback=True):
             connection.execute("create temporary table looked_at (album_id bigint) on commit drop")
             connection.execute(
-                "create or replace function library.mark_local_album_editions(p_album_id bigint) returns void"
+                "create or replace function library.mark_local_albums_editions(p_album_ids bigint[]) returns void"
                 " language sql security definer set search_path = pg_catalog"
-                " as $$ insert into pg_temp.looked_at values (p_album_id) $$")
+                " as $$ insert into pg_temp.looked_at select unnest(p_album_ids) $$")
             looked = []
             for songs in ("<= 5", "> 5"):  # Two statements share every album.
                 _add_files(connection, songs)
@@ -301,6 +328,17 @@ _MANY_DECISIONS = (
     " select library_id, album_key, 'release', releases.release_group_mbid, releases.mbid, 14, now()"
     " from library.local_albums join integration.musicbrainz_releases releases"
     " on releases.mbid = md5('release ' || album_key)::uuid where album_key like 'many-%%'")
+
+
+# One song with its file for each, in two statements.
+_MANY_SONGS = (
+    "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number,"
+    " metadata) select library_id, id, artist_id, album_key || '-1', 'Song', 1, 1, '{}'::jsonb"
+    " from library.local_albums where album_key like 'many-%%'")
+_MANY_FILES = (
+    "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+    " select id, (select max(id) from library.library_roots), 'fixture-root/' || track_key, '{}'::jsonb"
+    " from library.local_tracks where track_key like 'many-%%'")
 
 
 def _many_references(connection, count):
@@ -343,11 +381,14 @@ def _with_partners(connection):
         " albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid))").fetchall())
 
 
-def test_many_albums_and_decisions_of_one_statement_mark_those_with_a_partner(library):
+def test_many_files_and_decisions_of_one_statement_mark_the_albums_with_a_partner(library):
     with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
         _many_references(connection, 40)
         clear = "truncate library.musicbrainz_correction_refresh_marks"
         connection.execute(_MANY_ALBUMS, {"count": 40})
+        connection.execute(_MANY_SONGS)
+        connection.execute(clear)
+        connection.execute(_MANY_FILES)
         by_title = _marked(connection)
         assert by_title == _with_partners(connection) == sorted(
             f"many-{ten + place}" for ten in range(0, 40, 10) for place in (1, 2))
@@ -370,8 +411,9 @@ def test_many_albums_and_decisions_of_one_statement_mark_those_with_a_partner(li
 
 
 @pytest.mark.parametrize("count", [20, 200])
-def test_many_albums_and_decisions_of_one_statement_are_looked_at_together(library, count):
-    """However many rows a statement writes, no function is called for each of them."""
+def test_many_files_and_decisions_of_one_statement_are_looked_at_together(library, count):
+    """However many rows a statement writes, no function is called for each of them; an album without songs has
+    nothing to look at yet."""
     with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
         _many_references(connection, count)
         connection.execute("create temporary table called (name text) on commit drop")
@@ -382,8 +424,8 @@ def test_many_albums_and_decisions_of_one_statement_are_looked_at_together(libra
             connection.execute(
                 f"create or replace function library.{name}({arguments}) returns {returned} language sql"
                 f" security definer set search_path = pg_catalog as $$ insert into pg_temp.called values ('{name}') $$")
-        connection.execute(_MANY_ALBUMS, {"count": count})
-        connection.execute(_MANY_DECISIONS)
+        for written in (_MANY_ALBUMS, _MANY_SONGS, _MANY_FILES, _MANY_DECISIONS):
+            connection.execute(written, {"count": count})
         called = {row["name"]: row["calls"] for row in connection.execute(
             "select name, count(*) as calls from pg_temp.called group by name").fetchall()}
     assert called == {"mark_local_albums_editions": 2}

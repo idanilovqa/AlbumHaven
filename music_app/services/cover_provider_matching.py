@@ -5,6 +5,7 @@ from difflib import SequenceMatcher
 from typing import Callable
 
 from music_app.services import music_identity_matching as identity_matching
+from music_app.services.edition_title_normalization import names_edition, says_edition, without_edition_words
 
 
 contains_cyrillic = identity_matching.contains_cyrillic
@@ -51,10 +52,10 @@ _FEATURE_VARIANT_KEYWORDS = {"feat", "feature", "featured", "featuring", "ft"}
 _MIX_VARIANT_KEYWORDS = {"mix", "mixed", "mixes", "mixing"}
 _REMASTER_VARIANT_KEYWORDS = {"remaster", "remastered"}
 _REMIX_VARIANT_KEYWORDS = {"remix", "remixed", "remixes", "remixing"}
-# A note with one of these words is an edition, whatever its other words are ("Cloth Bound Edition"), unless one of
-# them names another recording or part. ``edition_title_normalization`` is to own this rule once it holds the same
-# one; this module then keeps only the lists below, which are for searching alone.
-_EDITION_WORDS = {"edition", "editions", normalize("издание"), normalize("переиздание")}
+# Which words name an edition is ``edition_title_normalization``'s rule. The lists below are for searching alone: a
+# cover is the same whatever the album was sold in, so packaging counts as an edition here and never in a tag, and a
+# note that also names another recording or part stays whole, where a tag's title keeps that half of it.
+
 # Beside the single, EP, mix and guest words of ``incompatible_album_variant_markers`` and a numbered part.
 _OTHER_RECORDING = re.compile(
     r"\b(?:live|concert|unplugged|demos?|acoustic|instrumentals?|karaoke|soundtracks?|singles|eps|sessions?|guests?|covers"
@@ -62,21 +63,18 @@ _OTHER_RECORDING = re.compile(
     + r"|(?:" + "|".join(map(normalize, ("концерт", "акустич", "инструментал", "сесси"))) + r")\w*"
     r"|" + normalize("том") + r" (?:\d+|[ivx]+))\b"
 )
-# Without such a word, a trailing bracket is an edition or packaging note only when every word in it is listed here
-# (or is a number) and at least one word names the edition. An unlisted word (live, volume, a language) keeps the
-# bracket. The edition tag needs no such name: any listed word in it is about the edition.
-_EDITION_NOTE_NAMES = _EDITION_WORDS | _REMASTER_VARIANT_KEYWORDS | {
-    "anniversary", "bonus", "boxset", "cd", "collector", "collectors", "deluxe", "digibook", "digipac", "digipack",
-    "digipak", "disc", "disk", "expanded", "jewelcase", "limited", "lp", "mediabook", "pressing",
-    "reissue", "reissued", "slipcase", "special", "vinyl",
+# Without the word "edition", a trailing bracket is an edition or packaging note only when every word in it names an
+# edition, is listed here or is a number, and at least one names the edition or the packaging. An unlisted word (live,
+# volume, a language) keeps the bracket. The edition tag needs no such name: any listed word in it is about the edition.
+_PACKAGING_NAMES = {
+    "bonus", "boxset", "cd", "collector", "collectors", "digibook", "digipac", "digipack", "digipak", "disc", "disk",
+    "jewelcase", "lp", "mediabook", "pressing", "slipcase", "special", "vinyl",
 }
-_EDITION_NOTE_DETAILS = {
-    "2lp", "2cd", "3cd", "amazon", "and", "bandcamp", "bit", "blu", "box", "case", "colored", "coloured", "definitive",
-    "digital", "digitally", "dvd", "eu", "europe", "european", "exclusive", "first", "gatefold", "import", "itunes",
-    "japan", "jewel", "mailorder", "of", "original", "press", "ray", "s", "set", "store", "super", "the", "tour", "track",
-    "tracks", "uk", "us", "usa", "version", "with",
-    *map(normalize, ("коллекционное", "лимитированное", "ограниченное", "подарочное", "расширенное", "специальное",
-                     "юбилейное")),
+_PACKAGING_DETAILS = {
+    "2lp", "2cd", "3cd", "amazon", "bandcamp", "bit", "blu", "box", "case", "colored", "coloured", "definitive", "dvd",
+    "eu", "europe", "european", "exclusive", "first", "gatefold", "import", "itunes", "japan", "jewel", "mailorder",
+    "of", "original", "press", "ray", "s", "set", "store", "the", "tour", "track", "tracks", "uk", "us", "usa", "with",
+    *map(normalize, ("коллекционное", "лимитированное", "ограниченное", "подарочное", "расширенное", "специальное")),
 }
 # "Japanese Edition" names a region; "Japanese Version" names a language.
 _REGION_EDITION_NOTE = re.compile(r"\bjapanese (?=(?:\w+ )*(?:edition|pressing|import)\b)")
@@ -315,15 +313,19 @@ def build_query_variants(
     return deduped
 
 
-def _edition_note_words(text: str) -> set[str] | None:
-    """The words of an edition or packaging note without its numbers; None when it says anything else."""
+def _names_edition_or_packaging(text: str) -> bool | None:
+    """Whether a note names an edition or packaging; None when it says anything else."""
     if any(letter.isalpha() and not normalize(letter) for letter in transliterate_cyrillic(text)):
         return None  # Letters ``normalize`` leaves out could say anything.
     note = _REGION_EDITION_NOTE.sub("", normalize(text))
-    words = {word for word in note.split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
-    if words & _EDITION_WORDS:
-        return None if _names_other_recording(text) else words
-    return None if words - _EDITION_NOTE_NAMES - _EDITION_NOTE_DETAILS or _NUMBERED_LP.search(note) else words
+    # Read as written, for Cyrillic, and normalized, for accents ("Édition").
+    if says_edition(text) or says_edition(note):
+        return None if _names_other_recording(text) else True
+    rest = _REGION_EDITION_NOTE.sub("", normalize(without_edition_words(text)))
+    words = {word for word in without_edition_words(rest).split() if not re.fullmatch(r"\d+(?:st|nd|rd|th)?", word)}
+    if words - _PACKAGING_NAMES - _PACKAGING_DETAILS or _NUMBERED_LP.search(note):
+        return None
+    return names_edition(text) or names_edition(note) or bool(set(note.split()) & _PACKAGING_NAMES)
 
 
 def _names_other_recording(note: str) -> bool:
@@ -339,13 +341,14 @@ def _names_other_recording(note: str) -> bool:
 def album_title_without_edition(album: str) -> str:
     """The title without its trailing edition or packaging notes; the title itself when it has none.
 
-    A note stands in brackets or, when it holds one of the ``_EDITION_WORDS``, after a dash or colon."""
+    A note stands in brackets or, when it holds the word "edition", after a dash or colon."""
     title = str(album or "").strip()
     while match := _TRAILING_BRACKET.search(title) or _TRAILING_TAIL.search(title):
-        words = _edition_note_words(next(filter(None, match.groups()), ""))
+        note = next(filter(None, match.groups()), "")
         bare = title[:match.start()].strip()
-        names = _EDITION_WORDS if match.re is _TRAILING_TAIL else _EDITION_NOTE_NAMES
-        if not bare or not words or not words & names:
+        if not bare or not _names_edition_or_packaging(note):
+            break
+        if match.re is _TRAILING_TAIL and not (says_edition(note) or says_edition(normalize(note))):
             break
         title = bare
     return title
@@ -357,7 +360,7 @@ def bare_album_title(album: str, edition: str | None) -> str | None:
     The edition stands at the end of the title or in its own tag. None without one, and for a tag
     that may name another recording (live, demo, remix)."""
     tag = str(edition or "").strip()
-    if tag and _edition_note_words(tag) is None:
+    if tag and _names_edition_or_packaging(tag) is None:
         return None
     bare = album_title_without_edition(album)
     return bare if bare and (tag or bare != str(album or "").strip()) else None

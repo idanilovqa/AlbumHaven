@@ -8,10 +8,12 @@ from music_app.services.edition_title_normalization import (
     reviewable_edition_title,
     dropped_edition,
     names_edition,
+    says_edition,
     split_edition,
     title_with_edition,
     compared_title,
     with_edition,
+    without_edition_words,
 )
 
 
@@ -159,6 +161,13 @@ def test_a_dropped_edition_is_the_one_only_the_first_title_names():
     assert dropped_edition("Harbour (Deluxe Live Edition)", "Harbour") == "Deluxe Live Edition"
     assert dropped_edition("Happy Anniversary", "Harbour") == dropped_edition("Harbour (Live)", "Harbour") == ""
     assert names_edition("Harbour (Deluxe)") and names_edition("Happy Anniversary") and not names_edition("Harbour (Live)")
+
+
+def test_a_note_is_read_without_the_words_editions_are_named_by():
+    assert without_edition_words("2011 Re-mastered, Super Deluxe Digipak").split() == [",", "Digipak"]
+    assert without_edition_words("Юбилейное переиздание с открытками").split() == ["с", "открытками"]
+    assert without_edition_words("Remasterpiece Limitedness") == "Remasterpiece Limitedness", "whole words only"
+    assert says_edition("Cloth Bound Edition") and says_edition("Издание") and not says_edition("2011 Remaster")
 
 
 def test_a_title_names_the_editions_of_its_tag_again_and_no_other_word():

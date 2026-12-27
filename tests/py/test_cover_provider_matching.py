@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services import cover_provider_matching as matching
+from music_app.services.edition_title_normalization import split_edition
 
 
 def test_normalize_expands_search_symbols_and_ascii_folds_text():
@@ -1047,6 +1048,16 @@ def test_fake_adapter_rows_can_use_shared_scoring_dedupe_and_primary_ranking():
 ])
 def test_a_trailing_edition_note_is_not_part_of_the_bare_title(title, bare):
     assert matching.album_title_without_edition(title) == bare
+
+
+@pytest.mark.parametrize("note", [
+    "Remasters", "Re-mastered", "Re-issue", "24bit Remaster", "Ремастеринг 2011", "Юбилейное", "Нумерованные издания",
+    "Re-mastered, Bonus Tracks",
+])
+def test_an_edition_the_tag_rules_know_is_one_for_the_cover_search_too(note):
+    assert split_edition(f"Harbour Lights ({note.split(',')[0]})")[0] == "Harbour Lights"
+    assert matching.album_title_without_edition(f"Harbour Lights ({note})") == "Harbour Lights"
+    assert matching.bare_album_title("Harbour Lights", note) == "Harbour Lights"
 
 
 @pytest.mark.parametrize("title", [

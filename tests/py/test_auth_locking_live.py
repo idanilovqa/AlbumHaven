@@ -677,7 +677,7 @@ def test_live_login_failure_audit_does_not_invert_success_account_throttle_locks
                 connect=lambda _url: _ObservedAuthConnection(locker, close=False, errors=sql_errors))
             try:
                 success = successful._finalize_success(account, credential, reservations[1], fixture.now,
-                    replacement=None, prepared=prepared, request_ref="success-lock-order", source_class=None)
+                    replacement=None, known_device=True, prepared=prepared, request_ref="success-lock-order", source_class=None)
             except Exception as exc:
                 success_error = exc
     finally:

@@ -26893,8 +26893,9 @@ function renderTrackModalLoadingState(album) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = String(getAlbumRequestKey(album) || getAlbumIdentity(album) || album?.key || '');
   }
-  // The card's own preview is already in the browser cache and is the image Album Details renders,
-  // which then reuses this element, so the cover shows at once instead of after the details load.
+  // The card's own picture shows at once, not after the details load: the one the preview cache holds, else loaded
+  // through that cache. An image given the address itself requests the card's cover again (FTC-COVERS-014). The
+  // details' render then reuses this element.
   // Owner 2026-12-07: loading the details again after a multi-cover save "returned to one art": the album's
   // saved covers stay stacked behind it, at the previews the loaded details show.
   const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
@@ -26913,11 +26914,12 @@ function renderTrackModalLoadingState(album) {
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
+  const heldSrc = coverSrc && !keptFront ? decodedCoverDisplaySrc(coverSrc) : '';
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.display_title || album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img${heldSrc ? ` src="${escapeHtml(heldSrc)}"` : ''} data-production-cover-src="${escapeHtml(coverSrc)}" data-loading-view-cover="1" alt="" decoding="async" data-cover-visual-state="ready" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   const coverHtml = `
@@ -26930,6 +26932,13 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  const front = coverSrc && !keptFront ? els.cover.querySelector?.('.track-modal-cover-visual img') : null;
+  if (front && !heldSrc) {
+    loadTrackModalCoverImage(front, coverSrc, () => front.isConnected && !els.overlay.hidden);
+  } else if (front && heldSrc !== coverSrc) {
+    // Kept until the image has loaded: the cache may drop the picture meanwhile.
+    galleryCoverPreviewCache.retainImageObjectUrl(front, heldSrc);
+  }
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
@@ -28139,10 +28148,11 @@ function openTrackModal(album, options = {}) {
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
     markAlbumOpenPhase('shell');
+    // Before the loading view: suspending cancels every cover load under way, and the view may start its own.
+    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
-    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,
@@ -65343,6 +65353,11 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+        // The loading view's picture, decoded before the details came, still takes the sharp tier here.
+        if (mountedCoverImage.getAttribute('data-loading-view-cover') === '1') {
+          mountedCoverImage.removeAttribute('data-loading-view-cover');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -68329,7 +68344,23 @@ class GalleryCoverPreviewCache {
     return this.latestRequestedProductionUrls.get(this.baseCacheKey(productionUrl)) === productionUrl;
   }
 
+  // Album Details shows this picture: its full-size viewer opens on the same address, so it stays valid until then.
+  shownInAlbumDetails(objectUrl) {
+    return globalThis.document?.querySelector?.('#track-modal-cover .track-modal-cover-visual img')
+      ?.getAttribute('src') === objectUrl;
+  }
+
+  // The dropped pictures nothing uses any more: at most the few an image was still loading or Album Details showed.
+  revokeUnusedRetiredObjectUrls() {
+    this.retiredObjectUrls.forEach((objectUrl) => {
+      if (this.objectUrlConsumerCounts.has(objectUrl) || this.shownInAlbumDetails(objectUrl)) return;
+      this.retiredObjectUrls.delete(objectUrl);
+      this.urlApi?.revokeObjectURL?.(objectUrl);
+    });
+  }
+
   rememberObjectUrl(productionUrl, objectUrl) {
+    this.revokeUnusedRetiredObjectUrls();
     const previous = this.activeObjectUrls.get(productionUrl);
     if (previous && previous !== objectUrl) this.retireObjectUrl(previous);
     this.activeObjectUrls.delete(productionUrl);
@@ -68344,11 +68375,8 @@ class GalleryCoverPreviewCache {
   }
 
   retireObjectUrl(objectUrl) {
-    if (this.objectUrlConsumerCounts.has(objectUrl)) {
-      this.retiredObjectUrls.add(objectUrl);
-      return;
-    }
-    this.urlApi?.revokeObjectURL?.(objectUrl);
+    this.retiredObjectUrls.add(objectUrl);
+    this.revokeUnusedRetiredObjectUrls();
   }
 
   retainImageObjectUrl(image, objectUrl) {
@@ -68370,8 +68398,7 @@ class GalleryCoverPreviewCache {
       return;
     }
     this.objectUrlConsumerCounts.delete(objectUrl);
-    if (!this.retiredObjectUrls.delete(objectUrl)) return;
-    this.urlApi?.revokeObjectURL?.(objectUrl);
+    this.revokeUnusedRetiredObjectUrls();
   }
 
   syncActiveDiagnostics() {

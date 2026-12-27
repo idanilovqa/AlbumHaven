@@ -2806,6 +2806,32 @@ def test_a_tag_saved_while_a_repaired_cover_is_prepared_stays(config, monkeypatc
         assert case.publication["file_cache"][saved[0]]["cover_path"] == "new.png"
 
 
+def test_a_save_in_every_round_ends_with_one_build_of_the_library_that_keeps_them_all(config, monkeypatch):
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+    from music_app.services.library_album_index import merge_file_cache_entries
+
+    case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12)
+    during, saved = [], case.paths[5, 1]
+
+    def save_a_tag():
+        during.append(None)
+        case.seen.during_build = lambda: None  # not in the save's own build
+        before = {saved: case.publication["file_cache"][saved]}
+        with state_module._CACHE_LOCK:
+            live = merge_file_cache_entries(
+                case.publication, {saved: {**before[saved], "title": f"Saved {len(during)}"}})
+        rebuild_affected_albums_in_state(case.publication, before, live, {saved}, set())
+        case.seen.during_build = save_a_tag
+
+    case.seen.during_build = save_a_tag
+    case.publish()
+
+    assert case.seen.built.count(24) == 1, case.seen.built
+    shown = {key: (cover, titles) for key, cover, titles in _shown(case.publication)}
+    assert shown["artist 1::album 1"][0] == "new.png"
+    assert shown["artist 5::album 5"][1][0] == f"Saved {len(during)}"
+
+
 def test_a_cover_chosen_by_hand_while_a_repaired_cover_is_prepared_wins(config, monkeypatch):
     case = _library_with_a_cover_saved_during_its_scan(config, monkeypatch, 12)
 

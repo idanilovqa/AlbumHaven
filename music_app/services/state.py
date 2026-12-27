@@ -1463,6 +1463,10 @@ def hydrate_library_state_for_config(
         )
 
 
+# Rounds for the albums that own a repaired cover alone; each takes milliseconds and is lost only to a save in it.
+_REPAIRED_COVER_KEYED_TRIES = 5
+
+
 def _put_repaired_covers_in_place(
     state: dict[str, object],
     repaired: Mapping[str, Mapping[str, object]],
@@ -1482,13 +1486,15 @@ def _put_repaired_covers_in_place(
             raise ScanCancelled()
 
     separate_release_keys = set(state.get("separate_release_keys") or set())
-    while True:
+    for keyed_tries_left in range(_REPAIRED_COVER_KEYED_TRIES, -1, -1):
         raise_if_superseded()
         file_cache = state.get("file_cache") or {}
         index = library_album_index(state)
         sources = {path: file_cache[path] for path in repaired if path in file_cache}
         entries = {path: {**entry, **repaired[path]} for path, entry in sources.items()}
-        prepared = index_with_new_entries(index, file_cache, entries, separate_release_keys)
+        # The last round groups the whole library, which keeps the saves in between instead of starting again.
+        prepared = index_with_new_entries(
+            index, file_cache, entries, separate_release_keys) if keyed_tries_left else None
         grouped_from = None
         if prepared is None:
             grouped_from = dict(file_cache)

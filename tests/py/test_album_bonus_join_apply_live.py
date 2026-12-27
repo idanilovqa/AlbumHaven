@@ -125,6 +125,28 @@ def test_live_a_stored_join_moves_the_bonus_songs_onto_the_main_album_in_one_cha
         connection.rollback()
 
 
+def test_live_an_album_without_any_release_shows_its_joined_songs_as_their_bonus_disc(pair):
+    """Neither album is matched: the files' own numbers joined them, and no MusicBrainz or Discogs row names the
+    main album. Album Details still lists the bonus songs as a disc of their own."""
+    from music_app.services import library_browse_postgres as browse
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        before, _links, _discs = browse._album_release_pages(connection, main["id"])
+        assert before == []
+        _record(connection, library_id, main, bonus, release_mbid=None)
+        connection.execute("update library.album_bonus_joins set bonus_disc = 2 where library_id = %s"
+                           " and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        placed, links, _discs = browse._album_release_pages(connection, main["id"])
+        assert links == []
+        assert [(item["path"][-7:], item["joined_position"], item["edition_disc"]) for item in placed] == [
+            ("01.flac", 1, {"number": 2, "title": "Bonus Disc"}), ("02.flac", 2, {"number": 2, "title": "Bonus Disc"})]
+        assert all("Solenium Extras" in item["path"] and item["joined_bonus"] for item in placed)
+        connection.rollback()
+
+
 def _account(connection):
     return connection.execute("select account_id from app.bootstrap_owners"
                               " where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]

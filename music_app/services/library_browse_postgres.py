@@ -11744,7 +11744,9 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
         offset 0) artists)"""
 _ALBUM_PAGES_COLUMN = f"""(
       select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
-                       or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
+                       or leftovers.rows <> '[]'::jsonb
+                       -- An album without any release may hold a join's songs too: their own numbers decided it.
+                       or joined.rows <> '[]'::jsonb then jsonb_build_object(
                'track_sections', coalesce(case when decision.state = 'release'
                                                then nullif(decision.track_sections, '[]'::jsonb) end,
                                           discogs_fallback.track_sections),

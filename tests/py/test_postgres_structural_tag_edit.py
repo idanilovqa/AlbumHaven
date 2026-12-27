@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -822,6 +823,39 @@ def test_postgres_filling_a_loose_tracks_album_is_not_joining_an_album_of_that_n
             "updated_file_entries": {path: {**previous[path], "album": "Salt Roads"}}}
 
     _adapter(monkeypatch, connection).validate_structural_tag_edit(**edit)
+
+
+@pytest.mark.parametrize("changed", [{"artist": "Copper Tide"}, {"year": 2001}, {"album": ""}])
+@pytest.mark.parametrize("held", [False, True])
+def test_postgres_a_track_without_an_album_is_refused_only_beside_files_of_an_album_with_ordered_covers(
+        monkeypatch, changed, held):
+    """An album elsewhere never receives the track, so its ordered covers are no reason to refuse the edit."""
+    paths, entries, _updated = _entries()
+    path, beside = paths
+
+    class Connection(KeptLooseConnection):
+        kept, stored_album = "", "Salt Roads" if "album" in changed else ""
+        ordered_albums = [{"id": 41, "title": "Paper Lanterns", "edition": None}]
+        file_entries = [{"private_path": at, "file_entry": {**entries[at], "path": at}} for at in paths]
+
+        def execute(self, sql, params=None):
+            if "as holds_files_beside" in _normalized_sql(sql):
+                self.executed.append((sql, params))
+                assert params == {"beside": [beside], "album_ids": [41]}
+                return FakeCursor([{"holds_files_beside": held}])
+            return super().execute(sql, params)
+
+    previous = {path: {**entries[path], "album": Connection.stored_album, "exception_type": ""}}
+    connection = Connection(_successful_result(path_count=1))
+    edit = {"changed_paths": {path}, "previous_file_entries": previous, "changed_field_names": set(changed),
+            "updated_file_entries": {path: {**previous[path], **changed}}, "allow_targeted_identity": False}
+    adapter = _adapter(monkeypatch, connection)
+    if held:
+        with pytest.raises(OrderedCoverSelectionConflict):
+            adapter.validate_structural_tag_edit(**edit)
+    else:
+        adapter.validate_structural_tag_edit(**edit)
+    assert any("as holds_files_beside" in _normalized_sql(sql) for sql, _params in connection.executed)
 
 
 def test_postgres_a_person_giving_a_filled_loose_track_another_album_puts_it_there(monkeypatch):

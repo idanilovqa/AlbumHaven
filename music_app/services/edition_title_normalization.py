@@ -141,6 +141,21 @@ def title_with_edition(title: object, tag: object) -> str:
     return f"{title} ({named})" if title and named and not split_edition(title)[1] else title
 
 
+# The versions named beside the album's own songs: "Deluxe with Live Bonus Disc", "Album + Instrumentals".
+_VERSION_BESIDE = re.compile(r"\b(?:bonus|tracks?|with|incl\w*|plus|and|dis[ck]s?|cds?|dvds?|бонус\w*|трек\w*)\b|[+&/]", re.IGNORECASE)
+_VERSIONS = {"instrumental", "live", "remix", "demo", "acoustic", "orchestral", "voices"}
+
+
+def compared_title(title: object, tag: object) -> str:
+    """The title a release is looked for by: ``title_with_edition``, and the version of the whole album that its edition
+    tag alone names. "Harbour" tagged "Instrumental" is "Harbour (Instrumental)", never the album with its vocals."""
+    title = str(title or "").strip()
+    named = [phrase for phrase in map(str.strip, str(tag or "").split(","))
+             if (versions := _versions_named(phrase) & _VERSIONS) and not versions <= _versions_named(title)
+             and not _names_edition(phrase) and not _VERSION_BESIDE.search(phrase)]
+    return title_with_edition(f"{title} ({', '.join(named)})" if title and named else title, tag)
+
+
 def _meaning(phrase: str) -> set[str]:
     words = set(_words(phrase).split())
     said = {next((same for pattern, same in _SAME_WORDS if pattern.match(word)), word) for word in words} - {""}

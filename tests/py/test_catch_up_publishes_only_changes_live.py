@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from music_app.services import foreground_requests, library_reachability, library_roots
 from music_app.services.library import build_albums_from_file_cache
@@ -30,6 +31,7 @@ class Library:
 
     def __init__(self, fixture, monkeypatch):
         self.fixture = fixture
+        fixture.config["IMAGE_EXTENSIONS"] = {".png"}
         self.root = Path(fixture.roots[0]["path"])
         self.tags: dict[str, dict[str, object]] = {}
         self.read: list[str] = []
@@ -56,6 +58,11 @@ class Library:
                  "release_date": None, "compilation_tag": None, **tags}
         self.tags[entry["path"]] = entry
         return entry["path"]
+
+    def picture(self, relative: str, color: str = "red") -> str:
+        path = self.root / relative
+        Image.new("RGB", (600, 600), color).save(path)
+        return str(path)
 
     def retag(self, path: str, **tags) -> None:
         self.tags[path].update(tags)
@@ -88,7 +95,7 @@ class Library:
                 "albums": """select albums.album_key, albums.title, albums.release_year, albums.cover_path, artists.name
                     from library.local_albums albums left join library.local_artists artists on artists.id = albums.artist_id
                     order by albums.album_key""",
-                "files": """select files.private_path, files.scan_cache_stale, tracks.title, tracks.disc_number,
+                "files": """select files.private_path, files.metadata #>> '{scan_cache,file_entry,cover_path}' as cover_path, files.scan_cache_stale, tracks.title, tracks.disc_number,
                       albums.album_key, files.metadata #>> '{scan_cache,missing_reason}' as missing_reason
                     from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
                     left join library.local_albums albums on albums.id = tracks.album_id order by files.private_path""",
@@ -103,6 +110,12 @@ class Library:
 @pytest.fixture
 def library(watcher_repair_inventory, monkeypatch):  # noqa: F811
     return Library(watcher_repair_inventory, monkeypatch)
+
+
+def _picture_the_shared_folders(library):
+    """A cover beside one disc only, and one image in a folder of two albums."""
+    library.picture("Owner/Two Discs/Disc 1/cover.png")
+    library.picture("Owner/Shared/cover.png", "green")
 
 
 def _change_disc_two(library, paths):
@@ -134,13 +147,25 @@ def _move_an_album(library, paths):
     library.tags[str(target)] = {**library.tags.pop(str(source)), "path": str(target)}
 
 
+def _add_a_cover(library, paths):
+    library.picture(str(Path(paths["other"]).with_name("cover.png").relative_to(library.root)))
+
+
+def _replace_a_cover(library, _paths):
+    library.picture("Owner/Two Discs/Disc 1/cover.png", "blue")
+
+
+def _delete_a_cover(library, _paths):
+    (library.root / "Owner/Two Discs/Disc 1/cover.png").unlink()
+
+
 def _add_an_album(library, _paths):
     library.add("Owner/Added/01.flac", album="Added")
 
 
 @pytest.mark.parametrize("change", [
     _change_disc_two, _move_one_file_into_another_album, _change_one_of_two_albums_in_a_folder, _delete_an_album,
-    _delete_one_disc, _move_an_album, _add_an_album,
+    _delete_one_disc, _move_an_album, _add_an_album, _add_a_cover, _replace_a_cover, _delete_a_cover,
 ], ids=lambda change: change.__name__.strip("_"))
 def test_a_catch_up_leaves_the_library_as_handing_over_everything_would(library, change):
     paths = {
@@ -151,6 +176,7 @@ def test_a_catch_up_leaves_the_library_as_handing_over_everything_would(library,
         "gone": library.add("Owner/Gone/01.flac", album="Gone"),
         "other": library.add("Owner/Other/01.flac", album="Other"),
     }
+    _picture_the_shared_folders(library)
     library.scan()
     before = library.rows()
 
@@ -218,6 +244,12 @@ def test_a_file_that_comes_back_before_the_publication_stays(library, monkeypatc
 def test_a_catch_up_with_nothing_changed_publishes_nothing(library):
     for number in range(4):
         library.add(f"Owner/Album {number}/01.flac", album=f"Album {number}")
+    for name in ("A", "B"):
+        library.add(f"Owner/Shared/{name}.flac", album=f"Shared {name}")
+        library.add(f"Owner/Two Discs/Disc {1 if name == 'A' else 2}/01.flac", album="Two Discs",
+                    disc_number=1 if name == "A" else 2)
+    library.picture("Owner/Album 0/cover.png", "blue")
+    _picture_the_shared_folders(library)
     library.scan()
     before, revision = library.rows(), library.revision()
 

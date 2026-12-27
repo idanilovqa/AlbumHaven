@@ -54,6 +54,15 @@ class DownloadedApkTest {
         assertArrayEquals(apk, target.readBytes())
     }
 
+    /** PR Gates run 52026739266: `update.apk` was refused for its size while Android had finished `update-1.apk`. */
+    @Test
+    fun `a file shorter than the manifest beside the complete one does not hide it`() {
+        downloaded("update.apk", apk.copyOf(1024))
+        downloaded("update-1.apk", apk)
+        assertEquals(whole, take())
+        assertArrayEquals(apk, target.readBytes())
+    }
+
     @Test
     fun `the complete file is taken when nothing has the expected name`() {
         downloaded("update-1.apk", apk)

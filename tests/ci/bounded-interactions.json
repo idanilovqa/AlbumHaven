@@ -11873,6 +11873,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/account_asgi.py#post_end_session",
+      "action": "Serve POST /account/sessions/end",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_end_session:route:POST /account/sessions/end"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#_publish_preview_storage_state",
       "action": "Run publisher _publish_preview_storage_state",
       "entrypoints": [
@@ -12063,13 +12079,13 @@
       "proof": "static"
     },
     {
-      "id": "py:routes/admin_asgi.py#reauthenticate_administrator",
-      "action": "Serve POST /admin/reauthenticate",
+      "id": "py:routes/account_asgi.py#post_confirm_identity",
+      "action": "Check the password of the signed-in person again",
       "entrypoints": [
-        "py:music_app/routes/admin_asgi.py#reauthenticate_administrator:route:POST /admin/reauthenticate"
+        "py:music_app/routes/account_asgi.py#post_confirm_identity:route:POST /account/confirm-identity"
       ],
       "owners": [
-        "music_app/routes/admin_asgi.py"
+        "music_app/routes/account_asgi.py"
       ],
       "rules": [
         "BI-04",

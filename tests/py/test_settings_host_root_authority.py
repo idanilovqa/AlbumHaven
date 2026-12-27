@@ -1,6 +1,7 @@
 """Task 7 root/picker boundary contracts; authored before production changes."""
 import asyncio
 import copy
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ def invoke(endpoint, request, **kwargs):
 
 def context(monkeypatch,tmp_path,*,library=9,relationship=9,host=9,mode='self_hosted',grants=None):
     config={'ALBUM_HAVEN_DEPLOYMENT_MODE':mode,'ALBUM_HAVEN_LIBRARY_BROWSE_BASES':[str(tmp_path)],'_library_root_paths_snapshot':('unchanged',)}
-    actor=SimpleNamespace(account_id=7,current_library_id=library,is_authenticated=True,
+    actor=SimpleNamespace(account_id=7,current_library_id=library,is_authenticated=True,authenticated_at=datetime.now(timezone.utc),
         library_relationships=() if relationship is None else (SimpleNamespace(library_id=relationship),))
     async def resolve(_request):return actor
     monkeypatch.setattr(current_actor_asgi,'current_actor_from_request',resolve)
@@ -225,3 +226,26 @@ def test_a_root_saved_earlier_stays_valid_outside_the_opened_folders(tmp_path):
         with pytest.raises(ValueError):
             library_roots.refuse_new_roots_outside([str(base)],{},outside)
     library_roots.refuse_new_roots_outside([str(base)],{},{'move_policy':{'preferred_main_write_root':'main-library-root-1'}})
+
+
+@pytest.mark.parametrize('submitted,asks',[
+    ({'main_library_roots':[{'path':'new'}]},True),
+    ({'hoarding_library_roots':[]},False),
+    ({'metadata_corrections':'off'},False),
+])
+def test_changing_the_library_folders_asks_for_a_recent_confirmation(monkeypatch,tmp_path,submitted,asks):
+    request,effects,actor=context(monkeypatch,tmp_path)
+    actor.authenticated_at-=timedelta(minutes=11)
+    settings=json.loads(json.dumps(submitted).replace('"new"',json.dumps(str(tmp_path/'new'))))
+    async def body():return {'settings':settings}
+    request.json=body
+    code,answer=invoke(wave.library_settings_write,request)
+    assert (code,answer.get('confirm_identity'))==((403,True) if asks else (200,None))
+    assert any(effect[0]=='save' for effect in effects)!=asks
+
+
+def test_a_folder_written_another_way_is_not_a_change(tmp_path):
+    saved={'main_library_roots':[{'path':str(tmp_path/'music')}]}
+    same={'main_library_roots':[str(tmp_path/'other'/'..'/'music')]}
+    assert not library_roots.changes_root_folders(saved,same)
+    assert library_roots.changes_root_folders(saved,{'main_library_roots':[]})

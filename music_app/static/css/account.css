@@ -50,7 +50,6 @@
 .settings-host .account-main .session strong { display: block; font-size: 12px; }
 .settings-host .account-main .session div span { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
 .settings-host .account-main .session-pill { padding: 5px 9px; border-radius: 999px; color: #7ae0aa; background: #123b2b; font-size: 11px; font-weight: 800; }
-.settings-host .account-main .session-status { color: var(--muted); font-size: 11px; }
 
 @media (max-width: 760px) {
 .settings-host .account-main .form-grid { grid-template-columns: 1fr; }

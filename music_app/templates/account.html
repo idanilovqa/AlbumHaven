@@ -104,7 +104,13 @@
               <strong>{{ session.device_label }}{% if session.current %} · This device{% endif %}</strong>
               <span>{% if session.current %}Active now{% else %}Last active {{ session.last_seen_at.strftime("%b %d, %Y at %I:%M %p") }}{% endif %}</span>
             </div>
-            {% if session.current %}<span class="session-pill">Current</span>{% else %}<span class="session-status">Active</span>{% endif %}
+            {% if session.current %}<span class="session-pill">Current</span>{% else %}
+            <form method="post" action="/account/sessions/end">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="session_id" value="{{ session.session_id }}">
+              {{ ui_button('Sign out', size='small', type='submit', aria_label='Sign out ' ~ session.device_label) }}
+            </form>
+            {% endif %}
           </article>
           {% endfor %}
         </div>

@@ -13,7 +13,12 @@ import hmac
 from typing import Any
 import unicodedata
 
-from music_app.services.auth_config import SESSION_ABSOLUTE_SECONDS, SESSION_IDLE_SECONDS
+from music_app.services.auth_config import (
+    ADMINISTRATOR_SESSION_ABSOLUTE,
+    ADMINISTRATOR_SESSION_IDLE,
+    SESSION_ABSOLUTE_SECONDS,
+    SESSION_IDLE_SECONDS,
+)
 from music_app.services.auth_tokens import (
     IssuedOpaqueToken,
     hash_opaque_token,
@@ -36,13 +41,32 @@ _RESOLVED_COLUMNS = (
     "revoked_at",
     "revocation_reason",
     "user_agent",
+    "is_administrator",
 )
+# Read with the session, so a permission given or taken away counts at the next request.
+IS_ADMINISTRATOR_SQL = """(
+                 exists (select 1 from app.bootstrap_owners owner
+                         where owner.account_id = a.id and owner.owner_key = 'local-bootstrap-owner')
+                 or exists (select 1 from app.capabilities held
+                            where held.account_id = a.id and held.capability_key = 'capability.admin'
+                              and held.revoked_at is null)
+               ) as is_administrator"""
+
+
+def session_ends(row: Mapping[str, object]) -> tuple[datetime, datetime]:
+    """When a stored session ends without activity, and at the latest."""
+    idle, absolute = _datetime_field(row, "idle_expires_at"), _datetime_field(row, "absolute_expires_at")
+    if row.get("is_administrator") is True:
+        absolute = min(absolute, _datetime_field(row, "created_at") + ADMINISTRATOR_SESSION_ABSOLUTE)
+        idle = min(idle, _datetime_field(row, "last_seen_at") + ADMINISTRATOR_SESSION_IDLE, absolute)
+    return idle, absolute
 
 
 class SessionRevocationReason(str, Enum):
     LOGOUT = "logout"
     PASSWORD_RESET = "password_reset"
     PASSWORD_CHANGE = "password_change"
+    SIGNED_OUT_REMOTELY = "signed_out_remotely"
     ACCOUNT_DISABLED = "account_disabled"
     ADMIN_REVOKE = "admin_revoke"
     SESSION_CAP = "session_cap"
@@ -306,16 +330,16 @@ class PostgresAuthSessionService:
                 or payload.get("revoked_at") is not None
             ):
                 return None
-            idle_expiry = _datetime_field(payload, "idle_expires_at")
-            absolute_expiry = _datetime_field(payload, "absolute_expires_at")
+            idle_expiry, absolute_expiry = session_ends(payload)
             if now >= idle_expiry or now >= absolute_expiry:
                 return None
 
             if now - last_seen >= timedelta(seconds=self._activity_seconds):
                 last_seen = now
-                idle_expiry = min(
-                    now + timedelta(seconds=self._idle_seconds), absolute_expiry
-                )
+                idle = timedelta(seconds=self._idle_seconds)
+                if payload.get("is_administrator") is True:
+                    idle = min(idle, ADMINISTRATOR_SESSION_IDLE)
+                idle_expiry = min(now + idle, absolute_expiry)
                 _execute(active_connection,
                     """
                     update app.account_sessions
@@ -575,12 +599,12 @@ def _discover_and_lock_session(
 
     locked_rows = _fetchall(
         connection,
-        """
+        f"""
         select s.id as session_id, s.account_id,
                a.is_active, a.disabled_at, s.created_at,
                s.authenticated_at, s.last_seen_at, s.idle_expires_at,
                s.absolute_expires_at, s.revoked_at,
-               s.revocation_reason, s.user_agent
+               s.revocation_reason, s.user_agent, {IS_ADMINISTRATOR_SQL}
         from app.account_sessions s
         join app.accounts a on a.id = s.account_id
         where s.session_token_hash = %s
@@ -600,12 +624,12 @@ def _discover_session(
 ) -> Mapping[str, object] | None:
     rows = _fetchall(
         connection,
-        """
+        f"""
         select s.id as session_id, s.account_id,
                a.is_active, a.disabled_at, s.created_at,
                s.authenticated_at, s.last_seen_at, s.idle_expires_at,
                s.absolute_expires_at, s.revoked_at,
-               s.revocation_reason, s.user_agent
+               s.revocation_reason, s.user_agent, {IS_ADMINISTRATOR_SQL}
         from app.account_sessions s
         join app.accounts a on a.id = s.account_id
         where s.session_token_hash = %s

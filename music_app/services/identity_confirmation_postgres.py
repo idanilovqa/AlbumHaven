@@ -1,4 +1,4 @@
-"""Recent-auth refresh for sensitive administrator actions."""
+"""Checks the password of a signed-in person again before a sensitive action, on their current session."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from music_app.services.postgres_connections import leased_connection as _leased
 _REQUEST_REFERENCE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
-class AdminReauthenticationOutcome(str, Enum):
+class IdentityConfirmationOutcome(str, Enum):
     SUCCESS = "success"
     INVALID = "invalid"
     STALE = "stale"
@@ -37,7 +37,7 @@ class _Snapshot:
     credential_version: int
 
 
-class PostgresAdminReauthenticationService:
+class PostgresIdentityConfirmationService:
     def __init__(
         self,
         config: Mapping[str, object] | None,
@@ -55,14 +55,14 @@ class PostgresAdminReauthenticationService:
         ).strip()
         argon2 = payload.get("argon2")
         if not self._database_url or not isinstance(argon2, Mapping):
-            raise RuntimeError("Administrator reauthentication is not configured.")
+            raise RuntimeError("Identity confirmation is not configured.")
         policy_version = payload.get("argon2_policy_version")
         if isinstance(policy_version, bool) or not isinstance(policy_version, int) or policy_version < 1:
-            raise ValueError("Administrator reauthentication policy is invalid.")
+            raise ValueError("Identity confirmation policy is invalid.")
         if not callable(verifier) or not callable(
             getattr(audit_repository, "append_in_transaction", None)
         ):
-            raise TypeError("Administrator reauthentication provider is invalid.")
+            raise TypeError("Identity confirmation provider is invalid.")
         self._argon2 = dict(argon2)
         self._policy_version = policy_version
         self._connect = connect or _connect
@@ -73,29 +73,29 @@ class PostgresAdminReauthenticationService:
             payload, connect=self._connect, clock=self._clock)
         self._semaphore = verification_semaphore or shared_verification_capacity(payload)
 
-    def reauthenticate(
+    def confirm(
         self,
         *,
         account_id: object,
         session_id: object,
         password: object,
         request_ref: object,
-    ) -> AdminReauthenticationOutcome:
+    ) -> IdentityConfirmationOutcome:
         account = _positive_id(account_id)
         session = _positive_id(session_id)
         reference = _request_ref(request_ref)
         now = _aware_utc(self._clock())
         if not isinstance(password, str):
-            return AdminReauthenticationOutcome.INVALID
+            return IdentityConfirmationOutcome.INVALID
         snapshot = self._snapshot(account)
         if snapshot is None:
-            return AdminReauthenticationOutcome.STALE
+            return IdentityConfirmationOutcome.STALE
         reservation = self._attempts.reserve(snapshot.username)
         if reservation is None:
-            return AdminReauthenticationOutcome.INVALID
+            return IdentityConfirmationOutcome.INVALID
         if not self._semaphore.acquire(blocking=False):
             self._attempts.finalize(reservation, successful=False)
-            return AdminReauthenticationOutcome.INVALID
+            return IdentityConfirmationOutcome.INVALID
         try:
             try:
                 verification = self._verifier(
@@ -115,12 +115,12 @@ class PostgresAdminReauthenticationService:
                 self._append_audit(
                     connection,
                     outcome=SecurityAuditOutcome.INVALID,
-                    reason=CredentialAuditReason.ADMINISTRATOR_REAUTHENTICATION_INVALID,
+                    reason=CredentialAuditReason.IDENTITY_CONFIRMATION_INVALID,
                     account_id=account,
                     request_ref=reference,
                     occurred_at=now,
                 )
-            return AdminReauthenticationOutcome.INVALID
+            return IdentityConfirmationOutcome.INVALID
         try:
             with self._operation() as connection:
                 locked = connection.execute(
@@ -144,7 +144,7 @@ class PostgresAdminReauthenticationService:
                     (session, now, now, account),
                 ).fetchall()
                 if len(locked) != 1 or not isinstance(locked[0], Mapping):
-                    return AdminReauthenticationOutcome.STALE
+                    return IdentityConfirmationOutcome.STALE
                 row = locked[0]
                 now = _aware_utc(self._clock())
                 if not (
@@ -156,7 +156,7 @@ class PostgresAdminReauthenticationService:
                     and _aware_utc(row.get("idle_expires_at")) > now
                     and _aware_utc(row.get("absolute_expires_at")) > now
                 ):
-                    return AdminReauthenticationOutcome.STALE
+                    return IdentityConfirmationOutcome.STALE
                 connection.execute(
                     """
                     update app.account_sessions
@@ -168,14 +168,14 @@ class PostgresAdminReauthenticationService:
                 self._append_audit(
                     connection,
                     outcome=SecurityAuditOutcome.SUCCESS,
-                    reason=CredentialAuditReason.ADMINISTRATOR_REAUTHENTICATED,
+                    reason=CredentialAuditReason.IDENTITY_CONFIRMED,
                     account_id=account,
                     request_ref=reference,
                     occurred_at=now,
                 )
-            return AdminReauthenticationOutcome.SUCCESS
+            return IdentityConfirmationOutcome.SUCCESS
         except Exception:
-            raise RuntimeError("Administrator reauthentication persistence failed.") from None
+            raise RuntimeError("Identity confirmation persistence failed.") from None
 
     def _snapshot(self, account_id: int) -> _Snapshot | None:
         with self._operation() as connection:
@@ -241,19 +241,19 @@ class PostgresAdminReauthenticationService:
 
 def _positive_id(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError("Administrator reauthentication reference is invalid.")
+        raise ValueError("Identity confirmation reference is invalid.")
     return value
 
 
 def _request_ref(value: object) -> str:
     if not isinstance(value, str) or _REQUEST_REFERENCE.fullmatch(value) is None:
-        raise ValueError("Administrator reauthentication request reference is invalid.")
+        raise ValueError("Identity confirmation request reference is invalid.")
     return value
 
 
 def _aware_utc(value: object) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None:
-        raise RuntimeError("Administrator reauthentication clock is invalid.")
+        raise RuntimeError("Identity confirmation clock is invalid.")
     return value.astimezone(timezone.utc)
 
 

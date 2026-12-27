@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime, timezone
+import json
 import re
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from fastapi import FastAPI
@@ -14,6 +16,7 @@ from music_app.services.auth_profile_password_postgres import (
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.auth_tokens import issue_opaque_token
 from music_app.services.current_actor import ActorState, CurrentActor
+from tests.py.asgi_testing import run_asgi_request
 
 
 NOW = datetime(2026, 8, 31, 21, 0, tzinfo=timezone.utc)
@@ -24,6 +27,10 @@ class Service:
         self.profile_calls = []
         self.password_calls = []
         self.dismiss_calls = []
+        self.ended = []
+
+    def end_session(self, **kwargs):
+        self.ended.append(kwargs)
 
     def load_profile(self, **kwargs):
         self.profile_calls.append(kwargs)
@@ -251,7 +258,7 @@ def test_account_suggestion_dismissal_is_a_separate_csrf_protected_action():
     assert service.dismiss_calls[0]["account_id"] == 41
 
 
-@pytest.mark.parametrize("path", ["/account/password", "/account/password-suggestion/dismiss"])
+@pytest.mark.parametrize("path", ["/account/password", "/account/password-suggestion/dismiss", "/account/sessions/end"])
 @pytest.mark.parametrize("failure", ["missing", "invalid", "other-session", "foreign-origin"])
 def test_account_forms_reject_invalid_csrf_or_origin_without_mutation(path, failure):
     app, service = _app()
@@ -266,6 +273,8 @@ def test_account_forms_reject_invalid_csrf_or_origin_without_mutation(path, fail
     if path == "/account/password":
         payload.update(current_password="current secret", new_password="new private passphrase",
                        confirm_password="new private passphrase")
+    if path == "/account/sessions/end":
+        payload["session_id"] = "12"
     if failure == "missing":
         payload.pop("csrf_token")
     status, _headers, _body = _request(
@@ -275,6 +284,21 @@ def test_account_forms_reject_invalid_csrf_or_origin_without_mutation(path, fail
     assert status == 400
     assert service.password_calls == []
     assert service.dismiss_calls == []
+    assert service.ended == []
+
+
+def test_each_other_device_has_its_own_sign_out_button():
+    app, service = _app()
+    session = _session()
+
+    _status, _headers, body = _request(app, "GET", "/account", session=session)
+    status, headers, _body = _request(app, "POST", "/account/sessions/end", session=session, data={
+        "csrf_token": issue_session_csrf(session, app.state.auth_policy_config), "session_id": "12"})
+
+    assert body.count('action="/account/sessions/end"') == 1, "never for the device in use"
+    assert 'name="session_id" value="12"' in body and 'aria-label="Sign out Android"' in body
+    assert (status, headers["location"]) == (303, "/account#active-sessions")
+    assert [(call["account_id"], call["current_session_id"], call["session_id"]) for call in service.ended] == [(41, 11, 12)]
 
 
 def test_account_password_confirmation_mismatch_never_reaches_mutation():
@@ -327,3 +351,27 @@ def test_account_password_screening_unavailable_says_so_instead_of_rejecting_the
     assert "Choose a long, unique password" not in body
     assert 'data-on-page-alert="warning"' in body
     assert "private screening detail" not in body and "new private passphrase" not in body
+
+
+@pytest.mark.parametrize(("outcome", "status", "answer"), [
+    ("SUCCESS", 200, {"confirmed": True}),
+    ("INVALID", 403, {"detail": "The password was not accepted."}),
+    ("STALE", 409, {"detail": "Your sign-in changed. Sign in again."}),
+])
+def test_a_signed_in_person_confirms_it_is_them_with_their_own_password(outcome, status, answer):
+    from music_app.services.identity_confirmation_postgres import IdentityConfirmationOutcome
+
+    app, _service = _app()
+    calls = []
+
+    def confirm(**kwargs):
+        calls.append(kwargs)
+        return IdentityConfirmationOutcome[outcome]
+
+    app.state.identity_confirmation_service = SimpleNamespace(confirm=confirm)
+    response = run_asgi_request(app, "POST", "/account/confirm-identity", json_body={"password": "fixture password"})
+
+    assert (response[0], json.loads(response[2])) == (status, answer)
+    assert (calls[0]["account_id"], calls[0]["session_id"], calls[0]["password"]) == (41, 11, "fixture password")
+    assert run_asgi_request(app, "POST", "/account/confirm-identity", json_body={"password": 1})[0] == 400
+    assert len(calls) == 1

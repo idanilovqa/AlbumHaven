@@ -33,6 +33,9 @@ class Transaction:
 
 
 class Connection:
+    session = {"created_at": NOW - timedelta(days=1), "idle_expires_at": NOW + timedelta(days=20),
+               "absolute_expires_at": NOW + timedelta(days=80), "is_administrator": True}
+
     def __init__(self, *, current=True):
         self.current = current
         self.events = []
@@ -82,9 +85,12 @@ class Connection:
                 "absolute_expires_at": NOW + timedelta(days=1)} for identity in (11, 12, 13)) if self.current else ())
         if "from app.account_sessions" in statement and "last_seen_at" in statement:
             return Cursor((
-                {"id": 11, "user_agent": "Current browser", "last_seen_at": NOW},
-                {"id": 12, "user_agent": "Android", "last_seen_at": NOW},
+                {**self.session, "id": 11, "user_agent": "Current browser", "last_seen_at": NOW},
+                {**self.session, "id": 12, "user_agent": "Android", "last_seen_at": NOW},
+                {**self.session, "id": 13, "user_agent": "Android", "last_seen_at": NOW - timedelta(hours=13)},
             ) if self.current else ())
+        if statement.startswith("update app.account_sessions") and "returning id" in statement:
+            return Cursor(({"id": 12},) if self.current else ())
         return Cursor()
 
 
@@ -322,3 +328,17 @@ def test_password_change_never_reports_success_after_stale_or_failed_transaction
         with pytest.raises(RuntimeError):
             _change(_service(connection, audit))
         assert connection.events[-1] == "rollback"
+
+
+@pytest.mark.parametrize("still_signed_in", [True, False])
+def test_signing_out_one_device_ends_only_that_session_of_this_account(still_signed_in):
+    connection, audit = Connection(current=still_signed_in), Audit()
+
+    _service(connection, audit).end_session(
+        account_id=41, current_session_id=11, session_id=12, request_ref="end-one")
+
+    writes = [(sql, params) for sql, params in connection.operations if sql.startswith("update ")]
+    assert len(writes) == 1
+    assert "where id = %s and account_id = %s and id <> %s and revoked_at is null" in writes[0][0]
+    assert writes[0][1] == (NOW, "signed_out_remotely", 12, 41, 11)
+    assert [call["reason"].value for call in audit.calls] == (["session_ended"] if still_signed_in else [])

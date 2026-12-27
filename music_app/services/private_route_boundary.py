@@ -43,7 +43,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/admin/accounts/{account_id}/password-reset"): "accounts.password_reset.send",
     ("POST", "/admin/accounts/{account_id}/invitation/copy"): "accounts.invitation.copy",
     ("POST", "/admin/accounts/{account_id}/invitation/send"): "accounts.invitation.send",
-    ("POST", "/admin/reauthenticate"): "accounts.reauthenticate",
     ("GET", "/admin/server"): "system.preview_storage.read",
     ("GET", "/admin/server/preview-storage"): "system.preview_storage.read",
     ("PUT", "/admin/server/preview-storage"): "system.preview_storage.manage",
@@ -58,8 +57,10 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/account/appearance"): "account.self.appearance.write",
     ("GET", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.read",
     ("PUT", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.update",
+    ("POST", "/account/confirm-identity"): "account.self.identity.confirm",
     ("POST", "/account/password"): "account.self.password.change",
     ("POST", "/account/password-suggestion/dismiss"): "account.self.password_suggestion.dismiss",
+    ("POST", "/account/sessions/end"): "account.self.sessions.revoke",
     ("GET", "/"): "app.shell.read",
     # Same app shell as "/"; reloading a gallery or Loose Tracks address must not need more.
     ("GET", "/albums"): "app.shell.read",
@@ -522,6 +523,7 @@ def csrf_mode_for_route(method: str, route_path: str) -> str:
         "/logout",
         "/account/password",
         "/account/password-suggestion/dismiss",
+        "/account/sessions/end",
         "/playback/state/handoff",
     }:
         return "route_form"

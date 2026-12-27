@@ -27,7 +27,7 @@ function load(cookie = '__Host-album_haven_csrf=csrf-value', fetchImpl = null) {
   const context = { window, document: { cookie }, URL, Headers };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
-  return { window, calls, document: context.document };
+  return { window, calls, context, document: context.document };
 }
 
 // A fetch body the browser would leave waiting until the page reads it.
@@ -232,4 +232,62 @@ test('a write refused for a stale token is retried once with the token the refus
   const still = load(undefined, async () => refused('CSRF validation failed.'));
   assert.equal((await still.window.fetch('/x', { method: 'POST' })).status, 403);
   assert.equal(still.calls.length, 2, 'retried once, never more');
+});
+
+function refused(body) {
+  return new Response(JSON.stringify(body), { status: 403 });
+}
+
+// The dialog is the shared one; here it only runs what the wrapper gave it with a typed password.
+function loadWithDialog(fetchImpl, typed) {
+  const shown = [];
+  const loaded = load(undefined, fetchImpl);
+  loaded.context.showAppFormDialog = async (options) => {
+    shown.push({ title: options.title, writes: loaded.window.albumHavenWritesInFlight });
+    if (typed === null) return null;
+    return options.onSubmit({ querySelector: () => ({ value: typed }) });
+  };
+  return { ...loaded, shown };
+}
+
+test('a change that asks for a confirmation is sent again after the password was accepted', async () => {
+  let confirmed = false;
+  const { window, calls, shown } = loadWithDialog(async (url) => {
+    if (url === '/account/confirm-identity') { confirmed = true; return new Response('{"confirmed":true}'); }
+    return confirmed ? new Response('{"updated":true}') : refused({ confirm_identity: true });
+  }, 'typed password');
+
+  const response = await window.fetch('/admin/accounts/41', { method: 'PATCH', body: '{"is_active":true}' });
+
+  assert.deepEqual(await response.json(), { updated: true });
+  assert.deepEqual(shown, [{ title: 'Confirm it\u2019s you', writes: 0 }], 'live changes do not wait for the person');
+  assert.deepEqual(calls.map(([url]) => url), ['/admin/accounts/41', '/account/confirm-identity', '/admin/accounts/41']);
+  assert.equal(calls[1][1].body, '{"password":"typed password"}');
+  assert.equal(calls[2][1].body, '{"is_active":true}');
+});
+
+test('a cancelled confirmation leaves the refused answer and sends nothing more', async () => {
+  const { window, calls } = loadWithDialog(async () => refused({ detail: 'Confirm it\'s you to continue.', confirm_identity: true }), null);
+
+  const response = await window.fetch('/library-settings', { method: 'POST', body: '{}' });
+
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).detail, "Confirm it's you to continue.");
+  assert.equal(calls.length, 1);
+});
+
+test('a wrong password is said in the dialog and the change is not sent again', async () => {
+  const { window, calls } = loadWithDialog(async (url) => refused(
+    url === '/account/confirm-identity' ? { detail: 'The password was not accepted.' } : { confirm_identity: true },
+  ), 'wrong');
+
+  await assert.rejects(window.fetch('/library-settings', { method: 'POST', body: '{}' }), /The password was not accepted/);
+  assert.equal(calls.length, 2);
+});
+
+test('any other refusal opens no dialog', async () => {
+  const { window, shown } = loadWithDialog(async () => refused({ detail: 'Action not permitted.' }), 'typed');
+
+  assert.equal((await window.fetch('/admin/accounts/41', { method: 'PATCH' })).status, 403);
+  assert.deepEqual(shown, []);
 });

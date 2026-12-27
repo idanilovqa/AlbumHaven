@@ -49,9 +49,10 @@ class CredentialAuditReason(str, Enum):
     PASSWORD_CHANGED = "password_changed"
     CURRENT_PASSWORD_INVALID = "current_password_invalid"
     SUGGESTION_DISMISSED = "suggestion_dismissed"
-    ADMINISTRATOR_REAUTHENTICATED = "administrator_reauthenticated"
-    ADMINISTRATOR_REAUTHENTICATION_INVALID = "administrator_reauthentication_invalid"
+    IDENTITY_CONFIRMED = "identity_confirmed"
+    IDENTITY_CONFIRMATION_INVALID = "identity_confirmation_invalid"
     BREAK_GLASS_RESET = "break_glass_reset"
+    SESSION_ENDED = "session_ended"
 
 
 class InvitationAuditReason(str, Enum):
@@ -92,14 +93,15 @@ _CREDENTIAL_REASON_MATRIX = {
         {
             CredentialAuditReason.PASSWORD_CHANGED,
             CredentialAuditReason.SUGGESTION_DISMISSED,
-            CredentialAuditReason.ADMINISTRATOR_REAUTHENTICATED,
+            CredentialAuditReason.IDENTITY_CONFIRMED,
             CredentialAuditReason.BREAK_GLASS_RESET,
+            CredentialAuditReason.SESSION_ENDED,
         }
     ),
     SecurityAuditOutcome.INVALID: frozenset(
         {
             CredentialAuditReason.CURRENT_PASSWORD_INVALID,
-            CredentialAuditReason.ADMINISTRATOR_REAUTHENTICATION_INVALID,
+            CredentialAuditReason.IDENTITY_CONFIRMATION_INVALID,
         }
     ),
     SecurityAuditOutcome.THROTTLED: frozenset(),

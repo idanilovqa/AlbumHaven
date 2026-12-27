@@ -198,6 +198,8 @@ class Connection:
         if "select id from locked_accounts" in statement:
             self.locked = True
             return Result()
+        if "as holds_everything" in statement:
+            return Result([dict(holds_everything=True, capability_keys=[])])
         if "as current_capability_keys" in statement:
             assert self.locked, "Grant check must start after the ordered account lock statement"
             assert "admin_grant.revoked_at is null" in statement
@@ -208,7 +210,7 @@ class Connection:
                 target_is_bootstrap_owner=False, current_capability_keys=self.keys,
                 access_assignment=self.assignment)])
         if "from app.account_sessions" in statement:
-            return Result([dict(id=11, account_id=7, authenticated_at=NOW-timedelta(days=5),
+            return Result([dict(id=11, account_id=7, authenticated_at=NOW-timedelta(minutes=9),
                 idle_expires_at=NOW if self.session_failure == "expired-session" else NOW+timedelta(hours=1),
                 absolute_expires_at=NOW+timedelta(days=1), revoked_at=NOW if self.session_failure == "revoked-session" else None)])
         return Result()

@@ -67,7 +67,9 @@ class PostgresCurrentActorResolver:
                 return CurrentActor.anonymous()
             if not isinstance(session, ResolvedBrowserSession):
                 raise RuntimeError("Current actor session context is invalid.")
-            actor = self._actor(connection, session.account_id, session.session_id, session.authenticated_at)
+            actor = self._actor(
+                connection, session.account_id, session.session_id, session.authenticated_at, session.idle_expires_at,
+            )
             playback_timing.mark_step("refresh_actor_ms", started_at)
         if actor is None:
             raise RuntimeError("Current actor context is invalid.")
@@ -76,11 +78,13 @@ class PostgresCurrentActorResolver:
     def resolve_account(self, account_id: int) -> CurrentActor:
         """The actor a cookie-less link names: that account's current standing, without a session."""
         with self._connect(self._database_url) as connection:
-            actor = self._actor(connection, account_id, None, None)
+            actor = self._actor(connection, account_id)
         return actor or CurrentActor.anonymous()
 
     @staticmethod
-    def _actor(connection, expected_account_id, session_id, authenticated_at) -> CurrentActor | None:
+    def _actor(
+        connection, expected_account_id, session_id=None, authenticated_at=None, session_expires_at=None,
+    ) -> CurrentActor | None:
         rows = connection.execute(
             """
             select app.accounts.id as account_id,
@@ -174,6 +178,7 @@ class PostgresCurrentActorResolver:
             username_display=_required_text(payload.get("username_display"), "username"),
             display_name=_required_text(payload.get("display_name"), "display name"),
             authenticated_at=authenticated_at,
+            session_expires_at=session_expires_at,
             is_bootstrap_owner=payload.get("is_bootstrap_owner") is True,
             current_library_id=current_library_id,
             library_relationships=relationships,

@@ -41,6 +41,37 @@
     }
   };
 
+  // The password goes to the server once, from this dialog; nothing keeps it. False when the person cancels.
+  const confirmIdentity = () => {
+    if (typeof showAppFormDialog !== 'function') return Promise.resolve(false);
+    return showAppFormDialog({
+      title: 'Confirm it\u2019s you',
+      description: 'This change asks for your password when you last confirmed over 10 minutes ago.',
+      contentHtml: '<label class="identity-confirmation-field"><span>Current password</span>'
+        + '<input type="password" name="password" autocomplete="current-password" required></label>',
+      submitLabel: 'Confirm',
+      onMount(content) {
+        content.querySelector('input').addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          document.getElementById('app-form-submit').click();
+        });
+      },
+      async onSubmit(content) {
+        const password = content.querySelector('input').value;
+        if (!password) throw new Error('Enter your current password.');
+        const response = await window.fetch('/account/confirm-identity', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        if (response.ok) return true;
+        const refused = await response.json().catch(() => null);
+        throw new Error(refused?.detail || 'This could not be checked. Try again shortly.');
+      },
+    }).then(Boolean);
+  };
+
   window.fetch = (input, init) => {
     const requestInit = init && typeof init === 'object' ? init : undefined;
     const method = String(requestInit?.method || input?.method || 'GET').toUpperCase();
@@ -72,13 +103,21 @@
     // A Request input or a streamed body cannot be sent twice.
     const replayable = !(typeof Request === 'function' && input instanceof Request)
       && !(typeof ReadableStream === 'function' && requestInit?.body instanceof ReadableStream);
+    const refusal = (response) => (
+      replayable && response?.status === 403 && typeof response.clone === 'function'
+        ? response.clone().json().catch(() => null) : null
+    );
     // Live change events wait while this tab's own writes are in flight, including the one retry.
-    window.albumHavenWritesInFlight = Number(window.albumHavenWritesInFlight || 0) + 1;
-    const settle = () => { window.albumHavenWritesInFlight -= 1; };
-    return send().then(async (response) => {
-      if (!replayable || response?.status !== 403 || typeof response.clone !== 'function') return response;
-      const detail = await response.clone().json().then((data) => data?.detail, () => null);
-      return detail === 'CSRF validation failed.' ? send() : response;
-    }).finally(settle);
+    const write = () => {
+      window.albumHavenWritesInFlight = Number(window.albumHavenWritesInFlight || 0) + 1;
+      const settle = () => { window.albumHavenWritesInFlight -= 1; };
+      return send().then(async (response) => (
+        (await refusal(response))?.detail === 'CSRF validation failed.' ? send() : response
+      )).finally(settle);
+    };
+    // A change that needs a recent confirmation was refused before any work: ask, then send it again once.
+    return write().then(async (response) => (
+      (await refusal(response))?.confirm_identity === true && await confirmIdentity() ? write() : response
+    ));
   };
 })();

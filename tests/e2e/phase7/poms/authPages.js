@@ -112,8 +112,7 @@ export class MembersPage {
     this.libraryAccess = page.getByRole('checkbox', { name: 'Current library access', exact: true });
     this.saveChanges = page.getByRole('button', { name: 'Save changes', exact: true });
     this.adminForm = page.locator('[data-admin-account-form]');
-    this.reauthPassword = page.locator('[data-reauth-password]');
-    this.reauthPanel = page.locator('[data-reauth-panel]');
+    this.confirmIdentity = page.getByRole('dialog', { name: 'Confirm it\u2019s you', exact: true });
     this.openActionMenus = page.locator('[data-member-menu]:not([hidden])');
   }
 
@@ -151,6 +150,11 @@ export class MembersPage {
     await expect(this.savedStatus).toHaveText('Changes saved.');
     await expect(this.page).toHaveURL(address);
     await expect(this.saveChanges).toBeEnabled();
+  }
+
+  async confirmIdentityWith(password) {
+    await this.confirmIdentity.getByLabel('Current password', { exact: true }).fill(password);
+    await this.confirmIdentity.getByRole('button', { name: 'Confirm', exact: true }).click();
   }
 
   async submitAccountChanges() {

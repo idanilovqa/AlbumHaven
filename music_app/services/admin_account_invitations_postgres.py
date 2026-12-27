@@ -269,7 +269,7 @@ def _rotate_invitation_in_transaction(
     if len(rows) != 1 or not isinstance(rows[0], Mapping):
         raise PermissionError("Managed account invitation is not permitted.")
     now = lock_current_actor_session(connection, actor_account_id=actor_account_id,
-        actor_session_id=actor_session_id, clock=clock)
+        actor_session_id=actor_session_id, clock=clock, require_recent_auth=True)
     account = rows[0]
     recipient = _required_text(account.get("contact_email"))
     username = _required_text(account.get("username_display"))

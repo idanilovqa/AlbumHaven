@@ -23,6 +23,7 @@ from music_app.services.auth_passwords import (
     hash_password,
     verify_password,
 )
+from music_app.services.auth_sessions_postgres import IS_ADMINISTRATOR_SQL, SessionRevocationReason, session_ends
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
 
 
@@ -151,16 +152,19 @@ class PostgresProfilePasswordService:
                     (account_id,),
                 ).fetchall()
                 sessions = connection.execute(
-                    """
-                    select id, user_agent, last_seen_at
-                    from app.account_sessions
-                    where account_id = %s and revoked_at is null
-                      and idle_expires_at > %s and absolute_expires_at > %s
-                    order by case when id = %s then 0 else 1 end,
-                             last_seen_at desc, id
+                    f"""
+                    select s.id, s.user_agent, s.last_seen_at, s.created_at,
+                           s.idle_expires_at, s.absolute_expires_at, {IS_ADMINISTRATOR_SQL}
+                    from app.account_sessions s
+                    join app.accounts a on a.id = s.account_id
+                    where s.account_id = %s and s.revoked_at is null
+                      and s.idle_expires_at > %s and s.absolute_expires_at > %s
+                    order by case when s.id = %s then 0 else 1 end,
+                             s.last_seen_at desc, s.id
                     """,
                     (account_id, now, now, current_session_id),
                 ).fetchall()
+                sessions = [item for item in sessions if min(session_ends(item)) > now]
             if len(accounts) != 1:
                 return None
             account = _row(accounts[0], ("username_display", "administrator_set"))
@@ -332,6 +336,33 @@ class PostgresProfilePasswordService:
             raise
         except Exception:
             raise RuntimeError("Profile password persistence failed.") from None
+
+    def end_session(
+        self, *, account_id: object, current_session_id: object, session_id: object, request_ref: object,
+    ) -> None:
+        """Signs out one other device of this account; one that already ended stays as it is."""
+        account_id = _positive_integer(account_id, "account id")
+        current_session_id = _positive_integer(current_session_id, "session id")
+        session_id = _positive_integer(session_id, "session id")
+        request_ref = _request_ref(request_ref)
+        now = _aware_utc(self._clock())
+        try:
+            with self._operation() as connection:
+                ended = connection.execute(
+                    """
+                    update app.account_sessions set revoked_at = %s, revocation_reason = %s
+                    where id = %s and account_id = %s and id <> %s and revoked_at is null
+                    returning id
+                    """,
+                    (now, SessionRevocationReason.SIGNED_OUT_REMOTELY.value, session_id, account_id, current_session_id),
+                ).fetchall()
+                if ended:
+                    self._append_audit(
+                        connection, outcome=SecurityAuditOutcome.SUCCESS, reason=CredentialAuditReason.SESSION_ENDED,
+                        account_id=account_id, request_ref=request_ref, now=now,
+                    )
+        except Exception:
+            raise RuntimeError("Profile session persistence failed.") from None
 
     def dismiss_suggestion(
         self,

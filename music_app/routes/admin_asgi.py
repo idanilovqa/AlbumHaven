@@ -27,19 +27,17 @@ from music_app.services.admin_account_invitations_postgres import (
 )
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
+from music_app.services.admin_authority import GrantBeyondOwnAccess
 from music_app.services.admin_members_postgres import PostgresAdminMembersService
 from music_app.services.admin_member_mutation_postgres import (
     DestructiveConfirmationRequired,
     PostgresAdminMemberMutationService,
     RecentAuthenticationRequired,
 )
-from music_app.services.admin_reauthentication_postgres import (
-    AdminReauthenticationOutcome,
-    PostgresAdminReauthenticationService,
-)
 from music_app.services.admin_mail_actions_postgres import (
     PostgresAdminMailActionService,
 )
+from music_app.services.identity_confirmation import IdentityConfirmationRequired, confirmation_required
 from music_app.services.policy_asgi import allowed_actions_for_request, can_browse_server_folders
 from music_app.services.capability_assignments import AssignmentConflict, assignment_editor, member_role_label
 from music_app.services.generated_preview_storage import (
@@ -116,7 +114,6 @@ _ADMIN_ACTIONS = (
     "accounts.password_reset.send",
     "accounts.invitation.copy",
     "accounts.invitation.send",
-    "accounts.reauthenticate",
     "system.preview_storage.read",
     "system.preview_storage.manage",
     "system.preview_storage.cancel",
@@ -415,10 +412,14 @@ async def update_managed_account(request: Request, account_id: int) -> Response:
         )
     except AssignmentConflict as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409)
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
     except DestructiveConfirmationRequired:
         return JSONResponse({"detail": "Explicit confirmation is required."}, status_code=409)
+    except GrantBeyondOwnAccess as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=403)
     except PermissionError:
         return JSONResponse({"detail": "Action not permitted."}, status_code=403)
     except ValueError:
@@ -447,6 +448,8 @@ async def revoke_managed_account_sessions(request: Request, account_id: int) -> 
             confirmed=payload["confirmed"],
             request_ref=uuid4().hex,
         )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
     except DestructiveConfirmationRequired:
@@ -512,6 +515,8 @@ async def copy_managed_account_invitation(
             target_account_id=account_id,
             request_ref=uuid4().hex,
         )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse(
             {"detail": "Session expired. Sign in again."}, status_code=401
@@ -562,6 +567,8 @@ async def send_managed_account_invitation(
             target_account_id=account_id,
             request_ref=uuid4().hex,
         )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse(
             {"detail": "Session expired. Sign in again."}, status_code=401
@@ -581,31 +588,6 @@ async def send_managed_account_invitation(
     return JSONResponse(
         {"accepted": True}, status_code=202, background=background_tasks
     )
-
-
-@router.post("/admin/reauthenticate")
-async def reauthenticate_administrator(request: Request) -> Response:
-    payload = await _password_payload(request)
-    if payload is None:
-        return JSONResponse({"detail": "Reauthentication failed."}, status_code=400)
-    actor = request.state.current_actor
-    if actor.account_id is None or actor.session_id is None:
-        return JSONResponse({"detail": "Action not permitted."}, status_code=403)
-    try:
-        outcome = await run_in_threadpool(
-            _reauthentication_service(request).reauthenticate,
-            account_id=actor.account_id,
-            session_id=actor.session_id,
-            password=payload["password"],
-            request_ref=uuid4().hex,
-        )
-    except Exception:
-        return JSONResponse({"detail": "Reauthentication is temporarily unavailable."}, status_code=503)
-    if outcome is AdminReauthenticationOutcome.SUCCESS:
-        return JSONResponse({"refreshed": True})
-    if outcome is AdminReauthenticationOutcome.INVALID:
-        return JSONResponse({"detail": "Reauthentication failed."}, status_code=403)
-    return JSONResponse({"detail": "Session changed. Sign in again."}, status_code=409)
 
 
 @router.post("/admin/accounts", status_code=201)
@@ -636,8 +618,12 @@ async def create_managed_account(request: Request, background_tasks: BackgroundT
             request_ref=uuid4().hex,
             **({"role_keys": payload["role_keys"]} if "role_keys" in payload else {}),
         )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
+    except GrantBeyondOwnAccess as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=403)
     except PermissionError:
         return JSONResponse({"detail": "Action not permitted."}, status_code=403)
     except ManagedAccountIdentityConflict:
@@ -731,13 +717,6 @@ async def _confirmed_payload(request: Request) -> dict[str, object] | None:
     if payload is None or set(payload) != {"confirmed"}:
         return None
     return payload if isinstance(payload["confirmed"], bool) else None
-
-
-async def _password_payload(request: Request) -> dict[str, object] | None:
-    payload = await _bounded_json_object(request)
-    if payload is None or set(payload) != {"password"}:
-        return None
-    return payload if isinstance(payload["password"], str) else None
 
 
 async def _empty_payload(request: Request) -> dict[str, object] | None:
@@ -849,6 +828,8 @@ async def _queue_mail_action(request: Request, account_id: int, action: str):
             target_account_id=account_id,
             request_ref=uuid4().hex,
         )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse(
             {"detail": "Session expired. Sign in again."}, status_code=401
@@ -958,25 +939,6 @@ def _mutation_service(request: Request):
                 request.app.state.auth_policy_config
             )
             request.app.state.admin_member_mutation_service = existing
-    return existing
-
-
-def _reauthentication_service(request: Request):
-    existing = getattr(request.app.state, "admin_reauthentication_service", None)
-    if existing is not None:
-        return existing
-    lock = getattr(request.app.state, "auth_service_lock", None)
-    if lock is None:
-        lock = threading.Lock()
-        request.app.state.auth_service_lock = lock
-    with lock:
-        existing = getattr(request.app.state, "admin_reauthentication_service", None)
-        if existing is None:
-            existing = PostgresAdminReauthenticationService(
-                request.app.state.auth_policy_config,
-                audit_repository=PostgresSecurityAuditRepository(),
-            )
-            request.app.state.admin_reauthentication_service = existing
     return existing
 
 

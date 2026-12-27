@@ -233,7 +233,7 @@ def test_every_stylesheet_and_script_of_the_app_page_can_be_kept_by_the_copy(asg
         assert headers["cache-control"] == "public, max-age=31536000, immutable", asset
 
 
-def _signed_in_since(asgi_app, authenticated_at):
+def _signed_in_until(asgi_app, session_expires_at):
     from music_app.services.current_actor import ActorState, CurrentActor, LibraryRelationship
 
     class Resolver:
@@ -243,7 +243,7 @@ def _signed_in_since(asgi_app, authenticated_at):
                 account_id=1,
                 session_id=1,
                 username_display="Test Listener",
-                authenticated_at=authenticated_at,
+                session_expires_at=session_expires_at,
                 is_bootstrap_owner=True,
                 current_library_id=1,
                 library_relationships=(LibraryRelationship(1, "owner", True),),
@@ -262,7 +262,7 @@ def test_copy_expires_after_seven_days_while_the_session_lasts_longer(asgi_app):
     from datetime import datetime, timedelta, timezone
 
     now = datetime.now(timezone.utc)
-    _signed_in_since(asgi_app, now - timedelta(days=1))
+    _signed_in_until(asgi_app, now + timedelta(days=30))
 
     _status, headers, _body = run_asgi_request(asgi_app, "GET", "/", headers=COPY_REQUEST)
 
@@ -273,27 +273,11 @@ def test_copy_never_outlives_the_session(asgi_app):
     from datetime import datetime, timedelta, timezone
 
     now = datetime.now(timezone.utc)
-    # The default session ends 90 days after signing in, two days from now.
-    _signed_in_since(asgi_app, now - timedelta(days=88))
+    _signed_in_until(asgi_app, now + timedelta(days=2))
 
     _status, headers, _body = run_asgi_request(asgi_app, "GET", "/", headers=COPY_REQUEST)
 
     assert abs(_expires(headers) - (now + timedelta(days=2))) < timedelta(minutes=1)
-
-
-def test_copy_never_outlives_a_short_idle_window(asgi_app):
-    from datetime import datetime, timedelta, timezone
-
-    now = datetime.now(timezone.utc)
-    _signed_in_since(asgi_app, now)
-    asgi_app.state.auth_policy_config = {
-        **asgi_app.state.auth_policy_config,
-        "session": {"idle_seconds": 3 * 3600, "absolute_seconds": 30 * 86400},
-    }
-
-    _status, headers, _body = run_asgi_request(asgi_app, "GET", "/", headers=COPY_REQUEST)
-
-    assert abs(_expires(headers) - (now + timedelta(hours=3))) < timedelta(minutes=1)
 
 
 def test_app_copy_switched_off_retires_the_worker_and_leaves_the_page_without_it(asgi_app, monkeypatch):
@@ -394,7 +378,6 @@ def _data_app(account_id: int | None = 7):
     app.state.runtime_asset_version = "v9"
     app.state.auth_policy_config = {
         "hmac": {"secret": "test-only-policy-origin-key-32-bytes-minimum", "key_version": 1},
-        "session": {"idle_seconds": 3600},
     }
 
     @app.get("/album-details")
@@ -417,7 +400,7 @@ def _data_app(account_id: int | None = 7):
 
     @app.middleware("http")
     async def signed_in(request, call_next):
-        request.state.current_actor = SimpleNamespace(account_id=account_id, authenticated_at=None)
+        request.state.current_actor = SimpleNamespace(account_id=account_id, session_expires_at=None)
         return await call_next(request)
 
     return app

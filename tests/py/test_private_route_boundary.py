@@ -67,6 +67,7 @@ def test_private_routes_have_explicit_action_classification():
                     ("POST", "/logout"),
                     ("POST", "/account/password"),
                     ("POST", "/account/password-suggestion/dismiss"),
+                    ("POST", "/account/sessions/end"),
                     ("POST", "/playback/state/handoff"),
                 }
                 else "session_header"
@@ -107,6 +108,8 @@ def test_private_routes_have_explicit_action_classification():
         ("POST", "/logout", "auth.session.logout"),
         ("GET", "/account", "account.self.read"),
         ("POST", "/account/password", "account.self.password.change"),
+        ("POST", "/account/confirm-identity", "account.self.identity.confirm"),
+        ("POST", "/account/sessions/end", "account.self.sessions.revoke"),
         ("POST", "/admin/accounts/{account_id}/welcome", "accounts.welcome.send"),
         ("POST", "/admin/accounts/{account_id}/password-reset", "accounts.password_reset.send"),
         (

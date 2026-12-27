@@ -35,6 +35,7 @@ class CurrentActor:
     username_display: str | None = None
     display_name: str | None = None
     authenticated_at: datetime | None = None
+    session_expires_at: datetime | None = None
     is_bootstrap_owner: bool = False
     current_library_id: int | None = None
     library_relationships: tuple[LibraryRelationship, ...] = ()

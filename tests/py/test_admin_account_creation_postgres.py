@@ -50,6 +50,8 @@ class Connection:
     def execute(self, sql, params=()):
         normalized = " ".join(sql.casefold().split())
         self.operations.append((normalized, params))
+        if "as holds_everything" in normalized:
+            return Cursor(({"holds_everything": False, "capability_keys": ["capability.view", "capability.admin"]},))
         if "from app.bootstrap_owners" in normalized:
             return Cursor(({"actor_account_id": 7, "library_id": 23},))
         if "from app.account_sessions" in normalized:

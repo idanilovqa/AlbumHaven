@@ -6,10 +6,11 @@ import threading
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from music_app.routes.admin_asgi import _bounded_json_object
 from music_app.routes.appearance_asgi import load_appearance_context
 from music_app.routes.auth_asgi import (
     _form_payload,
@@ -25,6 +26,10 @@ from music_app.services.auth_profile_password_postgres import (
     ProfilePasswordOutcome,
 )
 from music_app.services.auth_session_csrf import issue_session_csrf, matches_session_csrf
+from music_app.services.identity_confirmation_postgres import (
+    IdentityConfirmationOutcome,
+    PostgresIdentityConfirmationService,
+)
 from music_app.services.policy_asgi import allowed_actions_for_request
 from music_app.template_environment import create_template_environment
 
@@ -58,6 +63,25 @@ def _service(request: Request):
                 audit_repository=PostgresSecurityAuditRepository(),
             )
             request.app.state.profile_password_service = existing
+    return existing
+
+
+def _confirmation_service(request: Request):
+    existing = getattr(request.app.state, "identity_confirmation_service", None)
+    if existing is not None:
+        return existing
+    lock = getattr(request.app.state, "auth_service_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        request.app.state.auth_service_lock = lock
+    with lock:
+        existing = getattr(request.app.state, "identity_confirmation_service", None)
+        if existing is None:
+            existing = PostgresIdentityConfirmationService(
+                _policy_config(request),
+                audit_repository=PostgresSecurityAuditRepository(),
+            )
+            request.app.state.identity_confirmation_service = existing
     return existing
 
 
@@ -157,6 +181,29 @@ async def post_account_password(request: Request) -> Response:
     return RedirectResponse("/account?changed=1", status_code=303)
 
 
+@router.post("/account/confirm-identity")
+async def post_confirm_identity(request: Request) -> Response:
+    payload = await _bounded_json_object(request)
+    if payload is None or set(payload) != {"password"} or not isinstance(payload["password"], str):
+        return JSONResponse({"detail": "The request was invalid."}, status_code=400)
+    actor = request.state.current_actor
+    try:
+        outcome = await run_in_threadpool(
+            _confirmation_service(request).confirm,
+            account_id=actor.account_id,
+            session_id=actor.session_id,
+            password=payload["password"],
+            request_ref=uuid4().hex,
+        )
+    except Exception:
+        return JSONResponse({"detail": "This could not be checked. Try again shortly."}, status_code=503)
+    if outcome is IdentityConfirmationOutcome.SUCCESS:
+        return JSONResponse({"confirmed": True})
+    if outcome is IdentityConfirmationOutcome.INVALID:
+        return JSONResponse({"detail": "The password was not accepted."}, status_code=403)
+    return JSONResponse({"detail": "Your sign-in changed. Sign in again."}, status_code=409)
+
+
 @router.post("/account/password-suggestion/dismiss")
 async def post_dismiss_password_suggestion(request: Request) -> Response:
     config = _policy_config(request)
@@ -182,3 +229,30 @@ async def post_dismiss_password_suggestion(request: Request) -> Response:
     except Exception:
         return await _page(request, status_code=503, error="unavailable")
     return RedirectResponse("/account", status_code=303)
+
+
+@router.post("/account/sessions/end")
+async def post_end_session(request: Request) -> Response:
+    config = _policy_config(request)
+    fields = frozenset({"csrf_token", "session_id"})
+    payload = await _form_payload(request, allowed=fields, required=fields)
+    if (
+        payload is None
+        or not payload["session_id"].isascii()
+        or not payload["session_id"].isdecimal()
+        or not _same_origin(request, config)
+        or not matches_session_csrf(request.cookies.get(_SESSION_COOKIE), payload["csrf_token"], config)
+    ):
+        return await _page(request, status_code=400, error="invalid_request")
+    actor = request.state.current_actor
+    try:
+        await run_in_threadpool(
+            _service(request).end_session,
+            account_id=actor.account_id,
+            current_session_id=actor.session_id,
+            session_id=int(payload["session_id"]),
+            request_ref=uuid4().hex,
+        )
+    except Exception:
+        return await _page(request, status_code=503, error="unavailable")
+    return RedirectResponse("/account#active-sessions", status_code=303)

@@ -625,7 +625,9 @@
   },
   "modules": {
     "js/runtime/session-csrf-fetch.js": {
-      "requires": [],
+      "requires": [
+        "js/runtime/browser-dialog-helpers.js"
+      ],
       "hostReads": []
     },
     "js/runtime/bootstrap-state.js": {

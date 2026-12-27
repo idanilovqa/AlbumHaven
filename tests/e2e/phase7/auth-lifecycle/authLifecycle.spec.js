@@ -241,7 +241,7 @@ test('FTC-PERMISSIONS-008 enforces session CSRF and makes logout revoke reuse', 
   expect(csrf).toBeTruthy();
 
   const cookieHeader = `${session.name}=${session.value}; ${csrf.name}=${csrf.value}`;
-  const submitMutation = (token) => context.request.post('/admin/reauthenticate', {
+  const submitMutation = (token) => context.request.post('/account/confirm-identity', {
     data: { password: OWNER.password },
     headers: {
       Cookie: cookieHeader,

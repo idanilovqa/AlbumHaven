@@ -41,9 +41,10 @@ def audit():
     }
     assert set(module.CredentialAuditReason.__members__) == {
         "PASSWORD_CHANGED", "CURRENT_PASSWORD_INVALID", "SUGGESTION_DISMISSED",
-        "ADMINISTRATOR_REAUTHENTICATED",
-        "ADMINISTRATOR_REAUTHENTICATION_INVALID",
+        "IDENTITY_CONFIRMED",
+        "IDENTITY_CONFIRMATION_INVALID",
         "BREAK_GLASS_RESET",
+        "SESSION_ENDED",
     }
     assert set(module.InvitationAuditReason.__members__) == {
         "INVITATION_COPIED",

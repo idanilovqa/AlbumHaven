@@ -94,6 +94,8 @@ def test_each_joined_song_is_marked_with_its_place_in_the_edition_s_order():
 def test_the_album_s_detail_statement_reads_an_applied_join_s_songs_by_the_main_album_s_key():
     sql = " ".join(browse._ALBUM_PAGES_COLUMN.split())
     assert "'joined_rows', joined.rows" in sql
+    # Read without a MusicBrainz or Discogs release too: a join needs no edition.
+    assert "or joined.rows <> '[]'::jsonb then jsonb_build_object(" in sql
     assert ("where joins.library_id = album.library_id and joins.main_album_key = album.album_key "
             "and joins.state = 'joined' and joins.applied_at is not null") in sql
     # Only songs on this album's row: one the user moved elsewhere is that album's.

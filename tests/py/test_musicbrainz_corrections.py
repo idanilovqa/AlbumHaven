@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -537,6 +538,49 @@ def test_a_request_waits_for_one_small_batch_of_a_refresh_and_no_other_batch_sta
     assert repository.refresh() == 500 and not marks and compared == sorted(compared)
     assert len(aside) == 1, "the refresh steps aside at the end of the batch the request arrived in"
     assert (aside[0] - 215 + store.REFRESH_BATCH_MARKS) * seconds_an_album < 0.5
+
+
+def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_survives_a_failed_comparison(monkeypatch):
+    from contextlib import contextmanager, nullcontext
+
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    steps, told = [], []
+
+    @contextmanager
+    def transaction(_connection):
+        steps.append("begin")
+        yield
+        steps.append("commit")
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if sql == store._UNDO_WRITTEN_SQL:
+                steps.append("decide")
+                return SimpleNamespace(fetchone=lambda: {"decided": 1, "album_keys": ["harbor"]})
+            if sql == store._ALBUM_IDS_SQL:
+                assert params == {"library_id": 7, "album_keys": ["harbor"]}
+                return SimpleNamespace(fetchall=lambda: [{"id": 41}])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    def compare(_connection, ids, _now):
+        steps.append(("compare", ids))
+        if fails:
+            raise RuntimeError("deadlock")
+        return 1, ("harbor",)
+
+    monkeypatch.setattr(store, "_transaction", transaction)
+    repository = store.MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "unused"}, connect=lambda _url: nullcontext(Connection()))
+    monkeypatch.setattr(repository, "_store_derived", lambda _connection, _keys: ())
+    monkeypatch.setattr(repository, "_refresh_albums", compare)
+    monkeypatch.setattr(repository, "_changed", told.append)
+    for fails in (False, True):
+        steps.clear()
+        assert repository.undo_written(library_id=7, rows=[{"album_key": "harbor"}], actor_account_id=3,
+                                       observed_at=datetime(2026, 1, 2, tzinfo=timezone.utc)) == 1
+        assert steps[:5] == ["begin", "decide", "commit", "begin", ("compare", [41])]
+    assert told == [("harbor",), ()]
 
 
 def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):

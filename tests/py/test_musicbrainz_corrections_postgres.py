@@ -437,6 +437,36 @@ def test_a_written_change_cleared_from_the_queue_is_listed_again_as_undone_when_
     assert service.edits_queue(section="applied")["kinds"] == []
 
 
+def test_a_written_change_is_listed_as_undone_as_soon_as_log_history_undid_it(monkeypatch):
+    # The page reads the queue once the undo answers: the background comparison, a second after the save, is too late.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    def save_title(title):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_tracks set title = %s where album_id = (select id from"
+                               " library.local_albums where album_key = 'rel-cedar') and track_number = %s",
+                               (title, written["track_number"]))
+            connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'"
+                               " where album_key = 'rel-cedar'")
+
+    repository.refresh(observed_at=NOW)
+    [written] = [row for row in repository.album_rows(album_key="rel-cedar")
+                 if row["mode"] == "auto" and row["field"] == "title"]
+    library_id = repository.album_write(album_key="rel-cedar")["library_id"]
+    service.clear_applied(actor_account_id=None)
+    save_title(written["proposed_value"])
+    repository.refresh(observed_at=NOW)
+    assert written["current_value"] not in {row["current_value"] for row in repository.album_rows(album_key="rel-cedar")}
+
+    save_title(written["current_value"])  # Put back by the undo's Edit Tags save; nothing compared it yet.
+    assert repository.undo_written(library_id=library_id, actor_account_id=None, observed_at=NOW, rows=[
+        {**{name: written[name] for name in ("field", "disc_number", "track_number", "current_value",
+                                             "proposed_value")}, "album_key": "rel-cedar"}]) == 1
+    assert list(_queue(service, "applied", written["kind"]).values()) == ["undone"]
+
+
 def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comparison_and_write(monkeypatch):
     # Corrections written into a CUE sheet also save the album's own fields to its album; once the undo puts them
     # back, the next lookup and Write to files leave the old album title.

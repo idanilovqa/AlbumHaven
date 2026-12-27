@@ -267,6 +267,9 @@ _LISTEN_SQL = """
     left join integration.musicbrainz_releases releases
       on releases.mbid = decision.release_mbid
      and releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name'
+     -- One artist credited without a main name shows no credit (credited_artist_name): it is none here either.
+     and (jsonb_array_length(releases.artist_credit) > 1
+          or btrim(releases.artist_credit -> 0 ->> 'artist_name') <> '')
     where tracks.id = coalesce(%(track_id)s::bigint, (
       select files.track_id from library.local_track_files files where files.private_path = %(path)s));
 """

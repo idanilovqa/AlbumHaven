@@ -182,7 +182,8 @@
   z-index: 1;
   border: 0;
   --trigger-edge-direction: to bottom;
-  background: linear-gradient(var(--trigger-edge-direction),
+  background: var(--trigger-edge-fade);
+  --trigger-edge-fade: linear-gradient(var(--trigger-edge-direction),
     var(--trigger-anchor-accent) 0,
     var(--trigger-anchor-accent) 5px,
     color-mix(in srgb, var(--trigger-anchor-accent) 65%, transparent) 17%,
@@ -193,6 +194,12 @@
 :root .trigger-anchor-surface[data-trigger-anchor-side="right"]:not([data-trigger-anchor-side="none"])::before {
   left: auto; right: var(--trigger-anchor-side-right, -1px);
 }
+/* A surface exactly as wide as its trigger shares both sides, so the accent fades down both. */
+:root .trigger-anchor-surface[data-trigger-anchor-side="both"]:not([data-trigger-anchor-side="none"])::before {
+  right: var(--trigger-anchor-side-right, -1px); width: auto; box-sizing: border-box; background: none;
+  border-style: solid; border-width: 0 var(--trigger-anchor-line, 2px); border-image: var(--trigger-edge-fade) 1;
+}
+:root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"][data-trigger-anchor-side="both"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 :root .trigger-anchor-surface[data-trigger-anchor-edge="bottom"][data-trigger-anchor-side]::before {
   top: auto; bottom: 0;
   --trigger-edge-direction: to top;

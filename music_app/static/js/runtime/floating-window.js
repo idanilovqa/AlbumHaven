@@ -181,8 +181,8 @@ function openChoiceSelectMenu(field) {
   const position = () => {
     if (!field.isConnected) { closeChoiceSelectMenu(); return; }
     const box = field.getBoundingClientRect();
-    // Wider than its field, as the app's other dropdowns are, so the joined outline steps out to the list instead of ending at it.
-    const width = Math.min(Math.max(box.width + 48, 200), window.innerWidth - 16);
+    // As wide as its field; wider only when a choice would be cut.
+    const width = Math.min(Math.max(box.width, measureUtilityChoiceListWidth(menu, '[data-choice-index]')), window.innerWidth - 16);
     menu.style.width = `${width}px`;
     menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());

@@ -9636,7 +9636,7 @@ function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
     : surface.bottom - border('surface', 'bottom') - line.bottom;
   return {
     edge,
-    side: alignedLeft && alignedRight ? 'none'
+    side: alignedLeft && alignedRight ? 'both'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
     line: thickness,
     left: Math.max(0, ring.left + thickness - lineBox.left),
@@ -40681,13 +40681,13 @@ function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, 
 
 // The widest choice row plus the list's own frame. Rows are inline buttons, so the list's own
 // max-content would lay them side by side; each row is measured on its own instead.
-function measureUtilityChoiceListWidth(menu) {
+function measureUtilityChoiceListWidth(menu, rowSelector = '[data-foobar-format]') {
   const horizontal = (element) => {
     const style = getComputedStyle(element);
     return ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
       .reduce((total, key) => total + (parseFloat(style[key]) || 0), 0);
   };
-  const rows = Array.from(menu.querySelectorAll('[data-foobar-format]'));
+  const rows = Array.from(menu.querySelectorAll(rowSelector));
   const widest = Math.max(0, ...rows.map(row => (row.firstElementChild?.scrollWidth || 0) + horizontal(row)));
   return Math.ceil(widest + horizontal(menu));
 }
@@ -77191,8 +77191,8 @@ function openChoiceSelectMenu(field) {
   const position = () => {
     if (!field.isConnected) { closeChoiceSelectMenu(); return; }
     const box = field.getBoundingClientRect();
-    // Wider than its field, as the app's other dropdowns are, so the joined outline steps out to the list instead of ending at it.
-    const width = Math.min(Math.max(box.width + 48, 200), window.innerWidth - 16);
+    // As wide as its field; wider only when a choice would be cut.
+    const width = Math.min(Math.max(box.width, measureUtilityChoiceListWidth(menu, '[data-choice-index]')), window.innerWidth - 16);
     menu.style.width = `${width}px`;
     menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());
@@ -77843,10 +77843,6 @@ else syncPhysicalCollectionPageWithAddress();
 // A user's own Discogs connection: the section in Settings > Integrations, the return from discogs.com, and the
 // refresh that keeps the Physical Collection page in step. Each member connects only their own account.
 
-function discogsAccountLink(username, list, text) {
-  return `<a class="discogs-account-link" href="https://www.discogs.com/user/${encodeURIComponent(username)}/${list}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
-}
-
 function buildDiscogsIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   const connected = item.connected === true;
@@ -77855,8 +77851,9 @@ function buildDiscogsIntegrationDetail(item) {
   if (waits) {
     lines.push(`<p data-discogs-confirm-text>This is a different Discogs account than before. Copy the records kept here (${escapeHtml(String(item.copies))} in the collection, ${escapeHtml(String(item.wants))} wanted) to ${escapeHtml(item.username)}?</p>`);
   } else if (connected) {
-    lines.push(`<p data-discogs-collection>${discogsAccountLink(item.username, 'collection', `Collection: ${item.copies}`)}</p>`,
-      `<p data-discogs-wants>${discogsAccountLink(item.username, 'wants', `Want list: ${item.wants}`)}</p>`,
+    lines.push(`<p data-discogs-username>Account: ${escapeHtml(item.username)}</p>`,
+      `<p data-discogs-collection>Collection: ${escapeHtml(String(item.copies))}</p>`,
+      `<p data-discogs-wants>Want list: ${escapeHtml(String(item.wants))}</p>`,
       `<p data-discogs-pending>Waiting to be sent: ${escapeHtml(String(item.pending))}</p>`,
       `<p data-discogs-last-sync>Last sync: ${item.last_sync_at ? escapeHtml(new Date(item.last_sync_at).toLocaleString()) : 'not yet'}</p>`);
     if (item.last_error === 'many_removed') lines.push('<p data-discogs-warning>Many records are no longer on Discogs. They were kept here; remove them here if that is right.</p>');
@@ -77871,7 +77868,7 @@ function buildDiscogsIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !connected, attributes: { 'data-discogs-account-action': 'disconnect' } })}
       ${connected ? button({ label: 'Sync now', attributes: { 'data-discogs-account-action': 'sync' } }) : ''}`;
   return `<div class="utility-rule-detail"><section class="library-settings-section">${buildUtilitySectionHeading('Discogs')}
-    <p class="settings-lastfm-identity">${escapeHtml(connected ? item.username : 'Discogs')}
+    <p class="settings-lastfm-identity">Discogs
       ${connected && !waits ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</p>
     ${lines.length ? `<div class="lastfm-scrobble-status" aria-label="Discogs status">${lines.join('')}</div>` : ''}
     <div class="settings-integration-actions">${actions}</div>

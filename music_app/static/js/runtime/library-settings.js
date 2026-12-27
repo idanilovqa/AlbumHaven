@@ -612,13 +612,13 @@ function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, 
 
 // The widest choice row plus the list's own frame. Rows are inline buttons, so the list's own
 // max-content would lay them side by side; each row is measured on its own instead.
-function measureUtilityChoiceListWidth(menu) {
+function measureUtilityChoiceListWidth(menu, rowSelector = '[data-foobar-format]') {
   const horizontal = (element) => {
     const style = getComputedStyle(element);
     return ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
       .reduce((total, key) => total + (parseFloat(style[key]) || 0), 0);
   };
-  const rows = Array.from(menu.querySelectorAll('[data-foobar-format]'));
+  const rows = Array.from(menu.querySelectorAll(rowSelector));
   const widest = Math.max(0, ...rows.map(row => (row.firstElementChild?.scrollWidth || 0) + horizontal(row)));
   return Math.ceil(widest + horizontal(menu));
 }

@@ -1,10 +1,6 @@
 // A user's own Discogs connection: the section in Settings > Integrations, the return from discogs.com, and the
 // refresh that keeps the Physical Collection page in step. Each member connects only their own account.
 
-function discogsAccountLink(username, list, text) {
-  return `<a class="discogs-account-link" href="https://www.discogs.com/user/${encodeURIComponent(username)}/${list}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
-}
-
 function buildDiscogsIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   const connected = item.connected === true;
@@ -13,8 +9,9 @@ function buildDiscogsIntegrationDetail(item) {
   if (waits) {
     lines.push(`<p data-discogs-confirm-text>This is a different Discogs account than before. Copy the records kept here (${escapeHtml(String(item.copies))} in the collection, ${escapeHtml(String(item.wants))} wanted) to ${escapeHtml(item.username)}?</p>`);
   } else if (connected) {
-    lines.push(`<p data-discogs-collection>${discogsAccountLink(item.username, 'collection', `Collection: ${item.copies}`)}</p>`,
-      `<p data-discogs-wants>${discogsAccountLink(item.username, 'wants', `Want list: ${item.wants}`)}</p>`,
+    lines.push(`<p data-discogs-username>Account: ${escapeHtml(item.username)}</p>`,
+      `<p data-discogs-collection>Collection: ${escapeHtml(String(item.copies))}</p>`,
+      `<p data-discogs-wants>Want list: ${escapeHtml(String(item.wants))}</p>`,
       `<p data-discogs-pending>Waiting to be sent: ${escapeHtml(String(item.pending))}</p>`,
       `<p data-discogs-last-sync>Last sync: ${item.last_sync_at ? escapeHtml(new Date(item.last_sync_at).toLocaleString()) : 'not yet'}</p>`);
     if (item.last_error === 'many_removed') lines.push('<p data-discogs-warning>Many records are no longer on Discogs. They were kept here; remove them here if that is right.</p>');
@@ -29,7 +26,7 @@ function buildDiscogsIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !connected, attributes: { 'data-discogs-account-action': 'disconnect' } })}
       ${connected ? button({ label: 'Sync now', attributes: { 'data-discogs-account-action': 'sync' } }) : ''}`;
   return `<div class="utility-rule-detail"><section class="library-settings-section">${buildUtilitySectionHeading('Discogs')}
-    <p class="settings-lastfm-identity">${escapeHtml(connected ? item.username : 'Discogs')}
+    <p class="settings-lastfm-identity">Discogs
       ${connected && !waits ? '<span class="settings-connected-status"><span aria-hidden="true">&#10003;</span><span>Connected</span></span>' : ''}</p>
     ${lines.length ? `<div class="lastfm-scrobble-status" aria-label="Discogs status">${lines.join('')}</div>` : ''}
     <div class="settings-integration-actions">${actions}</div>

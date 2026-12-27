@@ -40,7 +40,7 @@ function getTriggerAnchorGeometry(anchor, surface, frame = {}) {
     : surface.bottom - border('surface', 'bottom') - line.bottom;
   return {
     edge,
-    side: alignedLeft && alignedRight ? 'none'
+    side: alignedLeft && alignedRight ? 'both'
       : alignedLeft ? 'left' : alignedRight ? 'right' : 'none',
     line: thickness,
     left: Math.max(0, ring.left + thickness - lineBox.left),

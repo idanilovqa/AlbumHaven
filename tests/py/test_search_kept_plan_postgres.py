@@ -37,6 +37,30 @@ SEARCHES = {
     "wildcard": ("amber%cedar", {"rel-cedar"}),
     "nothing": ("zzqqxx nowhere", set()),
 }
+# The answer of the statement as it stood before its lists of found albums became one hashed list and its track
+# counts came from the grouped read, recorded from that statement on this fixture: each album's key and track count,
+# in the answer's order (the year, then the title), and the missing albums' rows.
+_COMMON_IN_ORDER = sorted(range(60), key=lambda number: (number % 7, f"Common Ground {number}"))
+RECORDED = {
+    "short artist name": [("rel-cedar", 2), ("rel-harbor", 2), ("rel-harbor-deluxe", 1)],
+    "several words": [("rel-cedar", 2)],
+    "many albums": [(f"common-{number}", 1) for number in _COMMON_IN_ORDER],
+    "one letter": [("rel-cyrillic", 1)],
+    "two letters": [("rel-odd", 1)],
+    "cyrillic": [("rel-cyrillic", 1)],
+    "latin form of a cyrillic title": [("rel-cyrillic", 1)],
+    "series name": [("rel-cedar", 2)],
+    "credited name": [("rel-cedar", 2)],
+    "corrected title": [("rel-else", 2)],
+    "corrected song artist": [("rel-else", 2)],
+    "an album of several editions": [("rel-harbor", 2), ("rel-harbor-deluxe", 1)],
+    "song title": [("rel-odd", 1)],
+    "file name": [("rel-odd", 1)],
+    "missing album": [],
+    "wildcard": [("rel-cedar", 2)],
+    "nothing": [],
+}
+RECORDED_MISSING = {"missing album": ["rel-none", "rel-none"]}
 PLANNED_FOR_ITSELF = {"one letter", "two letters", "cyrillic"}
 KEPT = SEARCHES.keys() - PLANNED_FOR_ITSELF
 
@@ -59,6 +83,11 @@ def library(monkeypatch):
         run("insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
             " select library_id, artist_id, 'common-' || number, 'Common Ground ' || number, 1990 + number % 7, '{}'"
             " from library.local_albums, generate_series(0, 59) number where album_key = 'rel-else'")
+        # Albums no search here finds, so that the tables are no longer small enough to be read whole: a plan made
+        # for its values then reads the indexes a kept plan reads, as in a real library.
+        run("insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
+            " select library_id, artist_id, 'zed-' || number, 'Zed ' || number, 1980, '{}'"
+            " from library.local_albums, generate_series(0, 3999) number where album_key = 'rel-else'")
         run("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
             " track_number, duration_seconds, metadata) select library_id, id, artist_id, album_key || '-1',"
             " case album_key when 'rel-odd' then 'Quartz Song' else 'Tune' end, 1, 1, 200, '{}' from library.local_albums"
@@ -87,6 +116,7 @@ def library(monkeypatch):
             (SERIES, NOW))
         run("insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid)"
             " values (%s, %s)", (GROUP, SERIES))
+        run("analyze")
     try:
         yield setup_url, runtime_url
     finally:
@@ -144,6 +174,16 @@ def test_live_every_kind_of_search_gives_the_same_rows_on_the_kept_plan(library)
     assert all(plan["custom_plans"] == 0 for plan in kept)
 
 
+def test_live_every_kind_of_search_returns_the_recorded_albums_counts_and_order(library):
+    _setup_url, runtime_url = library
+    assert RECORDED.keys() == SEARCHES.keys()
+    with isolatedPostgres._connect(runtime_url) as connection:
+        for kind, (query, _found) in SEARCHES.items():
+            rows, _ran = _search(connection, query)
+            assert [(row["album_key"], row["track_count"]) for row in rows] == RECORDED[kind], kind
+            assert [row["album_key"] for row in rows.missing_album_rows] == RECORDED_MISSING.get(kind, []), kind
+
+
 def test_live_the_setting_ends_with_the_search_also_when_it_fails(library):
     _setup_url, runtime_url = library
     mode = "select current_setting('plan_cache_mode') as mode"
@@ -170,7 +210,7 @@ def test_live_a_kept_plan_is_right_after_new_rows_new_statistics_and_another_ind
         connection.commit()
         try:
             for change in (
-                "update library.local_albums set title = 'Uncommon' where album_key like 'common-1%'",
+                "update library.local_albums set title = 'Uncommon ' || album_key where album_key like 'common-1%'",
                 "analyze library.local_albums",
                 f"create index {index} on library.local_albums (lower(title), id)",
                 f"drop index library.{index}",

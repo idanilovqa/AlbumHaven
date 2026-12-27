@@ -147,3 +147,13 @@ test('the phone page header shows the corrected title with its edition beside it
   assert.equal(context.mobilePageDescriptor('album', plain()).titleEdition, '');
   assert.equal(context.mobilePageDescriptor('cover-lookup', album).titleEdition, '');
 });
+
+test('the phone page header shows the year the card shows: the original year, else the tag year', () => {
+  const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
+    getAlbumRequestKey: (album) => album.key, state: { utility: {} },
+  });
+  const reissue = { ...plain(), album_artist: 'Brackenfold Choir', year: '2011', display_year: '1994' };
+  assert.equal(context.mobilePageDescriptor('album', reissue).subtitle, 'Brackenfold Choir · 1994');
+  assert.equal(context.mobilePageDescriptor('cover-lookup', reissue).subtitle.includes('1994'), true);
+  assert.equal(context.mobilePageDescriptor('album', { ...reissue, display_year: '' }).subtitle, 'Brackenfold Choir · 2011');
+});

@@ -10,12 +10,26 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const KEPT_PROGRAMS = 8;
+const KEPT_PROGRAMS = 15;
 const IDLE = '0';
+
+// Trial only: every second attempt goes without a reading, so the two kinds can be compared on one machine.
+let reads = null;
+function trialTurn(env) {
+  if (reads === null) {
+    const file = path.join(env.RUNNER_TEMP || os.tmpdir(), 'processor-use-turn');
+    const turn = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) + 1 : 1;
+    fs.writeFileSync(file, String(turn));
+    reads = turn % 2 === 1;
+    console.log(`[trial] processor-use attempt=${turn} on=${Number(reads)}`);
+  }
+  return reads;
+}
 
 // { at, totals }, or null where no reading is taken; a failed reading never fails an attempt.
 function readProcessorTotals({ env = process.env, platform = process.platform, run = childProcess.spawnSync } = {}) {
   if (env.GITHUB_ACTIONS !== 'true' || platform !== 'win32') return null;
+  if (env === process.env && !trialTurn(env)) return null;
   const result = run(env.PLAYWRIGHT_PYTHON || 'python', ['-I', '-S', path.join(__dirname, 'processor_totals.py')], {
     encoding: 'utf8', timeout: 10000, windowsHide: true,
   });
@@ -49,7 +63,7 @@ function processorUse(before, after, processors = os.cpus().length) {
 }
 
 // An attempt somebody will ask about: a red one, or one with a time above its target.
-const isRedOrSlow = (status, results) => status !== 0
+const isRedOrSlow = (status, results) => process.env.GITHUB_ACTIONS === 'true' || status !== 0
   || results.some((row) => row.units === 'ms' && (row.passed === false || row.actual > row.targetMaximum));
 
 // Writes the record beside the attempt's other artifacts and prints one line of it.

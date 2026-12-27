@@ -68965,6 +68965,9 @@ function setLoopPlaybackHead(value) {
 function setPlayerPlaybackHead(value, options = {}) {
   const next = Math.max(0, Number(value) || 0);
   if (pendingFreshStart?.selectionToken === playerTrackSelectionToken) pendingFreshStart.seconds = next;
+  // A restored song that never opened, its Play having failed too: the next Play starts at the sought place.
+  const { restoredPlace, current } = state.player;
+  if (restoredPlace && restoredPlace.path === current?.path) restoredPlace.seconds = next;
   const playback = getPlayerPlaybackSnapshot();
   const shouldResumeSegment = !playback.paused;
   closeListenSegment();

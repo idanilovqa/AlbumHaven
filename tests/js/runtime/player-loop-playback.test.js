@@ -5189,6 +5189,52 @@ for (const [title, meanwhile, started] of [
   });
 }
 
+// The reference request of the first Play fails: nothing opened, so the engine cannot take a seek. The next Play
+// starts at the sought place, or at the saved one without a seek.
+for (const [title, sought, expected] of [
+  ['after a seek, starts at the sought place', 42, 42],
+  ['starts at the saved place', null, 103.5],
+]) {
+  test(`A second Play of a restored song, its first having failed, ${title}`, async () => {
+    const track = { src: '/track?cue=cue%3Afour', path: 'cue:four', cueSegmentRef: 'cue:four', title: 'Four' };
+    const starts = [];
+    let requests = 0;
+    const { context } = loadHelper({
+      state: {
+        player: {
+          current: track, listenSession: null, loopActive: false, loopStart: 0, loopEnd: 30, saveBusy: false,
+          waveform: { renderToken: 0 }, restoredPlace: { path: 'cue:four', seconds: 103.5 },
+        },
+        utility: {
+          loops: [], loopsLoaded: false, selectedLoopId: '', selectedLoopGroupKey: '',
+          selectedLoopDetailMode: '', activeTab: '',
+        },
+      },
+      getPlayerPlaybackSnapshot: () => ({ currentTime: 0, paused: true, ended: false, mode: 'prepared', src: track.src }),
+      canStartPlaybackInThisTab: () => true,
+      resumeStreamingPlayback: async () => true,
+      seekStreamingPlayback: () => null,
+      closeListenSegment: () => {},
+      startStreamingTrack: async (_track, options) => { starts.push(options.startSeconds); return { generation: 2 }; },
+    });
+    context.streamingPlaybackOpened = () => false;
+    context.cueTrackNeedsPlaybackRef = () => true;
+    context.attachCuePlaybackRef = async () => { requests += 1; if (requests === 1) throw new Error('unanswered'); };
+    context.beginStreamingPlayerListenSession = () => {};
+    context.updatePlayerUi = () => {};
+    const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+    context.togglePlayerPlayback({ focusTimelineOnResume: false });
+    await settle();
+    assert.deepEqual([requests, starts], [1, []]);
+    if (sought !== null) context.setPlayerPlaybackHead(sought);
+    context.togglePlayerPlayback({ focusTimelineOnResume: false });
+    await settle();
+
+    assert.deepEqual([requests, starts], [2, [expected]]);
+  });
+}
+
 // A Play on the claim its pause kept sounds at once; only then does it tell the server it plays again, so
 // other devices see it within one round trip and the request never delays the sound. "Sounds" is the
 // resumed song's first audible rendered frame, which the engine reports, not the resume call returning.

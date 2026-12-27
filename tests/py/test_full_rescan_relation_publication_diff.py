@@ -441,6 +441,26 @@ def test_a_rescan_repairs_an_artist_whose_stored_count_drifted(isolated_library)
     assert _gallery_rows(setup_url)[table] == right
 
 
+def test_a_rescan_logs_an_artist_left_over_without_any_membership(isolated_library, caplog):
+    """The gallery function never removed such a row, whether it was handed one album or all of them."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(20):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    library.full_rescan()
+    assert "without a membership" not in caplog.text, "a sound gallery was reported"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("""insert into library.gallery_membership_artists
+              (library_id, scope_key, artist_id, artist_sort, artist_name, artist_display, occurrence_count)
+            select library_id, scope_key, 'left over', array['left over'], 'Left Over', 'Left Over', 1
+            from library.gallery_membership_headers order by scope_key limit 1""")
+        connection.commit()
+    library.full_rescan()
+    assert "Not repaired: 1 artists without a membership" in caplog.text
+
+
 def test_membership_pages_read_the_keys_index(isolated_library):
     """20,000 memberships in one scope, analysed: every page is one range of the primary key, never a sort."""
     from music_app.services import gallery_projection_postgres as gallery

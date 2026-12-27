@@ -333,8 +333,10 @@ def _album_keys_that_differ(connection, library_id, scope_key, desired):
 
 
 def _artists_counted_wrong(connection, library_id, scope_key):
-    """The artists whose stored row does not count the memberships the scope holds, or is missing. One statement. A
-    wrong total of the scope or of its artist tree is only logged: a patch moves totals, it does not count them."""
+    """The artists whose stored row does not count the memberships the scope holds, or is missing. One statement.
+    Only logged, because patch_gallery_membership never repairs them: a row left over for an artist without any
+    membership (it touches only artists of the memberships it writes or removes), and a wrong total of the scope or
+    of its artist tree (it moves totals, it does not count them)."""
     row = _first(connection.execute("""
         with held as (
           select artist_id, count(*) as memberships from library.gallery_membership_entries
@@ -344,10 +346,12 @@ def _artists_counted_wrong(connection, library_id, scope_key):
           where library_id=%(library_id)s and scope_key=%(scope_key)s),
         counted as (
           select coalesce(array_agg(held.artist_id) filter (
-              where held.memberships is distinct from artist.occurrence_count), '{}') as wrong,
+              where held.artist_id is not null and held.memberships is distinct from artist.occurrence_count),
+              '{}') as wrong,
+            count(*) filter (where held.artist_id is null) as leftover,
             count(artist.artist_id) as artists, coalesce(sum(held.memberships), 0) as memberships
           from held full join artist on artist.artist_id=held.artist_id)
-        select array_remove(counted.wrong, null) as wrong,
+        select counted.wrong, counted.leftover,
           counted.artists <> header.artist_count or counted.memberships <> header.occurrence_count
             or (header.artist_tree_ready and (
               counted.artists <> (select coalesce(sum(artist_count), 0) from library.gallery_artist_tree_blocks
@@ -358,9 +362,10 @@ def _artists_counted_wrong(connection, library_id, scope_key):
           on header.library_id=%(library_id)s and header.scope_key=%(scope_key)s
         """, {"library_id": library_id, "scope_key": scope_key})) or {}
     wrong = set(row.get("wrong") or ())
-    if wrong or row.get("totals_wrong"):
-        _LOGGER.warning("Gallery scope %s: %s artists were counted wrong and are written again; its totals were %s.",
-                        scope_key[:8], len(wrong), "wrong" if row.get("totals_wrong") else "right")
+    if wrong or row.get("leftover") or row.get("totals_wrong"):
+        _LOGGER.warning("Gallery scope %s: %s artists were counted wrong and are written again. Not repaired: %s artists "
+                        "without a membership; its totals were %s.", scope_key[:8], len(wrong), row.get("leftover"),
+                        "wrong" if row.get("totals_wrong") else "right")
     return wrong
 
 

@@ -1,6 +1,7 @@
 // FTC-GENRE-PILLS-001/002: an album's MusicBrainz genres as genre pills, through the real UI.
-// - A card shows only the compact pills its line holds whole, with no "…" and nothing over the cover; a line too
-//   narrow for the first genre shows none rather than a cut one.
+// - A card shows one compact label: its first genre and the number of the others ("art rock +7"), the genre alone
+//   when it is the only one. It has no "…" and is never cut: a line too narrow for both keeps the genre, then the
+//   number of all, then nothing.
 // - The Album Details header and the phone block under the cover show at most four pills of their labels' size on one line, then a
 //   "…" pill. The "…" opens the rest as an overlay: nothing on the page moves.
 // - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
@@ -21,12 +22,11 @@ const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(GENRE_PILLS_ART
 const EVERY_GENRE = [...MANY_GENRES, GENRE_TAG];
 const MAX_PILLS = 4;
 
-// A card's line: a leading run of the genres in compact pills, each whole and inside the line, and no "…".
-function expectCardLine(read, genres) {
-  expect(read.pills).toEqual(genres.slice(0, read.pills.length));
+// A card's line: one compact label, whole and inside the line, and no "…".
+function expectCardLine(read) {
+  expect(read.pills.length).toBeLessThanOrEqual(1);
   expect(read.compact).toBe(true);
-  expect(read.whole, 'every drawn pill is whole and inside the line').toBe(true);
-  expect(new Set(read.tops).size, 'the pills stay on one line').toBeLessThanOrEqual(1);
+  expect(read.whole, 'the label is whole and inside the line').toBe(true);
   expect(read.hasMore, 'a card has no "…"').toBe(false);
   expect(read.popover).toBeNull();
 }
@@ -63,7 +63,7 @@ async function expectRestInPopover(pills, scope, genres) {
 }
 
 test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
-  test('FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then "…" opening the rest over the page', tag,
+  test('FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then "…" opening the rest over the page', tag,
     async ({ galleryActions, page, stepLogger, trackModalActions }) => {
       test.setTimeout(300000);
       const pills = new GenrePills(page);
@@ -79,15 +79,15 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           await galleryActions.waitForAlbumVisible(one);
         });
 
-        await stepLogger.step('A card shows only the whole compact pills its line holds, no "…"; the mood and the unclassified tag never show', async () => {
+        await stepLogger.step('A card shows its first genre and the number of the others, no number for one genre; the mood and the unclassified tag never show', async () => {
           const manyLine = await pills.readList(manyCard);
-          expect(manyLine.pills.length).toBeGreaterThan(0);
-          expectCardLine(manyLine, EVERY_GENRE);
+          expect(manyLine.pills).toEqual([`${EVERY_GENRE[0]} +${EVERY_GENRE.length - 1}`]);
+          expectCardLine(manyLine);
           await expect(manyCard).not.toContainText(MOOD_TAG);
           await expect(manyCard).not.toContainText(UNCLASSIFIED_TAG);
           const single = await pills.readList(oneCard);
           expect(single.pills).toEqual(ONE_GENRE);
-          expectCardLine(single, ONE_GENRE);
+          expectCardLine(single);
         });
 
         await stepLogger.step('A card with genres is as tall as one without: its genres sit on the tracks line', async () => {
@@ -163,9 +163,15 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
           }
           expect(Math.abs((rows[0].genre.bottom - rows[0].card.top) - (rows[1].genre.bottom - rows[1].card.top)),
             'the genre rows sit at the same level').toBeLessThanOrEqual(1);
-          // The bottom line keeps the length and the track count whole; it shows only the pills it holds whole.
-          expectCardLine(await pills.readList(manyCard), EVERY_GENRE);
-          expectCardLine(await pills.readList(oneCard), ONE_GENRE);
+          // The bottom line keeps the length and the track count whole; the label shows what it holds whole.
+          const manyLine = await pills.readList(manyCard);
+          expectCardLine(manyLine);
+          // What the label says, and nothing only where the line has no room for it (a three-column card).
+          const lineWidth = (read) => read.box.right - read.box.left;
+          if (lineWidth(manyLine) >= 40) expect([`${EVERY_GENRE[0]} +${EVERY_GENRE.length - 1}`, EVERY_GENRE[0], `+${EVERY_GENRE.length}`]).toContain(manyLine.pills[0]);
+          const single = await pills.readList(oneCard);
+          expectCardLine(single);
+          expect(single.pills).toEqual(lineWidth(single) >= 60 || single.pills.length ? ONE_GENRE : []);
         });
 
         await stepLogger.step('Album Details: no genre pill in the header, every genre under the cover', async () => {

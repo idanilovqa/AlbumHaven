@@ -1,6 +1,7 @@
 """Home: new and upcoming releases, shop editions, and Add to Library for an album that is not in the library."""
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 from fastapi import APIRouter, Request
@@ -13,6 +14,7 @@ from music_app.services.policy_asgi import _library_scope, allowed_actions_for_r
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
 
 router = APIRouter()
+_LOGGER = logging.getLogger(__name__)
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 _IMAGE_CACHE = {"Cache-Control": "private, max-age=86400"}
 _REMOVE_ACTION = "library.releases.remove"
@@ -29,6 +31,8 @@ def _scope(request: Request, action: str) -> tuple[int | None, int, bool]:
 
 
 def _unavailable() -> JSONResponse:
+    """Answers a failed read or write from its `except` block; the log keeps the cause."""
+    _LOGGER.exception("A releases request failed")
     return JSONResponse({"ok": False, "error": "releases_unavailable"}, status_code=503, headers=_NO_STORE)
 
 

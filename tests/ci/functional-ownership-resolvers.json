@@ -202,6 +202,9 @@
     "integration.release_catalog": {
       "kind": "global"
     },
+    "integration.release_newsletter_mail": {
+      "kind": "global"
+    },
     "integration.release_refresh_state": {
       "kind": "global"
     },

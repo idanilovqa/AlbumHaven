@@ -155,6 +155,9 @@ def test_live_adding_and_removing_one_album_reads_no_more_at_production_library_
             seed_scaled_library(fixture, album_count, [owned])
             release_id = release(fixture, "Owned", "Not Yet Out")
             app = live_app(fixture, tmp_path / f"{method}-{album_count}", monkeypatch)
+            # The test app's stand-in auth settings name no database; the real app adds it (auth_asgi._policy_config).
+            app.state.auth_policy_config = {
+                **app.state.auth_policy_config, "ALBUM_HAVEN_APP_DATABASE_URL": fixture.runtime_url}
             if method == "DELETE":
                 _add(fixture, release_id)
                 isolatedPostgres.settle_maintenance(fixture.setup_url)

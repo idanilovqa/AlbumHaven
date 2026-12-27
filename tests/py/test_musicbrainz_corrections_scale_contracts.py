@@ -9,10 +9,11 @@ proves the same bounds with the rows real PostgreSQL reads.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from datetime import datetime, timezone
 
+from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
@@ -244,18 +245,23 @@ def test_decide_rows_contract_touches_only_the_picked_rows_or_records_a_run_at_p
                                   {"section": "review", "all": True}), **contract)
 
 
-def test_a_batch_of_a_run_reaches_its_own_albums_whatever_the_library_holds():
+def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_production_album_count():
+    class OneBatch(MusicBrainzCorrectionDecisionRuns):
+        def decide_next(self, *, observed_at):
+            more, decided = super().decide_next(observed_at=observed_at)
+            assert more, "a full batch has more after it"
+            return False, decided
+
     def run(album_count: int) -> OperationCounts:
         counts = OperationCounts()
         library = _Library(album_count, counts)
-        runs = MusicBrainzCorrectionDecisionRuns({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect,
-                                                 on_change=lambda _keys: None)
-        runs.decide_next(observed_at=datetime(2026, 11, 16, tzinfo=timezone.utc))
+        runs = OneBatch({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
+        asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
         return counts
 
-    small, large = run(RUN_ALBUMS), run(15000)
-    assert small == large
-    assert large.pool_leases == 1 and large.sql_statements <= 12
+    contract = _registered("py:routes/musicbrainz_correction_decisions_asgi.py#EditsQueueDecisionRunner._run")
+    assert contract["small"] == RUN_ALBUMS
+    measure_scale_pair(run=run, **contract)
 
 
 def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():

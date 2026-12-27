@@ -558,6 +558,47 @@ test('bounded interaction: a poll while files are written reads the run once, ke
   });
 });
 
+test('bounded interaction: a poll while Approve all runs reads the run once, keeps one timer and repaints only its progress, however many rows are listed', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const poll = async (listedRows) => {
+    const counter = createInteractionCounter();
+    const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
+      current_value: `song ${index}`, proposed_value: `Song ${index}` }));
+    const run = (checked) => ({ action: 'approve', checked, total: 4300, running: true, failed: false });
+    const { context, requests } = queueContext({
+      'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200,
+        body: { albums: [{ ...ALBUM, rows }], next_after: null } },
+      'GET /api/musicbrainz/corrections/rows/run': { status: 200, body: { run: run(1200) } },
+    });
+    await context.loadUtilityEditsQueue(true);
+    context.setEditsQueueDeciding(run(0));
+    context.renderUtilityEditsQueue();
+    const detail = { querySelector: (selector) => {
+      counter.count('domQueries');
+      return selector === '[data-edits-queue-deciding]'
+        ? { set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } } : null;
+    } };
+    context.getUtilityModalElements = () => ({ overlay: {}, detail, list: {}, sidebarLabel: {} });
+    assert.equal(context.timers.length, 1, 'one poll is armed while it runs');
+    const sent = requests.length;
+    const measured = await counter.measure(async () => {
+      await context.timers.shift()();
+      counter.count('requests', requests.length - sent);
+      counter.count('timers', context.timers.length);
+    });
+    assert.equal(requests.at(-1)[1], '/api/musicbrainz/corrections/rows/run');
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#setEditsQueueDeciding',
+    small: 1,
+    large: 500,
+    run: poll,
+    budgets: { requests: 1, timers: 1, domMutations: 1, domQueries: 1, markupBytes: 700 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
+  });
+});
+
 test('Write to files writes only the selected rows it can write; selected rows still waiting are not sent', async () => {
   const { context, requests, toasts } = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, writes_enabled: true } },

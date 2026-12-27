@@ -8,6 +8,8 @@ import threading
 import time
 from ctypes import wintypes
 
+from music_app.services import foreground_requests
+
 _LOGGER = logging.getLogger(__name__)
 _TICK_SECONDS = 0.025
 _LATE_SECONDS = 0.05
@@ -50,6 +52,7 @@ class _Clock:
 
 def _run() -> None:
     clock = _Clock()
+    busy_since = logged = 0.0
     before, stacks, at = clock.times(), {}, time.perf_counter()
     while True:
         slept_from = time.perf_counter()
@@ -57,6 +60,13 @@ def _run() -> None:
         now = time.perf_counter()
         late = now - slept_from - _TICK_SECONDS
         frames = sys._current_frames()
+        # A request in flight over 80 ms: what the scan's threads do meanwhile, once per 0.2 s.
+        busy_since = (busy_since or now) if foreground_requests.busy() else 0.0
+        if busy_since and now - busy_since >= 0.08 and now - logged >= 0.2:
+            logged = now
+            _LOGGER.warning("BESIDE request_ms=%.0f\n%s", (now - busy_since) * 1000, "\n".join(
+                f"  {thread.name} {_own_stack(frames.get(thread.ident))}" for thread in threading.enumerate()
+                if thread.name.startswith(("albumhaven", "AnyIO"))))
         if late >= _LATE_SECONDS:
             after = clock.times()
             used = sorted(((after[i][1] - before.get(i, (0, after[i][1]))[1], i) for i in after), reverse=True)

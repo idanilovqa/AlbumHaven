@@ -687,6 +687,96 @@ def test_automatic_query_variants_use_yearless_retry_when_no_normalization():
     ]
 
 
+_EDITION_TITLE = "Harbour Lights [Limited Digipack Edition]"
+
+
+def _record_primary_searches(monkeypatch, *, finds=lambda _provider, _album: False):
+    """Every music service answers from `finds(provider, album)`; returns the titles each was asked for."""
+    asked = {}
+
+    def provider(name):
+        def search(_artist, album, _edition, _year, _user_agent, **_kwargs):
+            asked.setdefault(name, []).append(album)
+            return CoverCandidate(
+                source=name, url=f"https://images.example/{name}.jpg", width=1200, height=1200, score=0.95,
+                matched_artist="Example Band", matched_album="Harbour Lights",
+            ) if finds(name, album) else None
+        return search
+
+    for name in ("apple", "deezer", "youtube_music", "spotify"):
+        monkeypatch.setattr(cover_refresh_provider, f"_search_{name}", provider(name))
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider.cover_provider_spotify, "spotify_cooldown_until", lambda: 0)
+    return asked
+
+
+def _search_album(album, *, has_local_cover=False):
+    return cover_refresh_provider.search_primary_remote_cover(
+        "Example Band", album, None, 2010, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=has_local_cover,
+    )
+
+
+def test_a_title_with_its_edition_is_searched_once_more_without_it(monkeypatch):
+    asked = _record_primary_searches(
+        monkeypatch, finds=lambda provider, album: provider == "deezer" and album == "Harbour Lights",
+    )
+    selected, _trace = _search_album(_EDITION_TITLE)
+    assert selected.source == "deezer"
+    assert asked == {
+        name: [_EDITION_TITLE, "Harbour Lights"] for name in ("apple", "deezer", "youtube_music", "spotify")
+    }
+
+
+def test_the_bare_title_is_not_searched_when_the_full_title_was_found(monkeypatch):
+    asked = _record_primary_searches(monkeypatch, finds=lambda _provider, _album: True)
+    assert _search_album(_EDITION_TITLE)[0] is not None
+    assert all(titles == [_EDITION_TITLE] for titles in asked.values())
+
+
+@pytest.mark.parametrize("album, has_local_cover", [
+    (_EDITION_TITLE, True), ("Harbour Lights", False), ("Harbour Lights (Live)", False),
+])
+def test_no_bare_search_for_an_album_with_a_cover_or_without_an_edition_note(monkeypatch, album, has_local_cover):
+    asked = _record_primary_searches(monkeypatch)
+    _search_album(album, has_local_cover=has_local_cover)
+    assert all(titles == [album] for titles in asked.values())
+
+
+@pytest.mark.parametrize("selection", [
+    {}, {"selected_cover_path": "Z:/missing/chosen.png"},
+    {"selected_remote_cover_url": "https://images.example/chosen.png"},
+])
+def test_a_saved_cover_choice_counts_as_a_cover(tmp_path, selection):
+    seen = []
+
+    def search(**kwargs):
+        seen.append(kwargs["has_local_cover"])
+        return None, [{"resolver": "_search_apple", "status": "no_candidate"}]
+
+    cover_refresh_provider.ensure_best_cover_for_folder(
+        tmp_path, "Example Band", _EDITION_TITLE, None, 2010, {".png"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        search_remote_cover_func=search, **selection,
+    )
+    assert seen in ([bool(selection)], [])
+
+
+def test_the_bare_search_sends_one_request_per_provider(monkeypatch):
+    requests = []
+
+    def get_json(url, _user_agent, *, service="remote", context="", **_kwargs):
+        requests.append((service, context))
+        return {"results": []} if service == "apple" else {"data": []}
+
+    monkeypatch.setattr(cover_refresh_provider, "_http_get_json", get_json)
+    cover_refresh_provider._search_apple(
+        "Example Band", "Harbour Lights", None, 2010, "Tests/1.0", allow_web_fallback=False, bare_title=True,
+    )
+    cover_refresh_provider._search_deezer("Example Band", "Harbour Lights", None, 2010, "Tests/1.0", bare_title=True)
+    assert [service for service, _context in requests] == ["apple", "deezer"]
+    assert all("2010" not in context for _service, context in requests)
+
+
 def test_automatic_service_wrappers_request_two_query_api_paths(monkeypatch):
     from music_app.services import cover_provider_runtime, cover_provider_spotify
 

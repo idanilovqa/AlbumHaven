@@ -81,9 +81,13 @@ def search_bandcamp_cover(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
 ) -> CoverCandidate | None:
+    """``bare_album``: the title without its edition; an album page under it counts, scored by
+    ``bare_match_score``, when no page read has the full title. It costs no request."""
     for query_mode, matches in _build_bandcamp_matches(
         artist,
         album,
@@ -100,6 +104,8 @@ def search_bandcamp_cover(
         fetch_musicbrainz_bandcamp_context=fetch_musicbrainz_bandcamp_context,
         should_cancel=should_cancel,
         canonical_album_title=canonical_album_title,
+        bare_album=bare_album,
+        bare_match_score=bare_match_score,
         log_event=log_event,
         logger=logger,
     ):
@@ -255,6 +261,8 @@ def _build_bandcamp_matches(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
     log_debug: bool = False,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
@@ -275,6 +283,8 @@ def _build_bandcamp_matches(
         fetch_musicbrainz_bandcamp_context=fetch_musicbrainz_bandcamp_context,
         should_cancel=should_cancel,
         canonical_album_title=canonical_album_title,
+        bare_album=bare_album,
+        bare_match_score=bare_match_score,
         log_event=log_event,
         logger=logger,
     )
@@ -310,6 +320,8 @@ def _build_bandcamp_label_catalog_matches(
     fetch_musicbrainz_bandcamp_context: FetchMusicBrainzContext,
     should_cancel: Callable[[], bool] | None = None,
     canonical_album_title: Normalize | None = None,
+    bare_album: str | None = None,
+    bare_match_score: MatchScore | None = None,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
 ) -> list[tuple[str, list[tuple[float, str, dict]]]]:
@@ -341,6 +353,7 @@ def _build_bandcamp_label_catalog_matches(
         variant: str,
     ) -> list[tuple[float, str, dict]]:
         matches: list[tuple[float, str, dict]] = []
+        bare_title_matches: list[tuple[float, str, dict]] = []
         for album_url in album_urls:
             if stopped():
                 break
@@ -352,7 +365,10 @@ def _build_bandcamp_label_catalog_matches(
             )
             if not album_html or bandcamp_client_challenge_detected(album_html):
                 continue
-            if not _bandcamp_album_url_matches_title(album_url, album, edition, normalize=normalize):
+            full_title = _bandcamp_album_url_matches_title(album_url, album, edition, normalize=normalize)
+            if not full_title and not (
+                bare_album and _bandcamp_album_url_matches_title(album_url, bare_album, None, normalize=normalize)
+            ):
                 _emit(
                     log_event,
                     logger,
@@ -368,10 +384,10 @@ def _build_bandcamp_label_catalog_matches(
                 extract_meta_content=extract_meta_content,
             )
             direct_slug_match = any(album_url.rstrip("/").endswith(f"/album/{slug}") for slug in slug_variants)
-            score = match_score(
+            score = (match_score if full_title else bare_match_score)(
                 target_artist=artist,
-                target_album=album,
-                target_edition=edition,
+                target_album=album if full_title else bare_album,
+                target_edition=edition if full_title else None,
                 target_year=year,
                 candidate_artist=candidate_artist,
                 candidate_album=candidate_album,
@@ -457,7 +473,7 @@ def _build_bandcamp_label_catalog_matches(
                 candidate_year=candidate_year,
                 score=round(float(score), 4),
             )
-            matches.append((
+            (matches if full_title else bare_title_matches).append((
                 score,
                 image_url,
                 {
@@ -469,6 +485,7 @@ def _build_bandcamp_label_catalog_matches(
                     "account_url": base_url,
                 },
             ))
+        matches = matches or bare_title_matches
         matches.sort(key=lambda entry: entry[0], reverse=True)
         return matches
 

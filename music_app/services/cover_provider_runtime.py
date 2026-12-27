@@ -554,6 +554,7 @@ def search_youtube_music_candidates(
     build_query_variants=None,
     automatic: bool = False,
     max_queries: int | None = None,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     client_context = (
         cover_provider_youtube_music.automatic_youtube_music_client()
@@ -573,7 +574,7 @@ def search_youtube_music_candidates(
             build_query_variants=build_query_variants or cover_provider_matching.build_query_variants,
             automatic=automatic,
             max_queries=max_queries,
-            match_score=cover_provider_matching.match_score,
+            match_score=match_score,
             parse_year=cover_provider_matching.parse_year,
             probe_match_candidates=probe_match_candidates,
             dedupe_candidates=cover_provider_matching.dedupe_candidates,

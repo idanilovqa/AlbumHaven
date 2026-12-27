@@ -14,6 +14,9 @@ import {
 const YEAR = '2011';
 let fixture = null;
 
+// Album Details names the album as its header does: artist, album and year.
+const detailsTitle = (fixture) => `${fixture.artist} • ${fixture.album} • ${YEAR}`;
+
 async function setUp({ appBarActions, galleryActions, managedAppLifecycle }, options) {
   await managedAppLifecycle.stop();
   try {
@@ -86,7 +89,7 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   await stepLogger.step('The album is one file, and a listener rates it on its card', async () => {
     await openArtist(galleryActions);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: fixture.album, trackTitles: [fixture.album] });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: [fixture.album] });
     await trackModalActions.close();
     rating = await galleryActions.rateAlbumOnCard(fixture.artist, fixture.album, 4);
   });
@@ -114,7 +117,7 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     await openArtist(galleryActions);
     expect((await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).text).toBe(rating.text);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: fixture.album, trackTitles: ONE_FILE_SONGS });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: ONE_FILE_SONGS });
     for (const [index, song] of ONE_FILE_SONGS.entries()) {
       expect(await trackModalActions.readTrackPathByTitle(song)).toBe(fixture.parts[index]);
     }
@@ -159,6 +162,6 @@ test('FTC-MB-SPLIT-002 a split Write to files cannot make says why in Log Histor
     expect(await listOneFileSplitFolder(fixture)).toEqual([clash, `${fixture.album}.cue`, `${fixture.album}.mp3`].sort());
     await openArtist(galleryActions);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: fixture.album, trackTitles: ONE_FILE_SONGS });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: ONE_FILE_SONGS });
   });
 });

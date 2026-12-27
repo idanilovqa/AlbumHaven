@@ -508,6 +508,8 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
     ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
+    ['Trivial Read, 95th Percentile', 'pressP95Ms', 'One signed-in read during the scan, from sending it to its complete answer'],
+    ['Trivial Read, Slowest', 'pressMaxMs', 'One signed-in read during the scan, from sending it to its complete answer'],
   ]);
 }
 
@@ -1538,7 +1540,7 @@ export const test = base.extend({
       reportId: 'searchDuringScanLocal',
       caseId: 'FTC-SEARCH-SCAN-001P',
       title: 'Search During Full Rescan Benchmark',
-      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search.',
+      intro: 'This synthetic performance report records the same album search with no scan running and during a full rescan, each from Enter to the first expected album, with the longest browser main-thread task of each search, and a trivial signed-in read sampled at a fixed interval during the scan.',
       buildSummaryCards: buildSearchDuringScanSummaryCards,
       expectedTimingMetricIds: [
         'search-during-scan.idleSearchMs',
@@ -1547,6 +1549,9 @@ export const test = base.extend({
         'search-during-scan.idleSearchLongTaskMs',
         'search-during-scan.scanSearchLongTaskMs',
         'search-during-scan.scanArtistSearchLongTaskMs',
+        'search-during-scan.pressP50Ms',
+        'search-during-scan.pressP95Ms',
+        'search-during-scan.pressMaxMs',
       ],
     });
   },

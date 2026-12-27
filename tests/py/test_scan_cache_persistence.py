@@ -30,6 +30,10 @@ class FakeCursor:
     def fetchall(self):
         return list(self._rows)
 
+    def fetchmany(self, size):
+        taken, self._rows = self._rows[:size], self._rows[size:]
+        return taken
+
     def fetchone(self):
         return self._rows[0] if self._rows else None
 
@@ -4920,7 +4924,7 @@ def test_postgres_scan_cache_load_uses_authoritative_private_path():
     assert file_cache[current_path]["path"] == current_path
 
 
-def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them(monkeypatch):
+def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_after_each(monkeypatch):
     from music_app.services import foreground_requests, scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -4950,7 +4954,7 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
     connection.execute = execute
     pauses = []
     monkeypatch.setattr(scan_cache_persistence, "_SNAPSHOT_PAGE_ROWS", 2)
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: pauses.append(len(pages)) or 0.0)
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda _wait: pauses.append(len(pages)) or 0.0)
     adapter = PostgresScanCacheAdapter(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
         connect=lambda _database_url: connection,
@@ -4960,7 +4964,7 @@ def test_full_rescan_reads_its_cache_in_keyed_pages_and_steps_aside_between_them
 
     assert list(file_cache) == [path for path in paths if path != left_out], "every entry once, in path order"
     assert pages == [("", paths[0:2]), (paths[1], paths[2:4]), (paths[3], paths[4:5])]
-    assert pauses == [1, 2], "the scan steps aside between pages, not after the last"
+    assert pauses == [1, 2, 3], "a short page is one step"
 
 
 def test_postgres_scan_cache_adapter_ignores_mismatched_root_identity(monkeypatch):

@@ -104,34 +104,34 @@ ScanCacheSnapshot = tuple[dict[str, dict[str, object]], float, dict[str, object]
 _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
-# A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
+# A full rescan reads its file cache this many entries a page, one statement each.
 _SNAPSHOT_PAGE_ROWS = 5_000
+# A page's rows become objects this many at a time, a few ms, and between two such steps requests in flight go
+# first, for this long at most: a request takes the interpreter many times for one answer, and against a page
+# converted in one piece it waited each time. The wait is short because the steps are many (1,600 for 160,000
+# entries): requests without a gap can add 80 s to the read.
+_SNAPSHOT_STEP_ROWS = 100
+_SNAPSHOT_STEP_WAIT_SECONDS = 0.05
 
 
 class ScanCacheReadStopped(RuntimeError):
     """The read of the whole scan cache, or the grouping of what it read, was asked to stop; it returns nothing."""
 
 
-# Whom the read asks, on the thread that set it (`stoppable_snapshot_read`); None: nobody, it reads to the end.
-_read_stop: ContextVar[Callable[[], bool] | None] = ContextVar("scan_cache_read_stop", default=None)
-
-
 @contextmanager
 def stoppable_snapshot_read(stop_requested: Callable[[], bool]) -> Iterator[None]:
-    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page,
-    and the grouping of its entries into albums at each pause point (one call, no statement); both raise
+    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` at each pause
+    point (one call, no statement), and so does the grouping of its entries into albums; both raise
     `ScanCacheReadStopped` once it answers True. A scan uses it so that a stop or a Cancel does not wait for the
     rest of work whose result is thrown away."""
     def end_if_stopped() -> None:
         if stop_requested():
             raise ScanCacheReadStopped()
 
-    token = _read_stop.set(stop_requested)
-    try:
-        with foreground_requests.checking_at_pauses(end_if_stopped):
-            yield
-    finally:
-        _read_stop.reset(token)
+    with foreground_requests.checking_at_pauses(end_if_stopped):
+        yield
+
+
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -1805,9 +1805,9 @@ class PostgresScanCacheAdapter:
     def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
         """The scan cache a full rescan starts from. Its file entries are read in keyed pages of
         _SNAPSHOT_PAGE_ROWS (by private path, the unique index's order) inside one repeatable-read
-        transaction, so every page sees the same snapshot: nothing is missed or read twice. Between pages
-        the scan steps aside for requests in flight: read whole, the library's 160,000 entries held the
-        database and the interpreter away from searches and /status (SEARCH-DURING-SCAN, owner 11-30)."""
+        transaction, so every page sees the same snapshot: nothing is missed or read twice. After every
+        _SNAPSHOT_STEP_ROWS entries the scan steps aside for requests in flight: read whole, the library's
+        160,000 entries held the database and the interpreter away from searches and /status (owner 11-30)."""
         with self._connect_to_database() as connection:
             connection.execute("set transaction isolation level repeatable read, read only")
             _ensure_bootstrap_context(connection)
@@ -1823,24 +1823,25 @@ class PostgresScanCacheAdapter:
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
             started, pages, paused = perf_counter(), 0, 0.0
-            stop_requested = _read_stop.get()
             while True:
                 pages += 1
-                rows = connection.execute(_load_file_entry_page_sql(), {
+                page_rows = 0
+                cursor = connection.execute(_load_file_entry_page_sql(), {
                     "source": _SOURCE, "after": after, "limit": _SNAPSHOT_PAGE_ROWS,
-                }).fetchall()
-                for row in rows:
-                    mapped = _row_mapping(row)
-                    if mapped["private_path"] is None:
-                        continue  # the walk met it; the read leaves it out
-                    if (hydrated := _hydrated_file_entry(mapped)) is not None:
-                        file_cache[hydrated[0]] = hydrated[1]
-                if len(rows) < _SNAPSHOT_PAGE_ROWS:
+                })
+                while rows := cursor.fetchmany(_SNAPSHOT_STEP_ROWS):
+                    page_rows += len(rows)
+                    last_row = rows[-1]
+                    for row in rows:
+                        mapped = _row_mapping(row)
+                        if mapped["private_path"] is None:
+                            continue  # the walk met it; the read leaves it out
+                        if (hydrated := _hydrated_file_entry(mapped)) is not None:
+                            file_cache[hydrated[0]] = hydrated[1]
+                    paused += foreground_requests.pause(_SNAPSHOT_STEP_WAIT_SECONDS)
+                if page_rows < _SNAPSHOT_PAGE_ROWS:
                     break
-                after = _row_mapping(rows[-1])["walked_path"]
-                paused += foreground_requests.step_aside()
-                if stop_requested is not None and stop_requested():
-                    raise ScanCacheReadStopped()
+                after = _row_mapping(last_row)["walked_path"]
             _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
                          pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 

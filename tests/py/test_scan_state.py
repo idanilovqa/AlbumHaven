@@ -1041,8 +1041,9 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
     library_state,
     monkeypatch,
 ):
-    """The scan's own whole read of the scan cache asks, page by page, whether its scan was cancelled."""
-    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    """The scan's own whole read of the scan cache asks, at each pause point, whether its scan was cancelled."""
+    from music_app.services import foreground_requests
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped
 
     asked = []
 
@@ -1050,11 +1051,13 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         backend = "fake"
 
         def load_snapshot(self, _root_identity):
-            stop_requested = _read_stop.get()
-            asked.append(stop_requested())  # before the cancel: the read goes on
+            foreground_requests.pause()  # before the cancel: the read goes on
+            asked.append("went on")
             library_state["scan_generation"] += 1  # the Cancel, or the stopping worker
-            asked.append(stop_requested())
-            raise ScanCacheReadStopped()
+            with pytest.raises(ScanCacheReadStopped) as stopped:
+                foreground_requests.pause()
+            asked.append("stopped")
+            raise stopped.value
 
     library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
     monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: CancelledDuringRead())
@@ -1072,8 +1075,8 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         start_background_cover_refresh=lambda **_: None,
     )
 
-    assert asked == [False, True]
-    assert _read_stop.get() is None, "the question is asked only during that read"
+    assert asked == ["went on", "stopped"]
+    foreground_requests.pause()  # the question is asked only during that read
 
 
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):

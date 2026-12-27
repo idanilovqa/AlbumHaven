@@ -437,26 +437,27 @@ class _FakeDatabase:
 
 
 def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(monkeypatch):
-    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    from music_app.services import foreground_requests
     from music_app.worker.runner import JobStopped
 
     database = _FakeDatabase(job_state="running")
     monkeypatch.setattr(library_scan_job, "_connection", database.connection)
-    asked_with = []
+    asked = []
 
     def load(_config, _logger):
-        asked_with.append(_read_stop.get())  # the read is told whom to ask
-        raise ScanCacheReadStopped()
+        foreground_requests.pause()  # a pause point of the read: it asks the job
+        pytest.fail("the read goes on after the stop")
 
     monkeypatch.setattr(library_scan_job, "_hydrated_library_state", load)
     monkeypatch.setattr(state_service, "_refresh_library_worker",
                         lambda *_a, **_k: pytest.fail("a job stopped while loading starts no scan"))
     context = _Context({"force": True})
+    context.stop_requested = lambda: asked.append(True) or True
 
     with pytest.raises(JobStopped):
         library_scan_job.run_scan_job(context)
 
-    assert asked_with == [context.stop_requested]
+    assert asked, "the read asked whether the worker stops"
     assert database.announced == [], "nothing was announced for a scan that never started"
 
 

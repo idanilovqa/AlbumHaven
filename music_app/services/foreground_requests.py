@@ -178,20 +178,26 @@ def step_aside(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
     return monotonic() - started
 
 
-def pause_every(count: int, interval: int = 250) -> None:
-    """A long in-memory loop's pause point every `interval` items: step aside for requests in flight, then hand
-    the interpreter to other threads. A whole-library album build ran up to 11 s between pauses, and gallery
-    reads during a scan waited seconds for it (measured 2026-12-02)."""
+def pause(max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> float:
+    """A long loop's pause point: step aside for requests in flight, then hand the interpreter to other threads.
+    Returns the seconds it waited for requests."""
+    waited = step_aside(max_wait_seconds)
+    sleep(0)
+    if (check := _pause_check.get()) is not None:
+        check()
+    return waited
+
+
+def pause_every(count: int, interval: int = 250, max_wait_seconds: float = STEP_ASIDE_MAX_SECONDS) -> None:
+    """`pause` at every `interval`th item of a long in-memory loop. A whole-library album build ran up to 11 s
+    between pauses, and gallery reads during a scan waited seconds for it (measured 2026-12-02)."""
     if count > 0 and count % interval == 0:
-        step_aside()
-        sleep(0)
-        if (check := _pause_check.get()) is not None:
-            check()
+        pause(max_wait_seconds)
 
 
 @contextmanager
 def checking_at_pauses(check: Callable[[], None]) -> Iterator[None]:
-    """Inside the block, `pause_every` on this thread also calls `check()`, which may raise to end the loop."""
+    """Inside the block, a `pause` on this thread also calls `check()`, which may raise to end the loop."""
     token = _pause_check.set(check)
     try:
         yield

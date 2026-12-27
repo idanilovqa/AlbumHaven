@@ -15,6 +15,11 @@ const MAX_INTERACTION_LONG_TASK_MS = 200;
 // family, duplicate warnings and Loose Tracks answer. During a scan it waited on per-search index maintenance and
 // a library-wide Loose Tracks read (2.9 s); the during-scan budget applies.
 const EXACT_ARTIST_QUERY = ARTIST;
+// The trivial read is sampled twice. The first 100 samples (10 s) fall on the scan's load of the stored library;
+// the limits are theirs. The next 200 (20 s) fall on the end of that load, the grouping into albums and the start
+// of the walk, and are reported without a limit. The rest of the scan, minutes of marking files missing, is not
+// sampled.
+const LATER_PRESS_COUNT = 200;
 
 // The steps the in-process and the worker-mode target share: the same searches and the same trivial read, during
 // a full rescan started from the status menu.
@@ -60,11 +65,16 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
     // After the searches, so the samples' requests take no part in the searches' own times.
     async samplePressesDuringScan() {
       let presses = null;
+      let later = null;
       await stepLogger.step('Sample a trivial read while the rescan still runs', async () => {
         presses = await samplePresses(page);
         await expectScanStillRunning('after the last sample');
       });
-      return presses;
+      await stepLogger.step('Sample the trivial read further into the rescan', async () => {
+        later = await samplePresses(page, { count: LATER_PRESS_COUNT });
+        await expectScanStillRunning('after the last later sample');
+      });
+      return { ...presses, later };
     },
 
     async recordMeasurements(report, presses) {
@@ -79,14 +89,16 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
           },
         });
       }
-      // Report checkpoints for both targets; the worker-mode target also writes and judges its rows.
-      for (const key of ['p50Ms', 'p95Ms', 'maxMs']) {
-        await report.recordTimingCheckpoint({
-          key: `press.${key}`,
-          label: `press ${key}`,
-          timingMs: presses[key],
-          details: { count: presses.count },
-        });
+      // Report checkpoints for both targets; each target also writes and judges its own rows.
+      for (const [name, sampled] of [['press', presses], ['press.later', presses.later]]) {
+        for (const key of ['p50Ms', 'p95Ms', 'maxMs']) {
+          await report.recordTimingCheckpoint({
+            key: `${name}.${key}`,
+            label: `${name} ${key}`,
+            timingMs: sampled[key],
+            details: { count: sampled.count },
+          });
+        }
       }
     },
 

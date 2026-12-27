@@ -356,14 +356,17 @@ def _other_spelling(path: Path, tmp_path: Path, spelling: str) -> str:
         return str(path).upper()
     if spelling == "dots":
         return os.path.join(str(path.parent), "..", path.parent.name, path.name)
-    alias = tmp_path / "alias"
+    return str(_link_to(path.parent, tmp_path / "alias") / path.name)
+
+
+def _link_to(folder: Path, alias: Path) -> Path:
     if os.name == "nt":
         import _winapi
 
-        _winapi.CreateJunction(str(path.parent), str(alias))
+        _winapi.CreateJunction(str(folder), str(alias))
     else:
-        alias.symlink_to(path.parent, target_is_directory=True)
-    return str(alias / path.name)
+        alias.symlink_to(folder, target_is_directory=True)
+    return alias
 
 
 @pytest.mark.parametrize("record_is_stale", [False, True])
@@ -397,6 +400,35 @@ def test_a_folder_requested_again_in_another_spelling_keeps_its_previews(tmp_pat
             before, {"mode": "custom", "active_root": spelling, "operation_state": "completed"},
         )
         assert preview.read_bytes() == b"preview", spelling
+
+
+@pytest.mark.parametrize("through_a_link", [False, True])
+@pytest.mark.parametrize("below", ["", "new", "new/deeper"])
+def test_a_new_folder_inside_the_old_preview_folder_keeps_its_previews(tmp_path, below, through_a_link):
+    old_root = tmp_path / "custom"
+    new_root = old_root / "v1/cover_variants" / below
+    preview = new_root / "v1/cover_variants/ab/preview.png"
+    preview.parent.mkdir(parents=True)
+    preview.write_bytes(b"preview")
+    requested = _link_to(new_root, tmp_path / "alias") if through_a_link else new_root
+
+    relocation._remove_superseded_custom_previews(
+        {"mode": "custom", "active_root": str(old_root)},
+        {"mode": "custom", "active_root": str(requested), "operation_state": "completed"},
+    )
+
+    assert preview.read_bytes() == b"preview"
+
+
+def test_a_folder_in_place_of_a_moved_preview_is_never_removed(tmp_path):
+    kept = tmp_path / "source.png/keep.txt"
+    kept.parent.mkdir()
+    kept.write_bytes(b"keep")
+
+    with pytest.raises(OSError):
+        relocation._delete_moved_preview(kept.parent, tmp_path / "target.png")
+
+    assert kept.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize("content", ["valid", "broken"])

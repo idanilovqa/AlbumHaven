@@ -340,6 +340,7 @@ def _remove_superseded_custom_previews(
         _delete_moved_preview(
             _preview_folder(previous_root),
             _preview_folder(state["active_root"]) if state.get("active_root") else None,
+            whole_folder=True,
         )
 
 
@@ -347,12 +348,17 @@ def _preview_folder(root: object) -> Path:
     return Path(str(root)) / "v1" / "cover_variants"
 
 
-def _delete_moved_preview(moved: Path, destination: Path | None) -> None:
-    """Every deletion of a preview, or of the folder a move emptied, goes through here: never the one that is also
-    the destination, however either path is written."""
-    if destination is not None and _is_same_file(moved, destination):
-        return
-    if moved.is_dir():
+def _delete_moved_preview(moved: Path, destination: Path | None, *, whole_folder: bool = False) -> None:
+    """Every deletion of a preview, or of the whole folder a move emptied, goes through here: never the one that is
+    also the destination or holds it, however either path is written."""
+    if destination is not None:
+        kept = [destination]
+        if whole_folder:
+            resolved = Path(os.path.realpath(destination))
+            kept += [resolved, *resolved.parents]
+        if any(_is_same_file(moved, path) for path in kept):
+            return
+    if whole_folder:
         shutil.rmtree(moved, ignore_errors=True)
     else:
         moved.unlink(missing_ok=True)

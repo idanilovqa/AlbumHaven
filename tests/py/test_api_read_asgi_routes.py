@@ -85,6 +85,42 @@ def test_asgi_status_route_preserves_current_payload_shape(app):
     assert payload["cover_credits_backfill"] is None, "no first pass over the albums' track recordings is running"
 
 
+def test_asgi_status_reads_every_one_time_pass_in_one_hop(asgi_app, monkeypatch):
+    """A poll beside a save waits for the interpreter at every hop to another thread."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services import (
+        empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits, one_time_grouping_passes)
+
+    running, hops = {"now": 0}, {}
+
+    def reads(name, value):
+        def read(_config):
+            hops[name] = running["now"]
+            return value
+        return read
+
+    async def counted(function, *args, **kwargs):
+        running["now"] += 1
+        return await run_in_threadpool(function, *args, **kwargs)
+
+    monkeypatch.setattr(asgi_read_routes, "run_in_threadpool", counted)
+    monkeypatch.setattr(asgi_read_routes, "is_library_browse_postgres_available", lambda _config: False)
+    monkeypatch.setattr(folder_file_counts, "backfill_progress", reads("folders", {"roots_done": 1, "roots_total": 2}))
+    monkeypatch.setattr(empty_album_retirement_backfill, "backfill_progress", reads("empty albums", {"done": 3}))
+    monkeypatch.setattr(one_time_grouping_passes, "progress", reads("grouping", "Regrouped 250 of 900 albums"))
+    monkeypatch.setattr(musicbrainz_cover_credits, "backfill_progress", reads("recordings", {"done": 4, "total": 5}))
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/status")
+
+    payload = _decode_json(body)
+    assert status == 200
+    assert payload["folder_file_counts_backfill"] == {"roots_done": 1, "roots_total": 2}
+    assert payload["empty_album_retirement_backfill"] == {"done": 3}
+    assert payload["grouping_passes"] == "Regrouped 250 of 900 albums"
+    assert payload["cover_credits_backfill"] is None, "without the library database no album waits for recordings"
+    assert set(hops) == {"folders", "empty albums", "grouping"} and len(set(hops.values())) == 1, hops
+
+
 def test_asgi_status_route_keeps_scan_and_cover_failures_separate(asgi_app):
     asgi_app.state.library_state.update(
         last_error="scan failed",

@@ -610,6 +610,25 @@ async def dismiss_library_warning(request: Request) -> JSONResponse:
     return JSONResponse({"dismissed_token": token}, headers=headers)
 
 
+def _one_time_passes(config: dict[str, object], repository: object | None) -> dict[str, object]:
+    """What each running one-time pass has done, for /status; None where none runs. Read together off the event
+    loop: each comes from this process's memory, or in worker mode from the pass's row, and a hop to another
+    thread for each would make a poll beside a save wait for the interpreter that many times more."""
+    from music_app.services import (
+        empty_album_retirement_backfill, folder_file_counts, musicbrainz_cover_credits, one_time_grouping_passes)
+
+    return {
+        # The count of each library folder's files (migration 0362).
+        "folder_file_counts_backfill": folder_file_counts.backfill_progress(config),
+        # The retirement of empty album and artist rows (migration 0431), from this process's memory only.
+        "empty_album_retirement_backfill": empty_album_retirement_backfill.backfill_progress(config),
+        # The grouping passes (0464): their last progress line.
+        "grouping_passes": one_time_grouping_passes.progress(config),
+        # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.
+        "cover_credits_backfill": musicbrainz_cover_credits.backfill_progress(config) if repository else None,
+    }
+
+
 @router.get("/status")
 async def status(request: Request) -> JSONResponse:
     library_state = _library_state(request)
@@ -633,27 +652,7 @@ async def status(request: Request) -> JSONResponse:
     payload["problematic_index_in_progress"] = (
         await run_in_threadpool(problematic_index.in_progress, repository) if repository else False
     )
-    # The one-time count of each library folder's files (migration 0362): this process's memory, or in worker
-    # mode the backfill job's row (off the event loop).
-    from music_app.services.folder_file_counts import backfill_progress
-
-    payload["folder_file_counts_backfill"] = await run_in_threadpool(backfill_progress, _app_config(request))
-    # The one-time retirement of empty album and artist rows (migration 0431), from this process's memory only.
-    from music_app.services import empty_album_retirement_backfill
-
-    payload["empty_album_retirement_backfill"] = empty_album_retirement_backfill.backfill_progress(
-        _app_config(request))
-    # The one-time grouping passes (0464): their last progress line in this process, from memory only.
-    from music_app.services import one_time_grouping_passes
-
-    payload["grouping_passes"] = await run_in_threadpool(one_time_grouping_passes.progress, _app_config(request))
-    # The first pass that names each decided album's track recordings (0762): one keyed read until it ends.
-    from music_app.services import musicbrainz_cover_credits
-
-    payload["cover_credits_backfill"] = (
-        await run_in_threadpool(musicbrainz_cover_credits.backfill_progress, _app_config(request))
-        if repository else None
-    )
+    payload.update(await run_in_threadpool(_one_time_passes, _app_config(request), repository))
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (

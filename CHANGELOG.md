@@ -6,6 +6,7 @@
 - Edit Tags: when a write stops in the middle of a file, nothing more is written into that file. The message names it and asks you to check that it still plays; the other files are put back.
 - Edit Tags: the same holds after the app was stopped during a save. A file that may be only half written is left alone at the next start, and Log History says why. A file another program changed in between is left alone and named too.
 - Full rescan: the list of stored files is read page by page through its index. Before, every page read all files of the library's folders.
+- Full rescan in the separate background worker: closing the app while the scan groups the stored files into albums no longer waits until all of them are grouped.
 - Saves and galleries that touch hundreds of artist names look up their aliases faster.
 - Log: a wait for the library's write lock names the work that waited.
 - Tests: a tap in the Android tests can no longer turn into a long press.

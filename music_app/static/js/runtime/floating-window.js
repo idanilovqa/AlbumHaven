@@ -135,7 +135,8 @@ function bindFloatingWindowDrag(element) {
 const choiceSelectState = { open: null };
 
 function buildChoiceSelectHtml({ name, label, options = [], value = '', className = '' } = {}) {
-  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label) }));
+  // `label` is the closed field's text; `text` is the list row's, when the field's would repeat on every row.
+  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label), text: String(option.text ?? option.label) }));
   const chosen = choices.find((option) => option.value === String(value)) || choices[0] || { value: '', label: '' };
   return `<div class="ui-dropdown-control ui-dropdown-control--small choice-select${className ? ` ${escapeHtml(className)}` : ''}">`
     + `<input type="text" readonly role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" aria-label="${escapeHtml(label)}"`
@@ -174,15 +175,21 @@ function openChoiceSelectMenu(field) {
   menu.setAttribute('aria-label', field.getAttribute('aria-label') || '');
   // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
   menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map((choice, index) => ButtonComponent.renderButton({
-    label: choice.label, className: 'gallery-menu-action',
+    label: choice.text ?? choice.label, className: 'gallery-menu-action',
     attributes: { role: 'option', 'aria-selected': String(choice.value === selected), 'data-choice-index': String(index) },
   })).join('')}</div>`;
   document.body.append(menu);
+  // The chosen row carries the app's check mark; every row keeps the slot so the texts line up.
+  // What the rows need with their check slot (14px and its 6px gap): the list is as wide as its field unless a choice would be cut.
+  const natural = measureUtilityChoiceListWidth(menu, '[data-choice-index]') + 20;
+  const check = '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+  menu.querySelectorAll('[data-choice-index]').forEach((row) => row.insertAdjacentHTML('afterbegin',
+    `<span class="utility-problem-filter-check" aria-hidden="true">${row.getAttribute('aria-selected') === 'true' ? check : ''}</span>`));
   const position = () => {
     if (!field.isConnected) { closeChoiceSelectMenu(); return; }
     const box = field.getBoundingClientRect();
     // As wide as its field; wider only when a choice would be cut.
-    const width = Math.min(Math.max(box.width, measureUtilityChoiceListWidth(menu, '[data-choice-index]')), window.innerWidth - 16);
+    const width = Math.min(Math.max(box.width, natural), window.innerWidth - 16);
     menu.style.width = `${width}px`;
     menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());

@@ -136,6 +136,7 @@ const expectedRuntimeOrder = [
   'in-page-tabs.js',
   'mobile-home.js',
   'floating-window.js',
+  'barcode-scanner.js',
   'physical-collection.js',
   'discogs-account.js',
   'bootstrap-event-handlers.js',

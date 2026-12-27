@@ -102,6 +102,7 @@
       "js/runtime/in-page-tabs.js",
       "js/runtime/mobile-home.js",
       "js/runtime/floating-window.js",
+      "js/runtime/barcode-scanner.js",
       "js/runtime/physical-collection.js",
       "js/runtime/discogs-account.js",
       "js/runtime/bootstrap-event-handlers.js",
@@ -129,6 +130,7 @@
         "css/button-component.css",
         "css/date-range-picker.css",
         "css/gallery-main.css",
+        "css/physical-collection.css",
         "css/runtime/alert-components.css",
         "css/runtime/base-layout.css",
         "css/runtime/cover-lookup-drawer-and-related.css",
@@ -1905,10 +1907,17 @@
       ],
       "hostReads": []
     },
+    "js/runtime/barcode-scanner.js": {
+      "requires": [
+        "js/button-component.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/physical-collection.js": {
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/barcode-scanner.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/discogs-account.js",
         "js/runtime/floating-window.js",

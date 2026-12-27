@@ -323,8 +323,9 @@ function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
 function openPhysicalAddWindow(anchor) {
   const opened = openPhysicalWindow({
     title: 'Add record', anchor, mode: 'search',
-    bodyHtml: '<form class="physical-window-fields" data-physical-search-form><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
-      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off"><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
+    bodyHtml: '<form class="physical-window-fields" data-physical-search-form><div class="physical-window-search"><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
+      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan barcode', attributes: { 'data-physical-scan': '1' } })}</div>`
+      + `<div class="barcode-scan" data-barcode-scan hidden></div><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
       + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
   });
   const field = opened.body.querySelector('input[name="q"]');
@@ -354,6 +355,11 @@ function openPhysicalAddWindow(anchor) {
     search();
   });
   opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+  let stopScan = null;
+  opened.body.querySelector('[data-physical-scan]').addEventListener('click', () => {
+    stopScan?.();
+    stopScan = startBarcodeScan(opened.body.querySelector('[data-barcode-scan]'), (digits) => { field.value = digits; search(); });
+  });
   field.addEventListener('input', () => {
     clearTimeout(timer);
     if (field.value.trim().length >= 3) timer = setTimeout(search, PHYSICAL_SEARCH_DELAY_MS);
@@ -442,7 +448,7 @@ function openPhysicalRecordWindow(item, anchor, wants = physicalCollection.wants
     return;
   }
   const grades = (name, label, options, value) => buildChoiceSelectHtml({
-    name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}` })),
+    name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}`, text })),
   });
   openFloatingWindow({
     title, anchor, trailingHtml: physicalDiscogsLinkHtml('release', item.release_id, 'this edition'),

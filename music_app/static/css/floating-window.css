@@ -46,5 +46,6 @@
 /* Above the window its field sits in (120). */
 .gallery-anchored-menu.choice-select-menu { box-sizing: border-box; display: flex; flex-direction: column; z-index: 121; }
 /* The placed menu's max-height bounds the list; the list scrolls, not the anchored menu. */
+:root .choice-select-menu .gallery-menu-action { gap: 6px; padding-left: 4px; }
 .choice-select-menu > .trigger-anchor-scroll { min-height: 0; max-height: none; overflow-x: hidden; }
 :root[data-appearance-mode='light'] .floating-window { background: var(--panel); box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22); }

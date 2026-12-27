@@ -96,3 +96,12 @@
 /* On a phone the header is not shown, so the album action joins the cover's buttons; elsewhere it stays out of them. */
 :root .physical-album-action--phone { display: none; }
 @media (max-width: 900px) { :root .physical-album-action--phone { display: inline-flex; } }
+/* Add record: the search field with its Scan barcode button, and the camera view while scanning. */
+.physical-window-search { display: flex; gap: 8px; align-items: center; }
+.physical-window-search .physical-window-input { flex: 1 1 auto; min-width: 0; width: auto; }
+.physical-window-search .ui-button { flex: 0 0 auto; }
+.barcode-scan { display: flex; flex-direction: column; gap: 8px; }
+.barcode-scan[hidden] { display: none; }
+.barcode-scan__video { width: 100%; max-height: 40vh; border-radius: 8px; background: #000; object-fit: cover; }
+.barcode-scan__status { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.barcode-scan__actions { display: flex; gap: 8px; justify-content: flex-end; }

@@ -77145,7 +77145,8 @@ function bindFloatingWindowDrag(element) {
 const choiceSelectState = { open: null };
 
 function buildChoiceSelectHtml({ name, label, options = [], value = '', className = '' } = {}) {
-  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label) }));
+  // `label` is the closed field's text; `text` is the list row's, when the field's would repeat on every row.
+  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label), text: String(option.text ?? option.label) }));
   const chosen = choices.find((option) => option.value === String(value)) || choices[0] || { value: '', label: '' };
   return `<div class="ui-dropdown-control ui-dropdown-control--small choice-select${className ? ` ${escapeHtml(className)}` : ''}">`
     + `<input type="text" readonly role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" aria-label="${escapeHtml(label)}"`
@@ -77184,15 +77185,21 @@ function openChoiceSelectMenu(field) {
   menu.setAttribute('aria-label', field.getAttribute('aria-label') || '');
   // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
   menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map((choice, index) => ButtonComponent.renderButton({
-    label: choice.label, className: 'gallery-menu-action',
+    label: choice.text ?? choice.label, className: 'gallery-menu-action',
     attributes: { role: 'option', 'aria-selected': String(choice.value === selected), 'data-choice-index': String(index) },
   })).join('')}</div>`;
   document.body.append(menu);
+  // The chosen row carries the app's check mark; every row keeps the slot so the texts line up.
+  // What the rows need with their check slot (14px and its 6px gap): the list is as wide as its field unless a choice would be cut.
+  const natural = measureUtilityChoiceListWidth(menu, '[data-choice-index]') + 20;
+  const check = '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>';
+  menu.querySelectorAll('[data-choice-index]').forEach((row) => row.insertAdjacentHTML('afterbegin',
+    `<span class="utility-problem-filter-check" aria-hidden="true">${row.getAttribute('aria-selected') === 'true' ? check : ''}</span>`));
   const position = () => {
     if (!field.isConnected) { closeChoiceSelectMenu(); return; }
     const box = field.getBoundingClientRect();
     // As wide as its field; wider only when a choice would be cut.
-    const width = Math.min(Math.max(box.width, measureUtilityChoiceListWidth(menu, '[data-choice-index]')), window.innerWidth - 16);
+    const width = Math.min(Math.max(box.width, natural), window.innerWidth - 16);
     menu.style.width = `${width}px`;
     menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());
@@ -77244,6 +77251,117 @@ function handleChoiceSelectKeyDown(event) {
 }
 
 // END js/runtime/floating-window.js
+
+// BEGIN js/runtime/barcode-scanner.js
+
+// Reads a product barcode with the device camera. Decoding runs in the browser with the vendored
+// zxing-wasm build, loaded on first use; no picture leaves the device.
+const BARCODE_READER_BASE_URL = '/static/vendor/zxing-wasm/';
+const BARCODE_SCAN_INTERVAL_MS = 200;
+let barcodeReaderLoading = null;
+
+function loadBarcodeReader() {
+  barcodeReaderLoading ||= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = `${BARCODE_READER_BASE_URL}reader.js`;
+    script.onload = () => {
+      // The build's default fetches its wasm from a public CDN; ours is served by this app.
+      window.ZXingWASM.prepareZXingModule({ overrides: { locateFile: (file) => `${BARCODE_READER_BASE_URL}${file}` } });
+      resolve(window.ZXingWASM);
+    };
+    script.onerror = () => { barcodeReaderLoading = null; reject(new Error('The barcode reader could not be loaded.')); };
+    document.head.append(script);
+  });
+  return barcodeReaderLoading;
+}
+
+// The digits of the first EAN or UPC barcode in a camera frame (ImageData) or a photo (Blob); '' when none.
+async function readBarcodeDigits(source) {
+  const reader = await loadBarcodeReader();
+  const found = await reader.readBarcodes(source, { formats: ['EANUPC'], tryHarder: true, maxNumberOfSymbols: 1 });
+  return String(found.find((result) => result.isValid)?.text || '').replace(/\D/g, '');
+}
+
+// Shows the camera inside `panel` until a barcode is read (`onDigits`) or the user cancels.
+// Without a usable camera it asks for a photo instead. Returns the function that stops it.
+function startBarcodeScan(panel, onDigits) {
+  let stream = null;
+  let timer = null;
+  let stopped = false;
+  const status = (text) => { const line = panel.querySelector('[data-barcode-status]'); if (line) line.textContent = text; };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    stream?.getTracks().forEach((track) => track.stop());
+    panel.hidden = true;
+    panel.innerHTML = '';
+  };
+  const finish = (digits) => { stop(); onDigits(digits); };
+  panel.innerHTML = '<video class="barcode-scan__video" playsinline muted hidden></video>'
+    + '<input type="file" accept="image/*" capture="environment" data-barcode-photo hidden>'
+    + '<p class="barcode-scan__status" data-barcode-status role="status"></p>'
+    + `<div class="barcode-scan__actions">${ButtonComponent.renderButton({ label: 'Use a photo', attributes: { 'data-barcode-use-photo': '1' } })}`
+    + `${ButtonComponent.renderButton({ label: 'Cancel', attributes: { 'data-barcode-cancel': '1' } })}</div>`;
+  panel.hidden = false;
+  const video = panel.querySelector('video');
+  const photo = panel.querySelector('[data-barcode-photo]');
+  panel.querySelector('[data-barcode-cancel]').addEventListener('click', stop);
+  panel.querySelector('[data-barcode-use-photo]').addEventListener('click', () => photo.click());
+  photo.addEventListener('change', async () => {
+    const file = photo.files?.[0];
+    if (!file) return;
+    status('Reading the photo…');
+    try {
+      const digits = await readBarcodeDigits(file);
+      if (stopped) return;
+      if (digits) finish(digits);
+      else status('No barcode found in that photo. Try a closer, sharper one.');
+    } catch (error) {
+      if (!stopped) status(error.message);
+    }
+    photo.value = '';
+  });
+  const frame = document.createElement('canvas');
+  const look = async () => {
+    if (stopped) return;
+    if (!panel.isConnected) { stop(); return; }
+    if (video.videoWidth) {
+      frame.width = video.videoWidth;
+      frame.height = video.videoHeight;
+      const context = frame.getContext('2d', { willReadFrequently: true });
+      context.drawImage(video, 0, 0);
+      try {
+        const digits = await readBarcodeDigits(context.getImageData(0, 0, frame.width, frame.height));
+        if (stopped) return;
+        if (digits) { finish(digits); return; }
+      } catch (error) {
+        if (!stopped) status(error.message);
+        return;
+      }
+    }
+    timer = setTimeout(look, BARCODE_SCAN_INTERVAL_MS);
+  };
+  (async () => {
+    if (!navigator.mediaDevices?.getUserMedia) { status('This device gives the app no live camera. Take or choose a photo of the barcode.'); return; }
+    status('Starting the camera…');
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    } catch {
+      if (!stopped) status('The camera is not available or not allowed. Take or choose a photo of the barcode.');
+      return;
+    }
+    if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
+    video.srcObject = stream;
+    video.hidden = false;
+    await video.play().catch(() => {});
+    status('Point the camera at the barcode.');
+    look();
+  })();
+  return stop;
+}
+
+// END js/runtime/barcode-scanner.js
 
 // BEGIN js/runtime/physical-collection.js
 
@@ -77572,8 +77690,9 @@ function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
 function openPhysicalAddWindow(anchor) {
   const opened = openPhysicalWindow({
     title: 'Add record', anchor, mode: 'search',
-    bodyHtml: '<form class="physical-window-fields" data-physical-search-form><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
-      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off"><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
+    bodyHtml: '<form class="physical-window-fields" data-physical-search-form><div class="physical-window-search"><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
+      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan barcode', attributes: { 'data-physical-scan': '1' } })}</div>`
+      + `<div class="barcode-scan" data-barcode-scan hidden></div><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
       + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
   });
   const field = opened.body.querySelector('input[name="q"]');
@@ -77603,6 +77722,11 @@ function openPhysicalAddWindow(anchor) {
     search();
   });
   opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+  let stopScan = null;
+  opened.body.querySelector('[data-physical-scan]').addEventListener('click', () => {
+    stopScan?.();
+    stopScan = startBarcodeScan(opened.body.querySelector('[data-barcode-scan]'), (digits) => { field.value = digits; search(); });
+  });
   field.addEventListener('input', () => {
     clearTimeout(timer);
     if (field.value.trim().length >= 3) timer = setTimeout(search, PHYSICAL_SEARCH_DELAY_MS);
@@ -77691,7 +77815,7 @@ function openPhysicalRecordWindow(item, anchor, wants = physicalCollection.wants
     return;
   }
   const grades = (name, label, options, value) => buildChoiceSelectHtml({
-    name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}` })),
+    name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}`, text })),
   });
   openFloatingWindow({
     title, anchor, trailingHtml: physicalDiscogsLinkHtml('release', item.release_id, 'this edition'),

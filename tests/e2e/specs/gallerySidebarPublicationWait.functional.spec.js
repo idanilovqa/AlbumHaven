@@ -4,6 +4,7 @@ import { NavigationPanel } from '../poms/index.js';
 import {
   removeWholeLibraryGalleryScope, rewindArtistOutOfGalleryProjection,
 } from '../helpers/postgresProjectionFixture.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 // FTC-GALLERY-PUBLICATION-001 (owner, 2026-12-16, PR #456): an artist opened while the library's gallery scope is
 // not yet published shows its albums at once; the Artists tree waits for that scope's publication without asking
@@ -16,7 +17,7 @@ const ARTIST_URL = `/?surface=albums&artist=${encodeURIComponent(ARTIST)}`;
 const WAITING_POLLS = 3;
 const PUBLICATION_BOUND_MS = 180_000;
 // The status poll schedules the catch-up check at most every 10 s; the paced catch-up then publishes an album every
-// 400 ms (as FTC-GALLERY-RESTORE-001).
+// 100 ms (as FTC-GALLERY-RESTORE-001).
 const CATCH_UP_BOUND_MS = 240_000;
 
 // The artist's heading and album card on screen. Startup-completion helpers cannot answer while the tree
@@ -28,6 +29,11 @@ async function expectAlbumShown(galleryPage) {
 
 function isTreeRead(url) {
   return new URL(url).searchParams.get('payload_tier') === 'sidebar';
+}
+
+// The library's own tree is read a window at a time, from an address of its own.
+function isTreeWindowRead(url) {
+  return new URL(url).pathname === '/library/artist-tree';
 }
 
 test('FTC-GALLERY-PUBLICATION-001 an artist opened before its gallery is published shows the tree once it is, asking once', {
@@ -118,7 +124,7 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
     if (!recording) return;
     const url = response.url();
     const pathname = new URL(url).pathname;
-    if (pathname !== '/status' && !isTreeRead(url)) return;
+    if (pathname !== '/status' && !isTreeRead(url) && !isTreeWindowRead(url)) return;
     const event = { kind: pathname === '/status' ? 'status' : 'tree', status: response.status(), body: null };
     events.push(event);
     event.read = response.json().then((body) => { event.body = body; }, () => {});
@@ -155,12 +161,15 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
     });
 
     await stepLogger.step('Once the rebuild has published it, the tree lists the artist in place', async () => {
+      const readsBefore = events.filter((event) => event.kind === 'tree').length;
       await expect.poll(async () => navigationPanelActions.readSidebarArtistNames(), {
         timeout: CATCH_UP_BOUND_MS, message: 'Expected the tree to list the artist once the catch-up published it',
       }).toContain(ARTIST);
       expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
       await galleryActions.waitForAlbumVisibleUnderHeading(ARTIST, ALBUM, { timeout: CATCH_UP_BOUND_MS });
       await Promise.all(events.map((event) => event.read));
+      expect(events.filter((event) => event.kind === 'tree').length, 'The updated tree came with a read this case sees.')
+        .toBeGreaterThan(readsBefore);
       const first = events.findIndex(catchUpRunning);
       const last = events.findLastIndex(catchUpRunning);
       expect(first, 'The status reported the background catch-up.').toBeGreaterThanOrEqual(0);
@@ -185,6 +194,6 @@ test('FTC-GALLERY-PUBLICATION-002 the Artists tree shows its last published list
       expect(reloads, 'The page reloaded to show the updated tree.').toEqual([]);
     });
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });

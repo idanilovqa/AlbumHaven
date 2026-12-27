@@ -121,8 +121,13 @@ export async function readDisplayedBlobBytes(element, expected) {
 export class CoverLookupActions {
   // [coverReferences] is the server's reference <-> fixture file mapping, read from the isolated
   // E2E database unless a unit test supplies its own.
-  constructor(coverLookup, { coverReferences = { coverPathForReference, coverReferenceForPath } } = {}) {
+  // [readsCoverBytes]: every cover the page is served is read whole over the browser's protocol, which holds up the
+  // test's next press meanwhile. A case that asks for no image evidence turns it off.
+  constructor(coverLookup, {
+    coverReferences = { coverPathForReference, coverReferenceForPath }, readsCoverBytes = true,
+  } = {}) {
     this.coverLookup = coverLookup;
+    this.readsCoverBytes = readsCoverBytes;
     this.coverReferences = coverReferences;
     this.laterProviderFixtureHeld = false;
     this.candidateImageFixtureHeld = false;
@@ -132,6 +137,7 @@ export class CoverLookupActions {
     // When each cover body was read over the browser's protocol, on the test's clock: a spec that times an
     // interaction can say whether one of these reads ran inside it (helpers/interactionDisturbance.js).
     this.imageBodyReads = [];
+    if (!readsCoverBytes) return;
     this.coverLookup.page.on('response', (response) => {
       const responseUrl = normalizeResponseUrl(response.url(), this.coverLookup.page.url());
       const resourceType = response.request().resourceType();
@@ -1556,6 +1562,7 @@ export class CoverLookupActions {
   }
 
   async readDisplayedImageEvidence(image, label, options = {}) {
+    if (!this.readsCoverBytes) throw new Error(`This case reads no cover bytes (readsCoverBytes), so the ${label} has no evidence.`);
     const timeout = options.timeout || 30000;
     await expect(image, `Expected one displayed ${label} image.`).toHaveCount(1, { timeout });
     await expect(image, `Expected the displayed ${label} image to be visible.`).toBeVisible({ timeout });

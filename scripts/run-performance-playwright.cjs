@@ -2712,8 +2712,11 @@ function buildSyntheticFixtureIsolationEnv(target) {
   };
 }
 
+// The search target during a scan takes the ends of the scan's steps from the same copy of the app's log.
+const readsScanLog = (target) => target.kind === 'scan' || target.aliasNames?.[0] === 'search-during-scan';
+
 function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
-  if (target.kind !== 'scan') return {};
+  if (!readsScanLog(target)) return {};
   const targetLabel = String(target.aliasNames?.[0] || 'scan')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
@@ -2835,7 +2838,7 @@ function runBatchPerformanceAttempt(targets, options, verificationGroup, attempt
     realAppPort: targetPorts.realAppPort,
   });
   const managedScanStatusEnv = buildScanStatusSamplesEnv(
-    firstTarget,
+    targets.find(readsScanLog) || firstTarget,
     targetPorts.scanAppPort,
     attemptNumber,
   );

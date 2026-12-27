@@ -85,6 +85,9 @@ async function expectAttachedTimingBudget(testInfo, name, actualMs, budget, labe
 }
 
 test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
+  // No cover bytes are checked here, and reading them would hold up the timed presses.
+  test.use({ readsCoverBytes: false });
+
   test.afterEach(async ({ navigationPanelActions }, testInfo) => {
     if (testInfo.status !== testInfo.expectedStatus) {
       const snapshot = await navigationPanelActions.navigationPanel.readSidebarSelectionSnapshot();

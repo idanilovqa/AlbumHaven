@@ -140,7 +140,7 @@ test('Album Details keeps the Gallery header offset and tightens its identity li
           <header class="gallery-bar" data-gallery-bar-instance="gallery"></header>
         </main>
         <main class="shell-main-surface has-mobile-page" data-album-surface>
-          <header id="mobile-page-header" class="mobile-page-header">
+          <header id="mobile-page-header" class="gallery-bar mobile-page-header" data-gallery-bar-layout="mobile-primary">
             <button data-mobile-back></button>
             <div class="gallery-bar__context">
               <h1 id="mobile-page-title" class="gallery-bar__title">Album</h1>
@@ -169,7 +169,7 @@ test('Album Details keeps the Gallery header offset and tightens its identity li
   }));
 
   expect(styles.albumTop).toBe(styles.galleryTop);
-  expect(styles.headerTitleMinHeight).toBe('0px');
+  expect(styles.headerTitleMinHeight, 'the shared title line, not the 40px of a control').toBe('22px');
   expect(Number.parseFloat(styles.headerIdentityGap)).toBeLessThanOrEqual(3);
   expect(Number.parseFloat(styles.identityGap)).toBeLessThanOrEqual(3);
 });

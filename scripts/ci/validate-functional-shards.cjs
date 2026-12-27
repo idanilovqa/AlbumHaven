@@ -1127,6 +1127,9 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
           PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile,
           PWTEST_CACHE_DIR: compileCacheRoot,
           NODE_COMPILE_CACHE: nodeCompileCacheRoot,
+          // Database and media are restored before the next invocation and before a rerun, so what an only case
+          // leaves is read by nobody: it need not start and rescan the app for a next one (libraryForNextCase.js).
+          ...(invocation.cases.length === 1 ? { ALBUM_HAVEN_E2E_LAST_CASE: '1' } : {}),
           ...marksEnv,
         },
         stdio: 'inherit',

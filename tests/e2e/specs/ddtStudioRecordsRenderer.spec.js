@@ -11,6 +11,7 @@ import {
   recordRendererViolation,
 } from '../helpers/rendererReconciliationHelpers.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
@@ -48,7 +49,7 @@ test.afterEach(async ({ managedAppLifecycle }) => {
   try {
     await restoreDdtStudioRecordsFixture();
   } finally {
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });
 

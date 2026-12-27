@@ -9,6 +9,7 @@ import {
 import {
   evaluateTimingBudget, expectTimingBudget, formatTimingBudgetOutcome, performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 // Owner, 2026-12-07: one release copied under a band and under a related artist (a member's solo name, linked
 // to the band in the Artist Family the scan derives) is one album copied twice, and "Delete this copy" removes
@@ -37,12 +38,9 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     if (ownedFixture) await removeRelatedArtistCopyFixture(ownedFixture);
   } finally {
     ownedFixture = null;
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 test('FTC-DUPES-005 one release copied under a band and under a member\'s solo name, the two linked in Artist Family, shows the Duplicate files marker on both albums, lists Album artist does not match track artist only for the band album whose tracks name the member, and Delete this copy removes the band copy', { tag: '@area:problematic-files' }, async ({

@@ -43,8 +43,9 @@ def test_background_gallery_snapshot_steps_aside_for_requests_and_request_snapsh
     background_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {}, cooperative=True)
 
     assert background_snapshot == request_snapshot
-    # Each whole-library loop (membership rows, composite owners, occurrences) counts its rows from 1.
-    assert pauses == [*range(1, 1001)] * 3
+    # Each whole-library loop (membership rows, composite owners, names, occurrences, order, revision) counts its
+    # rows from 1.
+    assert pauses == [*range(1, 1001)] * 6
     pauses.clear()
     browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
     assert pauses == []

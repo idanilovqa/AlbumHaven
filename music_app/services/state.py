@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services import foreground_requests
 from music_app.services.log_history import resolve_media_host_history_scope
 
 import os
@@ -536,6 +537,7 @@ def _refresh_covers_for_track_paths(
     return result
 
 
+@foreground_requests.giving_the_interpreter_up()
 def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
     """A scan's cover lookup, run as the background cover run its scan started (shown, cancellable and stopped by a
     newer scan like one). It searches the albums of the 0311 index whose art is missing, or also poor on a
@@ -678,6 +680,7 @@ def _refresh_scan_cover_page(
             # Overtaken before planning (a run read from the stopped state must not search): once stale, never current.
             return jobs
         for _key, paths in albums:
+            foreground_requests.pause()
             own = {path: file_cache[path] for path in sorted(paths) if path in file_cache}
             if own:
                 owned = {
@@ -1288,8 +1291,6 @@ def ensure_runtime_relation_projection_ready(
 
 def _wait_between_requests(yield_to_requests: bool, cancel_requested) -> None:
     if yield_to_requests:
-        from music_app.services import foreground_requests
-
         foreground_requests.wait_between_requests(stop=cancel_requested)
 
 
@@ -2165,14 +2166,17 @@ def start_background_refresh_for_state(
         # The worker's scan takes what the user asked of this scan from its job; web runs none that would.
         scan_options = {} if worker_scan is None else {
             name: True for name in SCAN_OPTION_FIELDS if library_state.pop(name, False)}
+        if worker_scan is not None:
+            worker_scan.queued_job = None  # the scan has no job row yet: scan_status_check waits for it
     if worker_scan is None:
         _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
         return True
     try:
         # The worker's announcements take over the fields.
-        worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
+        worker_scan.queued_job = worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
     except Exception:
         with _CACHE_LOCK:
+            worker_scan.queued_job = 0
             library_state.update({"scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle",
                                   "scan_outcome": "failed", "last_error": "The scan could not be queued."})
         raise

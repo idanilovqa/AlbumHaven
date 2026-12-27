@@ -11,6 +11,7 @@ from threading import Lock
 
 from psycopg.types.json import Jsonb
 
+from music_app.services import foreground_requests
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.library_roots import library_category_slugs
 
@@ -75,7 +76,7 @@ def membership_rows(snapshot):
         "album_year": int(row.get("album_release_year") or 9999),
         "album_sort": str(row.get("album_title") or "").casefold(),
         "payload": row,
-    } for row in projection_occurrences(snapshot)]
+    } for row in foreground_requests.giving_way(projection_occurrences(snapshot))]
 
 
 def _membership_installed(connection):
@@ -326,6 +327,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
     concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
     from music_app.services import library_browse_postgres as browse
+    from music_app.services.relation_projection_postgres import json_by_item
 
     missing_rows = _every_file_less_album_row(repository, connection, context)
     for header in headers:
@@ -344,7 +346,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
             %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
             **context, "scope_key": header["scope_key"], "expected": header["source_generation"],
             "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
-            "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot)),
+            "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot), dumps=json_by_item),
         }))
         if not published or not published.get("published"):
             raise RuntimeError(conflict_message)

@@ -52,6 +52,8 @@ from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TR
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 
+# The most waiting look ups a search lists, each with one read of its album.
+SEARCH_LOOKUPS = 100
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 # The stored groups of each album's rows Write to files writes, whose totals are the button's count (0392): with
@@ -2073,20 +2075,20 @@ class MusicBrainzCorrectionsPostgresRepository:
     def search(self, *, sections: Iterable[str], patterns: list[str],
                limit: int) -> tuple[list[dict[str, object]], bool, list[dict[str, object]]]:
         """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or look ups
-        hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
+        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or
+        ``SEARCH_LOOKUPS`` look ups hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
         with self._connect(self._database_url) as connection:
-            words = {**{f"word{number}": pattern for number, pattern in enumerate(patterns)}, "limit": int(limit) + 1}
+            words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns)), words).fetchall()]
+                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
             lookups = [_row_mapping(row) for row in connection.execute(
-                search_lookups_sql(len(patterns)), words).fetchall()]
+                search_lookups_sql(len(patterns)), {**words, "limit": SEARCH_LOOKUPS + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
-        return albums, partial or len(lookups) > int(limit), lookups[:int(limit)]
+        return albums, partial or len(lookups) > SEARCH_LOOKUPS, lookups[:SEARCH_LOOKUPS]
 
     def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:

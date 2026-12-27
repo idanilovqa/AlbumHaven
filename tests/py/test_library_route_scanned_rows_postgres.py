@@ -153,7 +153,8 @@ def published_library(monkeypatch, tmp_path):
             _store_loose_copies(setup_url, stored_loose - 1)
         isolatedPostgres.settle_maintenance(setup_url)
         app.state.published = {"setup_url": setup_url, "runtime_url": runtime_url, "albums": albums,
-                               "artists": artists, "first_album_key": _first_album_key(runtime_url)}
+                               "artists": artists, "first_album_key": _first_album_key(runtime_url),
+                               "first_album_ids": _first_album_ids(runtime_url)}
         return app
 
     try:
@@ -167,6 +168,13 @@ def _first_album_key(runtime_url: str) -> str:
     with isolatedPostgres._connect(runtime_url) as connection:
         row = connection.execute("select album_key from library.local_albums order by title limit 1").fetchone()
     return row["album_key"] if isinstance(row, dict) else row[0]
+
+
+def _first_album_ids(runtime_url: str) -> str:
+    """The same number of albums in the smallest library and the largest, as one covers request names them."""
+    with isolatedPostgres._connect(runtime_url) as connection:
+        rows = connection.execute("select id from library.local_albums order by id limit %s", (SMALL,)).fetchall()
+    return ",".join(str(row["id"] if isinstance(row, dict) else row[0]) for row in rows)
 
 
 def _request(app, path: str, query: dict[str, object] | None = None, *, status: int = 200):
@@ -366,11 +374,14 @@ ROUTES = {
     "py:routes/web_asgi.py#news_center": ("/news", {}),
     "py:routes/api_read_asgi_routes.py#home_data": ("/home-data", {}),
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": ("/library/loose-tracks", {}),
-    "py:routes/api_read_asgi_routes.py#album_details": ("/album-details", None),
+    "py:routes/api_read_asgi_routes.py#album_details": (
+        "/album-details", lambda _size, published: {"album_key": published["first_album_key"]}),
+    "py:routes/api_read_asgi_routes.py#album_covers": (
+        "/album-covers", lambda _size, published: {"ids": published["first_album_ids"]}),
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": ("/utilities/rules", {}),
     # A window from the middle of the tree (0374): its rank is walked over the counted blocks.
     "py:routes/api_read_asgi_routes.py#library_artist_tree": (
-        "/library/artist-tree", lambda size: {"start": str(size // 2), "size": "200"}),
+        "/library/artist-tree", lambda size, _published: {"start": str(size // 2), "size": "200"}),
 }
 
 # What each entry's cardinalities count, and the library that holds that many of it (the rest at its small size).
@@ -384,6 +395,7 @@ UNITS = {
     "py:routes/api_read_asgi_routes.py#home_data": "tracks",
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": "stored loose tracks",
     "py:routes/api_read_asgi_routes.py#album_details": "artists",
+    "py:routes/api_read_asgi_routes.py#album_covers": "artists",
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": "albums",
     "py:routes/api_read_asgi_routes.py#library_artist_tree": "artists",
 }
@@ -431,10 +443,8 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
         results[size] = {}
         for interaction_id in interaction_ids:
             path, query = ROUTES[interaction_id]
-            if query is None:
-                query = {"album_key": app.state.published["first_album_key"]}
-            elif callable(query):
-                query = query(size)
+            if callable(query):
+                query = query(size, app.state.published)
             counts = measure(monkeypatch, app, path, query)
             print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
                   f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}; "

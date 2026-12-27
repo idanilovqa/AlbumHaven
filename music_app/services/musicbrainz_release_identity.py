@@ -1075,13 +1075,17 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
 
 
 def _opens_with(album: dict[str, object], edition: dict[str, object]) -> bool:
-    """Whether the album opens with every song of an edition of two songs or more, in its order, each by title and
-    length: that edition with more songs after it (matcher 18)."""
+    """Whether the album opens with every song of an edition of two songs or more, in its order, each by length and
+    four in five by title (the others spelled otherwise): that edition with more songs after it (matcher 18).
+    Track numbers in one run over the whole album give its order, where only some files name a disc."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    numbered = sorted(tracks, key=lambda track: int(track.get("track_number") or 0))
+    if [int(track.get("track_number") or 0) for track in numbered] == list(range(1, len(tracks) + 1)):
+        tracks = numbered
     songs = [track for medium in edition.get("media") or [] for track in medium.get("tracks") or []]
-    return 2 <= len(songs) < len(tracks) and all(
-        same_track_title(track.get("title"), song.get("title")) and track_length_agrees(track, song)
-        for track, song in zip(tracks, songs))
+    return 2 <= len(songs) < len(tracks) and all(map(track_length_agrees, tracks, songs)) \
+        and 5 * sum(same_track_title(track.get("title"), song.get("title"))
+                    for track, song in zip(tracks, songs)) >= 4 * len(songs)
 
 
 def _paired_titles(tracks: list[dict[str, object]], edition: dict[str, object],

@@ -56,6 +56,25 @@ def test_a_small_edition_the_album_holds_whole_at_its_start_is_chosen_with_the_r
     assert closest_edition(album, [_edition("more", SONGS[:3])]) is None
 
 
+def test_an_edition_the_album_opens_with_may_spell_one_song_in_five_otherwise():
+    extras = [(f"Extra {number}", 300 + number) for number in range(8)]
+    whole = _edition("whole", [("Aquelume", 200), *SONGS[1:5]])
+    assert closest_edition(_album([("Akelume", 200), *SONGS[1:5], *extras]), [whole])["id"] == "whole"
+    # Its length must agree, and a second song under another title is one too many.
+    assert closest_edition(_album([("Akelume", 209), *SONGS[1:5], *extras]), [whole]) is None
+    assert closest_edition(_album([("Akelume", 200), ("Other", 210), *SONGS[2:5], *extras]), [whole]) is None
+
+
+def test_one_run_of_track_numbers_says_what_the_album_opens_with_where_only_later_files_name_a_disc():
+    album = _album(SONGS + [(f"Extra {number}", 300 + number) for number in range(8)])
+    for track in album["tracks"]:
+        track["disc_number"] = 2 if track["track_number"] > 7 else None
+    whole = _edition("whole", SONGS)
+    assert closest_edition(album, [whole])["id"] == "whole"
+    album["tracks"][-1]["track_number"] = 1
+    assert closest_edition(album, [whole]) is None, "a number twice is no one run"
+
+
 def test_the_same_songs_and_lengths_in_another_order_are_one_track_list():
     from music_app.services.musicbrainz_evidence import album_signals
 

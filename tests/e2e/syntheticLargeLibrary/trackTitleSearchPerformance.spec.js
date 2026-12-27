@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectPostgresLibraryBrowseTelemetry,
   expectTimingBudget,
@@ -57,6 +57,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
         && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
     }, { timeout: 120000 });
     const albumVisibleMs = await stepLogger.step('Search the exact track title and wait for its album card', async () => {
+      await readyClock();
       startClock();
       await searchToolbarActions.search(TRACK, {
         recordSubmissionBoundary() {
@@ -98,6 +99,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
     let albumDetailsShellMs = 0;
     let albumDetailsCoverMs = 0;
     const matchingTrackVisibleMs = await stepLogger.step('Open Album Details and wait for the visible matching-track accent', async () => {
+      await readyClock();
       const openedAt = startClock();
       await galleryActions.clickAlbumDetailsByAlbumName(ALBUM);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 120000 });

@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, startLooks, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, startLooks, stopClock } from '../helpers/clockScope.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import {
   REMIXES_ALBUM,
@@ -108,6 +108,7 @@ test.describe(`${CASE_ID} synthetic-large consecutive Edit Tags API saves`, () =
     const runEdit = async ({ kind, label, albumName, filenames, fields, splitFilenames, title }) => {
       const album = await readDdtAlbumPayload(page, albumName, { observe });
       const updates = albumUpdatesFor(album, filenames, fields);
+      await readyClock();
       const startedAt = startClock();
       const postPromise = postEditTags(page, album, updates);
       // Settled into an outcome so a POST that fails first never leaves an unhandled rejection; the

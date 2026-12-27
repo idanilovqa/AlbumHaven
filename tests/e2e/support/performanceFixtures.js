@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect } from '../helpers/clockExpect.js';
 import { takeEndedClocks } from '../helpers/clockScope.js';
+import { takeSlowRecords, watchPage } from '../helpers/slowAttemptRecord.js';
 import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
@@ -909,6 +910,17 @@ export const test = base.extend({
         .map(({ at, latestMs }) => `${at} ${latestMs === null ? '-' : Math.ceil(latestMs)}`).join(', ')}`);
     }
   }, { auto: true }],
+  // A measure over its target leaves who did the work while its clock ran (slowAttemptRecord.js), passed or not.
+  page: async ({ page, baseURL }, use, testInfo) => {
+    await watchPage(page, { port: Number(new URL(baseURL).port) });
+    await use(page);
+    const records = await takeSlowRecords();
+    if (!records.length) return;
+    await testInfo.attach('slow-attempts', { body: JSON.stringify(records, null, 1), contentType: 'application/json' });
+    for (const { metricId, actualMs, targetMs, clockMs, clockAt, inWords } of records) {
+      console.log(`[slow-attempt] ${metricId} ${actualMs} ms (target ${targetMs}), clock ${clockAt} ${clockMs} ms: ${inWords}`);
+    }
+  },
   syntheticSearchInventory: [async ({}, use) => {
     await use(await loadSyntheticSearchInventory());
   }, { scope: 'worker' }],

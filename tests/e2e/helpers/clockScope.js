@@ -1,13 +1,38 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { keepClock, readTotals } from './slowAttemptRecord.js';
+
 // Playwright's own waits look again after 100, 250, 500 and 1000 ms (expect.poll) or 0, 20, 50, 100, 100 and 500 ms
 // (a locator assertion, locator.waitFor), so a clock that ends on one of them can read up to that much later than the
 // page was ready. While a clock runs, the shared waits look once per frame of the page instead: the same condition at
 // the same place, only noticed sooner. Outside a clock they wait as they always did.
 const clocks = new AsyncLocalStorage();
 
+// Every clock that runs now, in whatever part of the test. The totals of a slow attempt's record are read only while none
+// does, so a clock beside another one has no record of its own.
+let runningClocks = 0;
+let readBefore = null;
+
+// Awaited right before a clock starts: reads the totals its record begins with. Leave it out where the measured time
+// began before the clock does.
+export async function readyClock() {
+  readBefore = null;
+  if (runningClocks === 0) readBefore = await readTotals();
+}
+
 // `missedAt` is the start of the last look that failed, in any of the clock's waits.
-const newClock = () => ({ at: callerOfClock(), running: true, verdicts: [], waits: [], missedAt: null });
+function newClock() {
+  const clock = { at: callerOfClock(), running: true, verdicts: [], waits: [], missedAt: null, before: readBefore, startedAt: performance.now() };
+  readBefore = null;
+  runningClocks += 1;
+  return clock;
+}
+
+async function keepRecord(clock) {
+  runningClocks -= 1;
+  const endedAt = performance.now();
+  if (runningClocks === 0) await keepClock({ ...clock, endedAt });
+}
 
 // The spec line that started a clock, as `file:line`.
 function callerOfClock() {
@@ -24,7 +49,9 @@ function noteEnd({ at, waits, missedAt }) {
   endedClocks.push({ at, latestMs: missedAt === null ? null : performance.now() - missedAt, waits });
 }
 
+// Called as each test begins and ends, so a clock that a failure left running does not count for the next test.
 export function takeEndedClocks() {
+  runningClocks = 0;
   const taken = endedClocks;
   endedClocks = [];
   return taken;
@@ -48,6 +75,7 @@ export async function whileClockRuns(run, readEnd = () => undefined) {
   clock.running = false;
   const end = await readEnd();
   noteEnd(clock);
+  await keepRecord(clock);
   if (!outer?.running) return { end, waits: await endClock(clock) };
   outer.verdicts.push(...clock.verdicts);
   outer.waits.push(...clock.waits);
@@ -67,6 +95,7 @@ export async function stopClock() {
   if (!clock?.running) throw new Error('No clock is running here.');
   clock.running = false;
   noteEnd(clock);
+  await keepRecord(clock);
   return endClock(clock);
 }
 

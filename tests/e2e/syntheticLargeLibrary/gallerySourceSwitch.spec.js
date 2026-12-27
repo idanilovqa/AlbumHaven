@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import { expectTimingBudget, measureActionTime, performanceTimingBudget } from '../helpers/index.js';
 import { createLibraryRootsFixture } from '../helpers/libraryRootsFixture.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -55,6 +55,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
         }
         // Owner, 2026-12-01: "Yes, only changed folders". Save and index reconciles only the added roots, each
         // folder publishing as it is read, with no full scan; the missing-file marks of a Full Rescan never run here.
+        await readyClock();
         startClock();
         const savedAt = Date.now();
         const saved = await libraryRootsActions.saveResult();
@@ -125,6 +126,7 @@ test.describe(`${CASE_ID} synthetic-large gallery Sources switch`, () => {
       await stepLogger.step('A removed root album is gone as soon as the root is saved', async () => {
         await libraryRootsActions.open();
         await libraryRootsActions.removeRoot('Hoard', chosen.Hoard);
+        await readyClock();
         startClock();
         const removedAt = Date.now();
         const saved = await libraryRootsActions.saveResult();

@@ -71,7 +71,7 @@ test('a diagnosis that cannot be read says so and never replaces the error of th
 test('each of the four Edit Tags editor opens is watched from before its clock starts until after it ends', () => {
   const spec = read('tests/e2e/syntheticLargeLibrary/editTagsPostEditPerformance.spec.js');
   // Started before the clock's start, stopped in a finally after the clock's end; the clock's own lines are as before.
-  const watched = /const openWatch = await startMainThreadTaskWatch\(page\);\n\s+const editOpenStartedAt = startClock\(\);\n\s+let editOpenEndedAt;\n\s+try \{\n\s+await trackModalActions\.openTagEditor\(\);\n\s+await tagEditorActions\.waitForOpen\([^)]*\);\n\s+editOpenEndedAt = performance\.now\(\);\n\s+editOpenTimingsMs\.push\(editOpenEndedAt - editOpenStartedAt\);\n\s+await stopClock\(\);\n\s+\} finally \{\n\s+editOpenDisturbances\.push\(await editOpenDisturbance\(openWatch, editOpenStartedAt, editOpenEndedAt\)\);/gu;
+  const watched = /const openWatch = await startMainThreadTaskWatch\(page\);\n\s+await readyClock\(\);\n\s+const editOpenStartedAt = startClock\(\);\n\s+let editOpenEndedAt;\n\s+try \{\n\s+await trackModalActions\.openTagEditor\(\);\n\s+await tagEditorActions\.waitForOpen\([^)]*\);\n\s+editOpenEndedAt = performance\.now\(\);\n\s+editOpenTimingsMs\.push\(editOpenEndedAt - editOpenStartedAt\);\n\s+await stopClock\(\);\n\s+\} finally \{\n\s+editOpenDisturbances\.push\(await editOpenDisturbance\(openWatch, editOpenStartedAt, editOpenEndedAt\)\);/gu;
   assert.equal([...spec.matchAll(watched)].length, 2, 'the first open and the open of the repeated-save loop');
   assert.equal([...spec.matchAll(/startMainThreadTaskWatch\(/gu)].length, 2);
   // Written in a checkpoint of its own, judged by nothing.

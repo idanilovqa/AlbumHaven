@@ -17,7 +17,7 @@ import {
   waitForStatusIdle,
   waitForStatusScanStart,
 } from '../helpers/index.js';
-import { startClock, stopClock, waitForState } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock, waitForState } from '../helpers/clockScope.js';
 
 const COLD_CASE_ID = 'FTC-OPS-014';
 const CACHED_CASE_ID = 'FTC-OPS-015';
@@ -140,6 +140,7 @@ test.describe('isolated scan performance benchmarks', () => {
     scanPageActions,
     stepLogger,
   }, testInfo) => {
+    await readyClock();
     startClock();
     const coldStartAt = Date.now();
     const statusSampler = scanStatusSampler;
@@ -546,6 +547,7 @@ test.describe('isolated scan performance benchmarks', () => {
 
     let cachedTerminalStatus;
     let cachedArtistCount = 0;
+    await readyClock();
     startClock();
     const startupReadyMs = await stepLogger.step('Reload from the isolated cache and wait for browse-ready startup', async () => {
       const startedAt = Date.now();
@@ -627,6 +629,7 @@ test.describe('isolated scan performance benchmarks', () => {
     const addedArtistName = SCAN_FIXTURE.addedArtistName;
     expect(addedAlbumName).not.toBe('');
 
+    await readyClock();
     startClock();
     const rescanStartAt = Date.now();
     const statusSampler = scanStatusSampler;
@@ -727,6 +730,7 @@ test.describe('isolated scan performance benchmarks', () => {
     const changedAlbumName = SCAN_FIXTURE.changedAlbumName;
     expect(changedAlbumName).toBe('Album 001 Metadata Updated');
 
+    await readyClock();
     startClock();
     const rescanStartAt = Date.now();
     const statusSampler = scanStatusSampler;

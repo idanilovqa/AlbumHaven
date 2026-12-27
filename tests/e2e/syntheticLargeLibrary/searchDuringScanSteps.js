@@ -1,5 +1,5 @@
 import { expect } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 
 import { measureInteractionToPaint, samplePresses } from '../helpers/index.js';
 
@@ -22,6 +22,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
   const measurements = {};
   const timedSearch = async (key, query = QUERY) => {
     let submittedAt = 0;
+    await readyClock();
     startClock();
     const measurement = await measureInteractionToPaint(
       page,

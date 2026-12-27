@@ -1,5 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import {
   waitForLibraryStartupEntryVisible,
@@ -31,6 +31,7 @@ async function jumpToArtist(ui, artist, { expectLoader = null, onTiming = null }
   const loaderObservation = expectLoader === false ? await ui.observeLoaderVisibility() : null;
   await openContextMenuForArtist(ui, artist);
   const jumpStartedEpoch = await ui.readBrowserEpoch();
+  await readyClock();
   const jumpStartedAt = startClock();
   await ui.scrollToArtistAction.click();
   await expect.poll(

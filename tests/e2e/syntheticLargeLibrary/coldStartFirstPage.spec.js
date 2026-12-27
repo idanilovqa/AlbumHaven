@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 
 import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
 import { readStartupDiagnostics } from '../helpers/appOpenAllArtistsHelpers.js';
@@ -63,6 +63,7 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
       }
     });
 
+    await readyClock();
     const startedAt = startClock();
     const status = sampleStatus(galleryActions, startedAt);
     const timings = {};

@@ -119936,6 +119936,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/slowAttemptRecord.spec.js",
+    "case": "a script that keeps the page busy for 150 ms is named with its work",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "slow-attempt-record-names-the-script-that-blocked-the-page"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/clockExpect.spec.js",
     "case": "a poll, a locator state and a refused toPass inside a clock",
     "profile": null,

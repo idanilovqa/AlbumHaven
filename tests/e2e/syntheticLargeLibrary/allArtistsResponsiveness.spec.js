@@ -1,5 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 
 import {
   buildBenchmarkValidationPayload,
@@ -198,6 +198,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         navigationPanelActions,
         selectedArtistName,
         async () => {
+        await readyClock();
         const selectedArtistStartedAt = startClock();
         await selectSidebarArtistAtAndVerify(
           navigationPanelActions,
@@ -409,6 +410,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
       trackModalSummary,
       finalMemory,
     } = await stepLogger.step('Open one visible album details modal, verify it, and close it cleanly', async () => {
+      await readyClock();
       const openedAt = startClock();
       await galleryActions.clickAlbumDetailsAt(stableVisibleIndex);
       await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });

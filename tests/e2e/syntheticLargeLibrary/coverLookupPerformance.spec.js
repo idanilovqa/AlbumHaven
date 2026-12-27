@@ -1,5 +1,5 @@
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectLongTaskBudget,
   expectTimingBudget,
@@ -112,6 +112,7 @@ test.describe(`${CASE_ID} Cover Lookup interaction timing`, () => {
 
     await trackModalActions.prepareCoverLookup();
     const firstOpening = await coverLookupActions.coverLookup.startOpeningObservation();
+    await readyClock();
     const lookupStartedAt = startClock();
     const modalVisible = await stepLogger.step('Measure the Cover Lookup modal becoming interactive', async () => (
       measureInteractionToPaint(

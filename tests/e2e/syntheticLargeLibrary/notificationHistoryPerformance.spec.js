@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectTimingBudget,
   measureInteractionToPaint,
@@ -182,6 +182,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
               && url.pathname === '/utilities/cover-lookup/tasks'
               && url.searchParams.has('cursor');
           }, { timeout: MEASURED_WAIT_TIMEOUT_MS });
+          await readyClock();
           const startedAt = startClock();
           await scrollDrawerToNextPage(page, coverLookupActions.coverLookup, notification);
           await responsePromise;

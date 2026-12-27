@@ -1,5 +1,6 @@
 import thresholdClassification from '../../../scripts/performance-threshold-classification.cjs';
 import performanceTimesContract from '../../../scripts/performance-times-contract.cjs';
+import { noteOverTarget } from './slowAttemptRecord.js';
 
 const {
   PERFORMANCE_THRESHOLD_STATUS,
@@ -125,6 +126,10 @@ export function evaluateTimingBudget(actualMs, contract) {
     hardCeiling: budget.hardCeiling,
   });
   const status = classification.performanceStatus;
+  noteOverTarget({
+    metricId: contract?.metricId, actualMs: actual, targetMaximum: budget.targetMaximum,
+    targetMet: status === TIMING_BUDGET_STATUS.TARGET_MET,
+  });
   return {
     actualMs: actual,
     metricId: contract?.metricId,

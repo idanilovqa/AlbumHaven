@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import {
   expectPostgresLibraryBrowseTelemetry,
   expectTimingBudget,
@@ -45,6 +45,7 @@ test.describe(`${CASE_ID} synthetic-large album-title search performance`, () =>
         && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
     }, { timeout: 120000 });
     const albumVisibleMs = await stepLogger.step('Search the exact album title and wait for its visible card', async () => {
+      await readyClock();
       startClock();
       await searchToolbarActions.search(ALBUM, {
         recordSubmissionBoundary() {

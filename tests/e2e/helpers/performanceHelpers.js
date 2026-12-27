@@ -1,5 +1,5 @@
 import { expect } from './clockExpect.js';
-import { whileClockRuns } from './clockScope.js';
+import { readyClock, whileClockRuns } from './clockScope.js';
 import { noteForcedCollectionEnd, noteMeasuredClock, sinceForcedCollectionEndMs } from './interactionDisturbance.js';
 
 const POSTGRES_LIBRARY_BROWSE_SOURCE_FIELDS = [
@@ -454,6 +454,7 @@ export async function sampleMemoryPoint(page) {
 }
 
 export async function measureActionTime(action, readyCheck = null) {
+  await readyClock();
   const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   const startedAt = Date.now();
   const { end } = await whileClockRuns(async () => {
@@ -473,6 +474,7 @@ export async function measureActionTime(action, readyCheck = null) {
  * list adds over later frames) still counts against the freeze guard without counting toward the time.
  */
 export async function measureInteractionToPaint(page, action, readyCheck = null, { settle = null } = {}) {
+  await readyClock();
   const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
   const measurement = await page.evaluateHandle(() => {

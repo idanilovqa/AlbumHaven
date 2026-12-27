@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
 
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import {
   DDT_ARTIST,
   REMIXES_ALBUM,
@@ -73,6 +73,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     const mediaSnapshot = await snapshotRemixesMedia();
 
     const openEditor = async (album, trackCount) => {
+      await readyClock();
       const openedAt = startClock();
       await galleryActions.selectAlbumDetailsByIdentity({ artist: DDT_ARTIST, album, year: REMIXES_YEAR });
       await expect(trackModalActions.trackModal.title).toHaveText(albumDetailsTitle(album), { timeout: 60000 });
@@ -80,6 +81,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
       record('albumDetailsOpenMs', performance.now() - openedAt);
       await stopClock();
       expect(summary.trackRows).toBe(trackCount);
+      await readyClock();
       const editorStartedAt = startClock();
       await trackModalActions.openTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: trackCount });
@@ -97,6 +99,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
           ...(hiddenAlbum ? [[hiddenAlbum, null]] : []),
         ]),
       });
+      await readyClock();
       const startedAt = startClock();
       const result = await tagEditorActions.applyAndWaitForTerminalSavedResponse({ timeout: 120000 });
       const saveMs = record(`${kind}SaveMs`, performance.now() - startedAt);
@@ -182,6 +185,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
 
     const searchAndMeasure = async (query, key, waitForResult) => {
       let submittedAt = 0;
+      await readyClock();
       startClock();
       await searchToolbarActions.search(query, {
         recordSubmissionBoundary() {

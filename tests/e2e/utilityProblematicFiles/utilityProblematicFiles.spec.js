@@ -1,6 +1,6 @@
 import { assertCompactProblematicSummary } from '../helpers/problematicPayloadEvidence.js';
 import { expect, test } from '../support/performanceFixtures.js';
-import { startClock, stopClock } from '../helpers/clockScope.js';
+import { readyClock, startClock, stopClock } from '../helpers/clockScope.js';
 import { setProblematicCompleteListHeld } from '../helpers/coverLookupProviderHelpers.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
@@ -140,6 +140,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     await stepLogger.step('Measure a newly selected populated detail independently', async () => {
       const detailLoads = await utilityProblematicFilesActions.startDetailLoadObservation();
+      await readyClock();
       const startedAt = startClock();
       const selected = await utilityProblematicFilesActions.selectListItemByIndex(1);
       const selectedDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
@@ -219,6 +220,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
         timeout: 120000,
         intervals: [500, 1000, 2000],
       }).toContain('Album not found');
+      await readyClock();
       const startedAt = startClock();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
       try {
@@ -400,6 +402,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
     try {
       await settingsModalAppBarActions.prepareToOpenSettings();
+      await readyClock();
       const firstPageStartedAt = startClock();
       const boundedResponse = page.waitForResponse((response) => {
         const url = new URL(response.url());
@@ -591,6 +594,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       await stepLogger.step('An off-page word shows all its albums at once, never a part and never "Nothing found"', async () => {
         const expected = rowsShowingWord(inventory, words.offPage).map((item) => item.key);
         const frames = await startProblematicFrameRecorder(tab);
+        await readyClock();
         const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
@@ -613,6 +617,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('The same search again shows the same albums, fast', async () => {
         await utilityProblematicFilesActions.clearSearch();
+        await readyClock();
         const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.offPage);
         await utilityProblematicFilesActions.waitForSearchResults(words.offPage);
@@ -623,6 +628,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('"attt" says "Nothing found." and stops asking', async () => {
         const frames = await startProblematicFrameRecorder(tab);
+        await readyClock();
         const startedAt = startClock();
         await utilityProblematicFilesActions.search(NOTHING_WORD);
         await utilityProblematicFilesActions.waitForNoSearchResults(NOTHING_WORD);
@@ -742,6 +748,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
 
       await stepLogger.step('A word more than one page of albums show lists all of them as the list scrolls', async () => {
         const expected = rowsShowingWord(inventory, words.manyPages).map((item) => item.key);
+        await readyClock();
         const startedAt = startClock();
         await utilityProblematicFilesActions.search(words.manyPages);
         await utilityProblematicFilesActions.waitForSearchResults(words.manyPages);

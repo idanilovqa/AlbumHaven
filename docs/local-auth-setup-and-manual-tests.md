@@ -80,6 +80,13 @@ Break-glass recovery replaces the bootstrap owner's credential and revokes every
 bootstrap-owner session and password-reset token. Run it only from the machine or
 operator environment that has the application database credential.
 
+If the account uses two-step sign-in and both the phone and the recovery codes are
+lost, take the second step off as well:
+
+```powershell
+python scripts/reset_two_step_sign_in.py
+```
+
 ## Start the site
 
 Start the ASGI server from the repository root:

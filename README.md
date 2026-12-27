@@ -115,6 +115,19 @@ credential, revokes active sessions and reset state, and records the emergency
 action in the security audit transaction. Use it only for owner lockout, not as
 the routine password-change path.
 
+With `ALBUM_HAVEN_SECRETS_KEY` set, every account can turn on two-step sign-in in
+My account: a code from any authenticator app after the password. Someone who lost
+the phone signs in with a recovery code, or asks an administrator to reset the
+second step in Users & access. For an owner who has neither, an operator runs this
+at a terminal on the server:
+
+```text
+python scripts/reset_two_step_sign_in.py
+```
+
+It asks for the username twice, removes the second step, signs the account out
+everywhere and records the action. The password stays as it is.
+
 When `ALBUM_HAVEN_WELCOME_EMAIL_ENABLED=true`, provisioning also commits one
 password-free welcome message to the Postgres mail outbox. Only after the owner
 transaction commits does the command make one bounded SMTP delivery attempt.

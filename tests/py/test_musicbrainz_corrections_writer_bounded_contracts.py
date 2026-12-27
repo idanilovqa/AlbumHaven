@@ -72,6 +72,13 @@ for _name in ("write_albums", "album_write", "auto_submit", "kinds", "sheet_catc
     setattr(_CountedRepository, _name, _counted_read(_name))
 
 
+class _NoLooseTracks:
+    """No loose track is owed a title: the run's one keyed read of them finds none."""
+
+    def due(self, **_page):
+        return []
+
+
 class _CountedSteps(Steps):
     """The file steps: the check for renames a crash left half done is one statement."""
 
@@ -137,6 +144,7 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", lambda _config: database)
     repository = _CountedRepository(_approved_albums(database), database)
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    monkeypatch.setattr(writer_module, "_loose_edits", lambda _config: _NoLooseTracks())
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _CountedSteps(database))
     connect, recorded = _undo_store(database)
     for name in ("record_tag_write", "record_write_rows"):

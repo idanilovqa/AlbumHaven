@@ -722,6 +722,16 @@ class MusicBrainzClient:
                     _valid_mbid(release.get("id")) for release in raw.get("releases") or []
                     if isinstance(release, dict)
                     and (not track_count or _integer(release.get("track-count")) == int(track_count))) if mbid],
+                # For one loose track (musicbrainz_loose_tracks): how long it is and what it was released on.
+                "length": _integer(raw.get("length")),
+                "releases": [{
+                    "title": _text(release.get("title")), "status": _text(release.get("status")),
+                    "release_group": {
+                        "id": _valid_mbid(group.get("id")), "title": _text(group.get("title")),
+                        "type": _text(group.get("primary-type")),
+                        "secondary_types": [_text(kind) for kind in group.get("secondary-types") or []]}}
+                    for release in raw.get("releases") or [] if isinstance(release, dict)
+                    for group in [release.get("release-group")] if isinstance(group, dict)],
             })
         return {"classification": "complete" if recordings else "not_found", "recordings": recordings}
 

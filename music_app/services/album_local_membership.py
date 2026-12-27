@@ -62,7 +62,7 @@ def rejected_local_album_paths(
         ):
             continue
         path = str(entry.get("path") or "")
-        missing_tags = missing_album_identity_tags(entry)
+        missing_tags = KEPT_LOOSE_LABEL if keeps_loose_album(entry) else missing_album_identity_tags(entry)
         if missing_tags:
             if path:
                 untagged[path] = missing_tags
@@ -204,6 +204,18 @@ def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
     if album_missing:
         return "Missing album"
     return None
+
+
+# A loose track whose missing album tag the app filled from its MusicBrainz match (0761). No problem: Problematic
+# Files does not list it.
+KEPT_LOOSE_LABEL = "Loose track with its album filled in"
+
+
+def keeps_loose_album(entry: Mapping[str, object]) -> bool:
+    """Whether the file's album tag is still the one the app wrote into a loose track (``kept_loose_album``): the
+    file is then grouped like an untagged one. A tag a person changed differs, and the ordinary rules apply."""
+    kept = _text(entry.get("kept_loose_album"))
+    return bool(kept) and kept == _text(entry.get("album"))
 
 
 def _text(value: object) -> str:

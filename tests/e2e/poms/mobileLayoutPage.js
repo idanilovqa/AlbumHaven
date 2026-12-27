@@ -1041,6 +1041,11 @@ export class MobileLayoutPage {
     await expect(this.trackTable).toBeVisible();
   }
 
+  async openFirstAlbumBody() {
+    await this.galleryCards.first().locator('.album-meta-row').click();
+    await expect(this.trackTable).toBeVisible();
+  }
+
   async playRow(index) { await this.albumRows.nth(index).locator('.album-track-table__title').click(); }
 
   /** Album Details' track list as it reads from top to bottom: each disc heading, subsection heading, song (its

@@ -51,6 +51,7 @@ from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
+from music_app.services.runtime_shutdown import DaemonThreadPoolExecutor
 
 # The most waiting look ups a search lists, each with one read of its album.
 SEARCH_LOOKUPS = 100
@@ -2516,6 +2517,9 @@ def _utc_now() -> datetime:
 
 _logger = logging.getLogger(__name__)
 _REFRESH_LOCK = threading.Lock()
+# One waiting thread runs every refresh: a save hands its request over, and never pays for starting a thread.
+# Its thread is a daemon and holds nothing a shutdown must wait for, so it is not among the drained executors.
+_REFRESH_EXECUTOR = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="albumhaven-musicbrainz-corrections")
 # A refresh a save asks for waits this long first: started at once, it competes for the interpreter and the
 # database with the save's last steps. The requests made meanwhile share its run.
 AFTER_SAVE_SECONDS = 1.0
@@ -2581,8 +2585,7 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             _REFRESH_RUNNING[url] = True
             return
         _REFRESH_RUNNING[url] = False
-    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds, between_requests), daemon=True,
-                     name="albumhaven-musicbrainz-corrections").start()
+    _REFRESH_EXECUTOR.submit(_refresh_until_settled, url, after_seconds, between_requests)
 
 
 def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:

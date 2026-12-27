@@ -437,6 +437,51 @@ test('desktop library mode rail hides after 30 seconds idle, then reveals at the
   );
 });
 
+test('a view response that lands while the view rail slides back leaves the panel unfolded, with the rail\'s own buttons', () => {
+  const {
+    context, documentElement, drawerRail, expandedTree, compactNavigation, navigationButton, pendingTimers,
+  } = loadHelper({ isMobile: false });
+  const expectUnfoldedAtRest = (when) => {
+    // "is-expanding" hides the view rail's buttons and draws the folded panel's, which fold the panel, in their place.
+    for (const name of ['is-transitioning', 'is-expanding', 'is-collapsing', 'is-folded']) {
+      assert.equal(drawerRail.classList.contains(name), false, `${when}: ${name}`);
+    }
+    assert.equal(compactNavigation.hidden, true, `${when}: the folded panel's buttons stay hidden`);
+    assert.equal(navigationButton.hidden, true, when);
+    assert.equal(expandedTree.hidden, false, when);
+  };
+  const settle = () => {
+    documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
+    documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
+  };
+  context.syncArtistsDrawerVisibility();
+  drawerRail.dispatchEvent({ type: 'pointerenter', target: drawerRail });
+  [...pendingTimers.values()].find(callback => callback.delay === 30000)();
+  context.syncArtistsDrawerVisibility();
+  expectUnfoldedAtRest('while the rail hides');
+  settle();
+
+  context.document.dispatchEvent({ type: 'pointermove', clientX: 1, clientY: 700 });
+  assert.equal(drawerRail.classList.contains('is-library-mode-rail-hidden'), false);
+  context.syncArtistsDrawerVisibility();
+  expectUnfoldedAtRest('while the rail comes back');
+  settle();
+  expectUnfoldedAtRest('once the rail is back');
+});
+
+test('a view response that lands while the panel folds or unfolds keeps the motion, and its end clears it', () => {
+  const { context, documentElement, drawerRail } = loadHelper({ isMobile: false });
+  context.syncArtistsDrawerVisibility();
+  for (const name of ['is-collapsing', 'is-expanding']) {
+    context.toggleArtistTreeFold();
+    context.syncArtistsDrawerVisibility();
+    assert.equal(drawerRail.classList.contains(name), true, name);
+    documentElement.dispatchEvent({ type: 'transitionrun', target: documentElement, propertyName: '--compact-rail-width' });
+    documentElement.dispatchEvent({ type: 'transitionend', target: documentElement, propertyName: '--compact-rail-width' });
+    assert.equal(drawerRail.classList.contains(name), false, `${name} after the motion`);
+  }
+});
+
 test('a modal over the gallery keeps the left edge from expanding the side panel', () => {
   // Owner 2026-11-16: "when some kind of modal opened ... moving a mouse/cursor to the left side of the
   // screen SHOULD NOT trigger side bar expanding".

@@ -369,3 +369,33 @@ def test_live_the_worker_scan_reads_the_stored_library_once_and_again_only_after
 
     assert len(reads) == (2 if published_meanwhile else 1)
     assert started_from == [{kept["path"], saved["path"]} if published_meanwhile else {kept["path"]}]
+
+
+def test_live_web_ends_the_scan_whose_job_failed_without_an_announcement(worker_scan):
+    """The worker claims the job and dies for good before its scan says anything; only the row knows."""
+    from music_app.services import library_scan_job, state as state_service
+    from music_app.services.state import _CACHE_LOCK
+    from music_app.worker import build_runner, connection_factory, job_store
+    from music_app.worker.instances import WorkerInstances
+
+    fixture, web_state, _kept = worker_scan
+    instances = WorkerInstances(connection_factory(fixture.config))
+    instances.register("scan-worker", mode="worker", roles=("scan",), code_version="tests")
+    instances.mark_ready("scan-worker", {})
+    web = build_runner(fixture.config, mode="web", roles=(),
+                       announcements=library_scan_job.web_announcements(web_state, fixture.config, _CACHE_LOCK),
+                       status_check=library_scan_job.scan_status_check(web_state, _CACHE_LOCK))
+    web.heartbeat_seconds = 0.2
+    web.start()
+    try:
+        assert state_service.start_background_refresh_for_state(
+            web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
+        job = job_store(fixture.config).claim([library_scan_job.SCAN_JOB_KIND], "scan-worker")
+        time.sleep(1)
+        assert web_state["scan_in_progress"] is True, "its job runs"
+        job_store(fixture.config)._finish(job, "failed", error="RuntimeError: the library could not be loaded")
+        assert _wait(lambda: not web_state["scan_in_progress"], seconds=10), "web shows a scan nobody runs"
+    finally:
+        web.stop(timeout_seconds=30)
+    assert web_state["scan_outcome"] == "failed"
+    assert web_state["last_error"] == "The scan stopped before it finished."

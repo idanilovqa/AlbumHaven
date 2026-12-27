@@ -150,6 +150,11 @@ def main(argv: list[str] | None = None) -> int:
 
     runner = build_runner(runtime.config, mode="worker", roles=roles, logger=logger)
     runner.start()
+    if "covers" in roles:
+        from music_app.services.worker_library import announce_cover_state
+
+        # Says at once that no cover run works here: web may still show the run of a worker that died.
+        announce_cover_state(runtime.config, logger)
     try:
         while not stop.wait(1.0):
             pass

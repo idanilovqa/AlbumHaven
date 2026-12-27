@@ -2164,14 +2164,17 @@ def start_background_refresh_for_state(
         # The worker's scan takes what the user asked of this scan from its job; web runs none that would.
         scan_options = {} if worker_scan is None else {
             name: True for name in SCAN_OPTION_FIELDS if library_state.pop(name, False)}
+        if worker_scan is not None:
+            worker_scan.queued_job = None  # the scan has no job row yet: scan_status_check waits for it
     if worker_scan is None:
         _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
         return True
     try:
         # The worker's announcements take over the fields.
-        worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
+        worker_scan.queued_job = worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
     except Exception:
         with _CACHE_LOCK:
+            worker_scan.queued_job = 0
             library_state.update({"scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle",
                                   "scan_outcome": "failed", "last_error": "The scan could not be queued."})
         raise

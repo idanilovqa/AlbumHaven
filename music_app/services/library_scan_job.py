@@ -76,6 +76,13 @@ class WorkerScanControl:
     def __init__(self, config: Mapping[str, object], logger: Any = None):
         self.config = config
         self.logger = logger or _LOGGER
+        self.queued_job: int | None = 0  # the scan web queued last; None while it is being queued
+
+    def latest_scan(self) -> dict[str, object] | None:
+        """The running, else a waiting, else the newest finished scan job (one read by kind)."""
+        from music_app.worker import job_store
+
+        return job_store(self.config).latest_keyed_job(SCAN_JOB_KIND, "")
 
     def scan_worker_running(self) -> bool:
         """Whether a live worker runs the scan lane (one bounded read of `ops.worker_instances`)."""
@@ -101,6 +108,50 @@ class WorkerScanControl:
         from music_app.worker import job_store
 
         return job_store(self.config).cancel_kind(SCAN_JOB_KIND, keep_waiting=(_ROOT_CHANGE_KEY,))
+
+
+def scan_status_check(library_state: dict[str, object], cache_lock: threading.Lock, logger: Any = None) -> Callable[[], None]:
+    """Web's check that a scan it shows as running still has its job (worker mode; the web runner's heartbeat).
+
+    A scan's end reaches web as an announcement, and none comes when the worker dies, the job fails before its scan
+    begins, or web's listener was reconnecting. The job's row then says how the scan ended. A job with no living
+    scan worker at two checks in a row counts as ended too; once a worker takes it up again, its announcements show
+    it running again. Nothing is read while no scan shows as running."""
+    logger = logger or _LOGGER
+    missed = {"checks": 0}
+
+    def check() -> None:
+        control = library_state.get(SCAN_RUNS_IN_WORKER_KEY)
+        if control is None:
+            return
+        with cache_lock:
+            queued = control.queued_job
+            if not library_state.get("scan_in_progress") or queued is None:
+                missed["checks"] = 0
+                return
+        job = control.latest_scan() or {}
+        state = str(job.get("state") or "")
+        if state in ("queued", "running", "retry_wait"):
+            missed["checks"] = 0 if control.scan_worker_running() else missed["checks"] + 1
+            if missed["checks"] < 2:
+                return
+            outcome, error = "failed", "The background worker stopped before the scan finished."
+        elif state in ("succeeded", "cancelled"):
+            outcome, error = {"succeeded": "completed"}.get(state, state), None
+        else:
+            outcome, error = "failed", "The scan stopped before it finished."
+        with cache_lock:
+            if control.queued_job != queued or not library_state.get("scan_in_progress"):
+                return  # it ended, or another scan started, while the row was read
+            library_state.update({
+                "scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle", "scan_outcome": outcome,
+                "scan_current_path": "", "last_error": error,
+            })
+        missed["checks"] = 0
+        logger.warning("The library scan ended without telling the server: job=%s state=%s error=%s",
+                       job.get("id"), state or "none", job.get("last_error"))
+
+    return check
 
 
 def web_announcements(library_state: dict[str, object], config: Mapping[str, object],

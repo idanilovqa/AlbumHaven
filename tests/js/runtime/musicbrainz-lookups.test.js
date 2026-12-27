@@ -206,6 +206,18 @@ test('result rows are navigation-tree rows with the MBID or the Problematic File
   assert.match(matched, /MBID 6f3c2a1e…6b51/);
   assert.match(matched, new RegExp(`data-open-musicbrainz-url="https://musicbrainz.org/release/${MBID}"`));
 
+  // An album of loose tracks is matched song by song: it may have no release of its own to open.
+  const songs = context.buildMusicBrainzLookupResultRowHtml({
+    request_id: 3, target_kind: 'album', album_key: 'k3', album_title: 'Strays', artist_name: 'Drift Theatre',
+    outcome: 'matched', result_mbid: null,
+  });
+  assert.match(songs, />MBID found</);
+  assert.doesNotMatch(songs, /data-open-musicbrainz-url/);
+  const artist = context.buildMusicBrainzLookupResultRowHtml({
+    request_id: 4, target_kind: 'artist', artist_name: 'Drift Theatre', outcome: 'matched', result_mbid: null,
+  });
+  assert.match(artist, />MBID per album</);
+
   const missing = context.buildMusicBrainzLookupResultRowHtml({
     request_id: 2, target_kind: 'artist', local_artist_id: 7, artist_name: 'Kestrel Arden', outcome: 'not_matched',
     problem_label: 'MBID: Not found', problem_occurrence_id: 19,

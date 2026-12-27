@@ -53,6 +53,20 @@ def test_each_step_advances_the_lookups_and_runs_a_manual_album_lookup_before_th
                      ("advance", NOW), ("album", MANUAL_LOOKUP_PRIORITY), "artist"]
 
 
+def test_the_songs_of_a_looked_up_loose_album_run_right_after_the_manual_albums():
+    calls = []
+
+    class Loose:
+        def process_next(self, *, worker_id, min_priority=None):
+            calls.append(("loose", min_priority))
+            return {"processed": True, "state": "certain"}
+
+    chain = MusicBrainzEnrichmentChain(Artists(calls), Albums(calls), lookups=Lookups(calls), now=lambda: NOW,
+                                       loose_tracks_processor=Loose())
+    assert chain.process_next(worker_id="w")["processed"]
+    assert calls == [("advance", NOW), ("album", MANUAL_LOOKUP_PRIORITY), ("loose", MANUAL_LOOKUP_PRIORITY)]
+
+
 def test_without_a_lookup_queue_the_chain_keeps_its_order():
     calls = []
     chain = MusicBrainzEnrichmentChain(Artists(calls, processed=False), Albums(calls))

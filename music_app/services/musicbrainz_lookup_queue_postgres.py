@@ -3,8 +3,9 @@
 A lookup names one local artist or one local album and starts at once, in a batch of its own. It runs as a
 job in the shared enrichment queue (``ops.metadata_enrichment_jobs``) at manual priority, so started lookups
 run one after another before the sync backlog: an artist lookup is the artist's own enrichment job, an album
-lookup re-resolves its artist's albums. Each batch is one notification card, and every request keeps
-its result: the MBID found, or the Problematic Files label saying why not.
+lookup re-resolves its artist's albums, and one of loose tracks alone then asks about each song. Each batch
+is one notification card, and every request keeps its result: the MBID found, or the Problematic Files label
+saying why not.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.musicbrainz_loose_tracks import JOB_KIND as LOOSE_TRACK_JOB_KIND
+from music_app.services.musicbrainz_loose_tracks_postgres import ORIGINALS_SQL
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, JOB_KIND as ALBUM_JOB_KIND
 
 # Above every automatic job (priority 0): the claim order is priority first.
@@ -32,9 +35,8 @@ RELEASE_NOT_FOUND_LABEL = "Release not found on MusicBrainz"
 LOOKUP_INCOMPLETE_LABEL = "MusicBrainz lookup incomplete"
 PROVIDER_UNAVAILABLE_LABEL = "MusicBrainz: Provider unavailable"
 ARTIST_NOT_FOUND_LABEL = "MBID: Not found"
-# An album the matcher never compares, whatever MusicBrainz holds: none of its files is there, or all are loose tracks.
+# An album the matcher never compares, whatever MusicBrainz holds: none of its files is there.
 NO_FILES_LABEL = "Not compared: no files found"
-ONLY_LOOSE_TRACKS_LABEL = "Not compared: only loose tracks"
 _RECENT_BATCHES = 20
 
 _JOB_KIND_SQL = f"case %s when 'artist' then '{ARTIST_JOB_KIND}' else '{ALBUM_JOB_KIND}' end"
@@ -64,11 +66,12 @@ class MusicBrainzLookupQueuePostgresRepository:
 
     def advance(self, *, observed_at: datetime) -> None:
         """One worker step: start what an earlier version left waiting, give a job to each lookup that waited
-        for its artist's running one, then settle finished lookups."""
+        for its artist's running one, ask about the songs of an album of loose tracks, then settle finished
+        lookups."""
         params = {"now": _aware_utc(observed_at), "priority": MANUAL_LOOKUP_PRIORITY}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
-                for sql in (_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL, _SETTLE_SQL, _FINISH_BATCHES_SQL):
+                for sql in (_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL, _ASK_SONGS_SQL, _SETTLE_SQL, _FINISH_BATCHES_SQL):
                     connection.execute(sql, params)
 
     def list_lookups(self) -> dict[str, object]:
@@ -238,18 +241,65 @@ _LOOK_AGAIN_SQL = """
     where id = %(request_id)s and state = 'running';
 """
 
-# A running lookup is done once its job ended. An artist is matched with its
+# An album (``albums``) of loose tracks alone: it has live files, and no track the matcher compares.
+_LIVE_SONGS = """library.local_tracks tracks
+                       cross join lateral (
+                         select files.id from library.local_track_files files
+                         where files.track_id = tracks.id and files.scan_cache_stale is false
+                         order by files.id limit 1) file
+                       where tracks.library_id = albums.library_id and tracks.album_id = albums.id"""
+_ONLY_LOOSE_SQL = f"""(exists (select 1 from {_LIVE_SONGS})
+                  and not exists (select 1 from library.local_tracks tracks
+                                  where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                                    and {COMPARED_TRACK_SQL}))"""
+# Whether a song's file was asked about since the lookup (``requests``) started.
+_SONG_ASKED_SQL = f"""exists (select 1 from ops.metadata_enrichment_jobs asked
+                               where asked.local_track_file_id = file.id and asked.job_kind = '{LOOSE_TRACK_JOB_KIND}'
+                                 and asked.state in ('succeeded', 'needs_review', 'exhausted')
+                                 and asked.completed_at >= requests.started_at)"""
+# A looked up album of loose tracks has no release of its own: once its artist's albums are decided (a copy takes its
+# original's match), each song gets a job at manual priority. One already running is waited for.
+_ASK_SONGS_SQL = _active_library_cte() + f"""
+    insert into ops.metadata_enrichment_jobs as waiting (
+      library_id, local_track_file_id, target_kind, job_kind, reason, state, priority, next_attempt_at,
+      created_at, updated_at)
+    select distinct songs.library_id, songs.file_id, 'track_file', '{LOOSE_TRACK_JOB_KIND}', 'manual_lookup', 'queued',
+           %(priority)s::integer, %(now)s::timestamptz, %(now)s::timestamptz, %(now)s::timestamptz
+    from ops.musicbrainz_lookup_requests requests
+    join active_library on active_library.library_id = requests.library_id
+    join ops.metadata_enrichment_jobs jobs
+      on jobs.id = requests.job_id and jobs.state in ('succeeded', 'needs_review', 'exhausted')
+    join library.local_albums albums
+      on albums.library_id = requests.library_id and albums.album_key = requests.album_key
+    cross join lateral (select tracks.library_id, file.id as file_id from {_LIVE_SONGS}
+                          and not {_SONG_ASKED_SQL}) songs
+    where requests.state = 'running' and requests.target_kind = 'album' and {_ONLY_LOOSE_SQL}
+    on conflict (library_id, local_track_file_id, job_kind)
+      where state in ('queued', 'leased', 'retry_wait') and local_track_file_id is not null
+    do update set reason = excluded.reason, priority = excluded.priority, updated_at = excluded.updated_at,
+                  next_attempt_at = case when waiting.state = 'queued'
+                    then least(waiting.next_attempt_at, excluded.next_attempt_at) else waiting.next_attempt_at end
+    where waiting.state <> 'leased' and waiting.priority < excluded.priority;
+"""
+
+# A running lookup is done once its job ended, and for an album of loose tracks once each song was asked about: it is
+# matched where a song was found, with the release all its songs are copies of, if any. An artist is matched with its
 # accepted MBID, or per album when its albums carry their own; an album with its release
 # (or release group). Otherwise the label is the one Problematic Files shows.
 _SETTLE_SQL = _active_library_cte() + """
     , done as (
       select requests.id, requests.target_kind, requests.library_id, requests.local_artist_id,
-             requests.album_key, requests.started_at, jobs.state as job_state
+             requests.album_key, requests.started_at, jobs.state as job_state,
+             coalesce(""" + _ONLY_LOOSE_SQL + """, false) as only_loose
       from ops.musicbrainz_lookup_requests requests
       join active_library on active_library.library_id = requests.library_id
       join ops.metadata_enrichment_jobs jobs on jobs.id = requests.job_id
+      left join library.local_albums albums on requests.target_kind = 'album'
+        and albums.library_id = requests.library_id and albums.album_key = requests.album_key
       where requests.state = 'running'
         and jobs.state in ('succeeded', 'needs_review', 'exhausted')
+        and not (albums.id is not null and """ + _ONLY_LOOSE_SQL + """
+                 and exists (select 1 from """ + _LIVE_SONGS + """ and not """ + _SONG_ASKED_SQL + """))
       for update of requests skip locked
     ), judged as (
       select done.id,
@@ -260,17 +310,21 @@ _SETTLE_SQL = _active_library_cte() + """
                    on identities.library_id = albums.library_id and identities.album_key = albums.album_key
                  where albums.library_id = done.library_id and albums.artist_id = done.local_artist_id
                    and identities.artist_mbid is not null)
+               when done.only_loose and releases.decision_source is distinct from 'manual'
+                 then coalesce(songs.found, false)
                else releases.release_group_mbid is not null
              end as matched,
              case when done.target_kind = 'artist'
                then case when matches.state = 'matched' then matches.artist_mbid end
+               when done.only_loose and releases.decision_source is distinct from 'manual' then copied.release_mbid
                else coalesce(releases.release_mbid, releases.release_group_mbid)
              end as mbid,
              case
                when done.job_state = 'exhausted' then '""" + PROVIDER_UNAVAILABLE_LABEL + """'
                when done.target_kind = 'artist' then coalesce(problem.label, '""" + ARTIST_NOT_FOUND_LABEL + """')
-               when compared.found is false then case when present.found
-                 then '""" + ONLY_LOOSE_TRACKS_LABEL + """' else '""" + NO_FILES_LABEL + """' end
+               when done.only_loose and songs.unanswered then '""" + PROVIDER_UNAVAILABLE_LABEL + """'
+               when done.only_loose then coalesce(problem.label, '""" + RELEASE_NOT_FOUND_LABEL + """')
+               when compared.found is false then '""" + NO_FILES_LABEL + """'
                when releases.diagnostic = 'budget_exhausted' then '""" + LOOKUP_INCOMPLETE_LABEL + """'
                -- Not compared again (its artist has no MusicBrainz identity): the artist's label.
                when releases.album_key is null or releases.observed_at < done.started_at
@@ -298,11 +352,24 @@ _SETTLE_SQL = _active_library_cte() + """
                          and """ + COMPARED_TRACK_SQL + """) as found
       ) compared on albums.id is not null
       left join lateral (
-        select exists (select 1 from library.local_tracks tracks
-                       join library.local_track_files files on files.track_id = tracks.id
-                       where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-                         and files.scan_cache_stale is false) as found
-      ) present on compared.found is false
+        select bool_or(matches.state <> 'none') as found,
+               bool_or((select asked.state from ops.metadata_enrichment_jobs asked
+                        where asked.local_track_file_id = file.id and asked.job_kind = '""" + LOOSE_TRACK_JOB_KIND + """'
+                        order by asked.completed_at desc nulls last, asked.id desc limit 1) = 'exhausted') as unanswered
+        from (select tracks.library_id, tracks.id as track_id, file.id from """ + _LIVE_SONGS + """) file
+        left join library.local_track_musicbrainz_matches matches
+          on matches.library_id = file.library_id and matches.track_id = file.track_id
+      ) songs on done.only_loose
+      left join lateral (
+        select (original ->> 'release')::uuid as release_mbid
+        from (select copies.*, count(*) over () as song_count
+              from (select tracks.id, """ + ORIGINALS_SQL + """ as originals from """ + _LIVE_SONGS + """) copies) copies
+        cross join lateral jsonb_array_elements(copies.originals) listed(original)
+        group by original ->> 'release', copies.song_count
+        having count(distinct copies.id) = copies.song_count
+        order by bool_or(lower(original ->> 'local_album') = lower(albums.title)) desc, original ->> 'release'
+        limit 1
+      ) copied on done.only_loose
     )
     update ops.musicbrainz_lookup_requests requests
     set state = 'finished', finished_at = %(now)s,

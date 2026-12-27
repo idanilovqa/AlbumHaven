@@ -14,7 +14,7 @@ from music_app.services.musicbrainz_lookup_queue_postgres import (
     ARTIST_NOT_FOUND_LABEL,
     MANUAL_LOOKUP_PRIORITY,
     NO_FILES_LABEL,
-    ONLY_LOOSE_TRACKS_LABEL,
+    PROVIDER_UNAVAILABLE_LABEL,
     RELEASE_NOT_FOUND_LABEL,
     MusicBrainzLookupQueuePostgresRepository,
     start_album_lookup,
@@ -23,6 +23,7 @@ from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumRele
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_release_identity_postgres import (
     AMBER,
+    GROUP,
     NOW,
     RELEASE,
     FakeResolverClient,
@@ -262,24 +263,30 @@ def test_invalid_requests_never_reach_the_database(kwargs):
         lookups.request(actor_account_id=None, observed_at=NOW, **kwargs)
 
 
-@pytest.mark.parametrize(("entry", "label"), [
-    ({"stale": True}, NO_FILES_LABEL),
-    ({"stale": False, "file_entry": {"local_album_membership_problem": "Missing album"}}, ONLY_LOOSE_TRACKS_LABEL),
-    ({"stale": False}, RELEASE_NOT_FOUND_LABEL)])
-def test_an_album_that_is_never_compared_says_why_instead_of_blaming_musicbrainz(monkeypatch, entry, label):
+def _give_files(setup_url, **entries):
+    """One file for each song of the named albums, with the album's stored scan state."""
     from psycopg.types.json import Jsonb
 
-    setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        album = connection.execute(
-            "select id, library_id from library.local_albums where album_key = 'rel-harbor'").fetchone()
+        library = connection.execute("select library_id from library.local_albums limit 1").fetchone()["library_id"]
         root = connection.execute(
             "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
-            " values (%s, '/lookup-root', 'main_library', true) returning id", (album["library_id"],)).fetchone()["id"]
-        connection.execute(
-            "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
-            " select id, %s, '/lookup-root/' || id || '.flac', %s from library.local_tracks where album_id = %s",
-            (root, Jsonb({"scan_cache": entry}), album["id"]))
+            " values (%s, '/lookup-root', 'main_library', true) returning id", (library,)).fetchone()["id"]
+        for album_key, entry in entries.items():
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " select tracks.id, %s, '/lookup-root/' || tracks.id || '.flac', %s from library.local_tracks tracks"
+                " join library.local_albums albums on albums.id = tracks.album_id where albums.album_key = %s",
+                (root, Jsonb({"scan_cache": entry}), album_key))
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+
+
+@pytest.mark.parametrize(("entry", "label"), [
+    ({"stale": True}, NO_FILES_LABEL),
+    ({"stale": False}, RELEASE_NOT_FOUND_LABEL)])
+def test_an_album_that_is_never_compared_says_why_instead_of_blaming_musicbrainz(monkeypatch, entry, label):
+    setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
+    _give_files(setup_url, **{"rel-harbor": entry})
     asked = lookups.request(target_kind="album", album_key="rel-harbor", actor_account_id=None,
                             observed_at=NOW)
     _finish_jobs(setup_url)
@@ -287,3 +294,115 @@ def test_an_album_that_is_never_compared_says_why_instead_of_blaming_musicbrainz
 
     (item,) = lookups.get_batch(batch_id=asked["batch_id"])["items"]
     assert (item["outcome"], item["problem_label"]) == ("not_matched", label)
+
+
+LOOSE = {"stale": False, "file_entry": {"local_album_membership_problem": "Duplicate track outside album folder"}}
+
+
+def _match_the_original(setup_url, *, no_matching_edition=False):
+    """The album holding the originals is matched: each song is a track of its release, one spelled otherwise."""
+    from psycopg.types.json import Jsonb
+
+    media = [{"position": 1, "tracks": [
+        {"position": 1, "title": "Song 1", "length": 205000}, {"position": 2, "title": "Songs 2", "length": 209000}]}]
+    pairing = [{"disc_number": 1, "track_number": number, "release_disc": 1, "release_position": number,
+                "length_delta_s": -5, "joined": False} for number in (1, 2)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', now())", (GROUP,))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media,"
+                           " artist_credit, refreshed_at) values (%s, %s, 'Amber Cedar', %s, %s, now())",
+                           (RELEASE, GROUP, Jsonb(media), Jsonb([{"artist_mbid": AMBER, "artist_name": "Amberline"}])))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, matcher_version, observed_at, original_year, match_quality, track_pairing,"
+            " no_matching_edition) select library_id, album_key, 'release', %s, %s, 1, %s, 1993, 'order_exact', %s, %s"
+            " from library.local_albums where album_key = 'rel-cedar'",
+            (GROUP, RELEASE, NOW, Jsonb(pairing), no_matching_edition))
+
+
+class _NoQuestions:
+    def __getattr__(self, name):
+        raise AssertionError(f"a copy asks MusicBrainz nothing ({name})")
+
+
+def _look_up_songs(setup_url, lookups, client):
+    """Look the album of loose tracks up as the worker does: its artist's albums, then each song."""
+    from music_app.services.musicbrainz_loose_tracks import LooseTrackProcessor
+    from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
+
+    asked = lookups.request(target_kind="album", album_key="rel-harbor", actor_account_id=None, observed_at=NOW)
+    lookups.advance(observed_at=NOW)
+    assert [job["job_kind"] for job in _jobs(setup_url)] == ["musicbrainz_album_release"], "its songs come second"
+    _finish_jobs(setup_url)
+    lookups.advance(observed_at=NOW)
+    songs = [job for job in _jobs(setup_url) if job["job_kind"] == "musicbrainz_loose_track"]
+    assert [(job["state"], job["priority"]) for job in songs] == [("queued", MANUAL_LOOKUP_PRIORITY)] * 2
+    processor = LooseTrackProcessor(client=client, now=lambda: NOW, jobs=LooseTrackJobs(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url)))
+
+    processed = []
+    for _song in songs:
+        (item,) = lookups.get_batch(batch_id=asked["batch_id"])["items"]
+        assert item["outcome"] is None, "it waits for every song"
+        processed.append(processor.process_next(worker_id="w", min_priority=MANUAL_LOOKUP_PRIORITY)["classification"])
+        lookups.advance(observed_at=NOW)
+    assert processor.process_next(worker_id="w", min_priority=MANUAL_LOOKUP_PRIORITY) == {"processed": False}
+    (item,) = lookups.get_batch(batch_id=asked["batch_id"])["items"]
+    return item, processed
+
+
+def test_a_looked_up_album_of_copies_gets_the_release_of_its_originals_and_each_song_its_corrections(monkeypatch):
+    setup_url, lookups, _releases, ids = _lookups(monkeypatch)
+    _give_files(setup_url, **{"rel-cedar": {"stale": False}, "rel-harbor": LOOSE})
+    _match_the_original(setup_url)
+
+    item, processed = _look_up_songs(setup_url, lookups, _NoQuestions())
+
+    assert (item["outcome"], item["result_mbid"], item["result_entity"], item["problem_label"]) == (
+        "matched", RELEASE, "release", None)
+    assert len(processed) == 2 and set(processed) <= {"certain", "review"}
+    with isolatedPostgres._connect(setup_url) as connection:
+        titles = connection.execute(
+            "select current_value, proposed_value from library.local_track_musicbrainz_corrections"
+            " where field = 'title'").fetchall()
+        assert [(row["current_value"], row["proposed_value"]) for row in titles] == [("Song 2", "Songs 2")]
+        assert {row["reason"] for row in connection.execute(
+            "select reason from library.local_track_musicbrainz_matches").fetchall()} == {"original_matched"}
+        connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = 'musicbrainz_loose_track'")
+        album = connection.execute("select id from library.local_albums where album_key = 'rel-cedar'").fetchone()["id"]
+    from music_app.services.musicbrainz_loose_tracks_postgres import LooseTrackJobs
+
+    jobs = LooseTrackJobs({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                          connect=lambda _url: isolatedPostgres._connect(setup_url))
+    assert jobs.queue_album(album, observed_at=NOW) == 2, "the copies are compared again with their originals"
+    assert jobs.queue_artist(ids["amber"], observed_at=NOW) == 0, "their jobs already wait"
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_copies_of_songs_without_a_match_are_not_guessed(monkeypatch, matched):
+    """The original's album has no release, or only one that is not its own."""
+    setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
+    _give_files(setup_url, **{"rel-cedar": {"stale": False}, "rel-harbor": LOOSE})
+    if matched:
+        _match_the_original(setup_url, no_matching_edition=True)
+
+    item, processed = _look_up_songs(setup_url, lookups, _NoQuestions())
+
+    assert processed == ["known_copy", "known_copy"]
+    assert (item["outcome"], item["result_mbid"], item["problem_label"]) == (
+        "not_matched", None, RELEASE_NOT_FOUND_LABEL)
+
+
+def test_an_album_of_loose_songs_says_when_musicbrainz_did_not_answer(monkeypatch):
+    setup_url, lookups, _releases, _ids = _lookups(monkeypatch)
+    _give_files(setup_url, **{"rel-harbor": LOOSE})
+    asked = lookups.request(target_kind="album", album_key="rel-harbor", actor_account_id=None, observed_at=NOW)
+    _finish_jobs(setup_url)
+    lookups.advance(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update ops.metadata_enrichment_jobs set state = 'exhausted', completed_at = %s"
+                           " where job_kind = 'musicbrainz_loose_track'", (NOW,))
+    lookups.advance(observed_at=NOW)
+    (item,) = lookups.get_batch(batch_id=asked["batch_id"])["items"]
+    assert (item["outcome"], item["problem_label"]) == ("not_matched", PROVIDER_UNAVAILABLE_LABEL)

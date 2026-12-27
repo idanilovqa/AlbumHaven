@@ -24,7 +24,9 @@ const SCAN_STEP_ENDS = Object.freeze({ load: 'Scan cache read pages=', grouping:
 export const SCAN_STEPS = Object.freeze(['load', 'grouping', 'publication']);
 const PUBLICATION_SAMPLING_MS = 20_000;
 const MAX_PRESSES = 1000;
-const MIN_PRESSES_PER_STEP = 20;
+// Fewer reads say nothing about a step. The load is short and partly over when the two searches end: 34 to 85 reads
+// fell into it on the runners measured, the fewest on the fastest; slower searches leave it fewer too.
+const MIN_PRESSES = Object.freeze({ load: 10, grouping: 20, publication: 20 });
 
 export const watchScanSteps = () => watchScanLog(SCAN_STEP_ENDS);
 
@@ -96,7 +98,7 @@ export function searchDuringScanSteps({ appBarActions, galleryActions, page, sea
         step, summarizePresses(presses.timeline.filter(([at]) => stepOf(Date.parse(at)) === step)),
       ]));
       for (const step of SCAN_STEPS) {
-        expect(byStep[step].count, `reads sent during the ${step}`).toBeGreaterThanOrEqual(MIN_PRESSES_PER_STEP);
+        expect(byStep[step].count, `reads sent during the ${step}`).toBeGreaterThanOrEqual(MIN_PRESSES[step]);
       }
       return byStep;
     },

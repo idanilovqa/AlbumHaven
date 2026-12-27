@@ -368,7 +368,8 @@ def _applied_again(library) -> None:
 
 
 def _clear(library) -> None:
-    assert library.json("POST", "/api/musicbrainz/corrections/clear-applied", json_body={})["cleared"] == APPLIED
+    # The album in one file has an applied row too: its CUE sheet, which waits for no approval.
+    assert library.json("POST", "/api/musicbrainz/corrections/clear-applied", json_body={})["cleared"] == APPLIED + 1
 
 
 def _waiting_kind(library) -> None:

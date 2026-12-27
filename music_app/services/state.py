@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services import foreground_requests
 from music_app.services.log_history import resolve_media_host_history_scope
 
 import os
@@ -536,6 +537,7 @@ def _refresh_covers_for_track_paths(
     return result
 
 
+@foreground_requests.giving_the_interpreter_up()
 def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, object], logger: object) -> None:
     """A scan's cover lookup, run as the background cover run its scan started (shown, cancellable and stopped by a
     newer scan like one). It searches the albums of the 0311 index whose art is missing, or also poor on a
@@ -678,6 +680,7 @@ def _refresh_scan_cover_page(
             # Overtaken before planning (a run read from the stopped state must not search): once stale, never current.
             return jobs
         for _key, paths in albums:
+            foreground_requests.give_way()
             own = {path: file_cache[path] for path in sorted(paths) if path in file_cache}
             if own:
                 owned = {
@@ -1288,8 +1291,6 @@ def ensure_runtime_relation_projection_ready(
 
 def _wait_between_requests(yield_to_requests: bool, cancel_requested) -> None:
     if yield_to_requests:
-        from music_app.services import foreground_requests
-
         foreground_requests.wait_between_requests(stop=cancel_requested)
 
 

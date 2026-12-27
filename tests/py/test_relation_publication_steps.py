@@ -5,14 +5,15 @@ import json
 
 import pytest
 
-from music_app.services import relation_projection_postgres as relations
+from music_app.services import foreground_requests, relation_projection_postgres as relations
+from music_app.services import scoped_relation_projection as scoped
 
 
 def _rows(albums):
     return [
         {"album_id": album, "owner_artist_id": 1, "owner_artist_name": "Ärtist", "track_file_id": album * 11 + track,
          "relative_path": f"Album {album}\\{track}.flac"}
-        for album in reversed(range(albums)) for track in reversed(range(11))
+        for album in range(albums, 0, -1) for track in reversed(range(11))
     ]
 
 
@@ -55,3 +56,24 @@ def test_no_sort_of_the_fingerprint_covers_more_than_the_album_ids(monkeypatch, 
     monkeypatch.setattr(relations, "sorted", counted, raising=False)
     assert relations.relation_source_fingerprint(rows + rows[:5]) == expected
     assert max(sizes) <= max(11, albums)
+
+
+@pytest.mark.parametrize("albums", [3, 300])
+def test_the_save_can_let_others_have_the_interpreter_at_every_album(monkeypatch, albums):
+    calls = []
+    monkeypatch.setattr(foreground_requests, "give_way", lambda: calls.append(True))
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda *_: pytest.fail("a request may wait for its locks"))
+
+    def count(work):
+        calls.clear()
+        work()
+        return len(calls)
+
+    records = []
+    assert count(lambda: records.extend(scoped._fact_records(_rows(albums), dict.fromkeys(range(1, albums + 1), "key")))) >= albums
+    assert len(records) == albums
+    assert count(lambda: relations.json_by_item(records)) == albums
+    assert count(lambda: relations.relation_source_fingerprint(_rows(albums))) >= 2 * 11 * albums
+    assert count(lambda: relations.build_relation_views_from_postgres_rows({}, _rows(albums))) >= 13 * albums
+    views = {"artists": [f"Artist {number}" for number in range(albums)]}
+    assert count(lambda: scoped._view_entries(views)) == 2 * albums

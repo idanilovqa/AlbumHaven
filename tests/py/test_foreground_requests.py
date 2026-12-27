@@ -365,3 +365,17 @@ def test_long_sleeps_on_a_busy_computer_cost_a_scan_a_tenth_of_its_time_at_most(
             foreground_requests.pause()
     asleep[0] -= 0.015  # the first one, before any work
     assert 0.05 < asleep[0] / (now[0] - 100.0) <= 0.1
+
+
+def test_giving_way_waits_for_no_request(monkeypatch):
+    """Inside a transaction: a request in flight could be waiting for that transaction's locks."""
+    slept = []
+    monkeypatch.setattr(foreground_requests, "_yielded", threading.local())
+    monkeypatch.setattr(foreground_requests, "sleep", slept.append)
+    monkeypatch.setattr(foreground_requests, "busy", lambda: pytest.fail("no look at the requests"))
+    foreground_requests.give_way()
+    assert slept == [], "outside a scan nothing sleeps"
+    with foreground_requests.giving_the_interpreter_up():
+        foreground_requests.give_way()
+        foreground_requests.give_way()
+    assert slept == [foreground_requests.YIELD_SECONDS]

@@ -314,6 +314,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
     memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
     concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
     from music_app.services import library_browse_postgres as browse
+    from music_app.services.relation_projection_postgres import json_by_item
 
     missing_rows = repository._load_missing_album_rows(connection=connection)
     for header in headers:
@@ -332,7 +333,7 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
             %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
             **context, "scope_key": header["scope_key"], "expected": header["source_generation"],
             "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
-            "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot)),
+            "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot), dumps=json_by_item),
         }))
         if not published or not published.get("published"):
             raise RuntimeError(conflict_message)

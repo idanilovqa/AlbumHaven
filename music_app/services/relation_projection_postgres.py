@@ -13,6 +13,7 @@ from threading import Event, Thread
 from time import perf_counter, sleep
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
@@ -459,6 +460,7 @@ def relation_source_fingerprint(
     # By album, the fact's first field: one sort of every fact can't be interrupted, and requests waited for it.
     facts: dict[int, set[tuple]] = defaultdict(set)
     for row_index, row in enumerate(rows):
+        foreground_requests.give_way()
         if cooperate is not None and row_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
         album_id = _int_value(row, "album_id")
@@ -488,6 +490,7 @@ def relation_source_fingerprint(
     digest = sha256(b"[")
     in_order = (fact for album_id in sorted(facts) for fact in sorted(facts[album_id]))
     for fact_index, fact in enumerate(in_order):
+        foreground_requests.give_way()
         if cooperate is not None and fact_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
         if fact_index:
@@ -1208,16 +1211,20 @@ def _connect(database_url: str) -> Any:
     return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
-def _json_by_item(items: list[object]) -> str:
+def json_by_item(items: list[object]) -> str:
     """``json.dumps(items)``, one call per item: a single call over a library's album facts held the
     interpreter for its whole length (0.7 s for 77,000 rows), and every request waited."""
-    return "[" + ", ".join(json.dumps(item) for item in items) + "]"
+    texts = []
+    for item in items:
+        texts.append(json.dumps(item))
+        foreground_requests.give_way()
+    return "[" + ", ".join(texts) + "]"
 
 
 def _jsonb(value: object) -> object:
     if Jsonb is None:
         return value
-    return Jsonb(value, dumps=_json_by_item) if isinstance(value, list) else Jsonb(value)
+    return Jsonb(value, dumps=json_by_item) if isinstance(value, list) else Jsonb(value)
 
 
 def _row_mapping(row: object) -> dict[str, object]:

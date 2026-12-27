@@ -234,7 +234,7 @@ class MissingAlbumRescan:
             return
         old, new, relative = (list(column) for column in zip(*moves))
         with self._connect(self._database_url) as connection:
-            connection.execute(inventory_publication_advisory_lock_sql())
+            connection.execute(inventory_publication_advisory_lock_sql(caller="missing_album_rescan"))
             repointed = connection.execute(_REPOINT_SQL, {
                 "old": old, "new": new, "relative": relative, "root_id": destination_root_id,
             }).rowcount

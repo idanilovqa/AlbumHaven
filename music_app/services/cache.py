@@ -428,6 +428,7 @@ def _persist_cache_updates(
         active_file_entries=prepared_file_cache,
         before_commit=complete_in_transaction if hooks else None,
         rebase_under_lock=rebased,
+        caller="entry_update",
     )
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 

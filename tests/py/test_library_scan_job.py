@@ -459,3 +459,38 @@ def test_a_worker_stop_during_the_jobs_load_of_the_library_hands_the_job_back(mo
     assert asked_with == [context.stop_requested]
     assert database.announced == [], "nothing was announced for a scan that never started"
 
+
+def _library_entries(albums: int, tracks: int = 10) -> dict[str, dict[str, object]]:
+    return {
+        path: {"path": path, "filename": f"{track}.mp3", "title": f"Track {track}", "track_number": track,
+               "artist": f"Artist {album % 50}", "album_artist": f"Artist {album % 50}", "album": f"Album {album}",
+               "year": 2000}
+        for album in range(albums) for track in range(tracks)
+        for path in [f"/music/Artist {album % 50}/Album {album}/{track}.mp3"]
+    }
+
+
+def test_a_stop_during_the_grouping_of_the_loaded_library_ends_it_at_its_next_pause():
+    # A worker stopped while it grouped 160,000 loaded files answered only after the grouping, over 8 s later,
+    # and was killed.
+    from music_app.services.library import build_albums_from_file_cache
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
+
+    entries = _library_entries(200)
+    asked = []
+    with stoppable_snapshot_read(lambda: asked.append(True) or False):
+        assert len(build_albums_from_file_cache(entries)) == 200, "a grouping nobody stops is complete"
+    pauses = len(asked)
+    assert pauses >= 4 * len(entries) // 250, "every pass over the files asks"
+
+    for stop_at in range(1, pauses + 1):
+        asked.clear()
+        with pytest.raises(ScanCacheReadStopped), stoppable_snapshot_read(
+            lambda: asked.append(True) or len(asked) >= stop_at
+        ):
+            build_albums_from_file_cache(entries)
+        assert len(asked) == stop_at, "nothing goes on after the pause that saw the stop"
+
+    asked.clear()
+    build_albums_from_file_cache(entries)
+    assert asked == [], "outside the block nobody is asked"

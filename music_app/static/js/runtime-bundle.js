@@ -57667,12 +57667,22 @@ function buildTagEditAlertCopy(album, editedTrackCount) {
 // EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a save that could not write some files names those tracks
 // (by title, else file name; never a path). Log History, behind View details, says why.
 const UNSAVED_TRACKS_NAMED = 5;
+function nameTracksInAlert(tracks) {
+  const names = tracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
+  const more = names.length - UNSAVED_TRACKS_NAMED;
+  return more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
+}
+
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
   const albumName = String(album?.name || '').trim() || 'this album';
-  const names = unsavedTracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
-  const more = names.length - UNSAVED_TRACKS_NAMED;
-  const named = more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
-  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
+  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
+}
+
+// Files whose write broke off: nothing says yet whether they still play.
+function buildUnfinishedTracksAlertMessage(tracks) {
+  return tracks.length === 1
+    ? `Tags were not saved. The app could not finish writing 1 file: ${nameTracksInAlert(tracks)}. Check that it still plays.`
+    : `Tags were not saved. The app could not finish writing ${tracks.length} files: ${nameTracksInAlert(tracks)}. Check that they still play.`;
 }
 
 async function confirmManualTagEdit() {
@@ -57785,6 +57795,7 @@ async function confirmManualTagEdit() {
   let failedSaveStage = '';
   let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
+  let failedUnfinishedTracks = [];
   let failedRefusalText = '';
   // No server verdict (connection lost, server restarted): the save may have landed.
   let saveOutcomeUnknown = false;
@@ -57841,6 +57852,7 @@ async function confirmManualTagEdit() {
         }
       }
       failedSaveKeptNewTags = data.edit_outcome === 'recovery_pending';
+      failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
       // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
       // server's text, which names them by title, never by path.
       if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
@@ -58129,7 +58141,7 @@ async function confirmManualTagEdit() {
       renderView(renderOptions);
     }
     showRepairAlert(
-      failedSaveKeptNewTags
+      failedUnfinishedTracks.length ? buildUnfinishedTracksAlertMessage(failedUnfinishedTracks) : failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
         // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.

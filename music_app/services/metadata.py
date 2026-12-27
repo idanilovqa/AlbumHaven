@@ -17,6 +17,7 @@ try:
     from mutagen.easyid3 import EasyID3
 except ImportError:
     EasyID3 = None
+from music_app.services.edit_tag_timings import file_write_step
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
@@ -673,7 +674,8 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if MutagenFile is None or not repairs:
         return False, []
 
-    audio = _open_tag_file(path, easy=True)
+    with file_write_step("open_tags"):
+        audio = _open_tag_file(path, easy=True)
     if audio is None:
         return False, []
 
@@ -757,18 +759,20 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
 
     if standard_fields_changed:
         try:
-            clear_read_only_flag(path)
-            audio.save()
+            with file_write_step("save"):
+                clear_read_only_flag(path)
+                audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
 
     if requested_standard_fields:
         try:
-            verified_audio = _open_tag_file(path, easy=True)
+            with file_write_step("read_back", file_unchanged=not standard_fields_changed):
+                verified_audio = _open_tag_file(path, easy=True)
+                if verified_audio is None:
+                    raise RuntimeError("the file is no longer one with tags")
         except Exception as exc:
             raise RuntimeError(f"Could not reopen tags for {path}: {exc}") from exc
-        if verified_audio is None:
-            raise RuntimeError(f"Could not reopen tags for {path}")
         mismatches: list[str] = []
         for field in requested_standard_fields:
             expected_value = str(repairs.get(field) or "").strip()
@@ -801,7 +805,8 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     exception_value = normalize_exception_value(repairs.get("exception_type"))
     if "exception_type" in repairs:
         try:
-            audio_full = _open_tag_file(path, easy=False)
+            with file_write_step("open_tags", file_unchanged=not standard_fields_changed):
+                audio_full = _open_tag_file(path, easy=False)
             if audio_full is not None:
                 tags = getattr(audio_full, "tags", None)
                 if tags is None and hasattr(audio_full, "add_tags"):
@@ -838,8 +843,9 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
                                     pass
                             exception_changed = True
                 if exception_changed:
-                    clear_read_only_flag(path)
-                    audio_full.save()
+                    with file_write_step("save", file_unchanged=not standard_fields_changed):
+                        clear_read_only_flag(path)
+                        audio_full.save()
                     changed_fields.append("exception_type")
         except Exception as exc:
             raise RuntimeError(

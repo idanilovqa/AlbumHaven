@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import gc
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import isfinite
@@ -110,6 +110,7 @@ class EditTagTimingRecorder:
         self._pool_lease_counts: dict[str, dict[str, int]] = {}
         self._pool_available_observed_workloads: set[str] = set()
         self._postgres_commit_stages_ms: dict[str, float] = {}
+        self._media_write_stages_ms: dict[str, dict[str, float]] = {}
         self._gc_pause_by_step: dict[str, dict[str, float | int]] = {}
         register_gc_pause_observer()
         self._gc_before = gc_pause_totals()
@@ -157,6 +158,22 @@ class EditTagTimingRecorder:
                     self._postgres_commit_stages_ms[str(stage)] = (
                         self._postgres_commit_stages_ms.get(str(stage), 0.0) + normalized
                     )
+
+    def record_media_write_files(self, files: Iterable[Mapping[str, float]]) -> None:
+        """The steps of each file's tag write (FTC-TAGS-032P). The writer threads overlap, so the sums over all
+        files can exceed the media_writes phase; the slowest file's own steps cannot."""
+        files = list(files)
+        if not files:
+            return
+        sums: dict[str, float] = {}
+        for stages in files:
+            for stage, elapsed_ms in stages.items():
+                sums[stage] = sums.get(stage, 0.0) + elapsed_ms
+        with self._lock:
+            self._media_write_stages_ms = {
+                "slowest_file": dict(max(files, key=lambda stages: stages.get("total", 0.0))),
+                "all_files": sums,
+            }
 
     def observe_pool_lease(
         self,
@@ -236,6 +253,10 @@ class EditTagTimingRecorder:
                     stage: round(elapsed_ms, 2)
                     for stage, elapsed_ms in self._postgres_commit_stages_ms.items()
                 },
+                "media_write_stages_ms": {
+                    scope: {stage: round(elapsed_ms, 2) for stage, elapsed_ms in stages.items()}
+                    for scope, stages in self._media_write_stages_ms.items()
+                },
                 "phase_cpu_ms": {
                     phase: {clock: round(elapsed_ms, 2) for clock, elapsed_ms in cpu.items()}
                     for phase, cpu in self._phase_cpu_ms.items()
@@ -272,7 +293,7 @@ def collect_persistence_stages() -> Iterator[dict[str, float]]:
 
 @contextmanager
 def persistence_stage(name: str) -> Iterator[None]:
-    """Time one step of a tag save's Postgres transaction; free when unobserved."""
+    """Time one step of a tag save: of its Postgres transaction or of one file's write; free when unobserved."""
     stages = _PERSISTENCE_STAGES.get()
     if stages is None:
         yield
@@ -285,6 +306,18 @@ def persistence_stage(name: str) -> Iterator[None]:
         stages[name] = stages.get(name, 0.0) + (perf_counter() - started_at) * 1000
         if pause := _gc_pause_since(gc_before):
             stages[_GC_PHASE_PREFIX + name] = pause["gen2"] + pause["gen0_1"]
+
+
+@contextmanager
+def file_write_step(name: str, *, file_unchanged: bool = True) -> Iterator[None]:
+    """`persistence_stage` for a step of one file's tag write. An error carries the step and whether the file still
+    held its old tags when the step began: the writer tries again only then."""
+    try:
+        with persistence_stage(name):
+            yield
+    except Exception as exc:
+        exc.tag_write_step, exc.file_unchanged = name, file_unchanged
+        raise
 
 
 def persistence_lap():

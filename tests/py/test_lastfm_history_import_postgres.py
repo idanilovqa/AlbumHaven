@@ -301,6 +301,30 @@ def test_plays_of_songs_the_library_gains_later_are_matched_then(library):
     assert _track_plays(library) == {gale: (2, 0)}
 
 
+@pytest.mark.parametrize("held", [("Northern Lights", "Tide"), ("Northern Lights feat. Ada Moss", "Tide"),
+                                  ("Northern Lights", "Tide (feat. Ada Moss)")], ids=["no guest", "artist", "title"])
+@pytest.mark.parametrize("song_first", [True, False])
+def test_a_guest_in_the_artist_in_the_title_or_nowhere_is_one_song(library, held, song_first):
+    """Each new play finds the song at once, without a full match, and so does a song the library gains later."""
+    _add_album(library, "Other Band", "Dusk", ["Arrival"])
+    library.lastfm.plays = [_play(0, "Other Band", "Arrival", "Dusk")]
+    _start(library)
+    _run(library)
+    artist, title = held
+    if song_first:
+        [tide] = _add_album(library, artist, "Dawn", [title])
+        _run(library)
+    for day, (sent_artist, sent_title) in enumerate([
+            ("Northern Lights ft. Ada Moss", "Tide"), ("Northern Lights", "Tide [feat. Ada Moss]"),
+            ("Northern Lights", "Tide"), ("Northern Lights feat. Ada Moss", "Tide")], 1):
+        library.lastfm.plays.append(_play(day, sent_artist, sent_title))
+        _run(library)
+    if not song_first:
+        [tide] = _add_album(library, artist, "Dawn", [title])
+        _run(library)
+    assert _track_plays(library)[tide] == (4, 0)
+
+
 def test_a_song_credited_to_someone_else_is_found_whichever_comes_first(library):
     """The plays name a singer of the film; the library has the film under its composer."""
     _add_album(library, "Northern Lights", "Dawn", ["Arrival"])

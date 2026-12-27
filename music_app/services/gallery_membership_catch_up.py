@@ -265,8 +265,12 @@ _COVERAGE_SQL = """
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
       where owners.owner_key = 'local-bootstrap-owner' limit 1)
     select scope.library_id, coalesce(array_agg(headers.scope_key) filter (
-             -- A library whose log was never started covers nothing below the current generation.
-             where headers.source_generation < coalesce(state.covered_from_generation, projection.generation)),
+             -- A library whose log was never started covers nothing below the current generation. While a save's
+             -- replay is still open, that is the generation before the first journaled album: the replay brings
+             -- the scopes from there to the current one.
+             where headers.source_generation < coalesce(state.covered_from_generation, least(projection.generation,
+               (select min(open_replay.first_gallery_generation) from library.local_relation_dirty_albums open_replay
+                where open_replay.library_id = scope.library_id)))),
              '{}') as uncovered,
            exists (select 1 from library.gallery_membership_catch_up waiting
                    where waiting.library_id = scope.library_id) as waiting
@@ -443,7 +447,7 @@ def run_catch_up_batch(
         # The inventory lock first, as every inventory writer takes it. The batch locks the gallery state row
         # (patch_gallery_membership) and then moves the inventory revision; a save holding this lock has moved the
         # revision when its album write invalidates the gallery. Without it the two deadlocked (PR Gates, a6a06f016).
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="gallery_catch_up"))
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False

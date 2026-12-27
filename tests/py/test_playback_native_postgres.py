@@ -2106,6 +2106,9 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
     try:
         for form, track in forms.items():
             body = measured_listen_body(client_id, token, session_id=sessions[form], track=track, started=started)
+            if form == "ref":
+                # An app that names the song's own artist as the album's: the library knows better.
+                body["album_artist"] = "Guest"
             for effect, sequence in (("now-playing", 0), ("scrobble", 1), ("complete", 2)):
                 status, _, raw = run_asgi_request(playback_app, "POST", "/playback/session/" + effect,
                                                   json_body={**body, "sequence": sequence,
@@ -2133,6 +2136,7 @@ def test_reference_listen_writes_store_the_same_history_as_path_writes(playback_
     row, payload = stored("ref")
     assert payload["path"] == fixture.paths[1] and "cover_path" not in payload and "playbackRef" not in payload
     assert row["last_sequence"] == 2 and row["finalized"] is True
+    assert payload["album_artist"] == "Owner"
     assert len(provider) == 4 and provider[:2] == provider[2:], "provider calls must not depend on the track form"
 
 
@@ -2681,6 +2685,28 @@ def _fake_lastfm(monkeypatch):
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *args, **kwargs: {"key": "test-session"})
     monkeypatch.setattr(routes, "scrobble_track", lambda *args, **kwargs: provider_calls.append(args))
     return provider_calls
+
+
+def test_a_native_listen_names_the_album_artist_the_app_shows(playback_inventory):
+    fixture = playback_inventory
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
+    reference = issue(service, fixture)["tracks"][0]["playbackRef"]
+
+    def named(stored, *, artist_row):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute(
+                "update library.local_albums album set artist_id = case when %s then album.artist_id end, "
+                "metadata = album.metadata || jsonb_build_object('album_artist', %s::text) "
+                "from library.local_track_files file join library.local_tracks track on track.id = file.track_id "
+                "where file.private_path = %s and album.id = track.album_id",
+                (artist_row, stored, fixture.paths[1]))
+        return service.resolve_listen_identity(fixture.actor, reference)
+
+    path = fixture.paths[1]
+    # Without a name of its own an album has its artist's.
+    assert named("", artist_row=True) == {"path": path, "album_artist": "Owner"}
+    # A joint album has no artist of the library.
+    assert named("Band / Other Band", artist_row=False) == {"path": path, "album_artist": "Band / Other Band"}
 
 
 def test_outbox_replay_stores_a_listen_once_without_a_claim(playback_inventory, playback_app, monkeypatch):

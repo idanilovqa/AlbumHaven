@@ -12,8 +12,12 @@ import { Transform } from 'node:stream';
  *
  * Behind a tunnel whose server stopped, `hang()` takes every connection and answers none, and
  * `gateway(status)` answers every request with the tunnel's own error page.
+ *
+ * With `holdsRequests`, `holdRequests(start)` keeps the requests that start so from the app until
+ * `releaseRequests()`. Meanwhile the app does not learn that a page left either: its side of a closed
+ * connection stays open, and nothing more reaches it on the playback sockets open by then.
  */
-export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0 } = {}) {
+export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0, holdsRequests = false } = {}) {
   const sockets = new Set();
   // Every pipe between them. A paused stream is resumed by a pipe whose destination drains, so a
   // frozen connection must be unpiped, or a request sent in the outage is still answered.
@@ -33,6 +37,28 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
   // Connections taken while the server holds them, each waiting to reach the app once it answers.
   let hanging = false;
   const held = new Set();
+  // The start of the requests held back from the app ('': none), and what goes on once they are released.
+  let heldStart = '';
+  const heldSteps = new Set();
+  const playbackGates = new Set();
+  const whenReleased = (step) => (heldStart ? heldSteps.add(step) : step());
+  // Between a connection and the app. A held request reaches it later, also when its page has gone by then.
+  const requestGate = (client) => {
+    const gate = new Transform({
+      transform(chunk, _encoding, done) {
+        const text = chunk.toString('latin1', 0, 64);
+        if (text.startsWith('GET /playback/pcm')) playbackGates.add(gate);
+        if (heldStart && (gate.holdsAll || text.startsWith(heldStart))) heldSteps.add(() => done(null, chunk));
+        else done(null, chunk);
+      },
+    });
+    gate.on('error', () => {});
+    client.once('close', () => whenReleased(() => {
+      playbackGates.delete(gate);
+      gate.end();
+    }));
+    return gate;
+  };
   // Connections whose other side broke while the network was gone: they are reset once it is back.
   const brokenInOutage = new Set();
   // Connections left dead by a network that returned as another one: nothing reaches the page on
@@ -148,8 +174,13 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       socket.on('close', () => sockets.delete(socket));
       socket.on('error', () => {});
     }
-    pair(client, upstream);
-    link(client, upstream);
+    if (holdsRequests) {
+      client.pipe(requestGate(client), { end: false }).pipe(upstream);
+      upstream.once('close', () => client.destroy());
+    } else {
+      pair(client, upstream);
+      link(client, upstream);
+    }
     if (!playbackBytesPerSecond) {
       link(upstream, client);
       return;
@@ -265,6 +296,20 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       tunnelStatus = status;
       relay.dropConnections();
       if (!server) await listen();
+    },
+    /** From now on a request that starts with [start] (`DELETE /playback/state`, say) waits here, unanswered. */
+    holdRequests(start) {
+      if (!holdsRequests) throw new Error('this relay was started without holdsRequests');
+      heldStart = start;
+      for (const gate of playbackGates) gate.holdsAll = true;
+    },
+    /** The held requests reach the app now, and it learns of the connections that closed meanwhile. */
+    releaseRequests() {
+      heldStart = '';
+      for (const gate of playbackGates) gate.holdsAll = false;
+      const steps = [...heldSteps];
+      heldSteps.clear();
+      for (const step of steps) step();
     },
     /**
      * Resets every open connection, as the end of a server process does: what it had sent but the

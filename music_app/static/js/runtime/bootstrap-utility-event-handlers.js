@@ -6,6 +6,10 @@ function waitForUtilityTabPaint() {
 }
 
 async function handleUtilityBootstrapClick(event) {
+  if (typeof handleLastfmMatchesClick === 'function' && handleLastfmMatchesClick(event)) {
+    event.preventDefault();
+    return;
+  }
   const chooseCollectionArtwork = event.target.closest('[data-choose-custom-collection-artwork]');
   if (chooseCollectionArtwork) {
     event.preventDefault();
@@ -1165,6 +1169,7 @@ function renderUtilityModalContentAndRestoreProblemExclusionFocus(rowKey) {
 }
 
 function handleUtilityBootstrapInput(event) {
+  if (typeof handleLastfmMatchesInput === 'function' && handleLastfmMatchesInput(event)) return;
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const localPlaylistFileInput = event.target.closest('[data-local-playlist-import-file]');
   if (localPlaylistFileInput) {

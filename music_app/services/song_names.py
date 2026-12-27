@@ -9,6 +9,9 @@ from functools import lru_cache
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.name_repair import kana_as_latin, script_parts, short_vowels
 
+# How a name's key says that a guest follows; migration 0743 has the same rule.
+GUEST_WORDS = ("feat", "ft", "featuring")
+_GUEST_IN_KEY = re.compile(rf"(.+?) (?:{'|'.join(GUEST_WORDS)}) .")
 _FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
 # The same recording under another label. Live, demo, acoustic and remix are other recordings and stay in the key.
 _SAME_RECORDING = (r"(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?re-?master(?:ed)?(?:\s+(?:version|edition))?(?:\s+\d{4})?"
@@ -95,10 +98,20 @@ def artist_key(value: object) -> str:
     return key.removeprefix("the ") or key
 
 
+def main_artist_key(key: str) -> str:
+    """The key of the artist a guest is named beside ("band feat guest"); empty for a name without a guest."""
+    named = _GUEST_IN_KEY.match(key)
+    return named[1] if named else ""
+
+
+def without_guest(title: str) -> str:
+    return _FEATURED.sub("", title)
+
+
 @lru_cache(maxsize=262144)
 def title_key(value: object) -> str:
     text = str(value or "")
-    return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
+    return name_key(_TITLE_LABEL.sub("", without_guest(text)).strip() or text)
 
 
 @lru_cache(maxsize=65536)

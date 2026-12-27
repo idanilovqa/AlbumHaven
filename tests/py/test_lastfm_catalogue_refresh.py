@@ -35,9 +35,9 @@ def test_only_answers_about_the_key_or_the_pace_pause_the_catalogue(error, pause
 
 def test_a_pause_holds_for_the_credentials_it_was_given_for():
     hold = {"waiting": True, "credentials_hash": refresh._credentials_hash(_WEB)}
-    assert refresh._is_held(hold, _WEB)
-    assert not refresh._is_held(hold, {**_WEB, "LASTFM_API_KEY": "other"})
-    assert not refresh._is_held({**hold, "waiting": False}, _WEB) and not refresh._is_held(None, _WEB)
+    assert refresh.is_held(hold, _WEB)
+    assert not refresh.is_held(hold, {**_WEB, "LASTFM_API_KEY": "other"})
+    assert not refresh.is_held({**hold, "waiting": False}, _WEB) and not refresh.is_held(None, _WEB)
     assert "key" not in hold["credentials_hash"] and len(hold["credentials_hash"]) == 64
 
 

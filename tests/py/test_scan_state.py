@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from config import Config
 from music_app.services.library_roots import library_root_cache_identity, save_library_root_settings
-from music_app.services import library_indexing, scan_state, state as state_module
+from music_app.services import foreground_requests, library_indexing, scan_state, state as state_module
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -991,14 +991,59 @@ def test_refresh_library_state_defers_atomic_save_to_relation_refresh(
     assert library_state["albums"] == rebuilt_albums
 
 
+@pytest.mark.parametrize(("meanwhile", "reads", "starts_from"), (
+    (None, 0, "loaded"), ("inventory", 1, "published"), ("cover", 1, "published"), ("roots", 1, "loaded"),
+))
+def test_a_library_loaded_for_the_scan_is_read_again_only_when_something_was_published_since(
+    runtime_config, runtime_logger, library_state, monkeypatch, meanwhile, reads, starts_from,
+):
+    """By the revisions of that load, never by time: the publication here keeps the scan time."""
+    adapter = _install_scan_cache_adapter(monkeypatch, FakeScanCacheAdapter(
+        file_cache={"published": {"path": "published"}}, last_scan=1.0, relation_views={"artists": ["Artist"]},
+        root_identity=library_root_cache_identity(runtime_config)))
+    at = {"cover": 5, "inventory": 7}
+    adapter.load_cover_mutation_revision = lambda: at["cover"]
+    adapter.load_inventory_mutation_revision = lambda: at["inventory"]
+    library_state.update({
+        "file_cache": {"loaded": {"path": "loaded"}}, "albums": [SimpleNamespace(key="loaded")], "last_scan": 1.0,
+        "relation_views": {"artists": ["Artist"]},
+        scan_state.LOADED_REVISIONS_KEY: scan_state.stored_library_revisions(runtime_config),
+    })
+    if meanwhile == "roots":
+        settings = FakePostgresLibraryRootSettingsStore(runtime_config).load_settings()
+        settings["main_library_roots"].append({"id": "added", "path": str(Path(runtime_config["MUSIC_DIR"]).parent / "added")})
+        FakePostgresLibraryRootSettingsStore(runtime_config).save_settings(settings)
+    elif meanwhile:
+        at[meanwhile] += 1
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda *_args: [])
+    walked = []
+
+    def walk(**options):
+        walked.append(set(options["publication_state"]["file_cache"]))
+        raise scan_state.ScanCancelled()
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=walk, refresh_relation_views=lambda **_kwargs: None,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert [call[0] for call in adapter.calls] == ["load"] * reads
+    assert walked == [{starts_from}]
+    assert scan_state.LOADED_REVISIONS_KEY not in library_state, "it speaks for one scan"
+
+
 def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
     runtime_config,
     runtime_logger,
     library_state,
     monkeypatch,
 ):
-    """The scan's own whole read of the scan cache asks, page by page, whether its scan was cancelled."""
-    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    """The scan's own whole read of the scan cache asks, at each pause point, whether its scan was cancelled."""
+    from music_app.services import foreground_requests
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped
 
     asked = []
 
@@ -1006,11 +1051,13 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         backend = "fake"
 
         def load_snapshot(self, _root_identity):
-            stop_requested = _read_stop.get()
-            asked.append(stop_requested())  # before the cancel: the read goes on
+            foreground_requests.pause()  # before the cancel: the read goes on
+            asked.append("went on")
             library_state["scan_generation"] += 1  # the Cancel, or the stopping worker
-            asked.append(stop_requested())
-            raise ScanCacheReadStopped()
+            with pytest.raises(ScanCacheReadStopped) as stopped:
+                foreground_requests.pause()
+            asked.append("stopped")
+            raise stopped.value
 
     library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
     monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: CancelledDuringRead())
@@ -1028,8 +1075,49 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         start_background_cover_refresh=lambda **_: None,
     )
 
-    assert asked == [False, True]
-    assert _read_stop.get() is None, "the question is asked only during that read"
+    assert asked == ["went on", "stopped"]
+    foreground_requests.pause()  # the question is asked only during that read
+
+
+def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_library(
+    runtime_config, runtime_logger, library_state, monkeypatch,
+):
+    """Such a pass walks everything loaded so far and stops every request for that long."""
+    import gc
+
+    usual, during = gc.get_threshold()[2], {}
+
+    class StoredLibrary:
+        backend = "fake"
+
+        def load_snapshot(self, _root_identity):
+            during["load"] = gc.get_threshold()[2]
+            return {"/music/a.mp3": {"path": "/music/a.mp3"}}, 1.0, {}, 0.0, None
+
+    def grouped(_file_cache, _separate_release_keys):
+        during["grouping"] = gc.get_threshold()[2]
+        during["lets others have the interpreter"] = foreground_requests._gives_up.get()
+        library_state["scan_generation"] += 1  # cancelled here: the rest of the scan is not this test's
+        return []
+
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
+    monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: StoredLibrary())
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", grouped)
+    try:
+        scan_state.refresh_library_state(
+            library_state, config=runtime_config, logger=runtime_logger, force=False, cache_lock=scan_state.Lock(),
+            scan_music_incremental=lambda **_kwargs: pytest.fail("a cancelled scan walks nothing"),
+            refresh_relation_views=lambda **_kwargs: None,
+            start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+            start_background_cover_refresh=lambda **_: None,
+        )
+    finally:
+        gc.unfreeze()
+
+    assert during["load"] > 1_000 * usual and during["grouping"] > 1_000 * usual, during
+    assert gc.get_threshold()[2] == usual
+    assert during["lets others have the interpreter"] and not foreground_requests._gives_up.get()
 
 
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):
@@ -1688,10 +1776,10 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     revisions = iter([8, 10] if interleaved else [8, 9])
 
     def persist_targeted_inventory_mutation(
-        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision,
+        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision, caller,
     ):
         # Covers saved after the scan began win over its batches (P9-CI-033): each batch carries its start.
-        assert expected_cover_mutation_revision == 4
+        assert expected_cover_mutation_revision == 4 and caller == "scan_batch"
         published.append((root_id, sorted(rebase_under_lock({}))))
         return {"inventory_mutation_revision": next(revisions)}
 

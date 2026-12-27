@@ -1081,6 +1081,23 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
+function listHeldAlbums() {
+  const kept = getRelatedFilterCacheState() || {};
+  const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
+  const groups = [
+    ...views.flatMap((view) => [
+      view?.artist_groups, view?.primary_artist_groups, view?.family_artist_groups,
+      view?.related_filter_base_primary_groups, view?.related_filter_base_family_groups,
+    ]),
+    kept.relatedFilterBasePrimaryGroups, kept.relatedFilterBaseFamilyGroups,
+    kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
+    typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
+  ].flatMap((list) => list || []);
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
+}
+
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
 
 function isReusableRootBrowseViewCandidate(view) {
@@ -7379,6 +7396,18 @@ function refreshLastfmNumbers(albumKeys) {
   }
 }
 
+// The artist or album just opened is brought up to date from Last.fm in the background; its new numbers arrive as a live
+// event. Drawing the same place again is no visit.
+const lastfmVisits = { artist: '', album_id: 0 };
+
+function noteLastfmVisit(kind, value) {
+  if (lastfmVisits[kind] === value) return;
+  lastfmVisits[kind] = value;
+  if (!value || !galleryListens.available || !showsTrackListens()) return;
+  // Without an answer the stored numbers stay; the background schedule reads the artist in its turn.
+  fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+}
+
 async function loadGalleryListens() {
   galleryListens.timer = null;
   const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);
@@ -10472,6 +10501,16 @@ function updateSearchClearAction(input) {
   const clear = input?.closest?.('.search-field-control')?.querySelector?.('[data-search-clear]');
   if (clear) clear.hidden = !input.value || input.disabled || input.readOnly;
   if (input?.id === 'search-input' && typeof syncMobileSearchQueryIndicator === 'function') syncMobileSearchQueryIndicator();
+}
+
+// The shared search field for markup a script draws (partials/search-input.html, in the page's template).
+function searchInputHtml(id, label) {
+  const field = document.getElementById('search-input-template').content.firstElementChild.cloneNode(true);
+  const input = field.querySelector('input');
+  input.id = id;
+  input.placeholder = label;
+  input.setAttribute('aria-label', label);
+  return field.outerHTML;
 }
 
 document.addEventListener('input', (event) => {
@@ -21442,9 +21481,9 @@ function takeSameTabPlaybackClaim() {
   const raw = getSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   if (typeof removeSessionStorageItem === 'function') removeSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY);
   try {
-    const { clientId, claimToken } = JSON.parse(raw || 'null') || {};
+    const { clientId, claimToken, givenBack } = JSON.parse(raw || 'null') || {};
     if (/^[0-9a-f-]{36}$/i.test(String(clientId || '')) && /^[A-Za-z0-9_-]{43}$/.test(String(claimToken || ''))) {
-      return { clientId: String(clientId), claimToken: String(claimToken) };
+      return { clientId: String(clientId), claimToken: String(claimToken), givenBack: givenBack === true };
     }
   } catch (_error) {
     // A damaged record is no identity.
@@ -21452,13 +21491,19 @@ function takeSameTabPlaybackClaim() {
   return null;
 }
 
-/** At unload: the claim this page holds goes to the next page of the same tab. */
+/**
+ * At unload: the claim this page holds, or whose give-back is still unanswered, goes to the next page of the
+ * same tab. A claim given back is marked: that page is the same client, so the server's row reads as its own
+ * and not as another tab's, but its Play is a new claim, which the late give-back cannot end.
+ */
 function keepPlaybackClaimForThisTab() {
   const ownership = getPlaybackOwnershipState();
-  const claim = ownership.activeClaim || ownership.unreleasedClaim || ownership.handedOver?.claim;
+  const releasing = ownership.releasingClaim;
+  const claim = ownership.activeClaim || releasing || ownership.unreleasedClaim || ownership.handedOver?.claim;
   const claimToken = claim?.claimToken;
+  const givenBack = claim === releasing || claim === ownership.unreleasedClaim || !isPlaybackClaimRenewable();
   // Playing, the leaving beacon says it; not playing, the page says now that it is silent.
-  if (claimToken && !isPlaybackClaimRenewable()) {
+  if (claimToken && claim !== releasing && !isPlaybackClaimRenewable()) {
     ownership.activeClaim = null;
     ownership.unreleasedClaim = claim;
     updatePlaybackSoundPermission();
@@ -21466,7 +21511,7 @@ function keepPlaybackClaimForThisTab() {
   }
   if (!claimToken || !ownership.tabId || typeof setSessionStorageItem !== 'function') return false;
   return setSessionStorageItem(PLAYBACK_SAME_TAB_STORAGE_KEY,
-    JSON.stringify({ clientId: ownership.tabId, claimToken }));
+    JSON.stringify({ clientId: ownership.tabId, claimToken, ...(givenBack ? { givenBack } : {}) }));
 }
 
 function createPlaybackOwnershipHandoff() {
@@ -21683,7 +21728,7 @@ function endClaimWait() {
 
 // Sent until answered, as nothing else frees the claim: a give-back nobody answered, or the claim this
 // tab's previous page left while this page is not playing. A press never waits for it: a new claim is a new
-// token, which a late give-back cannot delete. Only the inherited token, which a press may renew, is in turn.
+// token, which a late give-back cannot delete. Only an inherited token a press may renew is in turn.
 function retryPlaybackRelease() {
   const ownership = getPlaybackOwnershipState();
   if (ownership.activeClaim || ownership.releasing) return;
@@ -21709,7 +21754,7 @@ function retryPlaybackRelease() {
     announcePlaybackOwnership();
     return true;
   })().finally(() => { ownership.releasing = false; });
-  if (claim === sameTabPlaybackClaim) ownership.pendingOperation = operation;
+  if (claim === sameTabPlaybackClaim && !claim.givenBack) ownership.pendingOperation = operation;
 }
 
 // The pause ends any start still waiting on the browser, and is what makes this tab silent.
@@ -22156,7 +22201,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
         const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
-        const inherited = !claim && !options.takeover && sameTabPlaybackClaim
+        const inherited = !claim && !options.takeover && sameTabPlaybackClaim && !sameTabPlaybackClaim.givenBack
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
         const result = inherited || (handoff
@@ -22203,11 +22248,14 @@ async function claimPlaybackOwnership(track, options = {}) {
   return operation;
 }
 
-/** A grant this tab will not use: given back, and again until the server answers. */
-async function discardPlaybackClaim(result) {
-  await deletePlaybackClaim(result).catch((error) => {
-    if (error?.unanswered) getPlaybackOwnershipState().unreleasedClaim = result;
+/** A claim this tab will not use: given back, and again until the server answers. */
+async function discardPlaybackClaim(claim) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.releasingClaim = claim;
+  await deletePlaybackClaim(claim).catch((error) => {
+    if (error?.unanswered) ownership.unreleasedClaim = claim;
   });
+  if (ownership.releasingClaim === claim) ownership.releasingClaim = null;
 }
 
 /**
@@ -27574,6 +27622,10 @@ function openTrackModal(album, options = {}) {
   if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
     setAlbumCardSurface('album-details', options.originCardKey);
   }
+  if (typeof noteLastfmVisit === 'function') {
+    if (els.overlay.hidden) noteLastfmVisit('album_id', 0);
+    noteLastfmVisit('album_id', openedAlbumDetailsId(album));
+  }
   trackModalCleanupGeneration += 1;
   if (options.foreground && document.getElementById('utility-modal')?.hidden === false) {
     els.overlay.classList.add('is-above-settings');
@@ -29733,6 +29785,7 @@ function parseLoopTime(value) {
 }
 
 function getProblematicAlbumNavigationOptions(album, selected) {
+  if (album?.entity_kind === 'lastfm_matches') return getLastfmEntryNavigationOptions(album, selected);
   if (album?.entity_kind === 'artist') {
     const artistName = String(album.name || '').trim() || 'Unknown Artist';
     const artworkLabel = `Artist ${artistName}`;
@@ -30387,6 +30440,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -30395,6 +30453,66 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
+  pollStatusForLiveChange();
+  if (!held.size) return;
+  // Two reads can answer in either order.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
+  try {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })]));
+    if (read !== oneAlbumCoverReads
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
+      return;
+    }
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -30936,6 +31054,7 @@ function renderView(options = {}) {
   }
   renderLibraryLoader(state.status);
   scheduleSidebarRender();
+  if (typeof noteLastfmVisit === 'function') noteLastfmVisit('artist', String(state.view.selected_artist || ''));
   if (typeof syncMobileHome === 'function') syncMobileHome();
   if (typeof syncMobileGalleryControls === 'function') syncMobileGalleryControls();
   if (isPagedRootGallery()) {
@@ -31162,10 +31281,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
-  // either way the tree waits for a later poll.
+  // A gallery request in flight owns the view, a tree waiting on a publication asks only once that lands, and a
+  // library tree still to arrive brings the change with it; each time the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory') || state.ui.rootArtistTreeDeferred) return;
   const viewRevision = readViewStateRevision();
   // A root tree held a window at a time re-reads the window it holds, by rank; never the whole tree.
   const windowStart = state.view.artists_sidebar_start;
@@ -31203,7 +31322,8 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
 
 // The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
 // owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
-// that reports the publication reads the tree (loadDeferredRootArtistTree).
+// that reports the publication reads the tree (loadDeferredRootArtistTree). It is the only wait for that tree: an
+// artist page's start-up read, whose tree ends its start-up, hands both over (startupEndsWithArtistTree).
 function awaitFirstArtistTreePublication() {
   state.ui.rootArtistTreeDeferred = true;
   if (state.ui.rootArtistTreeBuilding) return;
@@ -31219,12 +31339,13 @@ async function loadDeferredRootArtistTree() {
   if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
     || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
+  const statusTreeRevision = artistTreeStatusRevision();
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
     const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    });
+    }, state.ui.startupEndsWithArtistTree ? resumeDeferredRootArtistTree : null);
     if (!response) {
       awaitFirstArtistTreePublication();
       return;
@@ -31238,6 +31359,11 @@ async function loadDeferredRootArtistTree() {
   }
   state.ui.rootArtistTreeDeferred = false;
   state.ui.rootArtistTreeBuilding = false;
+  // The tree is as new as this answer: a library change it already lists does not read it again.
+  if (Number.isSafeInteger(data.inventory_mutation_revision)) {
+    state.ui.appliedArtistTreeInventoryMutationRevision = data.inventory_mutation_revision;
+  }
+  if (statusTreeRevision) state.ui.appliedArtistTreeRevision = statusTreeRevision;
   // The boot view's flag no longer describes any view once the window is here.
   const tree = {
     ...withPendingArtistTreeEditsInView({
@@ -31245,9 +31371,15 @@ async function loadDeferredRootArtistTree() {
       artists_sidebar_start: data.artists_sidebar_start ?? null,
       artist_count: data.artist_count,
     }),
+    ...(Object.prototype.hasOwnProperty.call(data, 'show_all_artists_sidebar_link')
+      ? { show_all_artists_sidebar_link: data.show_all_artists_sidebar_link } : {}),
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  if (state.ui.startupEndsWithArtistTree) {
+    state.ui.startupEndsWithArtistTree = false;
+    startupMetrics.completeInitialRefresh(state.view);
+  }
   // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
   // sidebar lists those before the view's own: the tree replaces them too. A window of the root tree stays the
   // view's own, never a pinned copy, so the override is dropped for it.
@@ -31276,6 +31408,14 @@ async function loadDeferredRootArtistTree() {
   }
   Object.assign(state.view, tree);
   renderSidebar();
+}
+
+// The poll that reports the publication asks here, before its own gallery refresh, so the start-up does not end after
+// that. A read that fails leaves the tree to the next poll.
+function resumeDeferredRootArtistTree() {
+  loadDeferredRootArtistTree().catch((error) => {
+    console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+  });
 }
 
 // The root tree is held a window at a time (artists_sidebar_start of artist_count, 0374). Rows a scrolled
@@ -31717,23 +31857,26 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
-    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
-    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
-    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    // The start-up tree is the library view's own, also under an artist's page: while its scope is first published,
+    // the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication). Any other request
+    // that keeps the mounted view reads only that tree (after a search or a Sources change): an unpublished scope
+    // waits for its publication, and the view it was asked for, if still shown, asks again then, unless the library's
+    // tree is still to arrive and brings it.
     const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
-    let response = retainsMountedSelectedViewState
-      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
-        () => {
-          if (readViewStateRevision() !== requestViewStateRevision) return;
-          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
-            .catch(() => {});
-        })
-      : startupTreeRead
-        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+    let response = startupTreeRead
+      ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        retainsMountedSelectedViewState ? resumeDeferredRootArtistTree : null)
+      : retainsMountedSelectedViewState
+        ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+          () => {
+            if (state.ui.rootArtistTreeDeferred || readViewStateRevision() !== requestViewStateRevision) return;
+            void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+              .catch(() => {});
+          })
         : await fetchGalleryViewResponse(apiUrl, controller?.signal);
     if (!response) {
       if (startupTreeRead) {
+        state.ui.startupEndsWithArtistTree = retainsMountedSelectedViewState;
         awaitFirstArtistTreePublication();
         queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
       }
@@ -33087,6 +33230,8 @@ const libraryLiveEvents = {
   pendingRatedAlbumKeys: new Set(),
   // Albums with new Last.fm numbers: only the numbers on screen are read again.
   pendingNumberedAlbumKeys: new Set(),
+  // Albums whose cover was saved: with nothing else pending, only these are read again.
+  pendingCoverAlbumKeys: new Set(),
   flushTimer: 0,
   nextViewRefreshAt: 0,
 };
@@ -33117,6 +33262,9 @@ function noteLibraryLiveChange(message) {
       if (LIBRARY_LIVE_SURFACE_KINDS.has(String(kind))) continue;
       if (String(kind) === 'ratings' && !bulk.has('ratings') && Array.isArray(refs.album_keys)) {
         refs.album_keys.forEach((key) => libraryLiveEvents.pendingRatedAlbumKeys.add(String(key)));
+      } else if (String(kind) === 'covers' && !bulk.has('covers')
+        && Array.isArray(refs.cover_album_keys) && refs.cover_album_keys.length) {
+        refs.cover_album_keys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(String(key)));
       } else {
         noteLibraryLiveInventoryRevision(String(kind) === 'inventory' ? newestInventoryRevision(refs) : Infinity);
       }
@@ -33190,14 +33338,20 @@ function flushLibraryLiveEvents() {
   const inventoryRevision = libraryLiveEvents.pendingInventoryRevision;
   const ratedAlbumKeys = libraryLiveEvents.pendingRatedAlbumKeys;
   const numberedAlbumKeys = libraryLiveEvents.pendingNumberedAlbumKeys;
+  const coverAlbumKeys = libraryLiveEvents.pendingCoverAlbumKeys;
   libraryLiveEvents.pendingKinds = new Set();
   libraryLiveEvents.pendingCollectionNames = new Set();
   libraryLiveEvents.pendingAllCollections = false;
   libraryLiveEvents.pendingInventoryRevision = 0;
   libraryLiveEvents.pendingRatedAlbumKeys = new Set();
   libraryLiveEvents.pendingNumberedAlbumKeys = new Set();
-  if ([...kinds].some((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind))) {
-    refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys);
+  libraryLiveEvents.pendingCoverAlbumKeys = new Set();
+  const viewKinds = [...kinds].filter((kind) => !LIBRARY_LIVE_SURFACE_KINDS.has(kind));
+  if (viewKinds.length) {
+    // An unnamed change notes a revision: without one, every pending change is a cover save that names its albums.
+    const onlyNamedCovers = viewKinds.length === 1 && coverAlbumKeys.size > 0 && inventoryRevision === 0;
+    if (onlyNamedCovers) refreshLibraryLiveCovers(coverAlbumKeys);
+    else refreshLibraryLiveView(coverAlbumKeys.size ? Infinity : inventoryRevision, ratedAlbumKeys);
   }
   if (kinds.has('lastfm_numbers') || resync) refreshLastfmNumbers([...numberedAlbumKeys]);
   if (kinds.has('collections') || resync) refreshLiveCollectionArtwork(collectionNames, allCollections);
@@ -33227,6 +33381,18 @@ function refreshLibraryLiveView(inventoryRevision, ratedAlbumKeys) {
   }
   libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
   requestLibraryChangeViewRefresh(inventoryRevision, [...ratedAlbumKeys]);
+}
+
+function refreshLibraryLiveCovers(albumKeys) {
+  const wait = libraryLiveEvents.nextViewRefreshAt - Date.now();
+  if (wait > 0) {
+    libraryLiveEvents.pendingKinds.add('covers');
+    albumKeys.forEach((key) => libraryLiveEvents.pendingCoverAlbumKeys.add(key));
+    scheduleLibraryLiveEventsFlush(wait);
+    return;
+  }
+  libraryLiveEvents.nextViewRefreshAt = Date.now() + LIBRARY_LIVE_VIEW_REFRESH_INTERVAL_MS;
+  void refreshAlbumsAfterCoverSave([...albumKeys]);
 }
 
 function refreshLiveCollectionArtwork(names, all) {
@@ -34226,7 +34392,7 @@ function buildCompactDataTable(config = {}) {
     ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
     : '';
   const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
-  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}"${config.mobileRows === 'spaced' ? ' data-cdt-mobile-rows="spaced"' : ''} data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
 }
 
 function buildCompactDataTableDisclosure(config = {}) {
@@ -41710,6 +41876,9 @@ function mountAlertsAppearanceEditor(detail) {
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
+    // Rows of different heights (a table whose names wrap): each mounted row is measured, so the spacers hold the
+    // height it had. `rowStride` stands for the rows not mounted yet.
+    measureRows = false,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -41748,6 +41917,42 @@ function mountAlertsAppearanceEditor(detail) {
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
+    const rowHeights = new Map();
+    let measuredWidth = 0;
+    const measureMountedRows = () => {
+      if (!measureRows) return;
+      if (measuredWidth !== list.clientWidth) rowHeights.clear();
+      measuredWidth = list.clientWidth;
+      for (const [key, row] of mountedRows) {
+        const { height } = row.getBoundingClientRect();
+        if (height > 0) rowHeights.set(key, height);
+      }
+    };
+    const rowsSize = (from, to, stride) => (measureRows
+      ? items.slice(from, to).reduce((size, item) => size + (rowHeights.get(String(item.key)) || stride), 0)
+      : (to - from) * stride);
+    // The rows to mount for what is on screen, and how many the list wants loaded.
+    const windowOf = ({ offset, viewport, stride }) => {
+      if (!measureRows) {
+        return {
+          range: calculateRange({ count: items.length, offset, viewport, stride, overscan }),
+          wanted: readAheadExtent({ offset, viewport, stride, overscan }),
+        };
+      }
+      let first = 0;
+      let top = 0;
+      const height = (index) => rowsSize(index, index + 1, stride);
+      while (first < items.length && top + height(first) <= offset) { top += height(first); first += 1; }
+      let last = first;
+      while (last < items.length && top < offset + viewport) { top += height(last); last += 1; }
+      // Past the loaded rows the list still wants the ones on screen there.
+      const beyond = Math.max(0, Math.ceil((offset + viewport - top) / stride));
+      const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
+      return {
+        range: { start: clamp(first - overscan, 0, items.length), end: clamp(last + overscan, 0, items.length) },
+        wanted: last + beyond + Math.max(overscan, visibleCount * 4),
+      };
+    };
     const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
@@ -41771,15 +41976,10 @@ function mountAlertsAppearanceEditor(detail) {
       if (disposed) return;
       const stride = getStride();
       const { offset, viewport } = readViewport();
-      const range = calculateRange({
-        count: items.length,
-        offset,
-        viewport,
-        stride,
-        overscan,
-      });
-      const beforeSize = range.start * stride;
-      const afterSize = (items.length - range.end) * stride;
+      measureMountedRows();
+      const { range, wanted } = windowOf({ offset, viewport, stride });
+      const beforeSize = rowsSize(0, range.start, stride);
+      const afterSize = rowsSize(range.end, items.length, stride);
       const dimension = horizontal ? 'width' : 'height';
       const visibleItems = items.slice(range.start, range.end);
       const keys = new Set(visibleItems.map((item) => String(item.key)));
@@ -41831,7 +42031,8 @@ function mountAlertsAppearanceEditor(detail) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
       if (remeasures > 0) {
-        const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
+        measureMountedRows();
+        const { range: settled } = windowOf({ ...readViewport(), stride });
         if (settled.start !== range.start || settled.end !== range.end) {
           renderPass(remeasures - 1);
           return;
@@ -41839,7 +42040,7 @@ function mountAlertsAppearanceEditor(detail) {
       }
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      if (items.length && items.length <= wanted) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -41862,7 +42063,7 @@ function mountAlertsAppearanceEditor(detail) {
       if (!scrollsItself) {
         // Mount the row's window, then let the page bring the row into view.
         if (!mountedRows.has(String(key))) {
-          forcedOffset = index * stride;
+          forcedOffset = rowsSize(0, index, stride);
           renderNow();
           forcedOffset = null;
         }
@@ -41871,8 +42072,8 @@ function mountAlertsAppearanceEditor(detail) {
         return;
       }
       const { offset: current, viewport } = readViewport();
-      const start = index * stride;
-      const end = start + stride;
+      const start = rowsSize(0, index, stride);
+      const end = start + rowsSize(index, index + 1, stride);
       let next = current;
       if (start < current) next = start;
       else if (end > current + viewport) next = Math.max(0, end - viewport);
@@ -41940,6 +42141,761 @@ function mountAlertsAppearanceEditor(detail) {
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
+
+// BEGIN js/runtime/floating-window.js
+
+/* FloatingWindow: one small titled window over the page, dragged by its title bar, kept on screen and above the player.
+   It is for wide pages: at phone width it closes, and its owner shows the content in the page.
+   One window is open at a time; Escape or its close button closes it and focus returns to what opened it. */
+const floatingWindowState = { current: null };
+const FLOATING_WINDOW_EDGE = 8;
+
+function floatingWindowFits() {
+  return Number(window.innerWidth) > 900;
+}
+
+// The lowest point a window may reach: the top of the player, so it never sits under it.
+function floatingWindowFloor() {
+  const player = document.querySelector('.global-player');
+  const top = player && !player.hidden ? player.getBoundingClientRect().top : window.innerHeight;
+  return Math.min(window.innerHeight, top > 0 ? top : window.innerHeight) - FLOATING_WINDOW_EDGE;
+}
+
+function placeFloatingWindow(element, left, top) {
+  const box = element.getBoundingClientRect();
+  const maxLeft = Math.max(FLOATING_WINDOW_EDGE, window.innerWidth - box.width - FLOATING_WINDOW_EDGE);
+  const maxTop = Math.max(FLOATING_WINDOW_EDGE, floatingWindowFloor() - box.height);
+  element.style.left = `${Math.round(Math.min(Math.max(FLOATING_WINDOW_EDGE, left), maxLeft))}px`;
+  element.style.top = `${Math.round(Math.min(Math.max(FLOATING_WINDOW_EDGE, top), maxTop))}px`;
+}
+
+function closeFloatingWindow(options = {}) {
+  const current = floatingWindowState.current;
+  if (!current) return;
+  floatingWindowState.current = null;
+  current.element.remove();
+  window.removeEventListener('resize', current.onResize);
+  window.removeEventListener('keydown', current.onKeyDown, true);
+  document.removeEventListener('click', current.onOutsideClick);
+  if (options.restoreFocus !== false && current.returnFocus?.isConnected) current.returnFocus.focus({ preventScroll: true });
+  current.onClose?.();
+}
+
+// Opens a window under `anchor`, the button it was asked for with. `owner` is what it belongs to: once that leaves the
+// page, the window closes.
+function openFloatingWindow({ title, bodyHtml = '', anchor, owner = anchor, onClose = null }) {
+  closeFloatingWindow({ restoreFocus: false });
+  const element = document.createElement('section');
+  element.className = 'floating-window';
+  element.setAttribute('role', 'dialog');
+  element.setAttribute('aria-label', String(title || ''));
+  element.tabIndex = -1;
+  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title" data-hover-label>${escapeHtml(title || '')}</span>`
+    + `<span class="floating-window__end">${ButtonComponent.renderActionButton({
+      presentation: 'bare', ariaLabel: 'Close', title: 'Close', icon: 'close', attributes: { 'data-close-floating-window': '1' },
+    })}</span></header><div class="floating-window__body">${bodyHtml}</div>`;
+  // Inside the modal dialog it belongs to: what lies outside one is not there for a screen reader.
+  (owner.closest('[aria-modal="true"]') || document.body).append(element);
+  const current = { element, onClose, returnFocus: anchor, onResize: null, onKeyDown: null, onOutsideClick: null };
+  // The window is the topmost surface: Escape closes it first, wherever focus is, and never the page beneath it.
+  // A confirmation dialog over the window keeps its own Escape.
+  current.onKeyDown = (event) => {
+    if (event.key !== 'Escape' || event.target.closest?.('.confirm-modal')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeFloatingWindow();
+  };
+  // On the window object, so it runs before every page and dialog key handler.
+  window.addEventListener('keydown', current.onKeyDown, true);
+  // A click that removed or hid what the window was opened from (its dialog closed, its page left) closes it too.
+  current.onOutsideClick = (event) => {
+    if (element.contains(event.target)) return;
+    requestAnimationFrame(() => {
+      if (floatingWindowState.current === current && !(owner.isConnected && owner.getClientRects().length)) closeFloatingWindow({ restoreFocus: false });
+    });
+  };
+  document.addEventListener('click', current.onOutsideClick);
+  const onResize = () => {
+    if (!floatingWindowFits()) closeFloatingWindow();
+    else keepFloatingWindowOnScreen();
+  };
+  current.onResize = onResize;
+  window.addEventListener('resize', onResize);
+  floatingWindowState.current = current;
+  const beside = anchor.getBoundingClientRect();
+  placeFloatingWindow(element, beside.right - element.getBoundingClientRect().width, beside.bottom + 8);
+  bindFloatingWindowDrag(element);
+  element.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-floating-window]')) closeFloatingWindow();
+  });
+  element.focus({ preventScroll: true });
+}
+
+// Shows other content in the open window where it stands, dragged or not; it only moves to stay on screen.
+// Focus returns to `anchor` once it closes. Its owner and its `onClose` stay.
+function updateFloatingWindow({ title, bodyHtml = '', anchor = null } = {}) {
+  const current = floatingWindowState.current;
+  if (!current) return;
+  current.element.setAttribute('aria-label', String(title || ''));
+  current.element.querySelector('.floating-window__title').textContent = String(title || '');
+  current.element.querySelector('.floating-window__body').innerHTML = bodyHtml;
+  if (anchor) current.returnFocus = anchor;
+  keepFloatingWindowOnScreen();
+}
+
+// After its content grew or shrank.
+function keepFloatingWindowOnScreen() {
+  const element = floatingWindowState.current?.element;
+  if (!element) return;
+  const box = element.getBoundingClientRect();
+  placeFloatingWindow(element, box.left, box.top);
+}
+
+function bindFloatingWindowDrag(element) {
+  const bar = element.querySelector('.floating-window__bar');
+  bar.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.target.closest('button, a, input')) return;
+    const box = element.getBoundingClientRect();
+    const offsetX = event.clientX - box.left;
+    const offsetY = event.clientY - box.top;
+    const move = (moved) => placeFloatingWindow(element, moved.clientX - offsetX, moved.clientY - offsetY);
+    const stop = () => {
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', stop);
+      bar.removeEventListener('pointercancel', stop);
+    };
+    bar.setPointerCapture(event.pointerId);
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', stop);
+    bar.addEventListener('pointercancel', stop);
+    event.preventDefault();
+  });
+}
+
+// END js/runtime/floating-window.js
+
+// BEGIN js/runtime/lastfm-matches.js
+
+/* Last.fm matches: two entries of the Problematic Files list. "Last.fm" lists the names played there that have no
+   sure song in the library and lets the owner choose one; "Played, but not in your library" lists the albums the
+   library lacks. The lists are read page by page, a section's first page once it is open and on screen, and only the
+   rows near the screen are mounted. The songs a name may be open in a FloatingWindow, or in the row on a phone. */
+const LASTFM_MATCHES_ENTRY = { key: 'lastfm:matches', entity_kind: 'lastfm_matches' };
+const LASTFM_ALBUMS_ENTRY = { key: 'lastfm:missing-albums', entity_kind: 'lastfm_matches' };
+const LASTFM_SECTIONS = [
+  ['need', 'Needs a match'],
+  ['version', 'Another version played'],
+  ['split', 'Several recordings'],
+  ['none', 'Not in library'],
+  ['yours', 'Chosen by you'],
+];
+const LASTFM_REASONS = {
+  similar_title: 'Similar title',
+  same_title: 'Same title, may be another song',
+  related_artist: 'By a related artist',
+  several_recordings: 'Several recordings',
+  other_version: 'Another version played',
+  artist_not_in_library: 'Artist not in your library',
+  song_not_in_library: 'Song not in your library',
+};
+const LASTFM_SONG_LABELS = {
+  different_edit: 'Different edit',
+  not_live: 'Not live',
+  different_length: 'Different length',
+  another_artist: 'Another artist',
+};
+const LASTFM_TYPING_MS = 250;
+const LASTFM_MARK_HTML = '<span class="lastfm-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M10.584 17.21l-.88-2.392s-1.43 1.594-3.573 1.594c-1.897 0-3.244-1.649-3.244-4.288 0-3.382 1.704-4.591 3.381-4.591 2.42 0 3.189 1.567 3.849 3.574l.88 2.749c.88 2.666 2.529 4.81 7.285 4.81 3.409 0 5.718-1.044 5.718-3.793 0-2.227-1.265-3.381-3.63-3.931l-1.758-.385c-1.21-.275-1.567-.77-1.567-1.595 0-.934.742-1.484 1.952-1.484 1.32 0 2.034.495 2.144 1.677l2.749-.33c-.22-2.474-1.924-3.492-4.729-3.492-2.474 0-4.893.935-4.893 3.932 0 1.87.907 3.051 3.189 3.601l1.87.44c1.402.33 1.869.907 1.869 1.704 0 1.017-.99 1.43-2.86 1.43-2.776 0-3.93-1.457-4.59-3.464l-.907-2.75c-1.155-3.573-2.997-4.893-6.653-4.893C2.144 5.333 0 7.89 0 12.233c0 4.18 2.144 6.434 5.993 6.434 3.106 0 4.591-1.457 4.591-1.457z"/></svg></span>';
+
+// summary: the numbers last read; reading: their read of this opening of Settings; view: the detail on screen;
+// finder: the name whose songs are open; saving: the names whose choice is on its way to the server.
+const lastfmMatches = { summary: null, failed: false, entries: [], reading: null, view: null, finder: null, saving: new Set() };
+
+const lastfmNumber = (value) => Number(value || 0).toLocaleString('en-US');
+const lastfmCount = (value, one, many) => `${lastfmNumber(value)} ${Number(value) === 1 ? one : many}`;
+
+async function requestLastfmMatches(path, { method = 'GET', body } = {}) {
+  const unreachable = 'Album Haven could not reach the Last.fm matches. Try again.';
+  const response = await fetch(`/utilities/lastfm/${path}`, {
+    method,
+    headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }).catch((error) => { throw new Error(unreachable, { cause: error }); });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) throw new Error(data?.error || unreachable);
+  return data;
+}
+
+function showLastfmFailure(error) {
+  console.warn('[AlbumHaven][Last.fm matches]', error);
+  showToast(String(error?.message || error), 'error', 4800);
+}
+
+// ---- The two entries of the Problematic Files list ----
+
+function isLastfmMatchesKey(key) {
+  return key === LASTFM_MATCHES_ENTRY.key || key === LASTFM_ALBUMS_ENTRY.key;
+}
+
+function setLastfmSummary(summary) {
+  lastfmMatches.summary = summary;
+  lastfmMatches.entries = !summary?.available ? []
+    : summary.missing_albums ? [LASTFM_MATCHES_ENTRY, LASTFM_ALBUMS_ENTRY] : [LASTFM_MATCHES_ENTRY];
+}
+
+// Read once for each opening of Settings; the entries of the opening before stand until it answers.
+function loadLastfmMatchesSummary() {
+  lastfmMatches.reading ||= (async () => {
+    try {
+      setLastfmSummary(await requestLastfmMatches('matches/summary'));
+      lastfmMatches.failed = false;
+    } catch (error) {
+      // The other problems do not depend on it: the entries stay out and nothing covers the list.
+      console.warn('[AlbumHaven][Last.fm matches]', error);
+      lastfmMatches.failed = true;
+    }
+    showLastfmNumbers();
+    if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab({ preserveProblematicTree: true });
+  })();
+  return lastfmMatches.reading;
+}
+
+// The entries the list shows. They have no problem type, and a search finds them by their own words.
+function getLastfmMatchEntries() {
+  if (!lastfmMatches.entries.length || (state.utility.selectedProblemFilters || []).length) return [];
+  const query = String(state.utility.searchQuery || '').trim().toLowerCase();
+  return query ? lastfmMatches.entries.filter((entry) => {
+    const { label, subtitle } = getLastfmEntryNavigationOptions(entry, false);
+    return `${label} ${subtitle}`.toLowerCase().includes(query);
+  }) : lastfmMatches.entries;
+}
+
+// The list as it is shown, entries first; the same array for the same list, so a render copies nothing again.
+const lastfmListedProblems = new WeakMap();
+function withLastfmMatchEntries(items, entries) {
+  if (!entries.length) return items;
+  let listed = lastfmListedProblems.get(items);
+  if (listed?.entries !== entries || listed.length !== items.length) {
+    listed = { entries, length: items.length, items: [...entries, ...items] };
+    lastfmListedProblems.set(items, listed);
+  }
+  return listed.items;
+}
+
+function getLastfmEntryNavigationOptions(entry, selected) {
+  const summary = lastfmMatches.summary;
+  const matches = entry.key === LASTFM_MATCHES_ENTRY.key;
+  const label = matches ? 'Last.fm' : 'Played, but not in your library';
+  return {
+    variant: 'wide', action: true, key: entry.key, selected, label, title: label,
+    subtitle: matches ? `${lastfmCount(summary?.sections?.need, 'song', 'songs')} to match` : lastfmCount(summary?.missing_albums, 'album', 'albums'),
+    artworkHtml: LASTFM_MARK_HTML, attributes: { 'data-problematic-album-key': entry.key },
+  };
+}
+
+// After a choice: the numbers of the entries, the sections and the sentence above them.
+function showLastfmNumbers() {
+  const { summary, entries, view } = lastfmMatches;
+  if (!summary) return;
+  const list = getUtilityModalElements().list;
+  for (const entry of entries) {
+    const row = list?.querySelector?.(`[data-problematic-album-key="${entry.key}"]`);
+    if (row) window.NavigationTree.updateItem(row, { ...getLastfmEntryNavigationOptions(entry, false), artworkHtml: undefined });
+  }
+  if (view?.key !== LASTFM_MATCHES_ENTRY.key) return;
+  view.root.querySelector('.utility-rule-description').textContent = lastfmPlacedText(summary);
+  for (const [key, title] of LASTFM_SECTIONS) {
+    view.root.querySelector(`[data-utility-section-toggle="lastfm:${key}"] .utility-detail-section-title`).textContent = lastfmSectionTitle(key, title);
+  }
+}
+
+const lastfmPlacedText = (summary) => `${lastfmNumber(summary.placed)} of your ${lastfmNumber(summary.plays)} plays have a song in your library.${summary.can_choose ? ' Match the others here.' : ''}`;
+const lastfmSectionTitle = (key, title) => `${title} (${lastfmNumber(lastfmMatches.summary?.sections?.[key])})`;
+
+// ---- The detail: its lists ----
+
+function newLastfmPage() {
+  return { items: [], next: null, total: 0, loaded: false, loading: false, failed: false };
+}
+
+function renderLastfmMatchesDetail(detail, key) {
+  const { summary, view: shown } = lastfmMatches;
+  const mobile = usesMobilePageLayout();
+  if (shown?.key === key && shown.mobile === mobile && shown.root.isConnected) return;
+  disposeLastfmMatchesView();
+  if (!summary) {
+    detail.innerHTML = lastfmMatches.failed
+      ? buildOnPageAlertHtml({ severity: 'error', title: 'Last.fm matches unavailable', message: 'Album Haven could not read them. Open Problematic Files again to retry.' })
+      : '<div class="utility-empty-state">Loading Last.fm matches…</div>';
+    return;
+  }
+  const albums = key === LASTFM_ALBUMS_ENTRY.key;
+  const keys = albums ? ['albums'] : LASTFM_SECTIONS.map(([section]) => section);
+  const slot = (section) => `<div class="lastfm-list" data-lastfm-list="${section}">${lastfmLoadingHtml(section)}</div>`;
+  if (!albums) {
+    const collapsed = state.utility.collapsedSections;
+    keys.forEach((section, index) => { collapsed[`lastfm:${section}`] ??= index > 0; });
+  }
+  detail.innerHTML = `<div class="lastfm-matches" data-lastfm-view="${key}">
+    <h3 class="utility-detail-title">${albums ? 'Played, but not in your library' : 'Last.fm'}</h3>
+    <p class="utility-rule-description">${albums
+    ? 'You played these albums on Last.fm, but your library does not have them. Songs you have in another version are counted there. When you add the album, its plays move to it.'
+    : lastfmPlacedText(summary)}</p>
+    <div class="utility-rule-detail lastfm-filter">${searchInputHtml('lastfm-filter', albums ? 'Filter these albums' : 'Filter these songs')}</div>
+    ${albums ? slot('albums') : LASTFM_SECTIONS.map(([section, title]) => buildUtilityCollapsibleSection(`lastfm:${section}`, lastfmSectionTitle(section, title), slot(section))).join('')}
+  </div>`;
+  const view = {
+    key, mobile, root: detail.firstElementChild, canChoose: summary.can_choose === true, query: '', timer: 0,
+    pages: new Map(keys.map((section) => [section, newLastfmPage()])), lists: new Map(), onScreen: new Set(), observer: null,
+  };
+  lastfmMatches.view = view;
+  view.observer = new IntersectionObserver((changes) => {
+    for (const { target, isIntersecting } of changes) {
+      const section = target.getAttribute('data-lastfm-list');
+      if (!isIntersecting) { view.onScreen.delete(section); continue; }
+      view.onScreen.add(section);
+      const page = view.pages.get(section);
+      if (!page.loaded && !page.failed) void loadLastfmPage(section);
+    }
+  });
+  view.root.querySelectorAll('[data-lastfm-list]').forEach((element) => view.observer.observe(element));
+}
+
+function lastfmLoadingHtml(section) {
+  return `<p class="utility-detail-meta lastfm-empty" role="status">${section === 'albums' ? 'Loading albums…' : 'Loading songs…'}</p>`;
+}
+
+const lastfmListSlot = (view, section) => view.root.querySelector(`[data-lastfm-list="${section}"]`);
+
+// The next page of a list; its first one when it has none yet.
+async function loadLastfmPage(section) {
+  const view = lastfmMatches.view;
+  const page = view?.pages.get(section);
+  if (!page || page.loading || (page.loaded && !page.next)) return;
+  page.loading = true;
+  // A list filtered anew or left has another page object: a reply for the old one changes nothing.
+  const current = () => lastfmMatches.view === view && view.pages.get(section) === page;
+  try {
+    const query = new URLSearchParams({ q: view.query, after: page.next || '' });
+    if (section !== 'albums') query.set('section', section);
+    const data = await requestLastfmMatches(`${section === 'albums' ? 'missing-albums' : 'matches'}?${query}`);
+    if (!current()) return;
+    const known = new Set(page.items.map((item) => item.id));
+    page.items.push(...data.items.filter((item) => !known.has(item.id)).map((item) => ({ ...item, key: String(item.id) })));
+    Object.assign(page, { next: data.next || null, total: Number(data.total) || 0, loaded: true, failed: false });
+  } catch (error) {
+    if (!current()) return;
+    page.failed = true;
+    showLastfmFailure(error);
+  } finally {
+    page.loading = false;
+  }
+  renderLastfmList(view, section);
+}
+
+function lastfmTable(view, section) {
+  const phone = view.mobile;
+  const base = { id: `lastfm-${section}`, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', mobileRows: 'spaced', frame: 'outline' };
+  if (section === 'albums') {
+    return {
+      ...base, ariaLabel: 'Albums you played that are not in your library',
+      columns: phone ? '1fr 1fr' : 'minmax(200px,1fr) 64px 64px 150px',
+      columnsConfig: [{ key: 'song', label: 'Album on Last.fm' }, { key: 'length', label: 'Songs' },
+        ...(phone ? [] : [{ key: 'plays', label: 'Plays' }, { key: 'why', label: 'Counted on your songs' }])],
+      emptyHtml: `<p class="utility-detail-meta lastfm-empty">${view.query ? 'No albums match your filter.' : 'No albums.'}</p>`,
+    };
+  }
+  const action = view.canChoose;
+  return {
+    ...base, ariaLabel: LASTFM_SECTIONS.find(([key]) => key === section)[1], actionTrackWidth: '44px',
+    columns: `${phone ? '1fr 1fr 1fr' : 'minmax(180px,1fr) 64px 56px minmax(180px,.9fr)'}${action ? ' 44px' : ''}`,
+    columnsConfig: [{ key: 'song', label: 'Played on Last.fm' }, { key: 'length', label: 'Length' },
+      ...(phone ? [] : [{ key: 'plays', label: 'Plays' }]),
+      { key: 'why', label: section === 'yours' ? 'Your choice' : section === 'version' ? 'Counted on' : 'Why' },
+      ...(action ? [{ key: 'action', label: 'Actions', header: 'screen-reader', action: true }] : [])],
+    emptyHtml: `<p class="utility-detail-meta lastfm-empty">${view.query ? 'No songs match your filter.' : section === 'yours' ? 'Nothing chosen yet.' : 'No songs.'}</p>`,
+  };
+}
+
+const lastfmLineHtml = (title, meta) => `<div class="utility-rule-album-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>`
+  + `<div class="utility-rule-album-meta" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>`;
+const lastfmSentText = (item) => [item.artist, item.album].filter(Boolean).join(' · ');
+const lastfmSongPlace = (song) => song.album || (song.folder ? `Folder “${song.folder}”` : 'No album');
+const lastfmSongLabels = (song) => (song.labels || []).map((label) => LASTFM_SONG_LABELS[label]).filter(Boolean);
+const lastfmSongDisc = (song) => (song.disc ? `Disc ${song.disc}` : '');
+
+function lastfmSongLineHtml(song, labels = []) {
+  return lastfmLineHtml(song.title, [...labels, song.artist, lastfmSongPlace(song), lastfmSongDisc(song), song.year,
+    formatTrackDuration(song.length)].filter(Boolean).join(' · '));
+}
+
+// What became of a name: the owner's choice, the version its plays are counted on, or why it has no song.
+function lastfmWhyHtml(item) {
+  if (item.choice) return item.choice.song ? lastfmSongLineHtml(item.choice.song) : lastfmLineHtml('Not in my library', 'Your choice');
+  if (item.counted) return lastfmSongLineHtml(item.counted, lastfmSongLabels(item.counted));
+  const reason = LASTFM_REASONS[item.reason];
+  return reason ? `<span class="utility-track-problem-chip utility-rule-problem-chip">${escapeHtml(reason)}</span>` : '';
+}
+
+function lastfmRow(view, section, item) {
+  const phone = view.mobile;
+  if (section === 'albums') {
+    return { key: `albums:${item.id}`, cells: {
+      song: lastfmLineHtml(item.album, item.artist),
+      length: phone ? [lastfmCount(item.songs, 'song', 'songs'), lastfmCount(item.plays, 'play', 'plays'),
+        item.counted ? `${lastfmNumber(item.counted)} counted on your songs` : ''].filter(Boolean).join(' · ') : lastfmNumber(item.songs),
+      plays: lastfmNumber(item.plays),
+      why: item.counted ? lastfmCount(item.counted, 'play', 'plays') : '–',
+    } };
+  }
+  const key = `${section}:${item.id}`;
+  const label = `Find a match for ${item.title}`;
+  return { key, dataAttributes: view.canChoose ? { 'lastfm-row': key } : {}, cells: {
+    song: lastfmLineHtml(item.title, lastfmSentText(item)),
+    length: phone ? [lastfmCount(item.plays, 'play', 'plays'), formatTrackDuration(item.length)].filter(Boolean).join(' · ')
+      : formatTrackDuration(item.length) || '–',
+    plays: lastfmNumber(item.plays),
+    why: lastfmWhyHtml(item),
+    action: view.canChoose ? window.ButtonComponent.renderActionButton({ icon: 'search', ariaLabel: label, title: label,
+      attributes: { 'data-lastfm-find': key, 'aria-expanded': String(lastfmMatches.finder?.key === key) } }) : '',
+  } };
+}
+
+function disposeLastfmList(view, section) {
+  view.lists.get(section)?.list.dispose();
+  view.lists.delete(section);
+}
+
+function renderLastfmList(view, section) {
+  const page = view.pages.get(section);
+  const slot = lastfmListSlot(view, section);
+  if (!page.loaded) {
+    if (!page.failed) return;
+    disposeLastfmList(view, section);
+    slot.innerHTML = `<div class="lastfm-failed" role="status"><p class="utility-detail-meta">These ${section === 'albums' ? 'albums' : 'songs'} could not be read.</p>${
+      window.ButtonComponent.renderButton({ label: 'Try again', attributes: { 'data-lastfm-retry': section } })}</div>`;
+    return;
+  }
+  if (!page.items.length) {
+    disposeLastfmList(view, section);
+    slot.innerHTML = buildUtilityCompactTable({ ...lastfmTable(view, section), rows: [] });
+    return;
+  }
+  if (view.lists.get(section)?.page !== page) mountLastfmList(view, section, page);
+  const { list, body, rowStride } = view.lists.get(section);
+  // The rows not read yet keep their room, so the sections below never move while a page arrives.
+  body.style.minHeight = page.next ? `${Math.round(page.total * rowStride)}px` : '';
+  list.render(page.items, '', { footer: !page.next ? '' : page.failed ? 'The next ones could not be read. Scroll to try again.'
+    : section === 'albums' ? 'Loading more albums…' : 'Loading more songs…' });
+}
+
+function mountLastfmList(view, section, page) {
+  disposeLastfmList(view, section);
+  const table = lastfmTable(view, section);
+  const rowsHtml = (items) => buildCompactDataTableRowsHtml({ ...table, rows: items.map((item) => lastfmRow(view, section, item)) });
+  const slot = lastfmListSlot(view, section);
+  slot.innerHTML = buildUtilityCompactTable({ ...table, rows: [], emptyHtml: '' });
+  slot.querySelector('[data-cdt-empty]')?.remove();
+  const body = slot.querySelector('.compact-data-table-body');
+  // Names wrap and phone rows stack, so rows differ in height: the first ones stand for those not mounted yet.
+  const sample = page.items.slice(0, 10);
+  body.innerHTML = rowsHtml(sample);
+  const rowStride = Math.max(1, body.getBoundingClientRect().height / sample.length);
+  body.replaceChildren();
+  const list = window.ProblematicFilesVirtualList.create({
+    list: body, rowStride, measureRows: true,
+    renderRow: (item) => rowsHtml([item]),
+    onRowMounted: (row, item) => {
+      const { finder } = lastfmMatches;
+      if (finder?.element && finder.key === `${section}:${item.id}`) row.append(finder.element);
+    },
+    onNearEnd: ({ scrolled }) => {
+      // Only a list on screen reads on, and after a failure only once the owner scrolls.
+      const shown = view.pages.get(section);
+      if (view.onScreen.has(section) && shown.loaded && (!shown.failed || scrolled)) void loadLastfmPage(section);
+    },
+  });
+  view.lists.set(section, { list, body, page, rowStride });
+}
+
+// The rows on screen stay until the filtered ones arrive; a list out of sight is read again once it is seen.
+function filterLastfmLists(view, query) {
+  if (lastfmMatches.view !== view || view.query === query) return;
+  closeLastfmFinder();
+  view.query = query;
+  for (const section of view.pages.keys()) {
+    view.pages.set(section, newLastfmPage());
+    if (view.onScreen.has(section)) void loadLastfmPage(section);
+    else {
+      disposeLastfmList(view, section);
+      lastfmListSlot(view, section).innerHTML = lastfmLoadingHtml(section);
+    }
+  }
+}
+
+function toggleLastfmSection(toggle) {
+  const sectionKey = toggle.getAttribute('data-utility-section-toggle');
+  const collapsed = !state.utility.collapsedSections[sectionKey];
+  state.utility.collapsedSections[sectionKey] = collapsed;
+  const section = toggle.closest('.utility-detail-section');
+  section.classList.toggle('is-collapsed', collapsed);
+  section.querySelector('.utility-section-content').hidden = collapsed;
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  if (!collapsed) lastfmMatches.view.lists.get(sectionKey.slice('lastfm:'.length))?.list.sync();
+}
+
+// ---- The songs a name may be ----
+
+const lastfmFinderRoot = (finder) => finder.element || floatingWindowState.current?.element || null;
+
+function lastfmLengthText(finder) {
+  const length = finder.songs?.length ?? finder.item.length;
+  return length ? `${formatTrackDuration(length)} on Last.fm` : length === 0 ? 'Last.fm has no length for this song' : '';
+}
+
+function lastfmFinderHtml(finder) {
+  return `<p class="lastfm-sent">${finder.inRow ? '' : `${escapeHtml(lastfmSentText(finder.item))}<br>`}<strong data-lastfm-length>${lastfmLengthText(finder)}</strong></p>${
+    searchInputHtml('lastfm-song-search', 'Search your library')}<div class="lastfm-offers" data-lastfm-offers>${lastfmOffersHtml(finder)}</div><div class="lastfm-finder-actions">${
+    window.ButtonComponent.renderButton({ label: 'Not in my library', className: 'action-button--destructive',
+      attributes: { 'data-lastfm-none': '1', 'aria-pressed': String(Boolean(finder.item.choice && !finder.item.choice.song)) } })}</div>`;
+}
+
+function lastfmOffersHtml(finder) {
+  const note = (text) => `<p class="utility-detail-meta" role="status">${text}</p>`;
+  const { songs: found, searched } = finder;
+  const heading = `<h4 class="utility-detail-section-title">${searched ? 'Found in your library' : 'Suggested songs'}</h4>`;
+  if (!found) return heading + note(finder.failed ? 'The songs could not be read. Type to try again.' : 'Loading songs…');
+  const chosen = finder.item.choice?.song?.id;
+  const rows = found.songs.map((song) => {
+    const labels = lastfmSongLabels(song);
+    const facts = [song.artist, lastfmSongPlace(song), lastfmSongDisc(song)].filter(Boolean).join(' · ');
+    return window.NavigationTree.renderItem({
+      variant: 'wide', action: true, key: `song-${song.id}`, selected: song.id === chosen, label: song.title,
+      subtitle: [...labels, facts].join(' · '), year: song.year || '', count: formatTrackDuration(song.length) || null,
+      artworkHtml: buildUtilityAlbumArtbox({}, { label: lastfmSongPlace(song), source: song.cover_url || '' }),
+      title: [song.title, facts, song.year, ...labels].filter(Boolean).join('\n'),
+      attributes: { 'data-lastfm-song': song.id },
+    });
+  });
+  const others = found.others ? (found.others === 1 ? '1 other song found, but it is not this song.'
+    : `${lastfmNumber(found.others)} other songs found, but they are not this song.`) : '';
+  return heading + (rows.length ? `<div class="lastfm-results">${rows.join('')}</div>` : '')
+    + (found.more ? note(`${lastfmNumber(found.more)} more. Type more words to narrow it down.`) : '')
+    + (others ? note(others) : rows.length ? '' : note(searched ? 'No song found.' : 'You have no version of this song. Search for it above if you think you do.'));
+}
+
+function markLastfmFinderRow() {
+  const open = lastfmMatches.finder?.key;
+  lastfmMatches.view?.root.querySelectorAll('[data-lastfm-find]').forEach((button) => {
+    button.setAttribute('aria-expanded', String(button.getAttribute('data-lastfm-find') === open));
+  });
+}
+
+function toggleLastfmFinder(row) {
+  const { view, finder: open } = lastfmMatches;
+  const key = row.getAttribute('data-lastfm-row');
+  if (open?.key === key) { closeLastfmFinder(); return; }
+  const [section, id] = key.split(':');
+  const item = view.pages.get(section)?.items.find((entry) => entry.key === id);
+  if (!item) return;
+  const finder = { key, item, section, inRow: view.mobile, element: null, text: '', searched: '', songs: null, failed: false, token: 0, timer: 0 };
+  const button = row.querySelector('[data-lastfm-find]');
+  if (view.mobile) {
+    closeLastfmFinder();
+    finder.element = document.createElement('div');
+    finder.element.className = 'lastfm-finder';
+    finder.element.setAttribute('role', 'cell');
+    finder.element.setAttribute('data-cdt-row-panel', '');
+    finder.element.innerHTML = lastfmFinderHtml(finder);
+    lastfmMatches.finder = finder;
+    row.append(finder.element);
+    view.lists.get(section).list.sync();
+    finder.element.scrollIntoView({ block: 'nearest' });
+  } else {
+    if (open) {
+      window.clearTimeout(open.timer);
+      updateFloatingWindow({ title: item.title, bodyHtml: lastfmFinderHtml(finder), anchor: button });
+    } else {
+      openFloatingWindow({
+        title: item.title, bodyHtml: lastfmFinderHtml(finder), anchor: button, owner: view.root,
+        onClose: () => {
+          window.clearTimeout(lastfmMatches.finder?.timer);
+          lastfmMatches.finder = null;
+          markLastfmFinderRow();
+        },
+      });
+    }
+    lastfmMatches.finder = finder;
+    const root = lastfmFinderRoot(finder);
+    root.querySelector('.floating-window__title').title = item.title;
+    root.querySelector('input').focus({ preventScroll: true });
+  }
+  markLastfmFinderRow();
+  void loadLastfmSongs(finder);
+}
+
+function closeLastfmFinder({ restoreFocus = false } = {}) {
+  const { finder, view } = lastfmMatches;
+  if (!finder) return;
+  if (!finder.element) { closeFloatingWindow({ restoreFocus }); return; }
+  window.clearTimeout(finder.timer);
+  lastfmMatches.finder = null;
+  finder.element.remove();
+  markLastfmFinderRow();
+  view?.lists.get(finder.section)?.list.sync();
+}
+
+async function loadLastfmSongs(finder) {
+  const token = finder.token += 1;
+  const text = finder.text;
+  // Another name opened, or more was typed since: this reply is not for what is shown.
+  const current = () => lastfmMatches.finder === finder && finder.token === token;
+  try {
+    const songs = await requestLastfmMatches(`matches/${finder.item.id}/songs?${new URLSearchParams({ q: text })}`);
+    if (!current()) return;
+    Object.assign(finder, { songs, searched: text, failed: false });
+  } catch (error) {
+    if (!current()) return;
+    Object.assign(finder, { songs: null, searched: text, failed: true });
+    showLastfmFailure(error);
+  }
+  const root = lastfmFinderRoot(finder);
+  root.querySelector('[data-lastfm-offers]').innerHTML = lastfmOffersHtml(finder);
+  root.querySelector('[data-lastfm-length]').textContent = lastfmLengthText(finder);
+  if (finder.element) lastfmMatches.view.lists.get(finder.section)?.list.sync();
+  else keepFloatingWindowOnScreen();
+}
+
+// Shows which song is chosen, in the rows that stand: replacing them would take the pressed one from under the pointer.
+function showLastfmChoice(finder, choice) {
+  if (lastfmMatches.finder !== finder) return;
+  const root = lastfmFinderRoot(finder);
+  root.querySelectorAll('[data-lastfm-song]').forEach((row) => {
+    window.NavigationTree.setItemSelected(row, row.getAttribute('data-lastfm-song') === String(choice?.song?.id));
+  });
+  root.querySelector('[data-lastfm-none]').setAttribute('aria-pressed', String(Boolean(choice && !choice.song)));
+}
+
+// The song's row (or "Not in my library", with no song) pressed: chosen, or, when it is the choice already, undone.
+async function chooseLastfmSong(songId) {
+  const { finder } = lastfmMatches;
+  const { id, choice } = finder.item;
+  if (lastfmMatches.saving.has(id)) return;
+  const undo = Boolean(choice) && (choice.song?.id ?? null) === songId;
+  lastfmMatches.saving.add(id);
+  showLastfmChoice(finder, undo ? null : { song: songId === null ? null : { id: songId } });
+  try {
+    const reply = await requestLastfmMatches(`matches/${id}/choice`, undo ? { method: 'DELETE' } : { method: 'PUT', body: { song_id: songId } });
+    applyLastfmChoice(finder, reply);
+  } catch (error) {
+    showLastfmChoice(finder, finder.item.choice);
+    showLastfmFailure(error);
+  } finally {
+    lastfmMatches.saving.delete(id);
+  }
+}
+
+// Only the name's own rows and the numbers change; every other row stays as it is.
+function applyLastfmChoice(finder, { item: saved, summary }) {
+  setLastfmSummary({ ...lastfmMatches.summary, ...summary });
+  const item = { ...saved, key: String(saved.id) };
+  finder.item = item;
+  showLastfmNumbers();
+  const { view, finder: open } = lastfmMatches;
+  if (open && open !== finder && open.item.id === item.id) open.item = item;
+  if (open?.item.id === item.id) showLastfmChoice(open, item.choice);
+  if (!view?.pages.has('yours')) return;
+  for (const [section, page] of view.pages) {
+    if (!page.loaded) continue;
+    const index = page.items.findIndex((entry) => entry.id === item.id);
+    if (index >= 0 && section === 'yours' && !item.choice) {
+      page.items.splice(index, 1);
+      page.total -= 1;
+      if (lastfmMatches.finder?.element && lastfmMatches.finder.key === `yours:${item.id}`) closeLastfmFinder();
+    } else if (index >= 0) {
+      page.items[index] = item;
+      const why = view.root.querySelector(`[data-lastfm-row="${section}:${item.id}"] > [data-cdt-column="why"]`);
+      if (why) why.innerHTML = lastfmWhyHtml(item);
+    } else if (section === (item.choice ? 'yours' : lastfmSectionOf(item))) {
+      // The latest choice stands first; a name back in its section stands by its plays, on a page read already or not.
+      const place = item.choice ? 0 : page.items.findIndex((entry) => entry.plays < item.plays || (entry.plays === item.plays && entry.id > item.id));
+      page.total += 1;
+      if (place >= 0) page.items.splice(place, 0, item);
+      else if (!page.next) page.items.push(item);
+    } else continue;
+    renderLastfmList(view, section);
+  }
+}
+
+function lastfmSectionOf(item) {
+  return { other_version: 'version', several_recordings: 'split', artist_not_in_library: 'none', song_not_in_library: 'none',
+    similar_title: 'need', same_title: 'need', related_artist: 'need' }[item.reason] || '';
+}
+
+// ---- Events, from the page's own click and input handlers ----
+
+function handleLastfmMatchesClick(event) {
+  const { view } = lastfmMatches;
+  if (!view) return false;
+  const pressed = (attribute) => event.target.closest(`[${attribute}]`);
+  const song = pressed('data-lastfm-song');
+  const retry = pressed('data-lastfm-retry');
+  const toggle = event.target.closest('[data-utility-section-toggle^="lastfm:"]');
+  // The whole row opens and closes its songs, not only the looking glass.
+  const row = pressed('data-lastfm-find')?.closest('[data-lastfm-row]')
+    || (event.target.closest('button, input, .lastfm-finder') ? null : pressed('data-lastfm-row'));
+  if (song || pressed('data-lastfm-none')) void chooseLastfmSong(song ? Number(song.getAttribute('data-lastfm-song')) : null);
+  else if (toggle) toggleLastfmSection(toggle);
+  else if (retry) void loadLastfmPage(retry.getAttribute('data-lastfm-retry'));
+  else if (row) toggleLastfmFinder(row);
+  else return false;
+  return true;
+}
+
+function handleLastfmMatchesInput(event) {
+  const { view, finder } = lastfmMatches;
+  const { id, value } = event.target;
+  const text = String(value || '').trim();
+  if (view && id === 'lastfm-filter') {
+    window.clearTimeout(view.timer);
+    view.timer = window.setTimeout(() => filterLastfmLists(view, text), LASTFM_TYPING_MS);
+    return true;
+  }
+  if (finder && id === 'lastfm-song-search') {
+    window.clearTimeout(finder.timer);
+    finder.text = text;
+    finder.token += 1;
+    finder.timer = window.setTimeout(() => void loadLastfmSongs(finder), LASTFM_TYPING_MS);
+    return true;
+  }
+  return false;
+}
+
+// ---- Leaving ----
+
+function disposeLastfmMatchesView() {
+  const { view } = lastfmMatches;
+  if (!view) return;
+  closeLastfmFinder();
+  window.clearTimeout(view.timer);
+  view.observer.disconnect();
+  [...view.lists.keys()].forEach((section) => disposeLastfmList(view, section));
+  lastfmMatches.view = null;
+}
+
+// Another entry or another section of Settings took its place.
+function releaseLastfmMatchesView() {
+  if (lastfmMatches.view && !lastfmMatches.view.root.isConnected) disposeLastfmMatchesView();
+}
+
+// Settings closed: the next opening reads the numbers and the lists again.
+function resetLastfmMatches() {
+  lastfmMatches.view?.root.remove();
+  disposeLastfmMatchesView();
+  lastfmMatches.reading = null;
+}
+
+// END js/runtime/lastfm-matches.js
 
 // BEGIN js/runtime/android-settings.js
 
@@ -42244,6 +43200,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;
   bindProblematicFocusUserInput(els);
+  if (typeof loadLastfmMatchesSummary === 'function') void loadLastfmMatchesSummary();
 
   const priorListScrollTop = Number(els.list.scrollTop);
   const replaceListContents = (html) => {
@@ -42265,10 +43222,13 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const mountedRows = preserveProblematicTree && !virtualListApi?.create
     ? Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []) : [];
   const albumsByKey = getProblematicItemsByKey();
-  const mountedItems = mountedRows.map(row => albumsByKey.get(row.getAttribute('data-problematic-album-key')));
+  const lastfmEntries = typeof getLastfmMatchEntries === 'function' ? getLastfmMatchEntries() : [];
+  const listedItem = key => albumsByKey.get(key) || lastfmEntries.find(entry => entry.key === key);
+  const mountedItems = mountedRows.map(row => listedItem(row.getAttribute('data-problematic-album-key')));
   const retainTree = mountedRows.length > 0 && mountedItems.every(Boolean);
   const items = retainTree ? mountedItems : getFilteredProblematicAlbums();
   const renderTree = selectedKey => {
+    const listed = lastfmEntries.length ? withLastfmMatchEntries(items, lastfmEntries) : items;
     if (!problematicFilesVirtualList && virtualListApi?.create) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
@@ -42289,15 +43249,15 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
+      problematicFilesVirtualList.render(listed, selectedKey, { footer: listFooter });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
-      replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
+      replaceListContents(listed.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
         + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
-      const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
+      const album = listedItem(row.getAttribute('data-problematic-album-key'));
       if (!album) return;
       const selected = album.key === selectedKey;
       const content = getProblematicAlbumNavigationOptions(album, selected);
@@ -42410,7 +43370,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.detail.innerHTML = `<div class="utility-empty-state">${PROBLEMATIC_LOADING_MORE_TEXT}</div>`;
     return;
   }
-  if (!items.length) {
+  if (!items.length && !lastfmEntries.length) {
     replaceListContents('<div class="utility-empty-state compact">Nothing found.</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Nothing found.</div>';
     return;
@@ -42420,6 +43380,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   if (mobileIndex && (mobilePage?.tab !== 'problematic-files' || !mobilePage.utilityDetail)) {
     renderTree('');
     els.detail.innerHTML = '';
+    return;
+  }
+
+  // With no other problem the list opens at its first Last.fm entry.
+  if (!items.length && !state.utility.selectedProblematicKey && !state.utility.problematicSelectionCleared && !activeSearchQuery) {
+    state.utility.selectedProblematicKey = lastfmEntries[0].key;
+  }
+  if (typeof isLastfmMatchesKey === 'function' && isLastfmMatchesKey(state.utility.selectedProblematicKey)
+      && (lastfmEntries.some(entry => entry.key === state.utility.selectedProblematicKey) || !lastfmMatches.summary)) {
+    renderTree(state.utility.selectedProblematicKey);
+    renderLastfmMatchesDetail(els.detail, state.utility.selectedProblematicKey);
     return;
   }
 
@@ -43354,6 +44325,7 @@ function renderUtilityModalShell(options) {
 
 function finishUtilityModalRender(els) {
   if (typeof updateSearchClearAction === 'function') updateSearchClearAction(els.search);
+  if (typeof releaseLastfmMatchesView === 'function') releaseLastfmMatchesView();
   if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
 }
 
@@ -45199,6 +46171,25 @@ function problematicServerQueryUrl({ q, reasons }, cursor = '') {
   return `/utilities/problematic-files?${params}`;
 }
 
+// A search's or filter's answer is newer than the rows loaded before it: an album it lists replaces its loaded row,
+// whose old problems kept the album off the filtered list (FTC-UTIL-PROBLEMS-010). As in a refresh of the list a
+// loaded detail with the same problems stays, and so does the row of an album a save still running makes.
+function replaceOlderProblematicRows(items) {
+  const saving = new Set(Object.values(state.utility.pendingProblematicSaveTasks || {})
+    .flatMap((entry) => (entry?.optimisticAlbums || []).map((album) => String(album?.key || ''))));
+  const newer = new Map(items.filter((item) => item?.key && !saving.has(String(item.key)))
+    .map((item) => [String(item.key), item]));
+  const problems = (item) => JSON.stringify([...(item?.problem_reasons || [])].sort());
+  for (const owner of ['problematicFiles', 'problematicArtistItems']) {
+    const loaded = state.utility[owner] || [];
+    const isOlder = (item) => newer.has(String(item?.key || '')) && !((item.detail_loaded === true || item.musicbrainz_detail)
+      && problems(item) === problems(newer.get(String(item.key))));
+    if (loaded.some(isOlder)) {
+      state.utility[owner] = loaded.map((item) => (isOlder(item) ? newer.get(String(item.key)) : item));
+    }
+  }
+}
+
 function scheduleProblematicServerSearch() {
   if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
   problematicServerSearchTimer = 0;
@@ -45260,6 +46251,7 @@ async function searchProblematicFilesOnServer(query) {
   state.utility.problematicServerSearchPendingQuery = '';
   state.utility.problematicServerSearchSettledQuery = query.key;
   state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  replaceOlderProblematicRows(state.utility.problematicServerSearchItems);
   state.utility.problematicServerSearchHasMore = data?.has_more === true;
   state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
   rememberProblematicServerSearchAnswer();
@@ -45288,6 +46280,7 @@ async function loadNextProblematicServerSearchPage() {
       const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
       const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
       const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      replaceOlderProblematicRows(pageItems);
       state.utility.problematicServerSearchItems = data?.cursor_restarted === true
         ? pageItems
         : [...state.utility.problematicServerSearchItems, ...additions];
@@ -47137,6 +48130,7 @@ function closeUtilityModal(skipAppearanceGuard = false) {
   utilityOpenGeneration += 1;
   if (typeof disposeUtilityTabAlignment === 'function') disposeUtilityTabAlignment(els);
   if (typeof disposeProblematicFilesVirtualList === 'function') disposeProblematicFilesVirtualList();
+  if (typeof resetLastfmMatches === 'function') resetLastfmMatches();
   if (els.list) els.list.scrollTop = 0;
   state.utility.problemDropdownOpen = false;
   if (els.problemFilterMenu) {
@@ -50643,6 +51637,32 @@ function orderedCoverAlbumId(album) {
 function savedAlbumCoverFields(savedAlbum) {
   return Object.fromEntries(Object.entries(savedAlbum || {}).filter(([field]) => field === 'poor_art_quality'
     || ['cover_', 'remote_cover_', 'local_cover_', 'selected_cover'].some((prefix) => field.startsWith(prefix))));
+}
+
+// The album's cover as the server has it now, on every copy of it the page holds, mounted or not; what already shows
+// it is not drawn again.
+function showSavedAlbumCover(albumKey, savedAlbum) {
+  const savedFields = savedAlbumCoverFields(savedAlbum);
+  const openAlbum = state.modalReleases?.[state.modalReleaseIndex] || null;
+  let changedAlbum = null;
+  listHeldAlbums().forEach((album) => {
+    if (getAlbumRequestKey(album) !== albumKey) return;
+    // A field the server no longer sends belongs to the replaced cover.
+    const fields = { ...Object.fromEntries(Object.keys(savedAlbumCoverFields(album)).map((field) => [field, null])), ...savedFields };
+    if (Object.keys(fields).every((field) => (
+      JSON.stringify(album[field] ?? null) === JSON.stringify(fields[field] ?? null)
+    ))) return;
+    Object.assign(album, fields);
+    changedAlbum = album;
+  });
+  if (!changedAlbum) return;
+  preserveDocumentScrollPosition(() => {
+    refreshRenderedAlbumCoverOnly(changedAlbum);
+    if (openAlbum && getAlbumRequestKey(openAlbum) === albumKey && getTrackModalElements().overlay?.hidden === false
+      && !albumDetailsShowsCovers(document.getElementById('track-modal-cover'), openAlbum)) {
+      renderTrackModalRelease(openAlbum);
+    }
+  });
 }
 
 function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, savedCover = null) {
@@ -58352,12 +59372,22 @@ function buildTagEditAlertCopy(album, editedTrackCount) {
 // EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): a save that could not write some files names those tracks
 // (by title, else file name; never a path). Log History, behind View details, says why.
 const UNSAVED_TRACKS_NAMED = 5;
+function nameTracksInAlert(tracks) {
+  const names = tracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
+  const more = names.length - UNSAVED_TRACKS_NAMED;
+  return more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
+}
+
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
   const albumName = String(album?.name || '').trim() || 'this album';
-  const names = unsavedTracks.map((track) => `“${String(track?.title || '').trim() || String(track?.file_name || '').trim()}”`);
-  const more = names.length - UNSAVED_TRACKS_NAMED;
-  const named = more > 0 ? `${names.slice(0, UNSAVED_TRACKS_NAMED).join(', ')} and ${more} more` : names.join(', ');
-  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${named}.`;
+  return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
+}
+
+// Files whose write broke off: nothing says yet whether they still play.
+function buildUnfinishedTracksAlertMessage(tracks) {
+  return tracks.length === 1
+    ? `Tags were not saved. The app could not finish writing 1 file: ${nameTracksInAlert(tracks)}. Check that it still plays.`
+    : `Tags were not saved. The app could not finish writing ${tracks.length} files: ${nameTracksInAlert(tracks)}. Check that they still play.`;
 }
 
 async function confirmManualTagEdit() {
@@ -58470,6 +59500,7 @@ async function confirmManualTagEdit() {
   let failedSaveStage = '';
   let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
+  let failedUnfinishedTracks = [];
   let failedRefusalText = '';
   // No server verdict (connection lost, server restarted): the save may have landed.
   let saveOutcomeUnknown = false;
@@ -58526,6 +59557,7 @@ async function confirmManualTagEdit() {
         }
       }
       failedSaveKeptNewTags = data.edit_outcome === 'recovery_pending';
+      failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
       // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
       // server's text, which names them by title, never by path.
       if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
@@ -58814,7 +59846,7 @@ async function confirmManualTagEdit() {
       renderView(renderOptions);
     }
     showRepairAlert(
-      failedSaveKeptNewTags
+      failedUnfinishedTracks.length ? buildUnfinishedTracksAlertMessage(failedUnfinishedTracks) : failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.
         // A written file that did not keep a value (ID3 stores the year 200 as "0200") is not read-only.
@@ -62344,7 +63376,8 @@ function buildNowPlayingPayload(track, session = null) {
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     album: String(track.album || ''),
-    album_artist: String(track.artist || ''),
+    // A song taken over from another player, or saved before albums' artists were, names none.
+    album_artist: String(track.albumArtist || track.artist || ''),
     ...(!isCueTrack ? { cover_ref: String(track.coverRef || '') } : {}),
     duration_seconds: Math.round((Number(activeSession?.duration_seconds || getPlayerPlaybackSnapshot().duration || 0) || 0) * 1000) / 1000,
     started_at: String(activeSession?.started_at || isoNow()),
@@ -62613,6 +63646,7 @@ function createListenSession(track) {
         : {}),
       title: String(track.title || ''),
       artist: String(track.artist || ''),
+      ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
       album: String(track.album || ''),
       coverRef: String(track.coverRef || ''),
       trackNumber: String(track.trackNumber || ''),
@@ -68951,6 +69985,8 @@ let playerTrackSelectionToken = 0;
 // As long as the app's bridge waits for an answer: a start with no sound by then has timed out.
 const PLAYER_START_TIMEOUT_MS = 15000;
 let pendingPlayerStart = null;
+// Where a Play that starts its song afresh will start it, while it waits for the server: a seek moves it.
+let pendingFreshStart = null;
 
 // From the press until the song sounds, its start fails or times out, or a later action replaces it.
 function isPlayerStartPending(path) {
@@ -69630,6 +70666,10 @@ function setLoopPlaybackHead(value) {
 
 function setPlayerPlaybackHead(value, options = {}) {
   const next = Math.max(0, Number(value) || 0);
+  if (pendingFreshStart?.selectionToken === playerTrackSelectionToken) pendingFreshStart.seconds = next;
+  // A restored song that never opened, its Play having failed too: the next Play starts at the sought place.
+  const { restoredPlace, current } = state.player;
+  if (restoredPlace && restoredPlace.path === current?.path) restoredPlace.seconds = next;
   const playback = getPlayerPlaybackSnapshot();
   const shouldResumeSegment = !playback.paused;
   closeListenSegment();
@@ -69727,6 +70767,14 @@ function togglePlayerPlayback(options = {}) {
     const startsAfresh = playback.mode === 'stopped'
       || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
+    // Before its restored stream opens, the engine does not know the song's place yet: the restore does. Both are read
+    // at the press: that stream may open, and the restore forget the place, while the press waits for the server.
+    const restored = state.player.restoredPlace?.path === track?.path ? state.player.restoredPlace : null;
+    const listenStart = {
+      selectionToken,
+      seconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
+    };
+    pendingFreshStart = startsAfresh ? listenStart : null;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -69760,12 +70808,9 @@ function togglePlayerPlayback(options = {}) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
-        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
-        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
         state.player.restoredPlace = null;
-        return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
-        }));
+        pendingFreshStart = null;
+        return Boolean(await startStreamingTrack(track, { startSeconds: listenStart.seconds }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -69777,10 +70822,7 @@ function togglePlayerPlayback(options = {}) {
       return resumeStreamingPlayback(null, null, null, sayItPlays);
     }).then((resumed) => {
       if (resumed === false || selectionToken !== playerTrackSelectionToken) return;
-      beginStreamingPlayerListenSession(
-        state.player.current,
-        playback.ended ? 0 : (Number(playback.currentTime) || 0),
-      );
+      beginStreamingPlayerListenSession(state.player.current, listenStart.seconds);
       updatePlayerUi();
       const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
       if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {
@@ -70983,6 +72025,10 @@ function waitForUtilityTabPaint() {
 }
 
 async function handleUtilityBootstrapClick(event) {
+  if (typeof handleLastfmMatchesClick === 'function' && handleLastfmMatchesClick(event)) {
+    event.preventDefault();
+    return;
+  }
   const chooseCollectionArtwork = event.target.closest('[data-choose-custom-collection-artwork]');
   if (chooseCollectionArtwork) {
     event.preventDefault();
@@ -72142,6 +73188,7 @@ function renderUtilityModalContentAndRestoreProblemExclusionFocus(rowKey) {
 }
 
 function handleUtilityBootstrapInput(event) {
+  if (typeof handleLastfmMatchesInput === 'function' && handleLastfmMatchesInput(event)) return;
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const localPlaylistFileInput = event.target.closest('[data-local-playlist-import-file]');
   if (localPlaylistFileInput) {

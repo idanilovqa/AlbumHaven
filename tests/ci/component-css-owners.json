@@ -342,6 +342,21 @@
       "hostAttributes": []
     },
     {
+      "id": "floating-window",
+      "name": "FloatingWindow",
+      "owners": [
+        "music_app/static/js/runtime/floating-window.js"
+      ],
+      "css": [
+        "music_app/static/css/floating-window.css"
+      ],
+      "classes": [
+        "floating-window"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
       "id": "in-page-tabs",
       "name": "InPageTabs",
       "owners": [

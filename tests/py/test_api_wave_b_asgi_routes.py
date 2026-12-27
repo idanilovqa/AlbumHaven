@@ -2754,3 +2754,28 @@ def test_gallery_listens_are_read_for_the_named_albums_and_artists_of_the_curren
     assert reads == ([asked] if asked else [])
     if status == 200:
         assert _decode_json(response)["albums"] == {"4": {"plays": 12, "estimated": False}}
+
+
+@pytest.mark.parametrize("payload, status, asked", [
+    ({"artist": "Band"}, 202, {"artist": "Band", "album_id": 0}),
+    ({"album_id": 4}, 202, {"artist": "", "album_id": 4}),
+    ({}, 400, None),
+    ({"artist": " "}, 400, None),
+    ({"artist": "Band", "album_id": 4}, 400, None),
+    ({"album_id": "4"}, 400, None),
+    ({"album_id": True}, 400, None),
+])
+def test_a_visit_names_one_artist_or_one_album(app, monkeypatch, payload, status, asked):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    visits = []
+    monkeypatch.setattr(routes, "note_visit", lambda _config, _library_id, **place: visits.append(place) or 1)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    answered, _headers, _response = _run_asgi_request(
+        asgi_app, "POST", "/lastfm-listens/visit", json_body=payload)
+
+    assert answered == status
+    assert visits == ([asked] if asked else [])

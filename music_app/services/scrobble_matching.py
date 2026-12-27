@@ -86,6 +86,8 @@ class LocalSong:
     folder: str = ""
     # What the file sounds like (audio_fingerprint), once that was worked out.
     fingerprint: bytes = field(default=b"", compare=False, repr=False)
+    # A digest of the file's audio data (audio_digest); empty when there is none.
+    sound_hash: bytes = field(default=b"", compare=False, repr=False)
 
 
 # "CD2 (Bonus)", "Extra Disc": a disc beside the album's own. "+ bonus tracks" names the whole album instead.
@@ -648,6 +650,8 @@ class PlayMatcher:
 
     def _sounds_same(self, song: LocalSong, other: LocalSong) -> bool | None:
         """Whether the two files hold one recording by their sound; None while that is not known."""
+        if song.sound_hash and song.sound_hash == other.sound_hash:
+            return True
         if not song.fingerprint or not other.fingerprint or (
                 song.duration and other.duration and abs(song.duration - other.duration) > SAME_SOUND_SECONDS):
             return None
@@ -769,8 +773,8 @@ class PlayMatcher:
             others = [song_id for song_id in album_songs[album_id] if song_id not in own]
             weights[album_id] = sum(exact[song_id] for song_id in others) / len(others) if others else 0.0
         shares: dict[int, int] = {}
-        for album_id, part in _whole_shares(plays, weights).items():
-            shares.update(_whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))
+        for album_id, part in whole_shares(plays, weights).items():
+            shares.update(whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))
         return shares
 
     def loved_songs(self, artist: str, title: str) -> tuple[int, ...]:
@@ -953,7 +957,7 @@ def _clear_best(songs: Sequence[LocalSong], scores: dict[int, int]) -> LocalSong
     return best[0] if top and len(best) == 1 else None
 
 
-def _whole_shares(total: int, weights: dict) -> dict:
+def whole_shares(total: int, weights: dict) -> dict:
     """`total` in whole parts by weight; what rounding leaves goes to the largest remainders."""
     weight_sum = sum(weights.values())
     if not weight_sum:

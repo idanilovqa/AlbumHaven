@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.12.230 - 2026-12-27
+
+- Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.
+- Full rescan: the artist connections are saved in small portions, so searches and pages beside it wait less.
+- Full rescan: an artist's album count in the gallery is corrected if it was wrong.
+- Saving the playback position and opening Problematic Files no longer wait while the app catches up on the changes of a whole library folder.
+- Edit Tags: a save no longer sets off a recalculation of the whole gallery while an earlier change is still being worked in.
+- Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
+- Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
+- Covers: the first automatic search after a start no longer loses seconds of its search time to preparing the secure connection.
+- Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.
+- Covers: an album folder without a picture takes the front cover from its "Scans" folder when that picture is nearly square. Albums whose files did not change get it with the next Full Rescan.
+- Start: old album exclusions are looked up directly. Before, every album was read for them.
+- Android: an app update that Android saved under another name installs, and an unfinished download left behind is removed.
+- Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
+
+## 0.12.229 - 2026-12-27
+
+- Phones: the header's title and the line under it stand in the same place on every screen.
+
+## 0.12.228 - 2026-12-27
+
+- Full rescan: the scan lets pages and presses go first while it loads the stored files, groups them into albums and saves what it found. Before, a small request could wait about a second for it. A few single waits of up to about six tenths of a second remain in each rescan.
+- Covers: a cover you choose while the app is saving an automatic one for the same album stays. Before, the automatic one could replace it.
+- Full rescan in the separate background worker: the scan steps aside for pages again and reads the stored files once.
+- Full rescan in the separate background worker: the app knows that a scan has ended also when the worker's message about it does not arrive, and galleries and searches no longer take over part of the scan's work while it runs.
+- Tests: the time a small request takes during a full rescan now has limits of its own, one set for each step of the scan.
+
+## 0.12.227 - 2026-12-26
+
+- Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.
+- Edit Tags: when a write stops in the middle of a file, nothing more is written into that file. The message names it and asks you to check that it still plays; the other files are put back.
+- Edit Tags: the same holds after the app was stopped during a save. A file that may be only half written is left alone at the next start, and Log History says why. A file another program changed in between is left alone and named too.
+- Full rescan: the list of stored files is read page by page through its index. Before, every page read all files of the library's folders.
+- Full rescan in the separate background worker: closing the app while the scan groups the stored files into albums no longer waits until all of them are grouped.
+- Saves and galleries that touch hundreds of artist names look up their aliases faster.
+- Log: a wait for the library's write lock names the work that waited.
+- Tests: a tap in the Android tests can no longer turn into a long press.
+
+## 0.12.226 - 2026-12-26
+
+- Saved library: a page opened from the saved copy now always has the script that says "Offline" and refuses edits, also when the browser cannot load it. An artist never opened before says by name that it cannot load; before, the saved library could show in its place.
+- Saved library: a page from the saved copy accepts no edits until that script runs. If it never runs, the page stays read-only and shows the Offline line.
+- Pages saved before this update get the script in the background, so opening the library takes no longer than before.
+- On a server that takes longer than ten seconds to answer, the older picture of a cover still shows first.
+
+## 0.12.225 - 2026-12-26
+
+- Covers: after a cover is saved, a page loads only that album again and puts the new cover on its card and in Album Details, also in another tab or on another device. Before, it loaded the whole gallery view. Whatever the page cannot place for certain still loads the view.
+- Player: a page reloaded right after a pause keeps its Play button and plays on from the same place. Before, it could show "Playing in another tab" over its own song.
+- Problematic Files: an album whose problem has changed since the list loaded is shown under its new problem. Before, that list could say "Nothing found."
+- Moving generated previews to another folder no longer reads more and more of the preview list as it goes on after an earlier, smaller move.
+- Tests: a page test no longer waits up to four minutes for a browser that has already closed.
+
 ## 0.12.224 - 2026-12-26
 
 - Players: the player bar and the compact player load the small cover instead of the original, so a song with a very large cover no longer costs a big download and a big picture in a small box.

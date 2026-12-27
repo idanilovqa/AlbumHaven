@@ -4012,8 +4012,12 @@ for (const [stage, text, extra = {}] of [
   ['persistence', 'Failed to edit tags.'],
   ['media_missing', "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed.", { failed_file_count: 1 }],
   ['media_missing', "Save failed: 2 files' tags couldn't be saved because the files are missing, so no tags were changed.", { failed_file_count: 2 }],
+  ['media_unfinished', 'Tags were not saved. The app could not finish writing 1 file: “First”. Check that it still plays.',
+    { edit_outcome: 'recovery_pending', unfinished_tracks: [{ title: 'First', file_name: '01.mp3' }] }],
+  ['media_unfinished', 'Tags were not saved. The app could not finish writing 2 files: “First”, “02.mp3”. Check that they still play.',
+    { edit_outcome: 'recovery_pending', unfinished_tracks: [{ title: 'First', file_name: '01.mp3' }, { title: '', file_name: '02.mp3' }] }],
 ]) {
-test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why${extra.failed_file_count ? ` (${extra.failed_file_count})` : ''}`, async () => {
+test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why${extra.failed_file_count || extra.unfinished_tracks ? ` (${extra.failed_file_count || extra.unfinished_tracks.length})` : ''}`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Track.flac';
   const album = {
     key: 'artist::album::2000',

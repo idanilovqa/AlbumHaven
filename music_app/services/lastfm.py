@@ -261,6 +261,9 @@ def _lastfm_error_from_parsed_body(body: bytes, *, fallback: str, http_status: i
     return LastfmError(message, retryable=retryable_http_error)
 
 
+_CONTROL_CHARACTERS = bytes(code for code in range(32) if code not in (9, 10, 13))
+
+
 def _post_lastfm(config: dict[str, Any], method: str, params: dict[str, Any]) -> ET.Element:
     api_key = str(config.get("LASTFM_API_KEY") or "").strip()
     api_secret = str(config.get("LASTFM_API_SECRET") or "").strip()
@@ -322,7 +325,10 @@ def _post_lastfm(config: dict[str, Any], method: str, params: dict[str, Any]) ->
             error_kind="network_error",
         ) from exc
     try:
-        root = ET.fromstring(body)
+        # Some names on Last.fm hold control characters, which no XML may: one would lose the whole answer. A
+        # search's answer names elements by a prefix it does not declare.
+        root = ET.fromstring(body.translate(None, _CONTROL_CHARACTERS).replace(b"<opensearch:", b"<").replace(
+            b"</opensearch:", b"</"))
     except ET.ParseError as exc:
         raise _lastfm_error_from_body(
             body,

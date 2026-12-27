@@ -423,6 +423,8 @@ let playerTrackSelectionToken = 0;
 // As long as the app's bridge waits for an answer: a start with no sound by then has timed out.
 const PLAYER_START_TIMEOUT_MS = 15000;
 let pendingPlayerStart = null;
+// Where a Play that starts its song afresh will start it, while it waits for the server: a seek moves it.
+let pendingFreshStart = null;
 
 // From the press until the song sounds, its start fails or times out, or a later action replaces it.
 function isPlayerStartPending(path) {
@@ -1102,6 +1104,10 @@ function setLoopPlaybackHead(value) {
 
 function setPlayerPlaybackHead(value, options = {}) {
   const next = Math.max(0, Number(value) || 0);
+  if (pendingFreshStart?.selectionToken === playerTrackSelectionToken) pendingFreshStart.seconds = next;
+  // A restored song that never opened, its Play having failed too: the next Play starts at the sought place.
+  const { restoredPlace, current } = state.player;
+  if (restoredPlace && restoredPlace.path === current?.path) restoredPlace.seconds = next;
   const playback = getPlayerPlaybackSnapshot();
   const shouldResumeSegment = !playback.paused;
   closeListenSegment();
@@ -1199,6 +1205,14 @@ function togglePlayerPlayback(options = {}) {
     const startsAfresh = playback.mode === 'stopped'
       || (typeof streamingPlaybackOpened === 'function' && !streamingPlaybackOpened());
     const selectionToken = ++playerTrackSelectionToken;
+    // Before its restored stream opens, the engine does not know the song's place yet: the restore does. Both are read
+    // at the press: that stream may open, and the restore forget the place, while the press waits for the server.
+    const restored = state.player.restoredPlace?.path === track?.path ? state.player.restoredPlace : null;
+    const listenStart = {
+      selectionToken,
+      seconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
+    };
+    pendingFreshStart = startsAfresh ? listenStart : null;
     clearSelectedTrack();
     Promise.resolve().then(async () => {
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -1232,12 +1246,9 @@ function togglePlayerPlayback(options = {}) {
           await attachCuePlaybackRef(track);
           if (track !== state.player.current || selectionToken !== playerTrackSelectionToken) return false;
         }
-        // Before its restored stream opens, the engine does not know the song's place yet: the restore does.
-        const restored = state.player.restoredPlace?.path === track.path ? state.player.restoredPlace : null;
         state.player.restoredPlace = null;
-        return Boolean(await startStreamingTrack(track, {
-          startSeconds: playback.ended ? 0 : (Number(playback.currentTime) || Number(restored?.seconds) || 0),
-        }));
+        pendingFreshStart = null;
+        return Boolean(await startStreamingTrack(track, { startSeconds: listenStart.seconds }));
       }
       if (playback.ended && typeof seekStreamingPlayback === 'function') await seekStreamingPlayback(0);
       if (selectionToken !== playerTrackSelectionToken) return false;
@@ -1249,10 +1260,7 @@ function togglePlayerPlayback(options = {}) {
       return resumeStreamingPlayback(null, null, null, sayItPlays);
     }).then((resumed) => {
       if (resumed === false || selectionToken !== playerTrackSelectionToken) return;
-      beginStreamingPlayerListenSession(
-        state.player.current,
-        playback.ended ? 0 : (Number(playback.currentTime) || 0),
-      );
+      beginStreamingPlayerListenSession(state.player.current, listenStart.seconds);
       updatePlayerUi();
       const focusedNow = typeof document !== 'undefined' ? document.activeElement : null;
       if (focusTimelineOnResume && (!focusedNow || focusedNow === focusedAtPress || focusedNow === document.body)) {

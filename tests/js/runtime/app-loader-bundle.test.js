@@ -106,6 +106,8 @@ const expectedRuntimeOrder = [
   'cover-lookup-notification-helpers.js',
   'appearance-backgrounds-bridge.js',
   'problematic-files-virtual-list.js',
+  'floating-window.js',
+  'lastfm-matches.js',
   'android-settings.js',
   'utility-renderers-and-actions.js',
   'utility-loop-playback.js',

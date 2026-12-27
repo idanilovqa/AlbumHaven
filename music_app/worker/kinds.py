@@ -20,9 +20,15 @@ from music_app.services.lastfm_catalogue_refresh import run_schedule_job as run_
 from music_app.services.lastfm_fingerprints import FINGERPRINT_JOB_KIND as LASTFM_FINGERPRINT_JOB_KIND
 from music_app.services.lastfm_fingerprints import run_fingerprint_job as run_lastfm_fingerprint_job
 from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
+from music_app.services.lastfm_history_import import LENGTHS_JOB_KIND as LASTFM_LENGTHS_JOB_KIND
 from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
+from music_app.services.lastfm_history_import import run_lengths_job as run_lastfm_lengths_job
+from music_app.services.lastfm_history_import import run_match_job as run_lastfm_match_job
 from music_app.services.lastfm_love_sync import LOVE_SEND_JOB_KIND as LASTFM_LOVE_SEND_JOB_KIND
 from music_app.services.lastfm_love_sync import run_love_send_job as run_lastfm_love_send_job
+from music_app.services.lastfm_matches import MATCH_JOB_KIND as LASTFM_MATCH_JOB_KIND
+from music_app.services.lastfm_catalogue_refresh import SONG_JOB_KIND as LASTFM_SONG_JOB_KIND
+from music_app.services.lastfm_song_lookup import run_song_lookup_job as run_lastfm_song_lookup_job
 from music_app.services.lastfm_retry import CHECK_JOB_KIND as LASTFM_CHECK_JOB_KIND
 from music_app.services.lastfm_retry import SUBMIT_JOB_KIND as LASTFM_SUBMIT_JOB_KIND
 from music_app.services.lastfm_retry import run_check_job as run_lastfm_check_job
@@ -106,12 +112,16 @@ def register(registry: Registry) -> None:
     # The import of an account's Last.fm history and loved songs: page by page from its state row, so a stopped or
     # failed run continues; each finished run queues the next one half an hour later.
     registry.add_kind(JobKind(LASTFM_IMPORT_JOB_KIND, "integrations", run_lastfm_import_job))
+    # A song chosen by hand for a Last.fm name: only its artist's plays are matched again.
+    registry.add_kind(JobKind(LASTFM_MATCH_JOB_KIND, "integrations", run_lastfm_match_job))
     # The Last.fm catalogue: the schedule that decides which artist pages are due (it queues its own next run), and
-    # the read of one page with its similar artists' totals. Off without a Last.fm key. On the maintenance lane, so
-    # a long pass over the library never keeps scrobbles, imports or love changes waiting.
-    registry.add_service(HostedService("lastfm-catalogue", "maintenance", _lastfm_catalogue_schedule))
-    registry.add_kind(JobKind(LASTFM_SCHEDULE_JOB_KIND, "maintenance", run_lastfm_schedule_job))
-    registry.add_kind(JobKind(LASTFM_PAGE_JOB_KIND, "maintenance", run_lastfm_page_job))
+    # the read of one page with its similar artists' totals, and the lookup of songs no page lists. Off without a
+    # Last.fm key. On a lane of its own: it always has work, and neither waits for other owners nor holds them up.
+    registry.add_service(HostedService("lastfm-catalogue", "lastfm", _lastfm_catalogue_schedule))
+    registry.add_kind(JobKind(LASTFM_SCHEDULE_JOB_KIND, "lastfm", run_lastfm_schedule_job))
+    registry.add_kind(JobKind(LASTFM_PAGE_JOB_KIND, "lastfm", run_lastfm_page_job))
+    registry.add_kind(JobKind(LASTFM_SONG_JOB_KIND, "lastfm", run_lastfm_song_lookup_job))
+    registry.add_kind(JobKind(LASTFM_LENGTHS_JOB_KIND, "lastfm", run_lastfm_lengths_job))
     # The sound of songs whose title repeats under one artist, so copies of one recording are told from other takes:
     # a few files at a time, after everything else on its lane, in the worker process only.
     registry.add_service(HostedService("lastfm-fingerprints", "maintenance", _lastfm_fingerprints))

@@ -154,6 +154,16 @@ def test_malformed_xml_is_wrapped_as_retryable_provider_error(
     assert "Malformed XML" in str(caught.value)
 
 
+@pytest.mark.lastfm_loopback_transport(provider_fixture="fixture_owned_lastfm_provider")
+def test_a_control_character_in_a_name_does_not_lose_the_answer(
+    fixture_owned_lastfm_provider, allow_lastfm_loopback_transport
+):
+    fixture_owned_lastfm_provider["responses"].append(
+        (200, b'<lfm status="ok"><track><name>Evening\x02 Lan\tterns</name></track></lfm>'))
+    answer = lastfm._post_lastfm(_config(allow_lastfm_loopback_transport), "track.getInfo", {"track": "Evening"})
+    assert answer.findtext("track/name") == "Evening Lan\tterns"
+
+
 @pytest.mark.parametrize(
     ("status", "body", "retryable"),
     [

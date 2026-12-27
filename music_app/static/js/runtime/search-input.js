@@ -4,6 +4,16 @@ function updateSearchClearAction(input) {
   if (input?.id === 'search-input' && typeof syncMobileSearchQueryIndicator === 'function') syncMobileSearchQueryIndicator();
 }
 
+// The shared search field for markup a script draws (partials/search-input.html, in the page's template).
+function searchInputHtml(id, label) {
+  const field = document.getElementById('search-input-template').content.firstElementChild.cloneNode(true);
+  const input = field.querySelector('input');
+  input.id = id;
+  input.placeholder = label;
+  input.setAttribute('aria-label', label);
+  return field.outerHTML;
+}
+
 document.addEventListener('input', (event) => {
   if (event.target?.matches?.('.search-field input[type="search"]')) {
     updateSearchClearAction(event.target);

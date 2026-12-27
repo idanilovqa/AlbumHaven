@@ -518,6 +518,18 @@ function refreshLastfmNumbers(albumKeys) {
   }
 }
 
+// The artist or album just opened is brought up to date from Last.fm in the background; its new numbers arrive as a live
+// event. Drawing the same place again is no visit.
+const lastfmVisits = { artist: '', album_id: 0 };
+
+function noteLastfmVisit(kind, value) {
+  if (lastfmVisits[kind] === value) return;
+  lastfmVisits[kind] = value;
+  if (!value || !galleryListens.available || !showsTrackListens()) return;
+  // Without an answer the stored numbers stay; the background schedule reads the artist in its turn.
+  fetch('/lastfm-listens/visit', preferenceRequest({ [kind]: value })).catch(() => {});
+}
+
 async function loadGalleryListens() {
   galleryListens.timer = null;
   const asked = [...galleryListens.wanted].slice(0, GALLERY_LISTENS_MOST_KEYS);

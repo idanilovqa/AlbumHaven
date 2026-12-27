@@ -166,7 +166,13 @@ class Lane:
                 self.wake.wait(runner.poll_seconds)
                 self.wake.clear()
                 continue
-            self._run_job(job)
+            try:
+                self._run_job(job)
+            except Exception:
+                # The job's end could not be stored (Postgres out of reach). Its lease runs out and it runs again;
+                # the lane goes on, or its jobs would wait for the next start.
+                runner.logger.warning("Background job kind=%s id=%s could not be closed.", job.kind, job.id, exc_info=True)
+                self.wake.wait(runner.poll_seconds)
         self.state = "stopped"
 
     def _run_job(self, job: Job) -> None:
@@ -238,6 +244,7 @@ class BackgroundRunner:
         instances: WorkerInstances,
         listen: Callable[["BackgroundRunner"], object] | None = None,
         announcements: Mapping[str, Callable[[dict], None]] | None = None,
+        status_check: Callable[[], None] | None = None,
         logger: logging.Logger | None = None,
         poll_seconds: float = POLL_SECONDS,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
@@ -264,6 +271,7 @@ class BackgroundRunner:
         # What this process does when the worker announces a committed change (`announce_to_web`): kind -> handler.
         self.announcements = dict(announcements or {})
         self._announcement_parts = PartAssembler()
+        self._status_check = status_check  # at each heartbeat: what an announcement that never came would have said
         self._listen = listen
         self._listener = None
         self._maintenance: threading.Thread | None = None
@@ -405,6 +413,11 @@ class BackgroundRunner:
             except Exception:
                 self.logger.warning("Background runner heartbeat failed.", exc_info=True)
             self._check_version_skew()
+            if self._status_check is not None:
+                try:
+                    self._status_check()
+                except Exception:
+                    self.logger.warning("The shown background state could not be checked.", exc_info=True)
             if self._announcement_parts.drop_stale():
                 self.logger.warning("A background announcement arrived incomplete and was not applied.")
             if time.monotonic() < next_maintenance:

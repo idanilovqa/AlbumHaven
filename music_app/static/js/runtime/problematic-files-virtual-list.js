@@ -35,6 +35,9 @@
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
+    // Rows of different heights (a table whose names wrap): each mounted row is measured, so the spacers hold the
+    // height it had. `rowStride` stands for the rows not mounted yet.
+    measureRows = false,
   }) {
     if (!list || typeof renderRow !== 'function') {
       throw new TypeError('Problematic Files virtualization requires a list and row renderer.');
@@ -73,6 +76,42 @@
     const scrollTarget = scrollsItself ? list : list.ownerDocument;
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
+    const rowHeights = new Map();
+    let measuredWidth = 0;
+    const measureMountedRows = () => {
+      if (!measureRows) return;
+      if (measuredWidth !== list.clientWidth) rowHeights.clear();
+      measuredWidth = list.clientWidth;
+      for (const [key, row] of mountedRows) {
+        const { height } = row.getBoundingClientRect();
+        if (height > 0) rowHeights.set(key, height);
+      }
+    };
+    const rowsSize = (from, to, stride) => (measureRows
+      ? items.slice(from, to).reduce((size, item) => size + (rowHeights.get(String(item.key)) || stride), 0)
+      : (to - from) * stride);
+    // The rows to mount for what is on screen, and how many the list wants loaded.
+    const windowOf = ({ offset, viewport, stride }) => {
+      if (!measureRows) {
+        return {
+          range: calculateRange({ count: items.length, offset, viewport, stride, overscan }),
+          wanted: readAheadExtent({ offset, viewport, stride, overscan }),
+        };
+      }
+      let first = 0;
+      let top = 0;
+      const height = (index) => rowsSize(index, index + 1, stride);
+      while (first < items.length && top + height(first) <= offset) { top += height(first); first += 1; }
+      let last = first;
+      while (last < items.length && top < offset + viewport) { top += height(last); last += 1; }
+      // Past the loaded rows the list still wants the ones on screen there.
+      const beyond = Math.max(0, Math.ceil((offset + viewport - top) / stride));
+      const visibleCount = Math.max(1, Math.ceil(Math.max(1, viewport) / stride));
+      return {
+        range: { start: clamp(first - overscan, 0, items.length), end: clamp(last + overscan, 0, items.length) },
+        wanted: last + beyond + Math.max(overscan, visibleCount * 4),
+      };
+    };
     const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
@@ -96,15 +135,10 @@
       if (disposed) return;
       const stride = getStride();
       const { offset, viewport } = readViewport();
-      const range = calculateRange({
-        count: items.length,
-        offset,
-        viewport,
-        stride,
-        overscan,
-      });
-      const beforeSize = range.start * stride;
-      const afterSize = (items.length - range.end) * stride;
+      measureMountedRows();
+      const { range, wanted } = windowOf({ offset, viewport, stride });
+      const beforeSize = rowsSize(0, range.start, stride);
+      const afterSize = rowsSize(range.end, items.length, stride);
       const dimension = horizontal ? 'width' : 'height';
       const visibleItems = items.slice(range.start, range.end);
       const keys = new Set(visibleItems.map((item) => String(item.key)));
@@ -156,7 +190,8 @@
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
       if (remeasures > 0) {
-        const settled = calculateRange({ count: items.length, ...readViewport(), stride, overscan });
+        measureMountedRows();
+        const { range: settled } = windowOf({ ...readViewport(), stride });
         if (settled.start !== range.start || settled.end !== range.end) {
           renderPass(remeasures - 1);
           return;
@@ -164,7 +199,7 @@
       }
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      if (items.length && items.length <= wanted) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -187,7 +222,7 @@
       if (!scrollsItself) {
         // Mount the row's window, then let the page bring the row into view.
         if (!mountedRows.has(String(key))) {
-          forcedOffset = index * stride;
+          forcedOffset = rowsSize(0, index, stride);
           renderNow();
           forcedOffset = null;
         }
@@ -196,8 +231,8 @@
         return;
       }
       const { offset: current, viewport } = readViewport();
-      const start = index * stride;
-      const end = start + stride;
+      const start = rowsSize(0, index, stride);
+      const end = start + rowsSize(index, index + 1, stride);
       let next = current;
       if (start < current) next = start;
       else if (end > current + viewport) next = Math.max(0, end - viewport);

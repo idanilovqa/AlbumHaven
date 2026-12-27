@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from music_app.services.scrobble_matching import LocalSong, title_key
-from music_app.services.lastfm_popularity import SCORE_REFERENCE, Move, Plays, moved_albums, score, track_plays
+from music_app.services.lastfm_popularity import SCORE_REFERENCE, Plays, score, track_plays
 
 
 def _song(song_id, album_id, album, title, length=240.0, number=1):
@@ -30,10 +30,10 @@ def test_a_title_of_several_recordings_is_divided_by_the_listeners_own_plays():
     assert found == {1: Plays(750, estimated=True), 2: Plays(250, estimated=True)}
 
 
-def test_an_albums_labelled_bonus_disc_takes_no_part_of_the_songs_plays():
+def test_an_albums_labelled_bonus_disc_shows_the_titles_plays_and_takes_no_part_of_them():
     songs = [_song(1, 10, "First", "Harbour"),
              replace(_song(2, 10, "First", "Harbour", 410.0), folder="CD2 (instrumental)")]
-    assert track_plays(songs, _items(Harbour=1000), {}, {}) == {1: Plays(1000)}
+    assert track_plays(songs, _items(Harbour=1000), {}, {}) == {1: Plays(1000), 2: Plays(1000, estimated=True)}
 
 
 def test_without_own_plays_the_albums_plays_divide_it_and_equal_parts_are_the_last_resort():
@@ -53,18 +53,3 @@ def test_the_score_runs_from_0_to_100_on_a_fixed_curve(kind):
     reference = SCORE_REFERENCE[kind]
     assert [score(kind, plays) for plays in (0, reference, reference * 10)] == [0, 100, 100]
     assert 0 < score(kind, 1000) < score(kind, 100_000) < 100
-
-
-def test_a_title_moves_to_its_one_other_owner_and_copies_of_it_count_once():
-    titles = {1: "together", 2: "together", 3: "alone", 4: "unlisted"}
-    moved = moved_albums(7, titles, {1: 8, 2: 8, 3: 7, 4: 8}, {"together": 300, "alone": 600})
-    assert moved == {1: Move(8, 300, counted=True), 2: Move(8, 300, counted=False)}
-
-
-@pytest.mark.parametrize("owners", [{1: 7, 2: 8}, {1: 8, 2: 9}], ids=["both artists have it", "two others have it"])
-def test_a_title_with_more_than_one_owner_stays_where_last_fm_lists_it(owners):
-    assert moved_albums(7, {1: "live", 2: "live"}, owners, {"live": 300}) == {}
-
-
-def test_an_album_without_an_artist_moves_nothing():
-    assert moved_albums(7, {1: "live"}, {1: None}, {"live": 300}) == {}

@@ -76,6 +76,13 @@ class WorkerScanControl:
     def __init__(self, config: Mapping[str, object], logger: Any = None):
         self.config = config
         self.logger = logger or _LOGGER
+        self.queued_job: int | None = 0  # the scan web queued last; None while it is being queued
+
+    def latest_scan(self) -> dict[str, object] | None:
+        """The running, else a waiting, else the newest finished scan job (one read by kind)."""
+        from music_app.worker import job_store
+
+        return job_store(self.config).latest_keyed_job(SCAN_JOB_KIND, "")
 
     def scan_worker_running(self) -> bool:
         """Whether a live worker runs the scan lane (one bounded read of `ops.worker_instances`)."""
@@ -101,6 +108,50 @@ class WorkerScanControl:
         from music_app.worker import job_store
 
         return job_store(self.config).cancel_kind(SCAN_JOB_KIND, keep_waiting=(_ROOT_CHANGE_KEY,))
+
+
+def scan_status_check(library_state: dict[str, object], cache_lock: threading.Lock, logger: Any = None) -> Callable[[], None]:
+    """Web's check that a scan it shows as running still has its job (worker mode; the web runner's heartbeat).
+
+    A scan's end reaches web as an announcement, and none comes when the worker dies, the job fails before its scan
+    begins, or web's listener was reconnecting. The job's row then says how the scan ended. A job with no living
+    scan worker at two checks in a row counts as ended too; once a worker takes it up again, its announcements show
+    it running again. Nothing is read while no scan shows as running."""
+    logger = logger or _LOGGER
+    missed = {"checks": 0}
+
+    def check() -> None:
+        control = library_state.get(SCAN_RUNS_IN_WORKER_KEY)
+        if control is None:
+            return
+        with cache_lock:
+            queued = control.queued_job
+            if not library_state.get("scan_in_progress") or queued is None:
+                missed["checks"] = 0
+                return
+        job = control.latest_scan() or {}
+        state = str(job.get("state") or "")
+        if state in ("queued", "running", "retry_wait"):
+            missed["checks"] = 0 if control.scan_worker_running() else missed["checks"] + 1
+            if missed["checks"] < 2:
+                return
+            outcome, error = "failed", "The background worker stopped before the scan finished."
+        elif state in ("succeeded", "cancelled"):
+            outcome, error = {"succeeded": "completed"}.get(state, state), None
+        else:
+            outcome, error = "failed", "The scan stopped before it finished."
+        with cache_lock:
+            if control.queued_job != queued or not library_state.get("scan_in_progress"):
+                return  # it ended, or another scan started, while the row was read
+            library_state.update({
+                "scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle", "scan_outcome": outcome,
+                "scan_current_path": "", "last_error": error,
+            })
+        missed["checks"] = 0
+        logger.warning("The library scan ended without telling the server: job=%s state=%s error=%s",
+                       job.get("id"), state or "none", job.get("last_error"))
+
+    return check
 
 
 def web_announcements(library_state: dict[str, object], config: Mapping[str, object],
@@ -216,12 +267,15 @@ _KEPT_ACROSS_SCANS = ("covers_", "cover_", "_watcher_cover_", "_scan_cover_", "p
 
 def _hydrated_library_state(config: dict[str, object], logger: Any) -> dict[str, object]:
     """The worker's library state with the library loaded from Postgres for this scan. Each job loads it again,
-    so saves and watcher changes web published since the last scan are in it (one load beside the scan's own
-    whole-library walk); the load is swapped in under the lock, so a cover run sees the old or the new one."""
+    so saves and watcher changes web published since the last scan are in it (the scan reads it again only if
+    something was published meanwhile); the load is swapped in under the lock, so a cover run sees the old or the
+    new one."""
+    from music_app.services.scan_state import LOADED_REVISIONS_KEY, stored_library_revisions
     from music_app.services.state import _CACHE_LOCK, empty_library_state, hydrate_library_state_for_config
     from music_app.services.worker_library import worker_library_state
 
     loaded = empty_library_state()
+    loaded[LOADED_REVISIONS_KEY] = stored_library_revisions(config)  # before the load, so a later change shows
     hydrate_library_state_for_config(loaded, config, ensure_relations=False, validate_cache=False)
     logger.info("Worker scan loaded the library files=%s albums=%s",
                 len(loaded.get("file_cache") or {}), len(loaded.get("albums") or []))
@@ -247,7 +301,8 @@ def run_scan_job(context: Any) -> None:
     from music_app.services.scan_cache_persistence import ScanCacheReadStopped, stoppable_snapshot_read
 
     try:
-        # The load reads the whole scan cache in pages; a stopping worker does not wait for the rest of them.
+        # The load reads the whole scan cache in pages and groups it into albums; a stopping worker waits for
+        # the rest of neither.
         with stoppable_snapshot_read(context.stop_requested):
             library_state = _hydrated_library_state(config, logger)
     except ScanCacheReadStopped:

@@ -461,6 +461,7 @@ async function run() {
         title: rawTitle,
         displayTitle: 'Track Two',
         artist: 'Artist Alpha feat. Guest Singer',
+        albumArtist: 'Artist Alpha',
         album: 'Album Alpha',
         coverRef: '',
         trackNumber: '2',
@@ -480,7 +481,21 @@ async function run() {
 
     assert.equal(context.buildNowPlayingPayload(scrobbleSession.track, scrobbleSession).title, rawTitle);
     assert.equal(await context.maybeScrobbleListenSession(scrobbleSession), true);
-    assert.equal(JSON.parse(fetchCalls[0][1].body).title, rawTitle);
+    const sent = JSON.parse(fetchCalls[0][1].body);
+    assert.deepEqual([sent.title, sent.artist, sent.album_artist],
+      [rawTitle, 'Artist Alpha feat. Guest Singer', 'Artist Alpha']);
+  }
+
+  {
+    // A guest's song goes out under the album's own artist, from the song itself and from its listen.
+    const { context } = loadHelper();
+    const track = { path: 'song.flac', title: 'Song', artist: 'Guest', albumArtist: 'Band', album: 'Album' };
+    context.startListenSession(track);
+    const session = context.state.player.listenSession;
+    for (const song of [track, session.track]) {
+      const payload = context.buildNowPlayingPayload(song, session);
+      assert.deepEqual([payload.artist, payload.album_artist], ['Guest', 'Band']);
+    }
   }
 
   {

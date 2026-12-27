@@ -10,6 +10,7 @@ import {
   stageFilesVerifiedAlbumAndExceptionIntent,
 } from '../helpers/tagEditIntentHelpers.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+import { rescanForNextCase } from '../helpers/libraryForNextCase.js';
 
 test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
@@ -209,9 +210,7 @@ test('FTC-TAGS-005 keeps a failed physical tag write visible and records it in L
     expect(stored.snapshot).toBeTruthy();
   });
   } finally {
-    await galleryActions.goto('/?surface=albums');
-    await galleryActions.waitForGalleryReady();
-    await appBarActions.triggerFullRescanAndWait();
+    await rescanForNextCase({ galleryActions, appBarActions });
   }
 });
 

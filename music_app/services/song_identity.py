@@ -42,7 +42,7 @@ _FOLDED = [(re.compile(pattern), plain) for pattern, plain in (
     (r"(\w)\1+", r"\1"))]
 _MOVEMENT = re.compile(r"^[ivxlc]+ |^\d+ |\b(?:allegro|adagio|andante|largo|presto|allegretto|vivace|moderato|finale)\b")
 # Words a title gains or loses without becoming another title.
-_LITTLE_WORDS = frozenset("the a an o oh".split())
+LITTLE_WORDS = frozenset("the a an o oh".split())
 # What a title says beside its name about the version: "(Radio Edit)", " - Live", "[feat. Somebody]".
 _VERSION_NOTE = re.compile(
     r"\s*(?:[(\[][^)\]]*\b{0}\b[^)\]]*[)\]]|\s-\s[^-]*\b{0}\b[^-]*$)".format(
@@ -107,19 +107,25 @@ def same_artist(left: str, right: str) -> bool:
                for one in names[0] for other in names[1])
 
 
+def credited_artists(name: str) -> tuple[str, ...]:
+    """The artists a joint credit names; none for a single one."""
+    parts = tuple(dict.fromkeys(part.strip() for part in _JOINT.split(name) if part and len(part.strip()) > 1))
+    return parts if len(parts) > 1 or parts != (name.strip(),) else ()
+
+
 @lru_cache(maxsize=262144)
 def title_words(title: str) -> str:
     """A title without what varies in writing it: little words, "Mr." for "Mister", one letter for another of its
     alphabet. Another word, even one letter away, is another title: "Fight" is not "Flight"."""
     words = plain_words(title_key(title.translate(_ONE_LETTER)))
-    return " ".join(spelling(word) for word in words if word not in _LITTLE_WORDS)
+    return " ".join(spelling(word) for word in words if word not in LITTLE_WORDS)
 
 
 @lru_cache(maxsize=262144)
 def song_name(title: str) -> str:
     """The words that name the song in any version of it; empty for a name that many pieces share."""
     bare = _VERSION_NOTE.sub("", title).strip()
-    telling = [word for word in title_key(bare).split() if word not in _LITTLE_WORDS and not word.isdigit()]
+    telling = [word for word in title_key(bare).split() if word not in LITTLE_WORDS and not word.isdigit()]
     return "" if _MOVEMENT.search(title_key(bare)) or _COMMON_NAMES.issuperset(telling) else title_words(bare)
 
 
@@ -392,6 +398,16 @@ def _loosely_titled(sent: str, title: str, lasted: bool) -> bool:
         pairs += [(_BESIDE_TITLE.sub("", sent), _BESIDE_TITLE.sub("", title)), (sent, title.rpartition(" - ")[2])]
     return any(_nearly_titled(title_key(one), title_key(other), lasted) for one, other in dict.fromkeys(pairs)
                if one.strip() and other.strip() and (other == title or not _MOVEMENT.search(title_key(other))))
+
+
+def title_likeness(left: str, right: str) -> int:
+    """2: the titles share a name and tell of one version; 1: they are nearly spelled alike or one holds the other;
+    0: two songs, or two versions (live, remix) of one."""
+    if recording_marks(left, "") != recording_marks(right, ""):
+        return 0
+    if title_words(left) == title_words(right) or set(_title_names(left)) & set(_title_names(right)):
+        return 2
+    return int(_loosely_titled(left, right, False) or _loosely_titled(right, left, False))
 
 
 def _numbers_agree(left: str, right: str) -> bool:

@@ -79,8 +79,8 @@ export class MobileLoopsPage extends MobilePolishPage {
       expect(card.whiteSpace).toBe('nowrap');
     }
     const cover = await this.page.locator('#mobile-loop-page-cover').boundingBox();
-    expect(cover.width).toBe(56);
-    expect(cover.height).toBe(56);
+    expect(cover.width).toBe(40);
+    expect(cover.height).toBe(40);
     expect(await this.hasNoHorizontalOverflow()).toBe(true);
   }
 

@@ -30,6 +30,7 @@ from music_app.routes.playback_control_asgi import (
 )
 from music_app.services.lastfm import get_saved_lastfm_session, get_lastfm_total_scrobbles
 from music_app.services.lastfm_listens import MOST_KEYS, read_gallery_listens
+from music_app.services.lastfm_visits import note_visit
 
 from music_app.routes.api_loop_helpers import (
     parse_pitch_semitones,
@@ -59,6 +60,7 @@ from music_app.services.lastfm import (
     scrobble_track,
     update_now_playing,
 )
+from music_app.services import lastfm_matches
 from music_app.services.lastfm_history_import import (
     history_import_status, request_history_import, resume_after_connecting, set_unlove_removed,
 )
@@ -597,6 +599,81 @@ async def utilities_lastfm_history_import(request: Request) -> JSONResponse:
         )
     status = await run_in_threadpool(history_import_status, config, scope.account_id)
     return JSONResponse({"ok": True, **status, "can_import": True})
+
+
+def _may_choose_matches(request: Request) -> bool:
+    action = "integration.lastfm.history.import"
+    return allowed_actions_for_request(request, (action,)).allows(action)
+
+
+@router.get("/utilities/lastfm/matches/summary")
+async def utilities_lastfm_matches_summary(request: Request) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    numbers = await run_in_threadpool(lastfm_matches.summary, _app_config(request), scope.account_id)
+    return JSONResponse({**numbers, "can_choose": _may_choose_matches(request)})
+
+
+@router.get("/utilities/lastfm/matches")
+async def utilities_lastfm_matches(request: Request) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    query = request.query_params
+    try:
+        page = await run_in_threadpool(
+            lastfm_matches.matches_page, _app_config(request), scope.account_id, scope.library_id,
+            query.get("section", ""), q=query.get("q", "")[:200], after=query.get("after", ""))
+    except ValueError:
+        return JSONResponse({"error": "Unknown list."}, status_code=400)
+    return JSONResponse(page)
+
+
+@router.get("/utilities/lastfm/matches/{name_id}/songs")
+async def utilities_lastfm_match_songs(request: Request, name_id: int) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    found = await run_in_threadpool(
+        lastfm_matches.songs_for, _app_config(request), scope.account_id, scope.library_id, name_id,
+        request.query_params.get("q", "")[:200])
+    return JSONResponse(found) if found else JSONResponse({"error": _NO_SUCH_MATCH}, status_code=404)
+
+
+@router.put("/utilities/lastfm/matches/{name_id}/choice")
+async def utilities_lastfm_choose_match(request: Request, name_id: int) -> JSONResponse:
+    """The song the signed-in person chose for a Last.fm name; null says it is not in the library."""
+    payload = await _json_payload(request)
+    song_id = payload.get("song_id") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or "song_id" not in payload or not (
+            song_id is None or type(song_id) is int and 0 < song_id < 2**63):
+        return JSONResponse({"error": "Choose a song, or say that you do not have it."}, status_code=400)
+    return await _change_match(request, name_id, song_id=song_id)
+
+
+@router.delete("/utilities/lastfm/matches/{name_id}/choice")
+async def utilities_lastfm_take_match_back(request: Request, name_id: int) -> JSONResponse:
+    return await _change_match(request, name_id, song_id=None, undo=True)
+
+
+_NO_SUCH_MATCH = "This song is no longer in the list."
+
+
+async def _change_match(request: Request, name_id: int, *, song_id: int | None, undo: bool = False) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    try:
+        changed = await run_in_threadpool(
+            lastfm_matches.choose, _app_config(request), scope.account_id, scope.library_id, name_id, song_id, undo=undo)
+    except lastfm_matches.MatchRefused as refusal:
+        return JSONResponse({"error": str(refusal)}, status_code=409)
+    if changed is None:
+        return JSONResponse({"error": _NO_SUCH_MATCH}, status_code=404)
+    changed["summary"]["can_choose"] = True
+    return JSONResponse(changed)
+
+
+@router.get("/utilities/lastfm/missing-albums")
+async def utilities_lastfm_missing_albums(request: Request) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    query = request.query_params
+    return JSONResponse(await run_in_threadpool(
+        lastfm_matches.missing_albums_page, _app_config(request), scope.account_id, q=query.get("q", "")[:200],
+        after=query.get("after", "")))
 
 
 @router.post("/utilities/integrations/lastfm/scrobbles/submit")
@@ -1293,6 +1370,19 @@ def lastfm_listens_read(request: Request) -> JSONResponse:
     actor = request.state.current_actor
     return JSONResponse({"ok": True, **read_gallery_listens(
         _app_config(request), actor.current_library_id, album_ids, artists)})
+
+
+@router.post("/lastfm-listens/visit")
+async def lastfm_visit_write(request: Request) -> JSONResponse:
+    """Someone opened this artist or album: its Last.fm numbers are brought up to date in the background."""
+    payload = await _json_payload(request)
+    artist, album_id = (payload or {}).get("artist") or "", (payload or {}).get("album_id") or 0
+    if not isinstance(artist, str) or type(album_id) is not int or not 0 <= album_id < 2 ** 63 \
+            or bool(artist.strip()) == bool(album_id):
+        return _json_response(({"ok": False, "error": "A visit names an artist or an album."}, 400))
+    asked = await run_in_threadpool(note_visit, _app_config(request), request.state.current_actor.current_library_id,
+                                    artist=artist, album_id=album_id)
+    return JSONResponse({"ok": True, "asked": asked}, status_code=202)
 
 
 @router.get("/track-preferences")

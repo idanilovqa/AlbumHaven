@@ -1,6 +1,7 @@
 from __future__ import annotations
 from tests.py.cover_unit_safety import cover_unit_transports
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -95,7 +96,7 @@ def test_background_selection_skips_albums_recently_searched_without_a_match(mon
     cache = _CacheStub({
         key("Artist", "Recent miss", None, 2001): {"missing": True, "updated_at": 999_000.0, "minimum_cover_edge": edge},
         key("Artist", "Old miss", None, 2001): {
-            "missing": True, "updated_at": 1_000_000.0 - cover_refresh_jobs._NEGATIVE_CACHE_TTL_SECONDS - 1,
+            "missing": True, "updated_at": 1_000_000.0 - cover_refresh_jobs.miss_ttl_seconds({}) - 1,
             "minimum_cover_edge": edge,
         },
         key("Artist", "Stricter miss", None, 2001): {"missing": True, "updated_at": 999_000.0, "minimum_cover_edge": edge - 1},
@@ -246,6 +247,29 @@ def test_background_selection_passes_over_folders_that_are_not_one_album(tracks,
     jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
         file_cache=file_cache,
         cover_cache=None,
+        build_cover_jobs=lambda _file_cache: [job],
+        logger=SimpleNamespace(verbose=lambda *_args: None),
+        scan_generation=1,
+    )
+
+    assert (jobs == [job]) is searched
+
+
+@pytest.mark.parametrize("incomplete, age_hours, searched", [
+    (None, 11, False), (None, 13, False), ("timeout", 11, False), ("timeout", 13, True),
+    ("failure", 0.9, False), ("failure", 1.1, True),
+])
+def test_background_selection_believes_an_incomplete_miss_for_a_shorter_time(incomplete, age_hours, searched):
+    entry = {"updated_at": time.time() - age_hours * 3600, "missing": True,
+             "minimum_cover_edge": cover_refresh_jobs.automatic_cover_repair_minimum_edge()}
+    if incomplete:
+        entry["incomplete"] = incomplete
+    job = {"folder": "Music/Album", "needs_cover_fetch": True, "artist": "Artist", "album": "Album",
+           "track_paths": ["Music/Album/01.mp3"]}
+
+    jobs = cover_refresh_jobs.select_background_cover_refresh_jobs(
+        file_cache={"Music/Album/01.mp3": {"album": "Album"}},
+        cover_cache=SimpleNamespace(get_many=lambda keys: {key: entry for key in keys}),
         build_cover_jobs=lambda _file_cache: [job],
         logger=SimpleNamespace(verbose=lambda *_args: None),
         scan_generation=1,

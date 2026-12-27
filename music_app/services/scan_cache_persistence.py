@@ -104,28 +104,35 @@ ScanCacheSnapshot = tuple[dict[str, dict[str, object]], float, dict[str, object]
 _LOGGER = logging.getLogger(__name__)
 _APP_DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _SOURCE = "runtime_scan_cache"
-# A full rescan reads its file cache this many entries a page, stepping aside for requests between pages.
+# A full rescan reads its file cache this many entries a page, one statement each.
 _SNAPSHOT_PAGE_ROWS = 5_000
+# A page's rows become objects this many at a time, a few ms, and between two such steps requests in flight go
+# first, for this long at most: a request takes the interpreter many times for one answer, and against a page
+# converted in one piece it waited each time. The read holds its transaction open, so all its waits together are
+# never longer than the time it worked, and a little at its start: requests without a gap at most double it.
+_SNAPSHOT_STEP_ROWS = 100
+_SNAPSHOT_STEP_WAIT_SECONDS = 0.05
+_SNAPSHOT_FIRST_WAITS_SECONDS = 0.25
 
 
 class ScanCacheReadStopped(RuntimeError):
-    """The whole read of the scan cache was asked to stop between two pages; it returns nothing."""
-
-
-# Whom the read asks, on the thread that set it (`stoppable_snapshot_read`); None: nobody, it reads to the end.
-_read_stop: ContextVar[Callable[[], bool] | None] = ContextVar("scan_cache_read_stop", default=None)
+    """The read of the whole scan cache, or the grouping of what it read, was asked to stop; it returns nothing."""
 
 
 @contextmanager
 def stoppable_snapshot_read(stop_requested: Callable[[], bool]) -> Iterator[None]:
-    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` after each page
-    (one call, no statement) and raises `ScanCacheReadStopped` once it answers True. A scan uses it so that a
-    stop or a Cancel does not wait for the rest of a read whose result is thrown away."""
-    token = _read_stop.set(stop_requested)
-    try:
+    """Inside the block, a whole read of the scan cache on this thread asks `stop_requested()` at each pause
+    point (one call, no statement), and so does the grouping of its entries into albums; both raise
+    `ScanCacheReadStopped` once it answers True. A scan uses it so that a stop or a Cancel does not wait for the
+    rest of work whose result is thrown away."""
+    def end_if_stopped() -> None:
+        if stop_requested():
+            raise ScanCacheReadStopped()
+
+    with foreground_requests.checking_at_pauses(end_if_stopped):
         yield
-    finally:
-        _read_stop.reset(token)
+
+
 _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     _SOURCE,
     "repair_featured_artist_backfill",
@@ -199,11 +206,11 @@ def edit_save_lock_wait(seconds: float | None):
 def _take_inventory_lock_for_a_save(connection: Any) -> None:
     seconds = _edit_save_lock_wait.get()
     if seconds is None:
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
         return
     set_local_lock_wait(connection, seconds)
     try:
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
     except Exception as error:
         if getattr(error, "sqlstate", None) == "55P03":  # lock_not_available
             raise EditSaveLockBusy("The library is publishing a scan; the save finishes when it ends.") from error
@@ -424,6 +431,7 @@ class ScanCacheAdapter(Protocol):
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        caller: str = "unnamed",
     ) -> dict[str, object]:
         ...
 
@@ -845,7 +853,7 @@ class PostgresScanCacheAdapter:
         (normalized_root_id, program, source_kind, source_identity, source_bytes, revision,
          media_paths, track_rows, track_keys) = prepared
         # CUE tracks are inventory rows: written under the inventory publication lock like every other writer.
-        connection.execute(_inventory_publication_advisory_lock_sql())
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="cue"))
         context = _row_mapping(_first_row(connection.execute("""
             /* cue_persistence_context */
             select lib.id as library_id, root.id as library_root_id,
@@ -1296,6 +1304,7 @@ class PostgresScanCacheAdapter:
             root_id=root_id,
             active_file_entries=active_file_entries,
             moves=moves,
+            caller="album_move",
         )
 
     def persist_targeted_inventory_mutation(
@@ -1312,6 +1321,7 @@ class PostgresScanCacheAdapter:
         expected_inventory_mutation_revision: int | None = None,
         before_commit: Callable[[Any], object] | None = None,
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
+        caller: str = "unnamed",
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
 
@@ -1373,7 +1383,7 @@ class PostgresScanCacheAdapter:
         lap = persistence_lap()
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller=caller))
             connection.execute(relation_projection_advisory_lock_sql())
             lap("targeted.locks")
             from music_app.services.gallery_projection_postgres import gallery_projection_context
@@ -1796,9 +1806,9 @@ class PostgresScanCacheAdapter:
     def load_snapshot_strict(self, root_identity: object) -> ScanCacheSnapshot:
         """The scan cache a full rescan starts from. Its file entries are read in keyed pages of
         _SNAPSHOT_PAGE_ROWS (by private path, the unique index's order) inside one repeatable-read
-        transaction, so every page sees the same snapshot: nothing is missed or read twice. Between pages
-        the scan steps aside for requests in flight: read whole, the library's 160,000 entries held the
-        database and the interpreter away from searches and /status (SEARCH-DURING-SCAN, owner 11-30)."""
+        transaction, so every page sees the same snapshot: nothing is missed or read twice. After every
+        _SNAPSHOT_STEP_ROWS entries the scan steps aside for requests in flight: read whole, the library's
+        160,000 entries held the database and the interpreter away from searches and /status."""
         with self._connect_to_database() as connection:
             connection.execute("set transaction isolation level repeatable read, read only")
             _ensure_bootstrap_context(connection)
@@ -1810,25 +1820,31 @@ class PostgresScanCacheAdapter:
                 return {}, 0.0, {}, 0.0, None
             # Each page walks the private-path index from where the last one stopped.
             connection.execute("set local enable_seqscan = off")
+            connection.execute("set local enable_sort = off")
             file_cache: dict[str, dict[str, object]] = {}
             after = ""
             started, pages, paused = perf_counter(), 0, 0.0
-            stop_requested = _read_stop.get()
             while True:
                 pages += 1
-                rows = connection.execute(_load_file_entry_page_sql(), {
+                page_rows = 0
+                cursor = connection.execute(_load_file_entry_page_sql(), {
                     "source": _SOURCE, "after": after, "limit": _SNAPSHOT_PAGE_ROWS,
-                }).fetchall()
-                for row in rows:
-                    mapped = _row_mapping(row)
-                    if (hydrated := _hydrated_file_entry(mapped)) is not None:
-                        file_cache[hydrated[0]] = hydrated[1]
-                if len(rows) < _SNAPSHOT_PAGE_ROWS:
+                })
+                while rows := cursor.fetchmany(_SNAPSHOT_STEP_ROWS):
+                    page_rows += len(rows)
+                    last_row = rows[-1]
+                    for row in rows:
+                        mapped = _row_mapping(row)
+                        if mapped["private_path"] is None:
+                            continue  # the walk met it; the read leaves it out
+                        if (hydrated := _hydrated_file_entry(mapped)) is not None:
+                            file_cache[hydrated[0]] = hydrated[1]
+                    worked = perf_counter() - started - paused
+                    allowed = _SNAPSHOT_FIRST_WAITS_SECONDS + worked - paused
+                    paused += foreground_requests.pause(max(0.0, min(_SNAPSHOT_STEP_WAIT_SECONDS, allowed)))
+                if page_rows < _SNAPSHOT_PAGE_ROWS:
                     break
-                after = str(_row_mapping(rows[-1]).get("private_path") or "")
-                paused += foreground_requests.step_aside()
-                if stop_requested is not None and stop_requested():
-                    raise ScanCacheReadStopped()
+                after = _row_mapping(last_row)["walked_path"]
             _LOGGER.info("Scan cache read pages=%d entries=%d paused_ms=%.0f elapsed_ms=%.0f",
                          pages, len(file_cache), paused * 1000, (perf_counter() - started) * 1000)
 
@@ -1843,7 +1859,7 @@ class PostgresScanCacheAdapter:
 
     def persist_ordered_cover_selection(
         self, *, track_paths, album_root, expected_album_id, expected_revision,
-        mutation_id, references, commit_guard=None, downloads=None,
+        mutation_id, references, commit_guard=None, downloads=None, settle_written=None,
     ):
         from music_app.services.ordered_cover_selection import (
             prepare_selection, primary_cover_revision, primary_projection, validate_save_request,
@@ -1912,7 +1928,7 @@ class PostgresScanCacheAdapter:
             include_cover_candidates=any(item.get("kind") == "remote" for item in references),
             ordered_reference_save=True, check_scope=refuse_the_second_artboxs_picture,
             validate_cover_roots=bool(downloads) or any(item.get("kind") == "local" for item in references),
-            commit_guard=guard if commit_guard else None,
+            commit_guard=guard if commit_guard else None, settle_written=settle_written,
         )
         return result["value"]
 
@@ -1921,13 +1937,15 @@ class PostgresScanCacheAdapter:
         affected_paths=(), selection_options=None, allow_ordered_selection=False,
         expected_inventory_mutation_revision=None, expected_album_id=None,
         commit_guard=None, reserve_variant_bytes=None, include_cover_candidates=False,
-        ordered_reference_save=False, validate_cover_roots=False, check_scope=None,
+        ordered_reference_save=False, validate_cover_roots=False, check_scope=None, settle_written=None,
     ) -> dict[str, object]:
         """Own one connection from source locks through compensation or commit.
 
         `source_paths` declares all read/selected local sources; `affected_paths`
         declares files replaced or removed. Ordered metadata is rejected unless
         explicitly allowed for a non-primary effect such as unrelated deletion.
+        `settle_written` is (source paths this save wrote, callback): under the locks the callback puts a
+        file back that an automatic write replaced meanwhile. Only those files may have changed while waiting.
         No callback may acquire another DB transaction or folder lock. A runtime
         guard receives only commit + the completed effect, never media work.
         """
@@ -1951,18 +1969,23 @@ class PostgresScanCacheAdapter:
                 affected = (*affected, reserved_path)
         declared = tuple(dict.fromkeys(Path(path) for path in (*source_paths, *affected)))
         identities = {path: cover_source_keys(path) for path in declared}
-        keys = sorted(set().union(*identities.values())) if identities else []
+        written_paths, settle = settle_written or ((), None)
+        written_paths = {Path(path) for path in written_paths} & identities.keys()
         # The album folder lock comes first, then the database locks, in the same order as every other cover
         # writer, so two writers can never wait on each other.
         def locked():
             with self._connect_to_database() as connection:
                 connection.execute(_bounded_cover_mutation_inventory_lock_sql())
                 _ensure_bootstrap_context(connection)
-                for key in keys:
+                identities.update({path: cover_source_keys(path) for path in written_paths})
+                for key in sorted(set().union(*identities.values())):
                     connection.execute(
                         "select pg_advisory_xact_lock(hashtextextended(%(source_key)s, 0));",
                         {"source_key": "album-haven:cover-source:" + key},
                     )
+                if settle is not None:
+                    settle(connection)
+                    identities.update({path: cover_source_keys(path) for path in written_paths})
                 if any(cover_source_keys(path) != identity for path, identity in identities.items()):
                     raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
                 row = _first_row(connection.execute(
@@ -2249,7 +2272,7 @@ class PostgresScanCacheAdapter:
         )
         with open_transaction() as connection:
             if not caller_transaction:
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="cover_write"))
                 _ensure_bootstrap_context(connection)
 
             def settle() -> None:
@@ -2475,7 +2498,7 @@ class PostgresScanCacheAdapter:
             for path in normalized_paths
         ]
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             _assert_ordered_cover_structural_identity_preserved(
@@ -2612,7 +2635,7 @@ class PostgresScanCacheAdapter:
 
         committed_relation_state: dict[str, object] | None = None
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             _assert_ordered_cover_structural_identity_preserved(
@@ -2918,7 +2941,7 @@ class PostgresScanCacheAdapter:
                 for path in normalized_paths
             ]
             with self._connect_to_database() as connection:
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
                 _ensure_bootstrap_context(connection)
                 if rebuild_relation_projection:
                     connection.execute(relation_projection_advisory_lock_sql())
@@ -3070,7 +3093,7 @@ class PostgresScanCacheAdapter:
         ]
         with self._connect_to_database() as connection:
             with persistence_stage("inventory_lock_wait"):
-                connection.execute(_inventory_publication_advisory_lock_sql())
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="tag_edit"))
                 connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
@@ -3692,7 +3715,7 @@ class PostgresScanCacheAdapter:
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             cancellation.check()
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
             connection.execute(relation_projection_advisory_lock_sql())
             cancellation.check()
             _ensure_bootstrap_context(connection)
@@ -4039,7 +4062,7 @@ class PostgresScanCacheAdapter:
         unreachable_paths = sorted(str(value) for value in unreachable_scope.get("paths") or ())
         deferred_missing_job = None
         with self._connect_to_database() as connection:
-            connection.execute(_inventory_publication_advisory_lock_sql())
+            connection.execute(_inventory_publication_advisory_lock_sql(caller="quick_scan"))
             _ensure_bootstrap_context(connection)
             missing_candidates = connection.execute(_quick_scan_missing_candidates_sql(), {
                 "paths": sorted(set(missing_paths)), "source": _SOURCE,
@@ -4102,7 +4125,7 @@ class PostgresScanCacheAdapter:
         def after(marks: deferred_missing_marks.MissingMarks) -> object:
             if marks.track_paths and announce is not None:
                 with self._connect_to_database() as connection:
-                    connection.execute(_inventory_publication_advisory_lock_sql())
+                    connection.execute(_inventory_publication_advisory_lock_sql(caller="missing_marks"))
                     revision = int(_row_mapping(_first_row(connection.execute(
                         _increment_inventory_mutation_revision_sql(),
                     ))).get("inventory_mutation_revision") or 0)
@@ -4283,7 +4306,7 @@ COVER_MUTATION_LOCK_WAIT_MS = 10000
 
 def _bounded_cover_mutation_inventory_lock_sql() -> str:
     """The shared inventory lock, with lock waits bounded for the rest of the transaction."""
-    lock = _inventory_publication_advisory_lock_sql(shared=True).strip().rstrip(";")
+    lock = _inventory_publication_advisory_lock_sql(shared=True, caller="cover_write").strip().rstrip(";")
     return (
         f"{lock} from (select set_config('lock_timeout', "
         f"'{int(COVER_MUTATION_LOCK_WAIT_MS)}ms', true)) as bounded_lock_wait;"
@@ -6309,9 +6332,13 @@ def record_album_cover_changes(
     *,
     track_paths: Iterable[str] = (),
     accepted_order: int | Literal["now"] | None = None,
+    names_every_change: bool = True,
 ) -> None:
     """In the transaction of a cover change, after its revision increment: the albums it changed (0322),
     by id or as the album of its track paths.
+
+    The transaction's `covers` event names these albums, so an open page reads them alone. A caller whose change
+    shows on other albums too says so (`names_every_change=False`): pages then load their whole view.
 
     `accepted_order` is the user's save ("now" takes it here); an automatic change or a write-back records only
     its revision.
@@ -6321,6 +6348,7 @@ def record_album_cover_changes(
         connection.execute(_record_album_cover_changes_sql(), {
             "album_ids": album_ids, "track_paths": track_paths, "accept_now": accepted_order == "now",
             "accepted_order": None if accepted_order == "now" else accepted_order,
+            "names_every_change": names_every_change,
         })
 
 
@@ -6343,6 +6371,11 @@ def _record_album_cover_changes_sql() -> str:
         on conflict (album_id) do update
           set accepted_order = greatest(orders.accepted_order, excluded.accepted_order),
               changed_revision = excluded.changed_revision
+        returning (
+          select library.note_change(albums.library_id, null, 'covers', 'cover_album_keys', array[albums.album_key])
+          from library.local_albums albums
+          where albums.id = orders.album_id and %(names_every_change)s::boolean
+        )
     """
 
 
@@ -10776,11 +10809,37 @@ def _targeted_membership_context_sql() -> str:
 
 
 def _load_file_entry_page_sql() -> str:
-    """One keyed page of the full scan cache, after %(after)s in private-path order."""
-    return _load_file_entries_sql().replace(
-        "order by library.local_track_files.private_path;",
-        "and library.local_track_files.private_path > %(after)s "
-        "order by library.local_track_files.private_path limit %(limit)s;",
+    """One keyed page of the full scan cache: %(limit)s files after %(after)s in private-path order.
+
+    The page's limit stands on the walk along the path's index, not on the joined rows: a file the read leaves
+    out is one row without its columns, so its page reads no further for it. Each file, and then its track, is
+    read in a subquery that cannot be flattened (offset 0) and knows only its id. Left to the planner, a page
+    read all files of the roots, whatever the statistics."""
+    sql = _load_file_entries_sql()
+    select_start = sql.index("        select\n")
+    order_start = sql.index("        order by library.local_track_files.private_path;")
+    joined = """from library.local_track_files
+        join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
+"""
+    stored = sql[select_start:order_start]
+    assert joined in stored
+    stored = stored.replace(joined, """from (
+          select * from library.local_track_files where id = walked.id offset 0
+        ) local_track_files cross join lateral (
+          select * from library.local_tracks where id = local_track_files.track_id offset 0
+        ) local_tracks
+""").replace("library.local_track_files.", "local_track_files.").replace("library.local_tracks.", "local_tracks.")
+    return (
+        sql[:select_start].replace("with bootstrap_context as (", "with bootstrap_context as materialized (")
+        + """        select walked.private_path as walked_path, stored.* from (
+          select id, private_path from library.local_track_files
+          where private_path > %(after)s order by private_path limit %(limit)s
+        ) walked left join lateral (
+"""
+        + stored
+        + """        offset 0) stored on true
+        order by walked.private_path;
+"""
     )
 
 
@@ -12167,7 +12226,7 @@ def mark_deferred_missing_batch(
     them: under the inventory publication lock, then the auto-removal of files deleted and never touched. Returns
     the albums it marked or removed (empty for loose tracks only), or None when it changed nothing."""
     rows = list(batch)
-    connection.execute(_inventory_publication_advisory_lock_sql())
+    connection.execute(_inventory_publication_advisory_lock_sql(caller="missing_marks"))
     marked = _mark_missing_track_files(
         connection, rows,
         unreachable_root_ids=job.unreachable_root_ids, unreachable_paths=job.unreachable_paths,

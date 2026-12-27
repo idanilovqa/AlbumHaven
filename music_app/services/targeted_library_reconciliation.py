@@ -17,6 +17,7 @@ from music_app.services.library_event_coordinator import _stat_signature
 from music_app.services.library_indexing import discover_cue_sources, enrich_library_file_entry
 from music_app.services.folder_file_counts import FolderReading, utc_now
 from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+from music_app.services.generated_preview_storage import is_in_app_artifact_directory
 from music_app.services.library_roots import get_library_roots
 from music_app.services.metadata import entry_awaits_cue_album_tags, known_cue_sheets, read_metadata_for_file
 from music_app.services.save_tasks import structural_tag_edit_resource_keys
@@ -488,6 +489,7 @@ class TargetedLibraryReconciler:
                   deleted_paths=tuple(dict.fromkeys(str(path) for path in deleted_paths)),
                   deleted_subtrees=tuple(dict.fromkeys(str(path) for path in deleted_subtrees)),
                   moves=tuple(normalized_moves),
+                  caller="reconciliation",
                   **(
                       {"publication_guard": effective_publication_guard}
                       if effective_publication_guard is not None
@@ -706,7 +708,15 @@ class TargetedLibraryReconciler:
             listed_at = utc_now()
             audio = other = 0
             counted = folder_reading is not None
-            with os.scandir(folder) as entries:
+            try:
+                listing = os.scandir(folder)
+            except FileNotFoundError:
+                # The preview move removes the app's own folders it empties, also while this walk runs. Any
+                # other folder that is gone may be media on a drive that went away.
+                if not is_in_app_artifact_directory(folder, directory):
+                    raise
+                continue
+            with listing as entries:
                 for entry in entries:
                     if self._stop_event.is_set():
                         return ()

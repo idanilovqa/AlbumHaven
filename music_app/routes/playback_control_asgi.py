@@ -612,11 +612,14 @@ async def resolve_listen_track(request, payload, *, replay=False):
     actor = request.state.current_actor
     resolved = {key: value for key, value in payload.items() if key not in names}
     if names == ["resumeToken"]:
-        resolved["path"] = await reference_call(request, lambda service: service.resolve_resume_library_path(
+        identity = await reference_call(request, lambda service: service.resolve_resume_listen_identity(
             actor, payload["resumeToken"]))
-        return resolved
-    identity = await reference_call(request, lambda service: service.resolve_listen_identity(
-        actor, payload["playbackRef"]))
+    else:
+        identity = await reference_call(request, lambda service: service.resolve_listen_identity(
+            actor, payload["playbackRef"]))
+    # A native player names the song's own artist here, also for a guest's song (apps up to 2026-12).
+    if album_artist := identity.pop("album_artist", None):
+        resolved["album_artist"] = album_artist
     if "library_track_id" in identity:
         resolved["canonical_match"] = identity
     else:

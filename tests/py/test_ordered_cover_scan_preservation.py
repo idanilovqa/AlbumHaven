@@ -117,6 +117,10 @@ class Cursor:
     def fetchall(self):
         return deepcopy(self.rows)
 
+    def fetchmany(self, size):
+        taken, self.rows = self.rows[:size], self.rows[size:]
+        return deepcopy(taken)
+
 
 class ScanConnection:
     def __init__(self, rows=()):
@@ -143,7 +147,7 @@ class ScanConnection:
             return Cursor([{"scan_cache": {"library_root_identity": "fixture-root", "last_scan": 12.0}}])
         if "blocked_by_ordered_selection" in sql:
             return Cursor([{"blocked_by_ordered_selection": False}])
-        if "library.local_track_files.private_path" in sql and "as album_metadata" in sql:
+        if "local_track_files.private_path" in sql and "as album_metadata" in sql:
             return Cursor(self.rows)
         # The old load lacks album_metadata; return the same synthetic DB row so
         # the failure proves missing hydration rather than fake query parsing.

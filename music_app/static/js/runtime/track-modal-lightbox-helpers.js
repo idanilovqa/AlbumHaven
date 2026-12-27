@@ -1201,6 +1201,10 @@ function openTrackModal(album, options = {}) {
   if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
     setAlbumCardSurface('album-details', options.originCardKey);
   }
+  if (typeof noteLastfmVisit === 'function') {
+    if (els.overlay.hidden) noteLastfmVisit('album_id', 0);
+    noteLastfmVisit('album_id', openedAlbumDetailsId(album));
+  }
   trackModalCleanupGeneration += 1;
   if (options.foreground && document.getElementById('utility-modal')?.hidden === false) {
     els.overlay.classList.add('is-above-settings');

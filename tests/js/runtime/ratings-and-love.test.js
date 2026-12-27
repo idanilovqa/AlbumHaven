@@ -196,3 +196,24 @@ test('new numbers are asked for again for what is on screen, and complete the op
   context.refreshLastfmNumbers(['a::one']);
   assert.equal(refreshed.at(-1), 'open album');
 });
+
+test('opening an artist or album asks once for its Last.fm numbers, drawing it again does not', () => {
+  const { context, requests, plain } = load();
+  context.getLocalStorageItem = () => null;
+  context.noteLastfmVisit('artist', 'Band');
+  context.noteLastfmVisit('artist', 'Band');
+  context.noteLastfmVisit('album_id', 7);
+  context.noteLastfmVisit('album_id', 0);
+  context.noteLastfmVisit('album_id', 7);
+  context.noteLastfmVisit('artist', '');
+
+  const visit = '/lastfm-listens/visit';
+  assert.deepEqual(plain(requests), [[visit, { artist: 'Band' }], [visit, { album_id: 7 }], [visit, { album_id: 7 }]]);
+});
+
+test('with Last.fm listens hidden, opening an artist asks for nothing', () => {
+  const { context, requests } = load();
+  context.getLocalStorageItem = () => 'off';
+  context.noteLastfmVisit('artist', 'Band');
+  assert.equal(requests.length, 0);
+});

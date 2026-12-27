@@ -359,6 +359,8 @@ def test_each_answer_is_written_with_the_expiry_its_readers_apply():
     negative_ttl = cover_provider_cache._NEGATIVE_CACHE_TTL_SECONDS
     cache.set("caa-results::release-1", {"updated_at": 1_000.0, "candidates": []})
     cache.set("artist::missing", {"updated_at": 1_000.0, "missing": True})
+    cache.set("artist::timeout", {"updated_at": 1_000.0, "missing": True, "incomplete": "timeout"})
+    cache.set("artist::failure", {"updated_at": 1_000.0, "missing": True, "incomplete": "failure"})
     cache.set("artist::found", {"updated_at": 1_000.0, "missing": False, "url": "https://images.example/a.jpg"})
     cache.set("musicbrainz-release::artist::album", {"updated_at": 1_000.0, "releases": []})
     cache.set("artist::untimed", {"missing": True})
@@ -369,6 +371,8 @@ def test_each_answer_is_written_with_the_expiry_its_readers_apply():
     assert expiries == {
         "caa-results::release-1": 1_000.0 + caa_ttl,
         "artist::missing": 1_000.0 + negative_ttl,
+        "artist::timeout": 1_000.0 + 12 * 3600,
+        "artist::failure": 1_000.0 + 3600,
         # Found covers and release lists are kept until replaced.
         "artist::found": None,
         "musicbrainz-release::artist::album": None,

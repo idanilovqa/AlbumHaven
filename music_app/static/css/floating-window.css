@@ -1,0 +1,30 @@
+/* FloatingWindow: a small titled window over the page, dragged by its bar. It sits above Album Details and below confirmation dialogs. */
+.floating-window {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100vw - 16px));
+  max-height: min(560px, calc(100vh - 120px));
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  outline: none;
+}
+.floating-window__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.floating-window__bar:active { cursor: grabbing; }
+.floating-window__title { flex: 0 1 auto; min-width: 0; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.floating-window__end { display: flex; flex: 0 0 auto; margin-left: auto; align-items: center; gap: 4px; }
+.floating-window__body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 0; padding: 12px; overflow: hidden; }

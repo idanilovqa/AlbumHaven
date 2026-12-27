@@ -486,6 +486,11 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   }
   state.ui.pendingInventoryMutationViewRefresh = true;
   state.ui.pendingLiveChangeModalRefresh = true;
+  pollStatusForLiveChange();
+}
+
+// Problematic Files and everything else the status names follow a live change with this poll.
+function pollStatusForLiveChange() {
   const utility = state.utility;
   if (utility.loaded || utility.loading) {
     utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
@@ -494,6 +499,66 @@ function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbu
   // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
   statusPollAnswersLiveChange = true;
   scheduleStatusPoll(0);
+}
+
+// Whether the page shows only the album gallery, at rest: nothing is loading or scanning whose older answer could
+// still land after the new cover.
+function galleryAcceptsOneAlbumsCover() {
+  const status = state.status || {};
+  return !state.busy && !rootGalleryPageRequest && !hasPendingSidebarNavigation()
+    && !state.ui.pendingInventoryMutationViewRefresh
+    && !status.scan_in_progress && !status.relations_in_progress && !status.covers_in_progress
+    && !hasPendingTagEditViewMutations()
+    && !String(state.ui.nonAlbumCollectionName || '').trim()
+    && !document.getElementById('shell-main-surface')?.classList.contains('has-mobile-home');
+}
+
+// A cover save, here or on another page or device, named its albums: only those the page holds are read again.
+// Whatever this cannot settle for certain loads the view, as a change that names nothing does.
+let oneAlbumCoverReads = 0;
+async function refreshAlbumsAfterCoverSave(albumKeys) {
+  // The page may add the year to the key of one of several releases; its stored key need not have it.
+  const storedKey = (key) => String(key || '').split('::year::')[0];
+  const keys = new Set(albumKeys.map(storedKey));
+  const openAlbum = getTrackModalElements().overlay?.hidden === false
+    ? state.modalReleases?.[state.modalReleaseIndex] || null : null;
+  let held = new Map([...listHeldAlbums()].filter((album) => keys.has(storedKey(getAlbumRequestKey(album))))
+    .map((album) => [getAlbumRequestKey(album), album]));
+  // A key named with its year is that release alone; one without may stand for all of its years.
+  if (albumKeys.every((key) => key.includes('::year::') && held.has(key))) held = new Map(albumKeys.map((key) => [key, held.get(key)]));
+  // No more albums than loading the view reads: the view, and the open album.
+  if (!galleryAcceptsOneAlbumsCover() || held.size > (openAlbum ? 2 : 1)
+    || (openAlbum && held.has(getAlbumRequestKey(openAlbum)) && albumRequiresHydration(openAlbum))) {
+    requestLibraryChangeViewRefresh();
+    return;
+  }
+  invalidateAllHydratedTrackModalAlbumDetails(0, [...albumKeys, ...held.keys()]);
+  pollStatusForLiveChange();
+  if (!held.size) return;
+  // Two reads can answer in either order.
+  oneAlbumCoverReads += 1;
+  const read = oneAlbumCoverReads;
+  const coverRevision = Number(state.ui.albumCoverMutationRevision || 0);
+  try {
+    const albums = await Promise.all([...held].map(async ([key, album]) => [key, await loadTrackModalAlbumDetails(key, {
+      albumId: album.album_id || album.id, canonicalRefresh: true,
+    })]));
+    if (read !== oneAlbumCoverReads
+      || albums.some(([, album]) => !albumDetailsAnswerIsComplete(album) || album.fromDeviceCopy)
+      || !galleryAcceptsOneAlbumsCover()) {
+      requestLibraryChangeViewRefresh();
+      return;
+    }
+    // A cover drawn here meanwhile may be newer than the answer, or be this very save confirmed late: ask again.
+    if (coverRevision !== Number(state.ui.albumCoverMutationRevision || 0)) {
+      await refreshAlbumsAfterCoverSave(albumKeys);
+      return;
+    }
+    albums.forEach(([key, album]) => showSavedAlbumCover(key, album));
+  } catch (error) {
+    console.error('[AlbumHaven][LiveEvents] Failed to read the album of a saved cover.', error);
+    requestLibraryChangeViewRefresh();
+  }
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -1035,6 +1100,7 @@ function renderView(options = {}) {
   }
   renderLibraryLoader(state.status);
   scheduleSidebarRender();
+  if (typeof noteLastfmVisit === 'function') noteLastfmVisit('artist', String(state.view.selected_artist || ''));
   if (typeof syncMobileHome === 'function') syncMobileHome();
   if (typeof syncMobileGalleryControls === 'function') syncMobileGalleryControls();
   if (isPagedRootGallery()) {
@@ -1261,10 +1327,10 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
-  // either way the tree waits for a later poll.
+  // A gallery request in flight owns the view, a tree waiting on a publication asks only once that lands, and a
+  // library tree still to arrive brings the change with it; each time the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory') || state.ui.rootArtistTreeDeferred) return;
   const viewRevision = readViewStateRevision();
   // A root tree held a window at a time re-reads the window it holds, by rank; never the whole tree.
   const windowStart = state.view.artists_sidebar_start;
@@ -1302,7 +1368,8 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
 
 // The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
 // owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
-// that reports the publication reads the tree (loadDeferredRootArtistTree).
+// that reports the publication reads the tree (loadDeferredRootArtistTree). It is the only wait for that tree: an
+// artist page's start-up read, whose tree ends its start-up, hands both over (startupEndsWithArtistTree).
 function awaitFirstArtistTreePublication() {
   state.ui.rootArtistTreeDeferred = true;
   if (state.ui.rootArtistTreeBuilding) return;
@@ -1318,12 +1385,13 @@ async function loadDeferredRootArtistTree() {
   if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
     || artistTreeAwaitsPublication('deferred-root')) return;
   state.ui.rootArtistTreeLoading = true;
+  const statusTreeRevision = artistTreeStatusRevision();
   let data;
   try {
     const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
     const response = await fetchArtistTree('deferred-root', treeUrl, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    });
+    }, state.ui.startupEndsWithArtistTree ? resumeDeferredRootArtistTree : null);
     if (!response) {
       awaitFirstArtistTreePublication();
       return;
@@ -1337,6 +1405,11 @@ async function loadDeferredRootArtistTree() {
   }
   state.ui.rootArtistTreeDeferred = false;
   state.ui.rootArtistTreeBuilding = false;
+  // The tree is as new as this answer: a library change it already lists does not read it again.
+  if (Number.isSafeInteger(data.inventory_mutation_revision)) {
+    state.ui.appliedArtistTreeInventoryMutationRevision = data.inventory_mutation_revision;
+  }
+  if (statusTreeRevision) state.ui.appliedArtistTreeRevision = statusTreeRevision;
   // The boot view's flag no longer describes any view once the window is here.
   const tree = {
     ...withPendingArtistTreeEditsInView({
@@ -1344,9 +1417,15 @@ async function loadDeferredRootArtistTree() {
       artists_sidebar_start: data.artists_sidebar_start ?? null,
       artist_count: data.artist_count,
     }),
+    ...(Object.prototype.hasOwnProperty.call(data, 'show_all_artists_sidebar_link')
+      ? { show_all_artists_sidebar_link: data.show_all_artists_sidebar_link } : {}),
     artists_sidebar_deferred: false,
   };
   if (state.view) state.view.artists_sidebar_deferred = false;
+  if (state.ui.startupEndsWithArtistTree) {
+    state.ui.startupEndsWithArtistTree = false;
+    startupMetrics.completeInitialRefresh(state.view);
+  }
   // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
   // sidebar lists those before the view's own: the tree replaces them too. A window of the root tree stays the
   // view's own, never a pinned copy, so the override is dropped for it.
@@ -1375,6 +1454,14 @@ async function loadDeferredRootArtistTree() {
   }
   Object.assign(state.view, tree);
   renderSidebar();
+}
+
+// The poll that reports the publication asks here, before its own gallery refresh, so the start-up does not end after
+// that. A read that fails leaves the tree to the next poll.
+function resumeDeferredRootArtistTree() {
+  loadDeferredRootArtistTree().catch((error) => {
+    console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+  });
 }
 
 // The root tree is held a window at a time (artists_sidebar_start of artist_count, 0374). Rows a scrolled
@@ -1816,23 +1903,26 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
-    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
-    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
-    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    // The start-up tree is the library view's own, also under an artist's page: while its scope is first published,
+    // the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication). Any other request
+    // that keeps the mounted view reads only that tree (after a search or a Sources change): an unpublished scope
+    // waits for its publication, and the view it was asked for, if still shown, asks again then, unless the library's
+    // tree is still to arrive and brings it.
     const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
-    let response = retainsMountedSelectedViewState
-      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
-        () => {
-          if (readViewStateRevision() !== requestViewStateRevision) return;
-          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
-            .catch(() => {});
-        })
-      : startupTreeRead
-        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+    let response = startupTreeRead
+      ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        retainsMountedSelectedViewState ? resumeDeferredRootArtistTree : null)
+      : retainsMountedSelectedViewState
+        ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+          () => {
+            if (state.ui.rootArtistTreeDeferred || readViewStateRevision() !== requestViewStateRevision) return;
+            void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+              .catch(() => {});
+          })
         : await fetchGalleryViewResponse(apiUrl, controller?.signal);
     if (!response) {
       if (startupTreeRead) {
+        state.ui.startupEndsWithArtistTree = retainsMountedSelectedViewState;
         awaitFirstArtistTreePublication();
         queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
       }

@@ -11,7 +11,7 @@ from music_app.services.audio_fingerprint import FINGERPRINT_VERSION
 from music_app.services.lastfm import LastfmScrobble
 from music_app.services.scrobble_matching import LocalSong, Play, SongPlays
 from music_app.services.song_identity import same_album, same_artist
-from music_app.services.song_names import artist_key
+from music_app.services.song_names import GUEST_WORDS, artist_key, main_artist_key, without_guest
 from music_app.services.name_repair import repaired_names
 from music_app.services.lastfm_track_numbers import track_numbers_sql
 
@@ -37,6 +37,12 @@ def sent_artist_key(artist: str) -> str:
 def load_state(connection: Any, account_id: int) -> dict[str, Any] | None:
     return connection.execute(
         "select * from integration.lastfm_import_state where account_id = %s", (account_id,)).fetchone()
+
+
+def accounts_to_match(connection: Any) -> list[int]:
+    """Accounts whose complete history waits for a full match (one row an account)."""
+    return [row["account_id"] for row in connection.execute(
+        "select account_id from integration.lastfm_import_state where history_complete and matched_at is null").fetchall()]
 
 
 def start_import(connection: Any, account_id: int, library_id: int, username: str) -> None:
@@ -107,6 +113,7 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         (library_id, list({row["album_id"] for row in rows if row["album_id"]}))).fetchall()}
     fingerprints = read_fingerprints(
         connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
+    digests = _read_digests(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     folders = _read_folders(connection, library_id, None if artist_ids is None else [row["id"] for row in rows])
     songs = [LocalSong(
         id=row["id"], album_id=row["album_id"],
@@ -115,7 +122,7 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         duration=row["duration"], mbid=row["mbid"], year=row["release_year"],
         tag_album=row["tag_album"] or "",
         collection=row["album_id"] in collections, folder=folders.get(row["id"], ""),
-        fingerprint=fingerprints.get(row["id"], b"")) for row in rows]
+        fingerprint=fingerprints.get(row["id"], b""), sound_hash=digests.get(row["id"], b"")) for row in rows]
     # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
     # compilation never ties its artists to each other.
     artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}
@@ -131,6 +138,20 @@ def _read_folders(connection: Any, library_id: int, track_ids: Sequence[int] | N
             where tracks.library_id = %s {only} order by files.id desc""",
         (library_id,) if track_ids is None else (library_id, list(track_ids))).fetchall()
     return {row["track_id"]: row["folder"] or "" for row in rows}
+
+
+def _read_digests(connection: Any, library_id: int, track_ids: Sequence[int] | None) -> dict[int, bytes]:
+    """The digests of these songs' audio data, or of every song that has one. A changed file has none until it is
+    read again."""
+    only = "" if track_ids is None else "and files.track_id = any(%s)"
+    rows = connection.execute(
+        f"""select files.track_id, sound.sound_hash
+            from integration.lastfm_track_fingerprints sound
+            join library.local_track_files files on files.id = sound.track_file_id
+            join library.local_tracks tracks on tracks.id = files.track_id
+            where tracks.library_id = %s and sound.sound_hash <> '' {only} order by files.id desc""",
+        (library_id,) if track_ids is None else (library_id, list(track_ids))).fetchall()
+    return {row["track_id"]: bytes(row["sound_hash"]) for row in rows}
 
 
 def read_fingerprints(connection: Any, library_id: int, track_ids: Sequence[int] | None = None) -> dict[int, bytes]:
@@ -158,10 +179,13 @@ def want_fingerprints(connection: Any, track_ids: Sequence[int]) -> None:
     if track_ids:
         connection.execute(
             """insert into integration.lastfm_track_fingerprints as sound (track_file_id, version)
-               select files.id, %s from library.local_track_files files where files.track_id = any(%s) order by files.id
+               select files.id, %s from library.local_track_files files
+               left join integration.lastfm_track_fingerprints held on held.track_file_id = files.id
+               -- Only those to change: a conflicting row is locked though it stays as it is.
+               where files.track_id = any(%s) and held.version is distinct from %s order by files.id
                on conflict (track_file_id) do update
                  set version = excluded.version, fingerprint = null, attempts = 0, last_error = null, due_at = now()
-                 where sound.version <> excluded.version""", (FINGERPRINT_VERSION, list(track_ids)))
+                 where sound.version <> excluded.version""", (FINGERPRINT_VERSION, list(track_ids), FINGERPRINT_VERSION))
 
 
 def read_plays(connection: Any, account_id: int, artist_keys: Sequence[str] | None = None,
@@ -218,14 +242,17 @@ def credited_elsewhere(connection: Any, account_id: int, library_id: int,
         """select distinct names.artist, names.artist_key, names.title, names.album
            from integration.lastfm_plays plays join integration.lastfm_play_names names on names.id = plays.name_id
            where plays.account_id = %s and plays.evidence is null""", (account_id,)).fetchall()
+    # "Band feat. Guest" is looked for among the band's songs too, and a title also without its guest.
+    guest_names = {main for row in sent if (main := main_artist_key(row["artist_key"]))}
+    titles = {row["title"]: without_guest(row["title"]) for row in sent}
     of_new_plays = connection.execute(
         """select distinct sent.title, artists.id, artists.name, albums.title as album
            from unnest(%s::text[]) as sent(title)
            join library.local_tracks tracks
-             on lower(btrim(coalesce(tracks.title, ''))) = lower(btrim(sent.title)) and tracks.library_id = %s
+             on md5(library.title_fold(tracks.title)) = md5(library.title_fold(sent.title)) and tracks.library_id = %s
            left join library.local_albums albums on albums.id = tracks.album_id
            join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)""",
-        (sorted({row["title"] for row in sent}), library_id)).fetchall() if sent else []
+        (sorted({*titles, *titles.values()}), library_id)).fetchall() if sent else []
     held: dict[str, list[dict[str, Any]]] = {}
     for row in of_new_plays:
         held.setdefault(row["title"], []).append(row)
@@ -235,12 +262,21 @@ def credited_elsewhere(connection: Any, account_id: int, library_id: int,
            left join library.local_albums albums on albums.id = tracks.album_id
            join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)
            join integration.lastfm_play_names names
-             on names.account_id = %s and md5(lower(btrim(names.title))) = md5(lower(btrim(tracks.title)))
+             on names.account_id = %s and md5(library.title_fold(names.title)) = md5(library.title_fold(tracks.title))
            where tracks.library_id = %s and (tracks.artist_id = any(%s) or albums.artist_id = any(%s))""",
         (account_id, library_id, list(added_artist_ids), list(added_artist_ids))).fetchall() if added_artist_ids else []
+    if added_artist_ids:
+        added = connection.execute(
+            "select name from library.local_artists where id = any(%s)", (list(added_artist_ids),)).fetchall()
+        guest_names.update(row["artist_key"] for row in connection.execute(
+            """select distinct names.artist_key from unnest(%s::text[]) as named(beginning)
+               join integration.lastfm_play_names names on names.account_id = %s
+                 and names.artist_key > named.beginning and names.artist_key < named.beginning || chr(1114111)""",
+            ([f"{artist_key(row['name'])} {word} " for row in added for word in GUEST_WORDS], account_id)).fetchall())
     return (sorted({row["artist_key"] for row in of_new_songs
-                    if _can_be(row["artist"], row["sent_album"], row["name"], row["album"])}),
-            sorted({song["id"] for row in sent for song in held.get(row["title"], ())
+                    if _can_be(row["artist"], row["sent_album"], row["name"], row["album"])} | guest_names),
+            sorted({song["id"] for row in sent for title in {row["title"], titles[row["title"]]}
+                    for song in held.get(title, ())
                     if _can_be(row["artist"], row["album"], song["name"], song["album"])}))
 
 
@@ -255,6 +291,11 @@ def plays_settled_by_foobar(connection: Any, account_id: int) -> dict[tuple[int,
         """select played_at, name_id, track_id from integration.lastfm_plays
            where account_id = %s and evidence = 'foobar' and track_id is not null""", (account_id,)).fetchall()
     return {(row["played_at"], row["name_id"]): row["track_id"] for row in rows}
+
+
+def lock_matching(connection: Any, account_id: int) -> None:
+    """Holds off every other matching of the account's plays until the caller commits."""
+    connection.execute("select pg_advisory_xact_lock(hashtextextended('lastfm.match:' || %s::text, 0))", (account_id,))
 
 
 def write_matches(connection: Any, account_id: int,

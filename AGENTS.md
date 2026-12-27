@@ -154,7 +154,8 @@ This rule outranks convenience and applies to every agent, chat, and change.
   `components/on-page-alert.html` and `runtime/alert-components.js`
   (OnPageAlert, SmallAlert with severity or library-source tone, AlertLabel);
   `partials/app-form-modal.html`, `css/dialog-component.css` and
-  `showAppFormDialog` (dialogs); `navigation-tree.js` (tree and list items,
+  `showAppFormDialog` (dialogs); `runtime/floating-window.js` (FloatingWindow);
+  `navigation-tree.js` (tree and list items,
   including the wide artwork variant); `album-card-context-menu` (context
   menus); `runtime/compact-data-table.js` and `runtime/album-track-table.js`
   (tables); `runtime/in-page-tabs.js` (tabs).

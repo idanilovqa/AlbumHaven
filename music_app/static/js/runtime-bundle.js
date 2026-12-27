@@ -59915,7 +59915,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, target: null, finding: null,
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false, target: null, finding: null,
   found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -60683,30 +60683,49 @@ function renderUtilityEditsQueue() {
   flashEditsQueueFoundRow();
 }
 
-const readEditsQueueKindFirstPages = (kind) => Promise.all((editsQueueGroup(kind)?.sections || [])
-  .map((section) => loadEditsQueueKindPage(section, kind)));
+// The open kinds whose first page is not here yet and was not asked for since the queue was read.
+const editsQueueUnreadKinds = () => (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind)
+  && !editsQueueKindPages(group).length && !editsQueue.filled.has(group.kind));
 
-// The queue opens with the kinds of its first screen. Every other open kind reads its first page when its place
-// comes into view; the flat view lists every kind's rows together, so there they are read in turn, one at a time.
+// The queue opens with the kinds of its first screen. Every other open kind then fills in by itself: one read at a
+// time, in the order shown, a kind whose place is in view first. A read is one section's first page of one kind
+// (EDITS_QUEUE_PAGE_SIZE albums at most), so the whole chain grows with the number of kinds, never with the
+// queue. A collapsed kind is not read; the chain ends when the Edits Queue is left.
 function watchEditsQueueUnreadKinds(tables) {
   editsQueue.unread?.disconnect();
   editsQueue.unread = null;
-  const unread = (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind) && !editsQueueKindPages(group).length);
+  const unread = editsQueueUnreadKinds();
   if (!unread.length) return;
-  if (editsQueue.view === 'flat' || typeof IntersectionObserver !== 'function') {
-    void unread.reduce((before, group) => before.then(() => readEditsQueueKindFirstPages(group.kind)), Promise.resolve());
-    return;
-  }
-  editsQueue.unread = new IntersectionObserver((entries, observer) => {
-    entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
-      observer.unobserve(entry.target);
-      void readEditsQueueKindFirstPages(entry.target.getAttribute('data-edits-queue-kind-body'));
+  if (editsQueue.view !== 'flat' && typeof IntersectionObserver === 'function') {
+    editsQueue.unread = new IntersectionObserver((entries) => entries.forEach((entry) => {
+      const kind = entry.target.getAttribute('data-edits-queue-kind-body');
+      if (entry.isIntersecting) editsQueue.inView.add(kind);
+      else editsQueue.inView.delete(kind);
+    }));
+    unread.forEach((group) => {
+      const body = tables.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"]`);
+      if (body) editsQueue.unread.observe(body);
     });
-  });
-  unread.forEach((group) => {
-    const body = tables.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"]`);
-    if (body) editsQueue.unread.observe(body);
-  });
+  }
+  void fillEditsQueueUnreadKinds();
+}
+
+async function fillEditsQueueUnreadKinds() {
+  if (editsQueue.filling) return;
+  editsQueue.filling = true;
+  try {
+    for (;;) {
+      if (state.utility.activeTab !== 'edits-queue') return;
+      const unread = editsQueueUnreadKinds();
+      const group = unread.find((candidate) => editsQueue.inView.has(candidate.kind)) || unread[0];
+      if (!group) return;
+      // Asked once per read of the queue: a kind whose read failed is not asked again in a loop.
+      editsQueue.filled.add(group.kind);
+      for (const section of group.sections || []) await loadEditsQueueKindPage(section, group.kind);
+    }
+  } finally {
+    editsQueue.filling = false;
+  }
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
@@ -60908,6 +60927,8 @@ function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
   editsQueue.pages = {};
+  editsQueue.filled = new Set();
+  editsQueue.inView = new Set();
   EDITS_QUEUE_SECTIONS.forEach((section) => Object.entries(payload.sections?.[section]?.pages || {}).forEach(([kind, page]) => {
     editsQueue.pages[`${section}:${kind}`] = { rows: editsQueuePageRows(page, section), nextAfter: page.next_after ?? null };
   }));

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from inspect import isawaitable
 import logging
@@ -168,7 +168,12 @@ def _start_library_warmup(
                     return
                 try:
                     # Each step starts between requests: a first search after load never waits on it (11-30).
-                    ensure_relations(runtime, cancel_requested=stop_requested, yield_to_requests=True)
+                    # Trial branch only, never merged: the build steps aside for requests in flight, as a scan does.
+                    aside = os.environ.get("ALBUM_HAVEN_TRIAL_RELATION_ASIDE") == "1"
+                    runtime.logger.info("[trial] relation build starts aside=%s", aside)
+                    with foreground_requests.giving_the_interpreter_up() if aside else nullcontext():
+                        ensure_relations(runtime, cancel_requested=stop_requested, yield_to_requests=True)
+                    runtime.logger.info("[trial] relation build and gallery preparation ended aside=%s", aside)
                 except InterruptedError:
                     raise
                 except Exception:

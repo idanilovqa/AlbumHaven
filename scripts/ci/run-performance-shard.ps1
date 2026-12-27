@@ -176,6 +176,14 @@ function Write-ShardProgress([string]$Message) {
 # On GitHub runners only, the app logs event-loop and threadpool stalls (music_app/services/stall_watch.py).
 if ($env:GITHUB_ACTIONS -eq 'true') { $env:ALBUM_HAVEN_STALL_WATCH = '1' }
 
+# Trial branch only, never merged: every second repetition runs with the relation build stepping aside, so both ways are
+# measured on the same machine in turn.
+$trialTurns = Join-Path $env:RUNNER_TEMP 'trial-relation-turns.txt'
+$trialTurn = if (Test-Path -LiteralPath $trialTurns) { [int](Get-Content -LiteralPath $trialTurns -Raw) } else { 0 }
+Set-Content -LiteralPath $trialTurns -Value ($trialTurn + 1)
+$env:ALBUM_HAVEN_TRIAL_RELATION_ASIDE = [string]($trialTurn % 2)
+Write-Host "[trial] turn $($trialTurn + 1): relation build aside=$env:ALBUM_HAVEN_TRIAL_RELATION_ASIDE"
+
 # The machine's speed right now (scripts/ci/cpu-sample.cjs --steady). Measurement only: no sample, no failure.
 function Read-MachineSample {
     try { return (& $nodePath (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs') --steady | ConvertFrom-Json) } catch { return $null }

@@ -217,6 +217,68 @@ def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
     return None
 
 
+# How a file entry without an album artist says so, as the tag readers and the stored entries write it: compared as it
+# is, once for every file of a library.
+NO_ALBUM_ARTIST = frozenset({None, "", "Unknown Artist"})
+
+
+def folder_album_identities(entries: Iterable[Mapping[str, object]]) -> dict[str, dict[str, object]]:
+    """The artist and year its folder's album gives each file that lacks only its artist tag, by path: the files of
+    its folder with its album tag name one album artist, at most one year and one edition, its own, and its disc and
+    number are free among them. The other files are left out. Only the folders that hold such a file are looked at."""
+    from music_app.services.utils import safe_int
+
+    entries = list(entries)
+    lacking: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for entry in [entry for entry in entries if entry.get("album_artist") in NO_ALBUM_ARTIST]:
+        if entry.get("path") and missing_album_identity_tags(entry) == "Missing artist" and _of_an_album(entry):
+            lacking[_folder(entry["path"])].append(entry)
+    if not lacking:
+        return {}
+    named: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for entry in [entry for entry in entries if _folder(entry.get("path")) in lacking]:
+        if not missing_album_identity_tags(entry) and _of_an_album(entry):
+            named[_folder(entry["path"])].append(entry)
+    found: dict[str, dict[str, object]] = {}
+    for folder, files in lacking.items():
+        places = Counter((_text(entry["album"]), _place(entry)) for entry in files)
+        for entry in files:
+            album = [other for other in named[folder] if _text(other.get("album")) == _text(entry["album"])]
+            sides = {(_text(other.get("album_artist") or other.get("artist")), _text(other.get("edition")))
+                     for other in album}
+            years = {year: other for other in album if (year := safe_int(other.get("year")))}
+            place = _place(entry)
+            if len(sides) == 1 and len(years) <= 1 and next(iter(sides))[1] == _text(entry.get("edition")) and place is not None \
+                    and places[_text(entry["album"]), place] == 1 and place not in {_place(other) for other in album}:
+                source = next(iter(years.values()), album[0])
+                artist = str(source.get("album_artist") or source.get("artist"))
+                found[str(entry["path"])] = {
+                    "album_artist": artist, "artist": artist, "artists": [artist],
+                    "year": source.get("year"), "release_date": source.get("release_date")}
+    return found
+
+
+def _folder(path: object) -> str:
+    """The folder part of a path as it is written: the files of one folder are written alike."""
+    text = str(path or "")
+    return text[:max(text.rfind("/"), text.rfind("\\"))]
+
+
+def _of_an_album(entry: Mapping[str, object]) -> bool:
+    """Whether the file is neither set aside as no album's track nor a loose track with a filled-in album."""
+    from music_app.services.metadata import normalize_exception_value
+
+    return not normalize_exception_value(entry.get("exception_type")) and not keeps_loose_album(entry)
+
+
+def _place(entry: Mapping[str, object]) -> tuple[int, int] | None:
+    """The disc and track number of a file; None without a number."""
+    from music_app.services.utils import safe_int
+
+    number = safe_int(entry.get("track_number"))
+    return (safe_int(entry.get("disc_number")) or 1, number) if number and number > 0 else None
+
+
 # A loose track whose missing album tag the app filled from its MusicBrainz match (0761). No problem: Problematic
 # Files does not list it.
 KEPT_LOOSE_LABEL = "Loose track with its album filled in"

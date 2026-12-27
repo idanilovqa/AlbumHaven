@@ -9,6 +9,7 @@
 - Edit Tags: a save no longer sets off a recalculation of the whole gallery while an earlier change is still being worked in.
 - Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
 - Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
+- Covers: the first automatic search after a start no longer loses seconds of its search time to preparing the secure connection.
 - Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.
 - Covers: an album folder without a picture takes the front cover from its "Scans" folder when that picture is nearly square. Albums whose files did not change get it with the next Full Rescan.
 - Start: old album exclusions are looked up directly. Before, every album was read for them.

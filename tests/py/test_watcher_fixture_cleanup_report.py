@@ -43,7 +43,8 @@ class _FakeConnection:
         if "from library.local_albums" in sql:
             return _Rows([{"album_key": f"album-{album_id}"} for album_id in params[0]])
         if "confirm_missing_album_removal" in sql:
-            return _Rows([{"removed_album_count": self._removed_album_count}])
+            return _Rows([{"removed_album_count": self._removed_album_count, "active_file_count": 0,
+                           "unhealthy_root_count": 2}])
         return _Rows([])
 
 
@@ -110,7 +111,8 @@ def test_album_removal_mismatch_is_reported_with_its_counts(monkeypatch, owned_r
     _assert_runner_line_names_reason(
         raised.value,
         "album_removal_mismatch",
-        {"removed_album_count": 0, "owned_albums": 1, "locked_album_rows": 1, "owned_files": 2},
+        {"removed_album_count": 0, "active_file_count": 0, "unhealthy_root_count": 2,
+         "owned_albums": 1, "locked_album_rows": 1, "owned_files": 2},
         owned_root,
     )
 

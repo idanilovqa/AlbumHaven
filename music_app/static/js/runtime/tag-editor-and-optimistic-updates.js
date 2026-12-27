@@ -1070,7 +1070,7 @@ function scheduleTagEditSaveTaskWatch(taskId, options) {
 function buildTagEditAlertCopy(album, editedTrackCount) {
   const trackCount = Math.max(1, Number(editedTrackCount) || 0);
   const trackLabel = trackCount === 1 ? 'track' : 'tracks';
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return {
     savingMessage: `Updating ${trackCount} ${trackLabel} in “${albumName}”.`,
     completionMessage: `Saved changes to ${trackCount} ${trackLabel} in “${albumName}”.`,
@@ -1087,7 +1087,7 @@ function nameTracksInAlert(tracks) {
 }
 
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
 }
 
@@ -2367,7 +2367,7 @@ function canConfirmMissingAlbumRemoval(album) {
 }
 
 function buildMissingAlbumRemovalConfirmation(album) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   return {
     title: 'Remove album?',
     message: `Remove “${albumName}” from Album Haven? Its local files are already missing. This removes the album and its Album Haven data. It does not delete files from disk.`,
@@ -2983,8 +2983,8 @@ function renderTrackModalRelease(album) {
       : ' data-lightbox-gallery="visible"';
     const frontCoverHtml = renderAlbumArtbox({
       state: 'ready',
-      label: `Album cover for ${album.name}`,
-      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
+      label: `Album cover for ${album.display_title || album.name}`,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.display_title || album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -3036,7 +3036,7 @@ function renderTrackModalRelease(album) {
           else mountedCoverImage.removeAttribute('data-cover-ref');
           if (remoteCoverUrlRaw) mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
           else mountedCoverImage.removeAttribute('data-remote-cover-url');
-          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
+          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.display_title || album?.name || '')}`);
         }
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
@@ -3089,8 +3089,8 @@ function renderTrackModalRelease(album) {
     const emptyCoverHtml = renderAlbumArtbox({
       state: activeSelectedCover ? 'missing' : 'empty',
       label: activeSelectedCover
-        ? `Selected cover ${selectedCoverIndex + 1} for ${album.name || 'Album'} is unavailable`
-        : `${album.name || 'Album'} has no cover art`,
+        ? `Selected cover ${selectedCoverIndex + 1} for ${album.display_title || album.name || 'Album'} is unavailable`
+        : `${album.display_title || album.name || 'Album'} has no cover art`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -3364,11 +3364,14 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
 // a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
 // The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
+// The bonus songs of a joined album (joined_bonus) stand in their edition's order (joined_position), whatever
+// numbers their own files carry: on a bonus disc they are numbered by it.
 function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
   const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const joinedPosition = (track) => Number(rowOf(track)?.joined_position) || 0;
   const tracks = groups.flatMap((group) => group.tracks);
   if (!tracks.some(moved)) return groups;
   let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
@@ -3382,6 +3385,11 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     }
     editionDiscs.get(number).tracks.push(track);
   });
+  editionDiscs.forEach((disc) => {
+    if (!disc.tracks.every(joinedPosition)) return;
+    disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
+      .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
+  });
   [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
@@ -3393,7 +3401,8 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     const heading = row.local_extra ? '' : String(row.section || '');
     if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
     return { track, rank: headingRank.get(heading), index };
-  }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
+  }).sort((left, right) => left.rank - right.rank || joinedPosition(left.track) - joinedPosition(right.track)
+    || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
   const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
   const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));

@@ -545,3 +545,35 @@ def test_live_a_family_joined_by_one_release_stays_one_album_when_its_files_are_
         assert _albums(connection) == joined, "the publish keeps the family one album"
         assert connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s",
                                   (library_id,)).fetchone()["n"] == 1, "the join record stays"
+
+
+def _move_by_edit_tags(fixture, entries, album):
+    """The save's timed steps."""
+    from music_app.services.edit_tag_timings import collect_persistence_stages
+
+    updated = {entry["path"]: {**entry, "album": album} for entry in entries}
+    with collect_persistence_stages() as stages:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths=set(updated), previous_file_entries={entry["path"]: entry for entry in entries},
+            updated_file_entries=updated, changed_field_names={"album"})
+    return stages
+
+
+def test_live_songs_of_one_folder_moved_to_a_new_album_cost_no_keep_together_step(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture, "Solenium", "Tampa", 5)
+    fixture.seed(*songs)
+    stages = _move_by_edit_tags(fixture, songs[:2], "Solenium Two")
+    assert "structural_sql" in stages and "album_keep_together" not in stages
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _kept(connection) == []
+
+
+def test_live_songs_of_two_folders_moved_to_a_new_album_are_kept_together(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    tampa, polish = _songs(fixture, "Solenium/CD1", "Tampa", 3), _songs(fixture, "Solenium/CD2", "Polish", 3)
+    fixture.seed(*tampa, *polish)
+    stages = _move_by_edit_tags(fixture, [tampa[0], polish[0]], "Solenium Two")
+    assert "album_keep_together" in stages
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert [(folder, by) for _key, folder, by, _account in _kept(connection)] == [("cd1", "user"), ("cd2", "user")]

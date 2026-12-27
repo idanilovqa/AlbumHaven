@@ -2487,7 +2487,9 @@ function buildOptimisticSidebarArtistSelectionGroups(artist) {
     && (Array.isArray(matchedSelectedArtistGroup?.albums)
       ? matchedSelectedArtistGroup.albums
       : []
-    ).some((album) => String(album?.name || '').toLocaleLowerCase().includes(normalizedQuery))
+    // By either title, as the server's search matches: the tag's, or the applied correction's the card shows.
+    ).some((album) => [album?.name, album?.display_title]
+      .some((title) => String(title || '').toLocaleLowerCase().includes(normalizedQuery)))
   );
   // Clicking the artist already shown, who has no family to resolve, reuses the mounted gallery:
   // it is what the fetch would return (owner, 11-18: navigation never reloads the view on screen).

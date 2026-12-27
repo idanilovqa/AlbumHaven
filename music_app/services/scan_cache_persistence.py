@@ -49,7 +49,10 @@ from music_app.services.cache import (
     serialize_file_entry,
     serialize_relation_views,
 )
-from music_app.services.album_separation_postgres import record_edit_tags_keep_together
+from music_app.services.album_separation_postgres import (
+    edit_tags_move_keeps_nothing,
+    record_edit_tags_keep_together,
+)
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
 from music_app.services.library import (
     _is_various_artist,
@@ -3372,11 +3375,12 @@ class PostgresScanCacheAdapter:
                 destination_album_key = str(canonical["canonical_album_key"])
                 if rebind is not None:  # a multi-group save rebinds after its last group
                     rebind.update(destination_album_id=destination_album_id, destination_album_key=destination_album_key)
-            with persistence_stage("album_keep_together"):
-                # Tracks the user put on another album: folders now on one album stay one album.
-                record_edit_tags_keep_together(
-                    connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
-                    account_id=_edit_save_actor.get())
+            if merged_albums or not edit_tags_move_keeps_nothing(result, normalized_paths):
+                with persistence_stage("album_keep_together"):
+                    # Tracks the user put on another album: folders now on one album stay one album.
+                    record_edit_tags_keep_together(
+                        connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
+                        account_id=_edit_save_actor.get())
             with persistence_stage("album_credit_refresh"):
                 # Moved tracks change who the albums they leave and join credit: an artist whose
                 # last track left is no longer credited, and neither album inherits the other's.
@@ -7672,6 +7676,11 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     # A track on a separated part's own album (0429) keeps that album when albums are built from the cache.
     if "::part::" in (album_key := str(row_payload.get("album_key") or "")):
         hydrated_entry["album_part_key"] = album_key
+    # A song a bonus-only join put on its main album (album_bonus_joins) stays on it while its tags give the bonus
+    # album (build_albums_from_file_cache).
+    if row_payload.get("album_join_bonus_key"):
+        hydrated_entry["album_join_bonus_key"] = str(row_payload["album_join_bonus_key"])
+        hydrated_entry["album_join_main_key"] = album_key
     return path, hydrated_entry
 
 
@@ -9518,7 +9527,7 @@ def _persist_structural_album_tag_edit_sql(
           from selected_track_files
         ),
         source_album_track_files as materialized (
-          select library.local_track_files.id as track_file_id
+          select library.local_track_files.id as track_file_id, library.local_tracks.id as track_id
           from bootstrap_context
           join selection_scope
             on selection_scope.input_path_count = selection_scope.resolved_path_count
@@ -10084,6 +10093,13 @@ def _persist_structural_album_tag_edit_sql(
           (select album_key from validated_source_album) as source_album_key,
           (select id from destination_album) as destination_album_id,
           exists (select 1 from inserted_destination_album) as inserted_destination_album,
+          -- What tells whether a move can touch a keep-together record (edit_tags_move_keeps_nothing).
+          (select count(*) from source_album_track_files
+           where track_id in (select track_id from selected_track_files)) as moved_track_file_count,
+          exists (select 1 from library.album_keep_together kept
+                  where (kept.library_id, kept.album_key) = (
+                    select library_id, split_part(album_key, '::part::', 1) from validated_source_album)
+                 ) as source_kept_together,
           (select count(*) from destination_album) as album_rows_updated,
           (select count(*) from updated_tracks) as track_rows_updated,
           (select count(*) from updated_track_files) as track_file_rows_updated,
@@ -11153,7 +11169,8 @@ def _load_file_entries_sql(
           library.local_albums.metadata ->> 'edition' as edition,
           library.local_albums.metadata ->> 'cover_selection_origin' as cover_selection_origin,
           library.local_albums.metadata ->> 'cover_selection_provenance' as cover_selection_provenance,
-          track_artists.name as track_artist
+          track_artists.name as track_artist,
+          bonus_joins.bonus_album_key as album_join_bonus_key
         from library.local_track_files
         join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
         join bootstrap_context on bootstrap_context.library_id = library.local_tracks.library_id
@@ -11164,6 +11181,13 @@ def _load_file_entries_sql(
         left join library.local_albums on library.local_albums.id = library.local_tracks.album_id
         left join library.local_artists album_owner on album_owner.id = library.local_albums.artist_id
         left join library.local_artists track_artists on track_artists.id = library.local_tracks.artist_id
+        -- A song a bonus-only join put on its main album (album_bonus_joins): the record of the track's album, by
+        -- album_bonus_joins_main_album_idx, that lists the track (a track is in one record).
+        left join library.album_bonus_joins bonus_joins
+          on bonus_joins.library_id = library.local_tracks.library_id
+         and bonus_joins.main_album_key = library.local_albums.album_key
+         and bonus_joins.state = 'joined'
+         and library.local_tracks.id = any(bonus_joins.bonus_track_ids)
         where library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           __TARGETED_ALBUM_FILTER__

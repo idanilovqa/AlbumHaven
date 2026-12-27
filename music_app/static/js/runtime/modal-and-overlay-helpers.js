@@ -392,7 +392,7 @@ function openVersionPickerModal(album) {
     && [...selected].every((key) => pickerState.current.has(key));
   return showAppFormDialog({
     title: 'Mark As A Version',
-    description: `Select the albums that are versions of ${String(album.name || 'this album')}.`,
+    description: `Select the albums that are versions of ${String(album.display_title || album.name || 'this album')}.`,
     submitLabel: 'Save',
     submitEnabled: false,
     contentHtml: '<nav class="navigation-tree navigation-tree--choice" data-version-picker-list aria-label="Album versions" aria-busy="true"><div class="version-picker-empty">Finding versions…</div></nav>',
@@ -1894,7 +1894,7 @@ function getAlbumMoveActionLabel(actionConfig) {
 }
 
 function buildAlbumMoveConfirmMessage(album, actionConfig) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   const destinationFolder = String(actionConfig?.destinationFolderName || '').trim();
   const targetLabel = String(actionConfig?.targetLabel || 'Library').trim() || 'Library';
   if (destinationFolder) {
@@ -2558,7 +2558,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
       previewSrc: slot.unavailable
         ? '' : `${slot.imageUrl}${slot.imageUrl.includes('?') ? '&' : '?'}size=480`,
       remoteSrc: '',
-      alt: `Album cover ${index + 1} of ${slots.length} for ${album.name || 'Album'}`,
+      alt: `Album cover ${index + 1} of ${slots.length} for ${album.display_title || album.name || 'Album'}`,
       album,
       selectedCoverIndex: index,
       unavailable: slot.unavailable,
@@ -2574,7 +2574,7 @@ function buildLightboxGalleryItemsForAlbum(album) {
     remoteSrc: String(album?.remote_cover_url || album?.remote_cover_thumbnail_url || '').trim()
       ? buildAlbumRemoteCoverUrl(album, { preferThumbnail: false })
       : '',
-    alt: `Album cover for ${album.name || 'Album'}`,
+    alt: `Album cover for ${album.display_title || album.name || 'Album'}`,
     album,
   }];
 }

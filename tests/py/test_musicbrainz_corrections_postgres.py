@@ -846,6 +846,41 @@ def test_stored_counts_follow_tag_changes_and_an_album_that_loses_its_match(monk
     assert _rows(repository, "rel-harbor") == []
 
 
+def test_an_album_whose_comparison_the_refresh_forgets_keeps_no_needed_count_and_is_notified_anew(monkeypatch):
+    """The counts belong to the album (0769), not to its comparison: the refresh that prunes a comparison syncs them."""
+    setup_url, repository = _waiting_and_automatic(monkeypatch)
+    later, latest = NOW + timedelta(minutes=5), NOW + timedelta(minutes=9)
+    needed = ("select album_key from library.local_album_musicbrainz_correction_groups"
+              " where section = 'needed' order by album_key")
+    repository.refresh(observed_at=NOW)
+    assert repository.dismiss_matcher_notice(observed_at=NOW) is True
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [row["album_key"] for row in connection.execute(needed).fetchall()] == ["rel-harbor"]
+        release = dict(connection.execute(
+            "select state, release_mbid, match_quality, track_order_differs"
+            " from library.local_album_musicbrainz_releases where album_key = 'rel-harbor'").fetchone())
+        # The album loses its match: it is no longer compared.
+        connection.execute("update library.local_album_musicbrainz_releases set state = 'release_group',"
+                           " release_mbid = null, match_quality = null, track_order_differs = false"
+                           " where album_key = 'rel-harbor'")
+
+    repository.refresh(observed_at=later)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_album_musicbrainz_corrections"
+                                  " where album_key = 'rel-harbor'").fetchone()["n"] == 0, "the comparison is pruned"
+        assert [row["album_key"] for row in connection.execute(needed).fetchall()] == [], "and its count with it"
+        # Matched again: it is new to the comparison, so its waiting change is notified.
+        connection.execute("update library.local_album_musicbrainz_releases set state = %(state)s,"
+                           " release_mbid = %(release_mbid)s, match_quality = %(match_quality)s,"
+                           " track_order_differs = %(track_order_differs)s where album_key = 'rel-harbor'", release)
+    assert repository.matcher_notice() is None
+
+    repository.refresh(observed_at=latest)
+
+    assert repository.matcher_notice() == {"raised_at": latest, "albums": 1}
+
+
 def test_only_albums_with_a_change_waiting_for_approval_need_a_correction(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -2363,6 +2398,10 @@ def test_an_owners_change_is_not_held_up_by_a_refresh_working_through_marks(monk
 
     def compared(self, connection, album_ids, now):
         batches.append(len(album_ids))
+        # An album is compared once for all its marks: these stand for as many further albums.
+        if len(batches) < 40:
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                               " select unnest(%s::bigint[]) from generate_series(1, 10)", (album_ids,))
         connection.execute("update library.local_album_musicbrainz_corrections set signature = 'changed'")
         time.sleep(0.022 * store.REFRESH_BATCH_MARKS)  # as many albums of a real library
         return refresh_albums(self, connection, album_ids, now)
@@ -2383,6 +2422,30 @@ def test_an_owners_change_is_not_held_up_by_a_refresh_working_through_marks(monk
     finally:
         worker.join()
     assert max(waited) < 1.0
+
+
+def test_an_album_with_more_marks_than_a_batch_is_compared_once(monkeypatch):
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    many = store.REFRESH_BATCH_MARKS * 3
+    with isolatedPostgres._connect(setup_url) as connection:
+        ids = {row["album_key"]: row["id"] for row in connection.execute(
+            "select album_key, id from library.local_albums where album_key in ('rel-cedar', 'rel-harbor')").fetchall()}
+        connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                           " select unnest(%s::bigint[]) from generate_series(1, %s)", (sorted(ids.values()), many))
+    refresh_albums, batches = MusicBrainzCorrectionsPostgresRepository._refresh_albums, []
+    monkeypatch.setattr(MusicBrainzCorrectionsPostgresRepository, "_refresh_albums",
+                        lambda self, connection, album_ids, now: batches.append(list(album_ids))
+                        or refresh_albums(self, connection, album_ids, now))
+
+    repository.refresh(observed_at=NOW)
+
+    assert batches == [sorted(ids.values())]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute(
+            "select count(*) as n from library.musicbrainz_correction_refresh_marks").fetchone()["n"] == 0
 
 
 def _album_rows(repository, album_key):

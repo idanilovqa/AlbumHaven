@@ -2074,6 +2074,20 @@ def _cooperative_album_build_yield(processed: int, *, enabled: bool) -> None:
         foreground_requests.pause_every(processed, _COOPERATIVE_ALBUM_BUILD_YIELD_INTERVAL)
 
 
+def _joined_songs_last(buckets):
+    """The buckets with the songs of a bonus-only join (album_join_main_key) split off and placed after all
+    others, so every main album is made from its own songs, its title and fields from them, whichever file is
+    read first."""
+    joined = []
+    for bucket in buckets:
+        if not any(entry.get("album_join_main_key") for entry in bucket[0]):
+            yield bucket
+            continue
+        yield ([entry for entry in bucket[0] if not entry.get("album_join_main_key")], *bucket[1:])
+        joined.append(([entry for entry in bucket[0] if entry.get("album_join_main_key")], *bucket[1:]))
+    yield from joined
+
+
 def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separate_release_keys: set[str] | None = None) -> list[Album]:
     from music_app.services.album_local_membership import rejected_local_album_paths
 
@@ -2227,7 +2241,7 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
         base_key,
         bucket_release_year,
         bucket_has_conflicting_years,
-    ) in classified_buckets:
+    ) in _joined_songs_last(classified_buckets):
         for entry in bucket_entries:
             construction_count += 1
             if base_key in separate_release_keys:
@@ -2242,6 +2256,11 @@ def build_albums_from_file_cache(file_cache: dict[str, dict[str, object]], separ
             part_key = str(entry.get("album_part_key") or "")
             if part_key.startswith(f"{key}::part::"):
                 key = part_key
+            # A song a bonus-only join put on its main album (album_bonus_joins) stays there while its tags give the
+            # bonus album and the main album was made from its own songs (placed first: _joined_songs_last).
+            join_main_key = str(entry.get("album_join_main_key") or "")
+            if join_main_key and key == entry.get("album_join_bonus_key") and join_main_key in albums:
+                key = join_main_key
             track_root_provenance = cached_root_provenance(
                 entry.get("library_root_id"),
                 entry.get("library_root_category"),

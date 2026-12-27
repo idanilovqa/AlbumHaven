@@ -8,6 +8,7 @@ test_isolated_postgres_live.py (test_live_*same_name* / *split*).
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -115,9 +116,9 @@ def test_a_label_selection_also_loads_its_local_name_and_a_plain_one_loads_nothi
 
 
 _ROWS = [
-    {"artist_name": "Avelok (Poland)", "artist_group_label": "Avelok (Poland)", "album_key": "hunt"},
-    {"artist_name": "Avelok (Spain)", "artist_group_label": "Avelok (Spain)", "album_key": "sol"},
-    {"artist_name": "Avelok", "artist_group_label": None, "album_key": "open"},
+    {"artist_id": 7, "artist_name": "Avelok (Poland)", "artist_group_label": "Avelok (Poland)", "album_key": "hunt"},
+    {"artist_id": 7, "artist_name": "Avelok (Spain)", "artist_group_label": "Avelok (Spain)", "album_key": "sol"},
+    {"artist_id": 7, "artist_name": "Avelok", "artist_group_label": None, "album_key": "open"},
 ]
 
 
@@ -138,6 +139,10 @@ class _Connection:
         self.rows, self.sql, self.params = rows, [], []
 
     def execute(self, sql, params=None, **_options):
+        if sql == browse._PAGE_ARTIST_FACTS_SQL:  # the artist of the labelled rows is split, any other is not
+            split = any(row.get("artist_group_label") for row in self.rows)
+            return SimpleNamespace(fetchall=lambda: [{"artist_id": 7, "split": True, **dict.fromkeys(
+                browse._ARTIST_FACT_COLUMNS)}] if split else [])
         if params is not None:  # not the planner setting around a large statement
             self.sql.append(sql)
             self.params.append(params)
@@ -156,6 +161,7 @@ def test_every_selection_loader_resolves_a_label_and_leaves_plain_requests_as_th
     rows = getattr(repository, loader)(["Avelok (Poland)"], view_state, connection=split)
     assert split.params[0]["artist_keys"] == ["avelok (poland)", "avelok"]
     assert [row["album_key"] for row in rows] == ["hunt"]
+    assert "split_album_groups" in split.sql[0], "the labels come from the split block"
 
     unsplit_rows = [{"artist_name": "Avlen", "album_key": "angels"}]
     unsplit = _Connection(unsplit_rows)

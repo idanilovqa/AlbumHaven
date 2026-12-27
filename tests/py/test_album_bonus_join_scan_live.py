@@ -1,0 +1,380 @@
+"""A bonus-only join through real scans on isolated PostgreSQL: the pass applies it and publishes it at once (the
+bonus songs are the main album's in the gallery, the empty bonus album row stays and is listed nowhere), a full
+scan keeps it, a join the user took apart stays apart through the pass and a full scan, a main album retagged
+to another title or whose files are gone ends the join with a Log History line, an Edit Tags rename of the joined
+album takes the bonus songs with it, and Undo from Log History puts the songs back on their own album in one
+published change that stays apart."""
+from __future__ import annotations
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_album_bonus_join_apply_live import _logged, _on, _songs, _stored
+from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _finish_live_reconciliation,
+    _finish_live_startup,
+    watcher_repair_inventory,
+)
+from music_app.services.album_bonus_joins import songs_signature
+from music_app.services.album_separation_drain import drain
+
+
+def _entries(fixture, album, count, *, folder=None, mtime=0.0):
+    entries = []
+    for number in range(1, count + 1):
+        entry = fixture.entry(f"Library/{folder or album}/{number:02}.flac", album=album)
+        entry.update(title=f"{album} song {number}", track_number=number, duration_seconds=200 + number)
+        entry["mtime"] += mtime
+        entries.append(entry)
+    return entries
+
+
+def _rescan(fixture, *changed, mtime=3.0):
+    """A full rescan as the scanner makes it: from the stored scan cache (load_snapshot), with the changed files
+    read again."""
+    loaded, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("watcher-repair")
+    assert error is None
+    entries = {**loaded, **{entry["path"]: entry for entry in changed}}
+    fixture.adapter.save_snapshot(entries, "watcher-repair", mtime,
+                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+
+
+def _albums(connection, *titles):
+    return {row["title"]: {"id": row["id"], "album_key": row["album_key"], "library_id": row["library_id"],
+                           "track_ids": [int(value) for value in row["track_ids"] or []]}
+            for row in connection.execute(
+                "select albums.id, albums.album_key, albums.library_id, albums.title,"
+                " array_agg(tracks.id order by tracks.id) filter (where tracks.id is not null) as track_ids"
+                " from library.local_albums albums left join library.local_tracks tracks on tracks.album_id = albums.id"
+                " where albums.title = any(%s) group by albums.id", (list(titles),)).fetchall()}
+
+
+def _join(fixture, *others):
+    """The two albums scanned (with any ``others``) and a decided join between them, applied by the pass."""
+    main_entries, bonus_entries = _entries(fixture, "Solenium", 3), _entries(fixture, "Solenium Extras", 2)
+    fixture.seed(*main_entries, *bonus_entries, *others)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = _albums(connection, "Solenium", "Solenium Extras")
+        main, bonus = albums["Solenium"], albums["Solenium Extras"]
+        library_id = main["library_id"]
+        connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state,
+              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature)
+            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s)""",
+            (library_id, bonus["album_key"], main["album_key"], bonus["track_ids"],
+             songs_signature(_songs(connection, bonus["track_ids"])),
+             songs_signature(_songs(connection, main["track_ids"]))))
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    return main_entries, bonus_entries, library_id, main, bonus
+
+
+def _gallery(connection, library_id, *keys):
+    return {row["album_key"] for row in connection.execute(
+        "select distinct album_key from library.gallery_membership_entries where library_id = %s"
+        " and album_key = any(%s)", (library_id, list(keys))).fetchall()}
+
+
+def test_live_a_join_is_published_at_once_and_a_full_scan_keeps_it(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "the row stays"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {main["album_key"]}
+        assert len(_logged(connection, library_id, "album_bonus_join")) == 1
+
+    _rescan(fixture)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}, "a full scan keeps the join"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {main["album_key"]}
+        assert _albums(connection, "Solenium")["Solenium"]["id"] == main["id"]
+
+
+def test_live_a_join_taken_apart_stays_apart_through_the_pass_and_a_full_scan(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute("update library.album_bonus_joins set state = 'apart', reason = 'user_apart'"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    _rescan(fixture)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "same album id"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {
+            main["album_key"], bonus["album_key"]}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "user_apart", None)
+
+
+def test_live_a_main_album_retagged_to_another_title_ends_the_join_with_a_log_line(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    retagged = [{**entry, "album": "Solenium (Remaster)", "mtime": entry["mtime"] + 10} for entry in main_entries]
+
+    _rescan(fixture, *retagged)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"]
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert ended["album"] == "Solenium Extras" and "its main album was renamed or removed" in ended["message"]
+        assert _albums(connection, "Solenium") == {}, "the album its songs left is no empty row"
+    _finish_live_startup(fixture.config)  # the scan's own publication of its changed inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
+
+
+def test_live_an_edit_tags_rename_of_the_joined_album_takes_the_bonus_songs_with_it(watcher_repair_inventory):
+    """Edit Tags lists the joined album's songs, the bonus songs among them, and writes the new album title to
+    every file: through the real save, they are all songs of the renamed album, the emptied bonus album leaves no
+    row, and the Log History line says where the bonus songs are."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+
+    fixture = watcher_repair_inventory
+    main_entries, bonus_entries, library_id, main, bonus = _join(fixture)
+    listed = [*main_entries, *bonus_entries]
+    renamed = {entry["path"]: {**entry, "album": "Solenium II"} for entry in listed}
+
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths=set(renamed), previous_file_entries={entry["path"]: entry for entry in listed},
+        updated_file_entries=renamed, changed_field_names={"album"})
+    drain_journaled_relations(fixture.config)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = _albums(connection, "Solenium", "Solenium Extras", "Solenium II")
+        assert set(albums) == {"Solenium II"}, "no empty row of the bonus album or the old title"
+        assert sorted(albums["Solenium II"]["track_ids"]) == sorted([*main["track_ids"], *bonus["track_ids"]])
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert ended["message"] == ("The bonus songs of Solenium Extras now belong to Solenium II, where you moved "
+                                    "them. No file was moved.")
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"],
+                        albums["Solenium II"]["album_key"]) == {albums["Solenium II"]["album_key"]}
+
+    _rescan(fixture)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert set(_albums(connection, "Solenium", "Solenium Extras", "Solenium II")) == {"Solenium II"}
+
+
+def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_album_back(watcher_repair_inventory):
+    """The main album's files removed while joined: the bonus songs do not stay under its title. The scan that
+    finds them gone ends the join in the same change. The main album is then an album whose files are missing, as
+    any other: the gallery keeps it only as that."""
+    fixture = watcher_repair_inventory
+    main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    loaded, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("watcher-repair")
+    assert error is None
+    gone = {entry["path"] for entry in main_entries}
+
+    fixture.adapter.save_snapshot({path: entry for path, entry in loaded.items() if path not in gone},
+                                  "watcher-repair", 3.0, observed_library_root_ids={root["id"] for root in fixture.roots})
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "the same album"
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert ended["album"] == "Solenium Extras" and "on their own album again" in ended["message"]
+    _finish_live_reconciliation(fixture.config)  # the scan's own publication of its changed inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert {(row["album_key"], row["missing"]) for row in connection.execute(
+            "select distinct album_key, payload ? 'missing_album_key' as missing"
+            " from library.gallery_membership_entries where library_id = %s and album_key = any(%s)",
+            (library_id, [main["album_key"], bonus["album_key"]])).fetchall()} == {
+                (bonus["album_key"], False), (main["album_key"], True)}
+
+
+def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_apart(watcher_repair_inventory):
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    shown = undo.assess(joined["undo_ref"])
+    assert (shown["state"], shown["questions"]) == ("ready", []), "no question: it moves no file"
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}, "back at once, no pass run"
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "the same album"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {
+            main["album_key"], bonus["album_key"]}, "published in the same change"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["album"] == "Solenium Extras" and undone["count"] == 2
+        assert _logged(connection, library_id, "album_bonus_join_ended") == [], "one line for one undo"
+    assert undo.assess(joined["undo_ref"])["state"] == "undone"
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    _rescan(fixture)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _stored(connection, library_id, bonus)["reason"] == "user_apart"
+
+
+def test_live_undo_of_a_join_whose_songs_already_left_says_that_nothing_moved(watcher_repair_inventory):
+    """The bonus songs' tracks are gone while the join still reads applied: Undo takes the join apart, the record
+    stops being applied, and its Log History line counts no song as put back."""
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, _main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("delete from library.local_tracks where id = any(%s)", (bonus["track_ids"],))
+        connection.commit()
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        assert (stored["applied_at"], stored["carried"]) == (None, None), "no longer applied"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 0 and " again, apart" not in undone["message"], "no song is said to be back"
+        assert "nothing was moved" in undone["message"].casefold()
+
+
+def test_live_undo_is_refused_when_the_bonus_album_row_is_gone_and_changes_nothing(watcher_repair_inventory):
+    """The bonus songs are on the joined album and their own album's row is gone: there is no album to give them
+    back to, so Undo says so and leaves the join, the songs and Log History as they are."""
+    import asyncio
+
+    from music_app.services import musicbrainz_history_undo
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("delete from library.local_albums where id = %s", (bonus["id"],))
+        connection.commit()
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    refused = asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None))
+
+    assert refused != {"undone": True}
+    assert musicbrainz_history_undo.BONUS_ALBUM_GONE in str(refused)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert stored["state"] == "joined" and stored["applied_at"] is not None, "the join is as it was"
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _logged(connection, library_id, "album_bonus_join_undo") == []
+
+
+def _undo(fixture, undo_ref):
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    return asyncio.run(HistoryUndo(fixture.config, connect=isolatedPostgres._connect).undo(
+        undo_ref, actor_account_id=None))
+
+
+def test_live_undo_is_refused_for_songs_without_file_rows_when_the_bonus_album_row_is_gone(watcher_repair_inventory):
+    """The refusal goes by the songs, not by their files: bonus songs on the joined album with no file row are
+    still songs with no album to go back to."""
+    from music_app.services import musicbrainz_history_undo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("delete from library.local_track_files where track_id = any(%s)", (bonus["track_ids"],))
+        connection.execute("delete from library.local_albums where id = %s", (bonus["id"],))
+        connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"refused": musicbrainz_history_undo.BONUS_ALBUM_GONE}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _stored(connection, library_id, bonus)["state"] == "joined"
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        assert _logged(connection, library_id, "album_bonus_join_undo") == []
+
+
+def test_live_undo_counts_songs_not_files(watcher_repair_inventory):
+    """A bonus song held in two files is one song in the Undo's line."""
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, _main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("""insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+            select track_id, library_root_id, private_path || '.copy.flac', metadata
+            from library.local_track_files where track_id = %s limit 1""", (bonus["track_ids"][0],))
+        connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 2 and undone["message"].startswith("2 bonus songs are on")
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+
+
+def test_live_undo_gives_the_songs_back_from_a_main_album_that_got_another_key(watcher_repair_inventory):
+    """The main album was re-keyed and the pass has not run since: Undo still moves the songs back, and says so."""
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        connection.execute("update library.local_albums set album_key = album_key || ' (canonical)' where id = %s",
+                           (main["id"],))
+        connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 2
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["reason"], stored["applied_at"]) == ("user_apart", None)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}, "the queued pass leaves them there"
+
+
+def test_live_undo_after_the_joined_album_was_renamed_names_the_album_the_songs_are_on(watcher_repair_inventory):
+    """Edit Tags renamed the joined album, the bonus songs with it: they are that album's songs now. Undo moves
+    none, and its line names the album they are on instead of saying they left the joined album."""
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+        renamed = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, artist_id, album_key || ' ii', 'Solenium II' from library.local_albums where id = %s
+            returning id, album_key""", (main["id"],)).fetchone()
+        connection.execute("update library.local_tracks set album_id = %s where album_id = %s",
+                           (renamed["id"], main["id"]))
+        connection.execute("""update library.local_track_files set metadata = jsonb_set(
+              metadata, '{scan_cache,file_entry,album}', '"Solenium II"')
+            where track_id = any(%s)""", (bonus["track_ids"],))
+        connection.commit()
+
+    assert _undo(fixture, joined["undo_ref"]) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {renamed["album_key"]}, "where their tags put them"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["count"] == 0
+        assert "Solenium II" in undone["message"] and "any more" not in undone["message"]

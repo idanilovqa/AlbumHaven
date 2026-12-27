@@ -22,6 +22,8 @@ from music_app.services.replaced_file_texts import old_files_text
 DATA_CORRECTION_LABEL = "Data Correction Needed"
 AUTO_SUBMIT_INTERVAL = timedelta(hours=1)
 SECTIONS = frozenset({"applied", "review"})
+# What a search found: the albums with their found rows, whether that is only a part, and the waiting look ups.
+Found = tuple[list[dict[str, object]], bool, list[dict[str, object]]]
 # An Edits Queue page: at most 50 albums, ending at about 50 rows (an album with more rows is a page of its own).
 EDITS_QUEUE_PAGE_ALBUMS = 50
 EDITS_QUEUE_PAGE_ROWS = 50
@@ -142,13 +144,14 @@ class MusicBrainzCorrectionService:
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
         return {"sections": sections, **self._queue_state(write_count, found)}
 
-    def _found(self, sections: tuple[str, ...], query: str) -> tuple[list[dict[str, object]], bool] | None:
-        """What a search finds in ``sections`` and whether that is only a part of it; None without a search."""
+    def _found(self, sections: tuple[str, ...], query: str) -> Found | None:
+        """What a search finds in ``sections``, whether that is only a part of it, and the waiting look ups it finds;
+        None without a search."""
         patterns = search_patterns(query)
         return self._repository.search(sections=sections, patterns=patterns, limit=SEARCH_ROW_LIMIT) if patterns else None
 
     def _section_read(self, section: str, collapsed: frozenset[str],
-                      found: tuple[list[dict[str, object]], bool] | None) -> tuple[dict[str, object], int]:
+                      found: Found | None) -> tuple[dict[str, object], int]:
         # Write to files writes the whole queue, searched or not: its count is the stored one.
         kinds, write_count = self._repository.kinds(section=section)
         if found is not None:
@@ -158,11 +161,11 @@ class MusicBrainzCorrectionService:
         return {"kinds": kinds, "pages": self._pages(
             section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}, write_count
 
-    def _queue_state(self, write_count: int, found: tuple[list[dict[str, object]], bool] | None) -> dict[str, object]:
+    def _queue_state(self, write_count: int, found: Found | None) -> dict[str, object]:
         settings = self._repository.settings()
         return {"write_count": write_count, "settings": self._settings_payload(settings),
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
-                **({} if found is None else {"partial": found[1]})}
+                **({} if found is None else {"partial": found[1], "lookups": found[2]})}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""

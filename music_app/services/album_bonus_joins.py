@@ -1,26 +1,36 @@
 """The bonus-only join (MusicBrainz Delivery 2, album grouping): an album holding only bonus songs of another
-local album's edition is that album's, without moving a file.
+local album is that album's, without moving a file.
 
 ``bonus_join_decisions`` decides it in the MusicBrainz matcher's job for one artist, from the albums, their
-results and the releases the job read. For an album B and each larger album M of the artist in B's release
-group:
+results and the releases the job read. For an album B and another album M of the artist in B's release group,
+whatever their sizes:
 
 - B and M are both matched to a certain edition (state ``release``); otherwise B stays apart
   (``uncertain_match``): an ambiguous edition or a match by titles only never joins.
 - No song of B is one of M's recordings: the same title within SAME_RECORDING_SECONDS, or the same recording
   of the edition (``songs_overlap``). Another version of a song under the same title is a bonus only when the
   edition lists both.
-- One edition, B's or M's, pairs every song of M and every song of B with a track of its own, B's songs with
-  tracks M's songs don't take (``not_on_one_edition`` otherwise).
-- Exactly one M fits (``several_mains`` otherwise).
+- B's own track numbers say what it is (``_numbering``): all after M's last number, loose bonus tracks of M; from
+  1 to its last song on one disc, a bonus disc of M. Anything else is not guessed (``bonus_numbers_unclear``).
+- An edition, B's or M's, that pairs every song of B and every song of M but at most one, each with a track of
+  its own, confirms the join and gives the songs' places (``bonus_places``); M holds its earlier places. An
+  edition that holds B's songs and some of M's but lacks two or more denies it (``not_on_one_edition``).
+- Without an edition of both, numbers after M's last join by themselves. Numbers from 1 say nothing alone, as
+  every album has them: B's title or edition tag must call it a bonus (``_BONUS_NAME``), and M's must not.
+- Two albums the matcher holds for two discs of one release are its main discs (``main_disc``) unless the
+  edition or B's name calls the later one a bonus.
+- Exactly one M fits (``several_mains`` otherwise), an M that is itself another album's bonus not counted.
 
-Each B with a larger album in its group gets one decision: ``joined`` (with M and the edition) or ``apart``
-(with the reason). The decision is stored (library.album_bonus_joins, 0476); the separation pass applies it.
+Each B that joins, or that has a larger album in its group, gets one decision: ``joined`` (with M and the edition
+if one confirms it) or ``apart`` (with the reason). The decision is stored (library.album_bonus_joins, 0476); the
+separation pass applies it. ``bonus_disc`` is the disc a bonus disc is shown as: the edition's own for it when
+that comes after M's discs, else the next after them. Without it the songs are loose bonus tracks.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from decimal import Decimal
 
@@ -28,6 +38,10 @@ from music_app.services.musicbrainz_track_order import pair_tracks, same_track_t
 
 # A song of the bonus album this close to a main song of the same title is that recording again.
 SAME_RECORDING_SECONDS = 2.0
+# An album title, edition tag or disc title that calls its songs a bonus.
+_BONUS_NAME = re.compile(r"\b(?:bonus|extras?)\b", re.IGNORECASE)
+# How many songs of the main album its edition may lack.
+_MAIN_SONGS_UNLISTED = 1
 
 
 def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mapping[str, object]],
@@ -35,57 +49,122 @@ def bonus_join_decisions(albums: list[Mapping[str, object]], results: list[Mappi
     """One decision per album that has a larger album of the artist in its release group (see the module)."""
     grouped = [(album, result) for album, result in zip(albums, results)
                if result.get("release_group_mbid") and album.get("tracks")]
-    decisions = []
-    for bonus, bonus_result in grouped:
-        songs = list(bonus.get("tracks") or [])
-        mains = [(album, result) for album, result in grouped
-                 if album is not bonus and result["release_group_mbid"] == bonus_result["release_group_mbid"]
-                 and len(album.get("tracks") or []) > len(songs)]
-        if not mains:
-            continue
-        certain = [(album, result) for album, result in mains if result.get("state") == "release"]
-        if bonus_result.get("state") != "release" or not certain:
-            decisions.append(_apart(bonus, "uncertain_match"))
-            continue
-        fits, reasons = [], []
-        for main, main_result in certain:
-            editions = [releases.get(str(result.get("release_mbid") or "")) for result in (bonus_result, main_result)]
-            reason, edition = _fit(list(main.get("tracks") or []), songs, [edition for edition in editions if edition])
-            if reason is None:
-                fits.append((main, edition))
+    fits: dict[int, dict[int, dict[str, object]]] = {}
+    reasons: dict[int, list[str]] = {}
+    for index, (bonus, bonus_result) in enumerate(grouped):
+        fits[index], reasons[index] = {}, []
+        for other, (main, main_result) in enumerate(grouped):
+            if other == index or main_result["release_group_mbid"] != bonus_result["release_group_mbid"]:
+                continue
+            if bonus_result.get("state") != "release" or main_result.get("state") != "release":
+                reason, fit = "uncertain_match", None
             else:
-                reasons.append(reason)
-        if len(fits) == 1:
-            decisions.append({"bonus_album_id": bonus.get("id"), "main_album_id": fits[0][0].get("id"),
-                              "state": "joined", "reason": None, "release_mbid": str(fits[0][1])})
-        else:
-            decisions.append(_apart(bonus, "several_mains" if fits else (
-                "songs_overlap" if "songs_overlap" in reasons else "not_on_one_edition")))
+                reason, fit = _fit((main, main_result), (bonus, bonus_result), releases)
+            if fit is not None:
+                fits[index][other] = fit
+            elif len(main["tracks"]) > len(bonus["tracks"]):
+                reasons[index].append(reason)
+    joined = {}
+    for index, found in fits.items():
+        # A bonus album numbered on from another bonus album is the main album's too.
+        mains = [other for other in found if not fits[other]]
+        if len(mains) == 1:
+            joined[index] = mains[0]
+        elif found:
+            reasons[index] = ["several_mains"]
+    decisions = []
+    for index, (bonus, _result) in enumerate(grouped):
+        if index in joined:
+            decisions.append({"bonus_album_id": bonus.get("id"), "main_album_id": grouped[joined[index]][0].get("id"),
+                              "state": "joined", "reason": None, **fits[index][joined[index]]})
+        elif reasons[index] and index not in joined.values():
+            decisions.append(_apart(bonus, next(
+                (reason for reason in _REASONS if reason in reasons[index]), "not_on_one_edition")))
     return decisions
+
+
+# The reason stored when an album stays apart from several for different ones: the first of these.
+_REASONS = ("several_mains", "songs_overlap", "main_disc", "bonus_numbers_unclear", "not_on_one_edition",
+            "uncertain_match")
 
 
 def _apart(bonus: Mapping[str, object], reason: str) -> dict[str, object]:
     return {"bonus_album_id": bonus.get("id"), "main_album_id": None, "state": "apart", "reason": reason,
-            "release_mbid": None}
+            "release_mbid": None, "bonus_places": None, "bonus_disc": None}
 
 
-def _fit(main: list[Mapping[str, object]], bonus: list[Mapping[str, object]],
-         editions: list[Mapping[str, object]]) -> tuple[str | None, object]:
-    """(None, the edition's id) when one of ``editions`` holds both albums' songs apart; else (the reason, None)."""
+def _numbering(main: list[Mapping[str, object]], bonus: list[Mapping[str, object]]) -> str | None:
+    """What the bonus files' own track numbers say beside the main album's: "after" (every one past its last
+    number, gaps allowed), "from_one" (1 to the last song on one disc), or None: missing, repeated or mixed."""
+    numbers = [_whole(song.get("track_number")) for song in bonus]
+    main_numbers = [_whole(song.get("track_number")) for song in main]
+    if not all(numbers) or len(set(numbers)) < len(numbers):
+        return None
+    if all(main_numbers) and min(numbers) > max(main_numbers):
+        return "after"
+    one_disc = len({_whole(song.get("disc_number")) or 1 for song in bonus}) == 1
+    return "from_one" if one_disc and max(numbers) == len(numbers) else None
+
+
+def _named_bonus(album: Mapping[str, object]) -> bool:
+    return bool(_BONUS_NAME.search(f"{album.get('title') or ''} {album.get('edition') or ''}"))
+
+
+def _fit(main_side: tuple[Mapping[str, object], Mapping[str, object]],
+         bonus_side: tuple[Mapping[str, object], Mapping[str, object]],
+         releases: Mapping[str, Mapping[str, object]]) -> tuple[str | None, dict[str, object] | None]:
+    """(None, the join's edition, places and disc) when the one album is the other's bonus; else (the reason, None)."""
+    (main_album, main_result), (bonus_album, bonus_result) = main_side, bonus_side
+    main, bonus = list(main_album["tracks"]), list(bonus_album["tracks"])
     if any(_same_recording(song, other) for song in bonus for other in main):
         return "songs_overlap", None
-    overlap = False
-    for edition in editions:
-        main_places, bonus_places = _places(main, edition), _places(bonus, edition)
-        if main_places is None or bonus_places is None:
+    numbers = _numbering(main, bonus)
+    if numbers is None:
+        return "bonus_numbers_unclear", None
+    if _numbering(bonus, main) == "after":
+        return "not_on_one_edition", None  # The other way round: this album's songs come first.
+    named = _named_bonus(bonus_album) and not _named_bonus(main_album)
+    denied = None
+    for edition in filter(None, (releases.get(str(result.get("release_mbid") or ""))
+                                 for result in (bonus_result, main_result))):
+        bonus_places, main_places = _places(bonus, edition), _places(main, edition, unlisted=len(main) - 1)
+        if bonus_places is None or not main_places:
             continue
         recordings = _recordings(edition)
         if set(main_places) & set(bonus_places) or {recordings.get(place) for place in main_places} & {
                 recordings.get(place) for place in bonus_places} - {None}:
-            overlap = True
-            continue
-        return None, edition.get("id")
-    return ("songs_overlap" if overlap else "not_on_one_edition"), None
+            denied = "songs_overlap"
+        elif len(main) - len(main_places) > _MAIN_SONGS_UNLISTED or (
+                numbers == "from_one" and min(bonus_places) < min(main_places)):
+            denied = denied or "not_on_one_edition"
+        elif numbers == "from_one" and not named and _main_disc(edition, bonus_places, main_result, bonus_result):
+            denied = denied or "main_disc"
+        else:
+            return None, {"release_mbid": str(edition.get("id")), "bonus_places": bonus_places,
+                          "bonus_disc": _bonus_disc(main, main_places, bonus_places) if numbers == "from_one" else None}
+    if denied or not (numbers == "after" or named):
+        return denied or "not_on_one_edition", None
+    return None, {"release_mbid": None, "bonus_places": None,
+                  "bonus_disc": _bonus_disc(main, [], []) if numbers == "from_one" else None}
+
+
+def _main_disc(edition: Mapping[str, object], bonus_places: list[tuple[int, int]],
+               main_result: Mapping[str, object], bonus_result: Mapping[str, object]) -> bool:
+    """Whether the matcher holds both albums for discs of one release and nothing calls the later one a bonus."""
+    if not (main_result.get("disc_position") and bonus_result.get("disc_position")) \
+            or bonus_result.get("diagnostic") == "bonus_disc_of_local_album":
+        return False
+    discs = {disc for disc, _position in bonus_places}
+    return not any(_BONUS_NAME.search(str(medium.get("title") or "")) for medium in edition.get("media") or []
+                   if int(medium.get("position") or 1) in discs)
+
+
+def _bonus_disc(main: list[Mapping[str, object]], main_places: list[tuple[int, int]],
+                bonus_places: list[tuple[int, int]]) -> int:
+    """The disc a bonus disc is shown as (see the module)."""
+    last = max([_whole(song.get("disc_number")) or 1 for song in main] + [disc for disc, _position in main_places])
+    discs = {disc for disc, _position in bonus_places}
+    return max(discs) if len(discs) == 1 and max(discs) > last else last + 1
 
 
 def _same_recording(song: Mapping[str, object], other: Mapping[str, object]) -> bool:
@@ -96,11 +175,14 @@ def _same_recording(song: Mapping[str, object], other: Mapping[str, object]) -> 
     return not (seconds and others) or abs(seconds - others) <= SAME_RECORDING_SECONDS
 
 
-def _places(songs: list[Mapping[str, object]], edition: Mapping[str, object]) -> list[tuple[int, int]] | None:
-    """Each song's place on the edition, one track for one song; None unless every song pairs for certain."""
+def _places(songs: list[Mapping[str, object]], edition: Mapping[str, object], *,
+            unlisted: int = 0) -> list[tuple[int, int]] | None:
+    """Each song's place on the edition, one track for one song; None unless every song but ``unlisted`` of them
+    pairs for certain."""
     paired = pair_tracks([dict(song) for song in songs], dict(edition))
     pairs = paired["pairing"]
-    if len(pairs) != len(songs) or paired["unpaired"] or paired["unconfirmed"] or any(pair["joined"] for pair in pairs):
+    if len(songs) - len(pairs) > unlisted or any(pair["joined"] for pair in pairs) or (
+            not unlisted and (paired["unpaired"] or paired["unconfirmed"])):
         return None
     return [(int(pair["release_disc"]), int(pair["release_position"])) for pair in pairs]
 
@@ -119,7 +201,10 @@ def add_bonus_joins(albums: list[Mapping[str, object]], outcome: dict[str, objec
     rows = []
     for decision in bonus_join_decisions(albums, list(outcome.get("albums") or []), outcome.get("releases") or {}):
         bonus, main = by_id[decision["bonus_album_id"]], by_id.get(decision["main_album_id"])
+        places = decision.pop("bonus_places")
         rows.append({**decision, "bonus_track_ids": sorted(int(track["id"]) for track in bonus["tracks"]),
+                     "bonus_places": places and [{"track_id": int(track["id"]), "disc": disc, "position": position}
+                                                 for track, (disc, position) in zip(bonus["tracks"], places)],
                      "bonus_signature": songs_signature(bonus["tracks"]),
                      "main_signature": None if main is None else songs_signature(main["tracks"])})
     outcome["bonus_joins"] = rows
@@ -140,3 +225,44 @@ def songs_signature(tracks) -> str:
 
 def _whole(value: object) -> int | None:
     return None if value is None else int(value)
+
+
+def set_joined_aside(albums: list[dict[str, object]]) -> dict[object, tuple[list[dict[str, object]], list]]:
+    """Each main album's joined bonus songs (its ``bonus_joins`` records), taken out of its tracks so that they
+    take no part in choosing its edition; by album id, the songs and the records. ``_put_joined_back``
+    (musicbrainz_release_identity) returns them once the edition is chosen. An album left with none of its own
+    songs keeps them: no album is matched without tracks, and the pass ends such a join
+    (album_bonus_join_apply)."""
+    aside = {}
+    for album in albums:
+        records = [record for record in album.get("bonus_joins") or [] if isinstance(record, Mapping)]
+        ids = {int(track_id) for record in records for track_id in record.get("track_ids") or []}
+        songs = [track for track in album.get("tracks") or [] if int(track.get("id") or 0) in ids]
+        if songs and len(songs) < len(album["tracks"]):
+            album["tracks"] = [track for track in album["tracks"] if int(track.get("id") or 0) not in ids]
+            aside[album.get("id")] = (songs, records)
+    return aside
+
+
+def joined_leftovers(entries: list[dict[str, object]], songs: list[dict[str, object]], records,
+                     release: Mapping[str, object]) -> list[dict[str, object]]:
+    """The album's leftover sets with its joined bonus songs as their records name them: the songs its edition
+    lacks, each record's, are BONUS FROM ANOTHER EDITION on the record's edition; a song the edition lists, or
+    one joined without an edition, is no leftover. A record whose edition does not hold its songs keeps the sets as found."""
+    from music_app.services.musicbrainz_leftovers import edition_set
+
+    left = {int(track_id) for entry in entries for track_id in entry.get("track_ids") or []}
+    labelled, taken = [], set()
+    for record in records:
+        ids = {int(track_id) for track_id in record.get("track_ids") or []}
+        if not record.get("release_mbid"):
+            taken |= ids  # Joined by its files' numbers or name: the album's bonus songs, on no known edition.
+            continue
+        lacking = [song for song in songs if int(song["id"]) in ids & left]
+        found = edition_set(lacking, dict(release), dict(record["edition"])) if lacking and record.get("edition") else None
+        if found is not None:
+            labelled.append(found)
+            taken |= set(found["track_ids"])
+    kept = [{**entry, "track_ids": [track_id for track_id in entry["track_ids"] if int(track_id) not in taken]}
+            for entry in entries]
+    return [entry for entry in kept if entry["track_ids"]] + labelled

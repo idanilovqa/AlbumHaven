@@ -92,13 +92,14 @@ async function runPython(script, args) {
   return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
 }
 
-// Made while the app is stopped, before the scan that indexes it.
-export async function createWriteUndoFixture() {
+// Made while the app is stopped, before the scan that indexes it. Another case names its own folder and album title
+// (`title` goes before the album's own token).
+export async function createWriteUndoFixture({ caseFolder = 'edits-queue-write-clear-undo', title = 'Lantern Quay' } = {}) {
   const token = randomUUID().replaceAll('-', '').slice(0, 8);
   const artist = `Marlow Kite E2E ${token}`;
-  const album = `Lantern Quay ${token}`;
+  const album = `${title} ${token}`;
   // This case's own copy (test-data-matrix.json).
-  const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', 'edits-queue-write-clear-undo');
+  const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', caseFolder);
   const { files } = await runPython(GENERATE, [path.join(owned, artist, album), artist, album, WRITE_UNDO_YEAR,
     JSON.stringify(WRITE_UNDO_SONGS)]);
   return { owned, artist, album, files, token };

@@ -90,7 +90,7 @@ def test_a_proven_group_takes_its_own_musicbrainz_artist_and_skips_the_identity_
         library_id="rows.library_id", artist_id="rows.artist_id", album_id="rows.album_id"))
     columns = _normalized(browse._artist_musicbrainz_projection_columns_sql())
     assert "coalesce(artist_match.artist_mbid, artist_group.artist_mbid)::text as artist_mbid" in columns
-    assert "musicbrainz_artist.mbid = coalesce(artist_match.artist_mbid, artist_group.artist_mbid)" in joins
+    assert "keyed.mbid = coalesce(artist_match.artist_mbid, artist_group.artist_mbid)" in joins
     assert "artist_match.state = 'matched'" in joins, "a matched artist keeps its own match"
     assert "and artist_group.artist_mbid is null" in joins, "only undecided rows list the identities"
 
@@ -137,9 +137,10 @@ class _Connection:
     def __init__(self, rows):
         self.rows, self.sql, self.params = rows, [], []
 
-    def execute(self, sql, params=None):
-        self.sql.append(sql)
-        self.params.append(params)
+    def execute(self, sql, params=None, **_options):
+        if params is not None:  # not the planner setting around a large statement
+            self.sql.append(sql)
+            self.params.append(params)
         return self
 
     def fetchall(self):

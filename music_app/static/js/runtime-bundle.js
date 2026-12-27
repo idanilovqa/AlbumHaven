@@ -7784,9 +7784,35 @@ const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album
 function syncClampedTitles(titles) {
   if (!titles.length) return;
   titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
-  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  // A title whose edition stands below it (fitGalleryCardEditions) is cut inside its name, not at the button.
+  const clamped = titles.map((title) => {
+    const box = title.dataset?.galleryEditionLine === 'below' ? title.querySelector('.gallery-card__title-name') : title;
+    return box.scrollHeight > box.clientHeight + 1;
+  });
   titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
 }
+// A card's edition follows its title within the title's two lines. Where it would fall on a third line, and be cut
+// off, the title keeps its two lines and the edition takes that third line (the card's stylesheet draws it). Decided
+// as the cards are rendered, before the gallery measures its rows, and again only for a title whose width changed:
+// every width is read, then every placement, then every mark is written.
+const GALLERY_CARD_EDITION_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button';
+function fitGalleryCardEditions(root) {
+  if (!root?.querySelectorAll) return;
+  const stale = Array.from(root.querySelectorAll(GALLERY_CARD_EDITION_TITLE_SELECTOR))
+    .map((title) => ({ title, width: title.clientWidth }))
+    .filter(({ title, width }) => width && title.dataset.galleryEditionWidth !== String(width));
+  if (!stale.length) return;
+  stale.forEach(({ title }) => title.removeAttribute('data-gallery-edition-line'));
+  const lines = stale.map(({ title }) => {
+    const edition = title.querySelector('.gallery-card__edition');
+    return edition && edition.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1 ? 'below' : 'after';
+  });
+  stale.forEach(({ title, width }, index) => {
+    title.dataset.galleryEditionLine = lines[index];
+    title.dataset.galleryEditionWidth = String(width);
+  });
+}
+
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -59833,7 +59859,8 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null,
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, target: null, finding: null,
+  found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
   query: '', searchShort: false, searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
@@ -60702,7 +60729,34 @@ function renderUtilityEditsQueue() {
   bindEditsQueueMoveLines(tables);
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+  watchEditsQueueUnreadKinds(tables);
   flashEditsQueueFoundRow();
+}
+
+const readEditsQueueKindFirstPages = (kind) => Promise.all((editsQueueGroup(kind)?.sections || [])
+  .map((section) => loadEditsQueueKindPage(section, kind)));
+
+// The queue opens with the kinds of its first screen. Every other open kind reads its first page when its place
+// comes into view; the flat view lists every kind's rows together, so there they are read in turn, one at a time.
+function watchEditsQueueUnreadKinds(tables) {
+  editsQueue.unread?.disconnect();
+  editsQueue.unread = null;
+  const unread = (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind) && !editsQueueKindPages(group).length);
+  if (!unread.length) return;
+  if (editsQueue.view === 'flat' || typeof IntersectionObserver !== 'function') {
+    void unread.reduce((before, group) => before.then(() => readEditsQueueKindFirstPages(group.kind)), Promise.resolve());
+    return;
+  }
+  editsQueue.unread = new IntersectionObserver((entries, observer) => {
+    entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
+      observer.unobserve(entry.target);
+      void readEditsQueueKindFirstPages(entry.target.getAttribute('data-edits-queue-kind-body'));
+    });
+  });
+  unread.forEach((group) => {
+    const body = tables.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"]`);
+    if (body) editsQueue.unread.observe(body);
+  });
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
@@ -61623,6 +61677,8 @@ async function findEditsQueueTarget() {
   };
   for (const kind of target.kinds) {
     for (const section of (editsQueueGroup(kind)?.sections || []).filter((name) => EDITS_QUEUE_SECTIONS.includes(name))) {
+      // A kind below the first screen has no page yet: its first one is read through the album too.
+      if (!editsQueue.pages[`${section}:${kind}`]) await loadEditsQueueKindPage(section, kind, { through: target.album_key });
       for (let page = pending(section, kind); page && editsQueue.target === target && !editsQueueTargetShown(target);
         page = pending(section, kind)) {
         await loadEditsQueueKindPage(section, kind, { more: true, through: target.album_key });
@@ -72490,6 +72546,11 @@ class VirtualArtistGrid {
     }
     this.lastKey = rangeKey;
 
+    // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
+    // taller than its estimate would push the view down. The card in view is held across such a draw.
+    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureScrollAnchor()
+      : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
       ? Math.max(0, Math.max(this.totalHeight, this._heldContentBottom) - visible[visible.length - 1].bottom)
@@ -72514,6 +72575,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
+    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -72591,6 +72653,7 @@ class VirtualArtistGrid {
   }
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
+    if (typeof fitGalleryCardEditions === 'function') fitGalleryCardEditions(rootEl);
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
     if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
@@ -73218,6 +73281,22 @@ class VirtualArtistGrid {
     } else {
       this.stabilizeScrollAfterMeasurement(preservedAnchor);
     }
+  }
+
+  // Whether the window to draw holds a row above the view that has not been measured: only the window's own rows
+  // above the view are looked at.
+  drawsUnmeasuredRowAboveView(visible, start, end, viewportTop) {
+    return visible.some((section) => {
+      const range = this.getVisibleBlockRange(section, start, end);
+      if (!range) return false;
+      const contentTop = section.top + this.sectionHeaderHeight;
+      for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
+        if (contentTop + (section.blockOffsets[index] || 0) >= viewportTop) return false;
+        const measureKey = String(section.blockMeasureKeys?.[index] || '');
+        if (!measureKey || section.measuredBlockKeys?.[index] !== measureKey) return true;
+      }
+      return false;
+    });
   }
 
   getVisibleBlockRange(section, start, end) {

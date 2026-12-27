@@ -25,11 +25,20 @@ def _key(value: object) -> str:
     return compact_search_key(fold_search_accents(str(value or "")))
 
 
+def _indexed(key: str) -> str:
+    """A key as the stored text holds it: every character outside ASCII as "x" and its code in six hex digits.
+
+    The text's trigram index is of the letters and digits the database's locale knows, and under the "C" locale
+    those are ASCII alone: a Cyrillic word would then be searched by reading every change. Written so, a name in any
+    script is found by the index in every database, and a part of a name is still a part of its text."""
+    return "".join(char if char.isascii() else f"x{ord(char):06x}" for char in key)
+
+
 def search_text(names: Iterable[object]) -> str:
     """The stored search text of a change: each name's key once, a line each."""
     keys: list[str] = []
     for name in names:
-        key = _key(name)
+        key = _indexed(_key(name))
         if key and key not in keys:
             keys.append(key)
     return "\n".join(keys)
@@ -63,4 +72,4 @@ def search_patterns(query: object) -> list[str]:
         raise ValueError("The search has too many words.")
     if words and max(map(len, words)) < QUERY_WORD_MIN:
         raise ValueError("The search needs a longer word.")
-    return ["%" + key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]
+    return ["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]

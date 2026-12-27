@@ -157,6 +157,7 @@ test('FTC-MBID-025 cards name the edition where the library holds two editions o
     await expect(async () => {
       await openBand({ galleryActions }, line(editions[0]));
     }).toPass(SHOWN_WITHIN);
+    const placed = { after: [], below: [], third: [] };
     for (const album of editions) {
       const card = shown.card(line(album));
       await expect(card, `one card reads "${line(album)}"`).toHaveCount(1);
@@ -170,13 +171,45 @@ test('FTC-MBID-025 cards name the edition where the library holds two editions o
       await expect(name).toHaveText(album.title);
       await expect(edition).toHaveText(`(${album.edition})`);
       await expect(edition).toBeVisible();
-      // The title and its edition do not run into each other: the edition starts after the title's box on its
-      // line, or on a line below it, and stays inside the card.
       const [nameBox, editionBox, cardBox] = await Promise.all([name.boundingBox(), edition.boundingBox(), card.boundingBox()]);
-      const sameLine = Math.abs(editionBox.y - nameBox.y) < 2 && nameBox.height < editionBox.height * 1.5;
-      if (sameLine) expect(editionBox.x, `${line(album)}: the edition starts after its title`).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
       expect(editionBox.x).toBeGreaterThanOrEqual(cardBox.x - 0.5);
       if (size === 'phone') expect(editionBox.x + editionBox.width).toBeLessThanOrEqual(PHONE.width);
+      if (await card.getAttribute('data-gallery-display') === 'list') {
+        // A list row is one line: the title shortens first and the edition follows it.
+        expect(Math.abs(editionBox.y - nameBox.y), `${line(album)}: one line`).toBeLessThan(2);
+        expect(editionBox.x, `${line(album)}: the edition starts after its title`).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+        continue;
+      }
+      // A card: the title keeps its two lines whatever its edition. The edition is one piece, whole and inside
+      // the title: after the title where the title's last line has room for it, else at the start of the next
+      // line, which under a two-line title is a third line.
+      const { title, nameLines, nameLineCount, nameLastLine, editionLines, editionWidth, spaceWidth } = await shown.cardEditionPlacement(card);
+      expect(nameLines, `${line(album)}: the title shows as many of its lines as two hold`).toHaveLength(Math.min(2, nameLineCount));
+      if (editionWidth > title.right - title.left) continue; // wider than a line
+      expect(editionLines, `${line(album)}: the edition is not split over lines`).toHaveLength(1);
+      expect(editionLines[0].bottom, `${line(album)}: the edition is not cut off under the title`).toBeLessThanOrEqual(title.bottom + 1);
+      const room = title.right - (nameLastLine.right + spaceWidth + editionWidth);
+      if (nameLineCount > 2 || (nameLines.length === 2 && room < -3)) {
+        expect(editionLines[0].top, `${line(album)}: the edition is on a third line`).toBeGreaterThanOrEqual(nameLastLine.bottom - 2);
+        expect(Math.abs(editionLines[0].left - title.left), `${line(album)}: the edition starts its line`).toBeLessThan(1.5);
+        placed.third.push(line(album));
+        continue;
+      }
+      if (Math.abs(room) < 3) continue; // too close to call from measured text widths
+      if (room > 0) {
+        expect(Math.abs(editionLines[0].top - nameLastLine.top), `${line(album)}: there is room, so the edition follows its title`).toBeLessThan(3);
+        expect(editionLines[0].left).toBeGreaterThanOrEqual(nameLastLine.right - 0.5);
+        placed.after.push(line(album));
+      } else {
+        expect(editionLines[0].top, `${line(album)}: no room, so the edition is on the next line`).toBeGreaterThan(nameLastLine.top + 3);
+        expect(Math.abs(editionLines[0].left - title.left), `${line(album)}: the edition starts its line`).toBeLessThan(1.5);
+        placed.below.push(line(album));
+      }
+    }
+    if (size === 'desktop') {
+      expect(placed.after, 'a card whose edition follows its title was checked').not.toHaveLength(0);
+      expect(placed.below, 'a card whose edition stands on its own line was checked').not.toHaveLength(0);
+      expect(placed.third, 'a card whose edition stands on a third line under a two-line title was checked').not.toHaveLength(0);
     }
   });
 });

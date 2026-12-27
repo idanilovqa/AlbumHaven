@@ -223,6 +223,51 @@ def test_background_refreshes_run_only_where_enabled_and_fold_requests_into_one_
     assert runs == ["postgresql://s4", "postgresql://s4"]
 
 
+def test_a_starts_refresh_waits_for_the_first_pages_then_runs_and_a_saves_never_waits_for_requests(monkeypatch):
+    """Started at once, the refresh of a start read the database beside the start's first pages."""
+    import threading
+
+    from music_app.services import foreground_requests
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    events, request_done = [], threading.Event()
+
+    def between_requests():
+        events.append("waited for requests")
+        assert request_done.wait(5)
+
+    def settled():
+        for _ in range(100):
+            if not store._REFRESH_RUNNING:
+                return
+            threading.Event().wait(0.05)
+
+    monkeypatch.setattr(store, "sleep", lambda seconds: events.append(("slept", seconds)))
+    monkeypatch.setattr(foreground_requests, "wait_between_requests", between_requests)
+    monkeypatch.setattr(store.MusicBrainzCorrectionsPostgresRepository, "refresh",
+                        lambda self, **_options: events.append("refreshed") or 0)
+    monkeypatch.setattr(store, "_REFRESH_ENABLED", set())
+    monkeypatch.setattr(store, "_REFRESH_RUNNING", {})
+    monkeypatch.setattr(store, "_ON_CHANGE", {})
+
+    store.enable_background_correction_refresh("postgresql://s4", after_seconds=5.0)
+    for _ in range(100):
+        if "waited for requests" in events:
+            break
+        threading.Event().wait(0.05)
+    assert events == [("slept", 5.0), "waited for requests"], "The refresh ran beside a request in flight."
+    # A save during the wait is taken by the same run, which starts once its request has been answered.
+    store.schedule_correction_refresh("postgresql://s4", after_seconds=store.AFTER_SAVE_SECONDS)
+    request_done.set()
+    settled()
+    assert events == [("slept", 5.0), "waited for requests", "refreshed"]
+
+    del events[:]
+    store.schedule_correction_refresh("postgresql://s4", after_seconds=store.AFTER_SAVE_SECONDS)
+    settled()
+    assert events == [("slept", store.AFTER_SAVE_SECONDS), "refreshed"]
+
+
 def test_a_saves_refresh_starts_after_the_save_and_one_run_takes_every_request_made_meanwhile(monkeypatch):
     """Started at once, the refresh ran beside the save that asked for it, and the save's last steps waited for it."""
     import threading
@@ -825,3 +870,38 @@ def test_a_list_of_albums_offered_as_choices_gets_its_display_fields():
     project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, choices,
                                connect=lambda _url: _Connection([{"album_key": "b", "corrected_title": "Bee"}]))
     assert "display_title" not in choices[0] and choices[1]["display_title"] == "Bee"
+
+
+def test_the_edits_queue_opens_with_the_pages_of_its_first_screen_only_and_every_kinds_counts():
+    class Queue(Repository):
+        counted = {"review": [{"kind": "accents", "albums": 2, "rows": 3}, {"kind": "case", "albums": 40, "rows": 90}],
+                   "applied": [{"kind": "accents", "albums": 5, "rows": 9}, {"kind": "case", "albums": 9000, "rows": 40000},
+                               {"kind": "spacing", "albums": 700, "rows": 2500},
+                               {"kind": "track_title", "albums": 60, "rows": 80}]}
+
+        def __init__(self):
+            super().__init__()
+            self.read = []
+
+        def kinds(self, *, section):
+            return self.counted[section], 12
+
+        def kind_pages(self, **kwargs):
+            self.read.append((kwargs["section"], kwargs["kinds"]))
+            return super().kind_pages(**kwargs)
+
+    repository = Queue()
+    queue = MusicBrainzCorrectionService(repository, now=lambda: NOW).edits_queue_sections()
+
+    # "accents" has 3 rows waiting: the screen also shows the kind after it. The applied section's own kinds start
+    # below that; each is read when it comes into view.
+    assert repository.read == [("review", ["accents", "case"]), ("applied", ["accents", "case"])]
+    assert {section: list(part["pages"]) for section, part in queue["sections"].items()} == {
+        "review": ["accents", "case"], "applied": ["accents", "case"]}
+    assert {section: part["kinds"] for section, part in queue["sections"].items()} == Queue.counted
+
+    repository.read.clear()
+    closed = MusicBrainzCorrectionService(repository, now=lambda: NOW).edits_queue_sections(
+        collapsed=frozenset({"accents", "case"}))
+    assert repository.read == [("applied", ["spacing"])], "a closed kind is not read; the first open one is"
+    assert list(closed["sections"]["review"]["pages"]) == []

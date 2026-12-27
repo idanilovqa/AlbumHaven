@@ -794,6 +794,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0498_count_only_an_artists_own_lookup_as_pending.sql",
         "0760_move_album_title_editions_to_the_edition_tag.sql",
         "0762_store_musicbrainz_cover_credits.sql",
+        "0763_retire_artists_whose_last_manual_choice_goes.sql",
         "0764_show_an_albums_own_values_until_approved.sql",
         "0765_store_where_an_editions_own_songs_stand.sql",
         "0766_flag_albums_with_another_local_edition.sql",
@@ -805,7 +806,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0777_place_and_join_editions_known_only_from_discogs.sql",
         "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql",
         "0779_look_for_other_editions_once_per_album_of_new_files.sql",
-        "0780_add_edits_queue_search_text.sql",
+        "0774_add_edits_queue_search_text.sql",
     ]
 
 

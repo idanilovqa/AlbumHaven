@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES
+from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES, ALBUM_OUTLIVING_TABLES
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
@@ -401,15 +401,22 @@ def test_live_split_move_without_user_state_retires_emptied_album(watcher_repair
 
 def test_live_every_album_child_table_is_classified(watcher_repair_inventory):
     with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
-        children = {
-            row["child"] for row in connection.execute("""
-                select child.relnamespace::regnamespace::text || '.' || child.relname as child
+        # Whether retiring the album leaves the table's rows: its foreign key clears their album key ('n').
+        outlives = {
+            row["child"]: row["outlives"] for row in connection.execute("""
+                select child.relnamespace::regnamespace::text || '.' || child.relname as child,
+                       bool_and(confdeltype = 'n') as outlives
                 from pg_constraint
                 join pg_class as child on child.oid = pg_constraint.conrelid
                 where contype = 'f' and confrelid = 'library.local_albums'::regclass
+                group by 1
             """).fetchall()
         }
-    assert children == ALBUM_CHILD_TABLES
+    assert not ALBUM_CHILD_TABLES & ALBUM_OUTLIVING_TABLES
+    assert set(outlives) == ALBUM_CHILD_TABLES | ALBUM_OUTLIVING_TABLES
+    # A table named as outliving keeps its rows; one that would lose them is not listed there.
+    assert {child for child in ALBUM_OUTLIVING_TABLES if not outlives[child]} == set()
+    assert outlives["library.local_album_musicbrainz_correction_groups"] is False
 
 
 def test_live_missing_candidates_query_is_an_anti_join_not_a_per_file_rescan(watcher_repair_inventory):
@@ -771,3 +778,40 @@ def test_live_backfill_first_retires_cue_tracks_left_with_nothing_to_play(watche
         marker = connection.execute("select * from library.empty_album_retirement_backfill").fetchone()
     assert keys == {"cue:retired-preferred"}
     assert marker["retired_cue_tracks"] == 1
+
+
+def test_live_0763_reopens_only_the_artist_phase_of_a_finished_pass(watcher_repair_inventory):
+    """A database that finished 0431's pass may hold an artist whose manual choice was undone since. 0763 sends the
+    pass back through its artist phase alone (shown on /status as before)."""
+    from pathlib import Path
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    assert _backfill(fixture) is True
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        before = connection.execute("select * from library.empty_album_retirement_backfill").fetchone()
+        connection.execute("""
+            with left_behind as (
+              insert into library.local_artists (library_id, artist_key, name)
+              select artists.library_id, added.key, added.name
+              from (select library_id from library.local_artists limit 1) artists,
+                   (values ('quiet echo', 'Quiet Echo'), ('hand linked', 'Hand Linked')) added(key, name)
+              returning id, library_id, name)
+            insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
+            select left_behind.library_id, left_behind.id, other.id, 'manual'
+            from left_behind join library.local_artists other on other.library_id = left_behind.library_id
+            where left_behind.name = 'Hand Linked' limit 1""")
+        connection.execute((Path(__file__).parents[2] / "migrations" / "postgres"
+                            / "0763_retire_artists_whose_last_manual_choice_goes.sql").read_text(encoding="utf-8"))
+
+    assert _backfill(fixture) is True
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        after = connection.execute("select * from library.empty_album_retirement_backfill").fetchone()
+        names = {row["name"] for row in connection.execute("select name from library.local_artists")}
+    assert "Quiet Echo" not in names
+    assert "Hand Linked" in names, "a link made by hand keeps its artist"
+    assert after["completed_at"] is not None and after["artists_completed_at"] is not None
+    assert (after["cue_tracks_completed_at"], after["albums_completed_at"]) == (
+        before["cue_tracks_completed_at"], before["albums_completed_at"]), "only the artist phase runs again"
+    assert after["retired_artists"] == before["retired_artists"] + 1

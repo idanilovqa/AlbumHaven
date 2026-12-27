@@ -18,6 +18,8 @@ import os
 import threading
 from typing import Any
 
+from music_app.services import foreground_requests
+
 _LOGGER = logging.getLogger(__name__)
 
 JOB_KIND = "library.grouping-passes"
@@ -165,8 +167,21 @@ class GroupingPasses:
         # transaction locks.
         return leased_connection(database_url, workload=MAINTENANCE_WORKLOAD)
 
-    def start(self) -> None:
-        if not _enabled(self._config) or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+    def start(self, *, after_seconds: float = 0) -> None:
+        """Checks for pending passes and runs (or queues) them on a thread of its own, so the caller, an app
+        start, reads nothing; the thread begins ``after_seconds`` from now and between requests."""
+        if (not _enabled(self._config) or self._thread is not None
+                or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()):
+            return
+        self._thread = threading.Thread(target=self._check_and_run, args=(after_seconds,),
+                                        name="albumhaven-grouping-passes", daemon=True)
+        self._thread.start()
+
+    def _check_and_run(self, after_seconds: float) -> None:
+        if self._stop.wait(after_seconds):
+            return
+        foreground_requests.wait_between_requests(self._stop)
+        if self._stop.is_set():
             return
         try:
             with self._connection() as connection:
@@ -175,7 +190,7 @@ class GroupingPasses:
             self._logger.warning("The grouping passes could not be checked; they are checked at the next start.",
                                  exc_info=True)
             return
-        if not pending or self._thread is not None:
+        if not pending:
             return
         from music_app.worker import enqueue, web_runs_background
 
@@ -186,8 +201,7 @@ class GroupingPasses:
                 self._logger.warning("The grouping passes could not be queued; they are queued at the next start.",
                                      exc_info=True)
             return
-        self._thread = threading.Thread(target=self.run, name="albumhaven-grouping-passes", daemon=True)
-        self._thread.start()
+        self.run()
 
     def stop(self) -> None:
         self._stop.set()
@@ -198,7 +212,11 @@ class GroupingPasses:
             report: Callable[[str], None] | None = None,
             finished: Callable[[str, float, Mapping[str, object]], None] | None = None) -> bool:
         identity = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
-        stop_requested = self._stop.is_set if stopped is None else (lambda: self._stop.is_set() or stopped())
+        def stop_requested() -> bool:
+            # Each pass asks once per batch: a batch never starts beside a request in flight.
+            foreground_requests.step_aside()
+            return self._stop.is_set() or (stopped is not None and stopped())
+
         with _PROGRESS_LOCK:
             _PROGRESS[identity] = "Starting"
 

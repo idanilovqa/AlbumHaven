@@ -48,7 +48,7 @@ _START_CHANGE_SQL = """
       old_files, search_text)
     select albums.library_id, albums.album_key, %(field)s, %(disc_number)s, %(track_number)s, %(current_value)s,
            %(proposed_value)s, %(kind)s, %(made)s, %(run_id)s::uuid, %(old_file)s::jsonb,
-           -- What its queue row was found by, so a search still finds it (0780). Read by the row's own key.
+           -- What its queue row was found by, so a search still finds it (0774). Read by the row's own key.
            (select correction.search_text from library.local_album_musicbrainz_correction_rows correction
             where correction.library_id = albums.library_id and correction.album_key = albums.album_key
               and correction.field = %(field)s and correction.disc_number = %(disc_number)s

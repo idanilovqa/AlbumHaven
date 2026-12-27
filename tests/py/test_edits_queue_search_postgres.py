@@ -1,4 +1,4 @@
-"""The Edits Queue's search on real isolated PostgreSQL (0780): what a comparison stores for a change, and what a typed
+"""The Edits Queue's search on real isolated PostgreSQL (0774): what a comparison stores for a change, and what a typed
 query lists and counts."""
 from __future__ import annotations
 

@@ -1216,6 +1216,21 @@
       "rollback": "Remove the inline way back; a copy shown after no answer then keeps its Offline line until app-copy.js loads and its account check is answered. No data or API change."
     },
     {
+      "id": "js:inline/app-copy-offline-line.js#startReadOnly",
+      "action": "On a page shown from the copy, once: when the deferred scripts have run without app-copy.js, show the Offline line",
+      "entrypoints": [
+        "js:music_app/static/js/inline/app-copy-offline-line.js#startReadOnly:event:DOMContentLoaded"
+      ],
+      "owners": [
+        "music_app/static/js/inline/app-copy-offline-line.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:login.js#<top-level>",
       "action": "click/pageshow/submit/visibilitychange listeners and the one-shot sign-in wait for the copy worker installed by <top-level>",
       "entrypoints": [
@@ -7377,6 +7392,40 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",
+      "action": "An open Edits Queue kind the opening left out comes into view: its first page is read once and drawn in its own place",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds:observer:IntersectionObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "renderCommits": 0,
+        "domMutations": 1,
+        "domQueries": 3,
+        "markupBytes": 1700
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
+      "testIdentity": "bounded interaction: a kind coming into view reads its first page once and draws only its own place, however many rows the queue lists",
+      "performanceTargets": [],
+      "rollback": "Read every open kind's first page with the opening again (edits_queue_sections without _first_screen_kinds) and remove watchEditsQueueUnreadKinds; this entry is removed with it."
     },
     {
       "id": "js:runtime/musicbrainz-lookups.js#appendAlbumMenuMusicBrainzSearchItems",
@@ -20800,9 +20849,9 @@
     },
     {
       "id": "py:services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run",
-      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; a completed pass reads its marker row and stops",
+      "action": "Retire, once, in keyed batches of 500 ids, the empty album rows that hold no user decision, then the artists left with no album, track, credit or owner choice, then the automatic cover-provider outcomes of albums already gone (migration 0431), with progress on /status; it begins after the start-up delay and once no request is in flight, and each batch steps aside for a request; a completed pass reads its marker row and stops",
       "entrypoints": [
-        "py:music_app/services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill.run:background:thread"
+        "py:music_app/services/empty_album_retirement_backfill.py#EmptyAlbumRetirementBackfill._run_when_quiet:background:thread"
       ],
       "owners": [
         "music_app/services/empty_album_retirement_backfill.py"
@@ -23258,9 +23307,9 @@
     },
     {
       "id": "py:services/one_time_grouping_passes.py#GroupingPasses.run",
-      "action": "Run the one-time grouping passes (regroup, carry, copy labels; 0464) in process: keyed batches by id, each committed with its resume point; a library with all passes ready reads one row set and stops",
+      "action": "Run the one-time grouping passes (regroup, carry, copy labels; 0464) in process: keyed batches by id, each committed with its resume point; the pending check and the passes begin on their own thread after the start-up delay and once no request is in flight, and each batch steps aside for a request; a library with all passes ready reads one row set and stops",
       "entrypoints": [
-        "py:music_app/services/one_time_grouping_passes.py#GroupingPasses.run:background:thread"
+        "py:music_app/services/one_time_grouping_passes.py#GroupingPasses._check_and_run:background:thread"
       ],
       "owners": [
         "music_app/services/one_time_grouping_passes.py"

@@ -83,7 +83,7 @@ class _Library:
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
-            # A search's found changes, of the queue and of the finished file changes, by the text's index (0780).
+            # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
             return 2 * params["limit"]
         paged = isinstance(params.get("limit"), int) and "limit %(limit)s" in sql
         keyset = "> (%(after_title)s, %(after_key)s)" in sql
@@ -120,7 +120,7 @@ class _Library:
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
             "leaves_at": "infinity", "origin": "rows",
             "changed_at": None, "kept": True, "before_through": False,
-            "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None,
+            "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None, "titles": None,
         }])
 
 

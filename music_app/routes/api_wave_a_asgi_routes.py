@@ -774,11 +774,25 @@ class _TagEditIntentFinalizer:
             self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
 
 
-def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object, logger):
+def _keep_validated_destinations(handler_options: dict[str, object]) -> Callable[[Iterable[str]], object]:
+    """The destination albums this save's validation works out, for its rating question right after: read by the
+    edited paths, None unless the validation covered exactly those."""
+    validate, kept = handler_options.get("prevalidate_structural_tag_edit"), {}
+    if validate is not None:
+        def prevalidate(**options):
+            kept.update(paths=set(options["changed_paths"]), destinations=validate(**options))
+
+        handler_options["prevalidate_structural_tag_edit"] = prevalidate
+    return lambda paths: kept.get("destinations") if kept.get("paths") == set(paths) else None
+
+
+def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object, logger,
+                            validated_destinations: Callable[[Iterable[str]], object] = lambda _paths: None):
     """The rating question of a save that joins albums: read once, by the edited files, right before the save
     writes anything (edit_tags_rating_choice). Only a field that can move a track to another album asks it. A
     question that cannot be read never fails the save, as a failed fold read does not: the join then carries
-    ratings as it always has."""
+    ratings as it always has. With the destinations the save's validation worked out, one statement tells whether
+    two different ratings can meet; only then is the whole question worked out."""
     def check(updates):
         from music_app.services import stray_fold_decision
         from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice, save_may_ask
@@ -798,7 +812,8 @@ def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice:
         updates = {str(path): {field: value for field, value in values.items() if field != "album_rating"}
                    for path, values in updates.items() if isinstance(values, Mapping)}
         try:
-            if not save_may_ask(config, account_id=account_id, paths=set(updates)):
+            if not save_may_ask(config, account_id=account_id, paths=set(updates),
+                                destinations=validated_destinations(updates)):
                 return None
             entries = stray_fold_decision.save_entries(config, updates)
             if entries is None or not entries[2] & moving_fields:
@@ -2813,7 +2828,8 @@ async def _run_edit_tags_payload(
     # Only the Postgres library holds ratings and the albums a save joins.
     if account_id is not None and _is_selected_postgres_library_browse_request(request):
         handler_options["check_rating_choice"] = _edit_tags_rating_check(
-            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"), logger)
+            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"), logger,
+            _keep_validated_destinations(handler_options))
     handler_options["reservation_wait_ms"] = reservation_wait_ms
     handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(

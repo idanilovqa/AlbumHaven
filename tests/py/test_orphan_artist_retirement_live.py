@@ -98,6 +98,12 @@ _USER_CHOICES = {
           (artist_id, evidence_source, mbid, mbid_assertion_state, confidence, explanation, source_payload)
         values (%(artist_id)s, 'manual_musicbrainz_review', %(mbid)s::uuid, 'confirmed', 1, 'owner chose it',
                 '{}'::jsonb)""",
+    "family_link_made_by_hand": """
+        insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
+        select artists.library_id, artists.id, other.id, 'manual'
+        from library.local_artists artists
+        join library.local_artists other on other.library_id = artists.library_id and other.name = 'Copper Lane'
+        where artists.id = %(artist_id)s""",
 }
 
 
@@ -137,5 +143,72 @@ def test_live_an_artist_still_credited_on_a_track_is_kept(watcher_repair_invento
 
     fixture.seed(*[{**entry, "artist": "Copper Lane", "album_artist": "Copper Lane"} for entry in leaving],
                  guest, staying[1])
+
+    assert "Glass Orchard" in _artists(fixture)
+
+
+# Undoing each choice, as its own path does: the row goes, or stops being a manual one.
+_UNDO_CHOICE = {
+    "manual_musicbrainz_match": "delete from library.local_artist_musicbrainz_matches where local_artist_id = %(artist_id)s",
+    "manual_contribution_flag": "delete from library.musicbrainz_contribution_flags where local_artist_id = %(artist_id)s",
+    "manual_mbid_assertion": "delete from library.local_artist_mbid_assertions where artist_id = %(artist_id)s",
+    "family_link_made_by_hand": "delete from library.local_artist_family_links where artist_id = %(artist_id)s",
+    "manual_match_turned_automatic": """
+        update library.local_artist_musicbrainz_matches set decision_source = 'automatic'
+        where local_artist_id = %(artist_id)s""",
+}
+
+
+@pytest.mark.parametrize("undo", sorted(_UNDO_CHOICE))
+def test_live_an_artist_left_with_nothing_goes_once_its_last_choice_does(watcher_repair_inventory, undo):
+    fixture = watcher_repair_inventory
+    leaving, _staying = _seed_two_artists(fixture)
+    glass = _artists(fixture)["Glass Orchard"]
+    choice = "manual_musicbrainz_match" if undo == "manual_match_turned_automatic" else undo
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_USER_CHOICES[choice], {"artist_id": glass, "mbid": _ARTIST_MBID})
+    _retag_artist(fixture, leaving, "Copper Lane")
+    assert "Glass Orchard" in _artists(fixture), "kept while the choice stands"
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_UNDO_CHOICE[undo], {"artist_id": glass})
+
+    artists = _artists(fixture)
+    assert "Glass Orchard" not in artists, "nothing manual keeps it any more"
+    assert "Copper Lane" in artists, "the other artist still has its albums"
+
+
+def test_live_undoing_one_of_two_choices_or_a_choice_of_an_artist_with_albums_keeps_the_artist(
+        watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    leaving, _staying = _seed_two_artists(fixture)
+    keys = {"artist_id": _artists(fixture)["Glass Orchard"], "mbid": _ARTIST_MBID}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_USER_CHOICES["manual_musicbrainz_match"], keys)
+        connection.execute(_USER_CHOICES["manual_contribution_flag"], keys)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_UNDO_CHOICE["manual_musicbrainz_match"], keys)
+    assert "Glass Orchard" in _artists(fixture), "it still has its album"
+
+    _retag_artist(fixture, leaving, "Copper Lane")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_USER_CHOICES["manual_musicbrainz_match"], keys)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_UNDO_CHOICE["manual_musicbrainz_match"], keys)
+    assert "Glass Orchard" in _artists(fixture), "its other choice still keeps it"
+
+
+def test_live_a_choice_replaced_in_one_save_keeps_the_artist(watcher_repair_inventory):
+    """A new manual match first removes the old row: the artist is looked at when the save commits, not between."""
+    fixture = watcher_repair_inventory
+    leaving, _staying = _seed_two_artists(fixture)
+    keys = {"artist_id": _artists(fixture)["Glass Orchard"], "mbid": _ARTIST_MBID}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_USER_CHOICES["manual_musicbrainz_match"], keys)
+    _retag_artist(fixture, leaving, "Copper Lane")
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_UNDO_CHOICE["manual_musicbrainz_match"], keys)
+        connection.execute(_USER_CHOICES["manual_musicbrainz_match"], keys)
 
     assert "Glass Orchard" in _artists(fixture)

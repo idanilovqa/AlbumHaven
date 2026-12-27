@@ -1205,62 +1205,27 @@ _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
     ) page
     order by page.kind, page.sort_title, page.album_key;
 """
-# Each track row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged
-# disc (as _SYNC_SQL places it). Only the page's albums' tracks are read.
+# A page's rows by album first (each naming its kind), then each listed album's own facts by its keys, once. A track
+# row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged disc (as _SYNC_SQL
+# places it): the album's titles come by place ("disc:track"), read from the album's track index, and _kind_albums
+# gives each row its own and lists the album under each of its kinds. No two sets of the page are joined to each
+# other: every step reads by a key, so the work is the page's rows and its albums' tracks whatever row counts the
+# planner expects.
 _KIND_PAGE_SQL = _LISTED_SQL + f"""
-    , page_albums as materialized (
-      select albums.*, artists.name as artist_name, stored.source, stored.release_mbid::text as release_mbid,
-             stored.discogs_release_id
-      from keys
-      cross join lateral (
-        select id, library_id, album_key, artist_id, title, release_year, cover_path, corrected_title,
-               corrected_album_artist, corrected_release_year,
-               coalesce(corrected_edition, metadata ->> 'edition') as shown_edition
-        from library.local_albums where library_id = keys.library_id and album_key = keys.album_key offset 0
-      ) albums
-      left join lateral (
-        select name from library.local_artists where id = albums.artist_id offset 0
-      ) artists on true
-      left join lateral (
-        select source, release_mbid, discogs_release_id from library.local_album_musicbrainz_corrections
-        where library_id = keys.library_id and album_key = keys.album_key offset 0
-      ) stored on true
-    ), page_tracks as (
-      select tracks.album_id, tracks.track_number, tracks.title,
-             case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
-                  when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by tracks.album_id) then 0
-                  else 1 end as disc_number
-      from page_albums
-      cross join lateral (
-        select * from library.local_tracks where album_id = page_albums.id offset 0
-      ) tracks
-      where {COMPARED_TRACK_SQL}
-    )
-    select listed.section, listed.grouping as kind, listed.album_key, local.title as album_title, local.artist_name,
-           local.release_year as year,
-           local.cover_path, local.source, local.release_mbid, local.discogs_release_id,
-           (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
-           -- A found track's album folder is named by the album as the app shows it.
-           coalesce(local.corrected_release_year, local.release_year) as folder_year,
-           coalesce(local.corrected_album_artist, local.artist_name) as folder_artist,
-           coalesce(local.corrected_title, local.title) as folder_album,
-           local.shown_edition as folder_edition,
-           json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
+    , grouped as (
+    select listed.library_id, listed.album_key,
+           json_agg(json_build_object('section', listed.section, 'grouping', listed.grouping,
+                                      'field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
                                       'state', listed.state, 'made', listed.made,
-                                      'old_files', listed.old_files, 'track_title', track.title, 'extra', listed.extra,
+                                      'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
                                       'move_folder_custom', target.folder_name_custom)
-                    order by listed.disc_number, listed.track_number, listed.field) as rows
+                    order by listed.grouping, listed.disc_number, listed.track_number, listed.field,
+                             listed.current_value) as rows
     from listed
-    join page_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-    left join lateral (
-      select min(page_tracks.title) as title from page_tracks
-      where listed.track_number > 0 and page_tracks.album_id = local.id
-        and page_tracks.disc_number = listed.disc_number and page_tracks.track_number = listed.track_number
-    ) track on true
     -- Why a broken file stayed: its latest removal's reason (none once one was done or cancelled); likewise why an
     -- album's CUE sheet was not written, its file not split or its files not converted. The album's steps index
     -- answers it.
@@ -1281,15 +1246,69 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
     where listed.section = any(%(sections)s::text[]) and not listed.cleared and listed.leaves_at > %(now)s
-      -- A page is of its kinds; a search (0780) lists the changes it found, of every kind.
+      -- A page is of its kinds; a search (0774) lists the changes it found, of every kind.
       and (%(kinds)s::text[] is null or listed.grouping = any(%(kinds)s::text[]))
       and (%(patterns)s::text[] is null or listed.search_text like all(%(patterns)s::text[]))
-    group by listed.section, listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
-             local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
-             local.corrected_album_artist, local.corrected_title, local.shown_edition;
+    group by listed.library_id, listed.album_key
+    )
+    select grouped.album_key, local.title as album_title, artists.name as artist_name,
+           local.release_year as year,
+           local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
+           coalesce(placed.track_count, 0) as track_count,
+           -- A found track's album folder is named by the album as the app shows it.
+           coalesce(local.corrected_release_year, local.release_year) as folder_year,
+           coalesce(local.corrected_album_artist, artists.name) as folder_artist,
+           coalesce(local.corrected_title, local.title) as folder_album,
+           coalesce(local.corrected_edition, local.metadata ->> 'edition') as folder_edition,
+           placed.titles, grouped.rows
+    from grouped
+    cross join lateral (
+      select id, artist_id, title, release_year, cover_path, corrected_title, corrected_album_artist,
+             corrected_release_year, corrected_edition, metadata
+      from library.local_albums where library_id = grouped.library_id and album_key = grouped.album_key offset 0
+    ) local
+    left join lateral (
+      select name from library.local_artists where id = local.artist_id offset 0
+    ) artists on true
+    left join lateral (
+      select source, release_mbid, discogs_release_id from library.local_album_musicbrainz_corrections
+      where library_id = grouped.library_id and album_key = grouped.album_key offset 0
+    ) stored on true
+    left join lateral (
+      select sum(places.tracks)::integer as track_count,
+             json_object_agg(places.disc_number || ':' || coalesce(places.track_number::text, ''), places.title)
+               as titles
+      from (
+        select placed.disc_number, placed.track_number, min(placed.title) as title, count(*) as tracks
+        from (
+          select tracks.track_number, tracks.title,
+                 case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                      when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
+                      else 1 end as disc_number
+          from library.local_tracks tracks
+          where tracks.album_id = local.id and {COMPARED_TRACK_SQL}
+        ) placed
+        group by placed.disc_number, placed.track_number
+      ) places
+    ) placed on true;
 """
 
-# A search (0780): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
+
+def _kind_albums(album: Mapping[str, object]) -> list[dict[str, object]]:
+    """A page's album (_KIND_PAGE_SQL) once under each section and kind its rows have, each track row with its title
+    from the album's titles by place."""
+    facts = {key: value for key, value in album.items() if key not in ("titles", "rows")}
+    titles = _json(album["titles"]) if album["titles"] else {}
+    kinds: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for listed in _json(album["rows"]):
+        row = dict(listed)
+        placed = (row["track_number"] or 0) > 0
+        row["track_title"] = titles.get(f"{row['disc_number']}:{row['track_number']}") if placed else None
+        kinds.setdefault((row.pop("section"), row.pop("grouping")), []).append(row)
+    return [{"section": section, "kind": kind, **facts, "rows": rows} for (section, kind), rows in kinds.items()]
+
+
+# A search (0774): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
 # most %(limit)s changes of each table. Their rows are then listed by key (_KIND_PAGE_SQL), whatever the queue holds.
 def _search_albums_sql(words: int) -> str:
     """The statement for ``words`` typed words (%(word0)s …): one condition a word, which the index answers; it does
@@ -1308,7 +1327,6 @@ def _search_albums_sql(words: int) -> str:
      where finished.library_id = (select library_id from active_library) and {holds("finished")}
      limit %(limit)s);
 """
-
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
@@ -2044,9 +2062,9 @@ class MusicBrainzCorrectionsPostgresRepository:
                 **{f"word{number}": pattern for number, pattern in enumerate(patterns)},
                 "limit": int(limit) + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
-            albums = [_page_album(_row_mapping(row), None) for row in connection.execute(_KIND_PAGE_SQL, {
+            albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
-                "album_keys": keys}).fetchall()] if keys else []
+                "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
         return albums, partial
 
@@ -2054,9 +2072,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:
         """``listed`` albums as pages by kind: the kept ones' rows in one read by their keys."""
         kept = [entry for entry in listed if entry["kept"]]
-        albums = {(row["kind"], row["album_key"]): row for row in map(_row_mapping, connection.execute(
+        albums = {(album["kind"], album["album_key"]): album for row in (connection.execute(
             _KIND_PAGE_SQL, {"sections": [section], "kinds": list(kinds), "now": now, "patterns": None,
-                             "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall())} if kept else {}
+                             "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall() if kept else ())
+                  for album in _kind_albums(_row_mapping(row))}
         pages = {kind: {"albums": [], "more": False, "reached": True} for kind in kinds}
         for entry in listed:
             page = pages[entry["kind"]]
@@ -2501,9 +2520,11 @@ def notify_searchable_values_changed(database_url: object, album_keys: Iterable[
 
 
 def enable_background_correction_refresh(database_url: object,
-                                         on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
+                                         on_change: Callable[[tuple[str, ...]], None] | None = None, *,
+                                         after_seconds: float = 0) -> None:
     """Let Problematic Files invalidations refresh this database's stored corrections (the
-    application does this at startup, with MusicBrainz enrichment on or off), and refresh now.
+    application does this at startup, with MusicBrainz enrichment on or off), and refresh once:
+    ``after_seconds`` from now and between requests, so a start's first pages never compete with it.
     ``on_change`` receives the album keys whose corrected values changed."""
     url = str(database_url or "").strip()
     if url:
@@ -2511,10 +2532,11 @@ def enable_background_correction_refresh(database_url: object,
             _REFRESH_ENABLED.add(url)
             if on_change is not None:
                 _ON_CHANGE[url] = on_change
-        schedule_correction_refresh(url)
+        schedule_correction_refresh(url, after_seconds=after_seconds, between_requests=True)
 
 
-def schedule_correction_refresh(database_url: object, *, after_seconds: float = 0) -> None:
+def schedule_correction_refresh(database_url: object, *, after_seconds: float = 0,
+                                between_requests: bool = False) -> None:
     """Refresh stored corrections once, in the background, ``after_seconds`` from now; requests
     during a refresh fold into one more run. Never raises."""
     url = str(database_url or "").strip()
@@ -2525,16 +2547,22 @@ def schedule_correction_refresh(database_url: object, *, after_seconds: float = 
             _REFRESH_RUNNING[url] = True
             return
         _REFRESH_RUNNING[url] = False
-    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds), daemon=True,
+    threading.Thread(target=_refresh_until_settled, args=(url, after_seconds, between_requests), daemon=True,
                      name="albumhaven-musicbrainz-corrections").start()
 
 
-def _refresh_until_settled(url: str, after_seconds: float = 0) -> None:
+def _refresh_until_settled(url: str, after_seconds: float = 0, between_requests: bool = False) -> None:
     while True:
         if after_seconds:
             sleep(after_seconds)
+        if between_requests:
+            foreground_requests.wait_between_requests()
+        if after_seconds or between_requests:
             with _REFRESH_LOCK:
                 _REFRESH_RUNNING[url] = False  # this run takes every request made until now
+        if between_requests:
+            # Only the start's own run waits for requests; a run folded into it was asked for by a save.
+            after_seconds, between_requests = AFTER_SAVE_SECONDS, False
         try:
             MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": url}).refresh()
         except Exception as exc:

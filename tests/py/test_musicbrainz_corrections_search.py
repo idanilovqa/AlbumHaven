@@ -46,6 +46,9 @@ def test_a_change_is_found_by_its_albums_artist_and_title_its_song_and_both_valu
     ("acdc", ["AC/DC"], True),
     ("deja", ["D\u00e9j\u00e0 Vu"], True),
     ("\u0431\u043e\u0438", ["\u0411\u043e\u0439"], False),  # only Latin accents fold
+    # A Cyrillic title is found by a part of it, whatever the case typed.
+    ("\u0424\u041e\u041d\u0410\u0420", ["\u0421\u0438\u043d\u0438\u0435 \u0444\u043e\u043d\u0430\u0440\u0438 \u0438 \u0432\u0435\u0442\u0435\u0440"], True),
+    ("\u0432\u0435\u0442\u0435\u0440 \u0441\u0438\u043d", ["\u0421\u0438\u043d\u0438\u0435 \u0424\u043e\u043d\u0430\u0440\u0438 \u0438 \u0412\u0435\u0442\u0435\u0440"], True),
 ])
 def test_a_query_finds_what_the_shared_search_rule_finds(query, names, found):
     """The stored text compared by the query's patterns answers as ``search_terms_match_fields`` does."""
@@ -54,6 +57,21 @@ def test_a_query_finds_what_the_shared_search_rule_finds(query, names, found):
 
     assert all(pattern in stored for pattern in patterns) is found
     assert search_terms_match_fields(query.split(), names) is found
+
+
+def test_a_name_in_any_script_is_stored_and_asked_in_ascii_so_the_index_answers_in_every_database_locale():
+    """A trigram index under the "C" locale knows ASCII letters alone: a Cyrillic word must not need the locale."""
+    stored = search_text(["\u0421\u0438\u043d\u0438\u0435 \u0444\u043e\u043d\u0430\u0440\u0438", "Copper Hills"])
+    (pattern,) = search_patterns("\u0424\u041e\u041d\u0410\u0420")
+
+    assert stored.isascii() and pattern.isascii()
+    assert stored.splitlines()[1] == "copperhills", "an ASCII name is stored as it was"
+    assert pattern.strip("%") in stored.splitlines()[0], "a part of the name is a part of its text"
+    # Each letter is as long as any other, so a part never begins or ends inside a letter.
+    assert len(stored.splitlines()[0]) == 7 * len("\u0441\u0438\u043d\u0438\u0435\u0444\u043e\u043d\u0430\u0440\u0438")
+    # One letter of another script is word enough for the index; the three-letter rule counts typed letters.
+    with pytest.raises(ValueError):
+        search_patterns("\u0444\u043e")
 
 
 def test_a_querys_patterns_are_one_per_word_and_an_overlong_query_is_refused():

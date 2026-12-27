@@ -2117,6 +2117,30 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once": [
       16.6
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js|FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back": [
+      16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-034 a bonus disc joins its album: one card, one song list, kept by a reload and a rescan": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-035 Log History names the joined bonus files, and its Undo gives the bonus album its songs back for good": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-047 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px": [
+      127.7
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer": [
       16.6
     ],

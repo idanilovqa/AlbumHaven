@@ -49434,7 +49434,24 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
       updates[path] = changedFields;
     }
   });
-  return updates;
+  return keepJoinedBonusAlbumTags(album, updates);
+}
+
+// The bonus songs of a joined album (track_rows marked joined_bonus) are listed with the album's own, in files
+// tagged with the bonus album's title. A new Album typed over the album's own songs and the bonus songs together
+// renames the album: it is not written to the bonus files, which would make them plain songs of the album. An
+// Album given to bonus songs only is the user's own move and is written.
+function keepJoinedBonusAlbumTags(album, updates) {
+  const bonus = new Set((Array.isArray(album?.track_rows) ? album.track_rows : [])
+    .filter((row) => row?.joined_bonus).map((row) => String(row.path || '')));
+  const renamesOwnSong = Object.entries(updates).some(([path, fields]) => (
+    !bonus.has(path) && Object.prototype.hasOwnProperty.call(fields, 'album')));
+  if (!bonus.size || !renamesOwnSong) return updates;
+  return Object.fromEntries(Object.entries(updates).flatMap(([path, fields]) => {
+    if (!bonus.has(path)) return [[path, fields]];
+    const { album: _album, ...kept } = fields;
+    return Object.keys(kept).length ? [[path, kept]] : [];
+  }));
 }
 
 function applyTagEditsToNonAlbumView(album, updates) {
@@ -65634,11 +65651,14 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
 // found nowhere (local_extra) closes the last disc under "LOCAL EXTRAS". All leave the disc their tags name, except
 // a song found nowhere that sits before its disc's last song of the release: it keeps its place (inOrderLocalOnly).
 // The sets after the album's songs are numbered on from that disc's last number (continuedNumber), their tags kept.
+// The bonus songs of a joined album (joined_bonus) stand in their edition's order (joined_position), whatever
+// numbers their own files carry: on a bonus disc they are numbered by it.
 function placeLeftoverSets(groups, trackRowByPath, inOrder) {
   const rowOf = (track) => trackRowByPath.get(String(track?.path || track?.cue_segment_ref || ''));
   const isLocalExtra = (track) => !inOrder.has(track) && Boolean(rowOf(track)?.local_extra || rowOf(track)?.release_set);
   const editionDisc = (track) => Number(rowOf(track)?.edition_disc?.number) || 0;
   const moved = (track) => isLocalExtra(track) || editionDisc(track) > 0;
+  const joinedPosition = (track) => Number(rowOf(track)?.joined_position) || 0;
   const tracks = groups.flatMap((group) => group.tracks);
   if (!tracks.some(moved)) return groups;
   let placed = groups.map((group) => ({ ...group, tracks: group.tracks.filter((track) => !moved(track)) }))
@@ -65652,6 +65672,11 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     }
     editionDiscs.get(number).tracks.push(track);
   });
+  editionDiscs.forEach((disc) => {
+    if (!disc.tracks.every(joinedPosition)) return;
+    disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
+      .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
+  });
   [...editionDiscs.values()].sort((left, right) => left.discNumber - right.discNumber).forEach((disc) => {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
@@ -65663,7 +65688,8 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     const heading = row.local_extra ? '' : String(row.section || '');
     if (!headingRank.has(heading)) headingRank.set(heading, row.local_extra ? Infinity : index);
     return { track, rank: headingRank.get(heading), index };
-  }).sort((left, right) => left.rank - right.rank || left.index - right.index).map((item) => item.track);
+  }).sort((left, right) => left.rank - right.rank || joinedPosition(left.track) - joinedPosition(right.track)
+    || left.index - right.index).map((item) => item.track);
   if (!extras.length) return placed;
   const last = placed.length ? placed[placed.length - 1] : { ...groups[0], tracks: [] };
   const from = Math.max(0, ...last.tracks.map((track, index) => Number(getAlbumTrackDisplayNumber(track, index)) || 0));

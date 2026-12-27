@@ -30,7 +30,7 @@ from music_app.services.artist_credit_parts import collapsed_credit, credit_arti
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows, artist_not_shown_sql
-from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
+from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
 from music_app.services.postgres_connections import pooled_connection
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.track_transliteration import latin_form_language
@@ -143,7 +143,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             track[_TRACK_FIELDS[field]] = proposed
 
 
-_PAYLOAD_SQL = """
+# By the index on (library_id, album_key): named without its library, an album costs a read of every album (PG 17).
+_PAYLOAD_SQL = _active_library_cte() + """
     select albums.album_key, albums.corrected_title, albums.corrected_album_artist, albums.corrected_release_year,
            albums.corrected_edition, placed.edition_placement,
            case when albums.other_local_edition
@@ -171,7 +172,8 @@ _PAYLOAD_SQL = """
     cross join lateral (select case when decision.state = 'release' then decision.edition_placement
                                     else """ + discogs_edition_sql("albums", "edition_placement") + """ end
                                  as edition_placement) placed
-    where albums.album_key = any(%(album_keys)s::text[])
+    where albums.library_id = (select library_id from active_library)
+      and albums.album_key = any(%(album_keys)s::text[])
       and (albums.corrected_title is not null or albums.corrected_album_artist is not null
            or albums.corrected_release_year is not null or albums.corrected_edition is not null
            or latin.album_id is not null or releases.mbid is not null or decision.edition_year is not null

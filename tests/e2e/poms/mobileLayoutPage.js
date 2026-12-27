@@ -115,6 +115,9 @@ export class MobileLayoutPage {
     this.settingsDrawer = page.locator('#mobile-settings-drawer');
     this.subsectionButton = page.locator('#mobile-settings-section-button');
     this.subsectionMenu = page.locator('#mobile-settings-subsection-menu');
+    // Album Details' Series and Featured In lines; each name on them is a link to that series' gallery.
+    this.albumSeriesLine = page.locator('#track-modal [data-album-details-series="series"]');
+    this.albumFeaturedInLine = page.locator('#track-modal [data-album-details-series="featured_in"]');
     this.albumCover = page.locator('#track-modal-cover');
     this.albumThumbnail = page.locator('#mobile-page-cover');
     this.albumOverview = page.locator('#track-modal .mobile-album-overview');
@@ -123,6 +126,10 @@ export class MobileLayoutPage {
     // Owner 2026-12-05 (3d41ceb98): Nothing is playing shows in the full-player idle overlay, not the boxed message.
     this.playerEmptyMessage = page.locator('.global-player [data-player-elsewhere] .player-elsewhere-label');
     this.albumRows = page.locator('#track-modal .album-track-table__row');
+    this.albumDetailsTrackLines = page.locator('#track-modal').locator([
+      '.album-track-table__disc-title', '.album-track-table__section-title', '.album-track-table__row',
+      '.album-track-table__main-total', '.album-track-table__disc-total', '.album-track-table__bonus-total',
+      '.album-track-table__aggregate-total'].join(', '));
     this.pageOutlet = page.locator('#mobile-page-outlet');
     this.playerTime = page.locator('#player-time');
     this.playerArtist = page.locator('#player-artist');
@@ -1035,6 +1042,22 @@ export class MobileLayoutPage {
   }
 
   async playRow(index) { await this.albumRows.nth(index).locator('.album-track-table__title').click(); }
+
+  /** Album Details' track list as it reads from top to bottom: each disc heading, subsection heading, song (its
+   *  shown number and title) and length line. */
+  async albumTrackList() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the open track table's headings, songs and length lines in order
+    return this.albumDetailsTrackLines.evaluateAll((nodes) => nodes.map((node) => {
+      const text = (element) => String(element?.textContent || '').replace(/\s+/gu, ' ').trim();
+      if (node.matches('.album-track-table__disc-title')) return `disc: ${text(node)}`;
+      if (node.matches('.album-track-table__section-title')) return `section: ${text(node)}`;
+      if (node.matches('.album-track-table__row')) {
+        const number = text(node.querySelector('.album-track-table__number')).match(/\d+/u)?.[0] || '';
+        return `song: ${number} ${text(node.querySelector('.album-track-table__title-text'))}`;
+      }
+      return `length: ${text(node)}`;
+    }));
+  }
 
   async scrollRegion(region, delta) {
     const target = region === 'album' ? this.pageOutlet : region === 'cover' ? this.coverBody : this.galleryScroll;

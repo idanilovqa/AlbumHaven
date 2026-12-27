@@ -11,6 +11,10 @@ export class UtilityLogHistoryTab extends BasePage {
     this.listItems = page.locator(this.listItemSelector);
     this.activeListItem = page.locator('[data-utility-log-history-id][aria-current="true"]');
     this.detailFiles = page.locator('.utility-log-history-file');
+    // The selected entry's detail, its Undo (an entry the app can take back) and the badge an undone entry shows.
+    this.detail = page.locator('#utility-problematic-detail');
+    this.undoWrite = this.detail.locator('[data-log-history-action="undo-write"]');
+    this.undoneBadge = this.detail.getByText('Undone', { exact: true });
     this.visibleHistorySurfaces = page.locator('#utility-problematic-list, #utility-problematic-detail');
     this.sourceLabel = page.locator('#utility-problematic-detail .utility-log-console-detail > p').first();
     this.exportButton = page.locator('#utility-modal-footer [data-log-history-action="export-current"]');

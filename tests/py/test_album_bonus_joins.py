@@ -1,6 +1,6 @@
-"""The bonus-only join decision (album_bonus_joins): an album of a few bonus songs joins the larger album of the
-same artist when one edition of their release group holds the songs of both, and stays apart, with the reason,
-otherwise. Pure: albums, the matcher's results and the releases it read."""
+"""The bonus-only join decision (album_bonus_joins): an album of bonus songs joins the main album of its release
+group by its files' own track numbers, continuing after the main album's last or starting again at 1, and stays
+apart, with the reason, otherwise. Pure: albums, the matcher's results and the releases it read."""
 from __future__ import annotations
 
 from music_app.services.album_bonus_joins import bonus_join_decisions
@@ -23,7 +23,9 @@ def _release(mbid, songs, *, recordings=None):
 
 
 MAIN = _songs(1, 12)
-BONUS = _songs(13, 4)
+BONUS = _songs(13, 4)  # Tagged 1 to 4.
+# The same songs tagged on from the main album's last number.
+CONTINUED = [{**song, "track_number": song["id"]} for song in BONUS]
 STANDARD = _release("00000000-0000-4000-8000-000000000012", MAIN)
 EXPANDED = _release("00000000-0000-4000-8000-000000000016", MAIN + BONUS)
 
@@ -37,6 +39,19 @@ def _result(album_id, release, *, state="release"):
             "release_mbid": release["id"] if state == "release" else None}
 
 
+def _numbered(*numbers, songs=BONUS):
+    return [{**song, "track_number": number} for song, number in zip(songs, numbers)]
+
+
+def _pair(bonus, release=EXPANDED, *, main=MAIN, main_edition=STANDARD, title="Glasswork (Arcade Exclusive)", **facts):
+    """The decision for an album of ``bonus`` songs beside the main album."""
+    decisions = bonus_join_decisions(
+        [_album(1, "Glasswork", main), {**_album(2, title, bonus), **facts}],
+        [_result(1, main_edition), _result(2, release)],
+        {main_edition["id"]: main_edition, release["id"]: release})
+    return {decision["bonus_album_id"]: decision for decision in decisions}.get(2)
+
+
 def _decide(*pairs):
     albums = [album for album, _result in pairs]
     results = [result for _album, result in pairs]
@@ -44,14 +59,114 @@ def _decide(*pairs):
         albums, results, {release["id"]: release for release in (STANDARD, EXPANDED)})}
 
 
-def test_a_bonus_album_on_the_edition_that_holds_both_joins_the_main_album():
-    decided = _decide((_album(1, "Glasswork", MAIN), _result(1, STANDARD)),
-                      (_album(2, "Glasswork (Arcade Exclusive)", BONUS), _result(2, EXPANDED)))
-    assert decided == {2: {"bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None,
-                           "release_mbid": EXPANDED["id"]}}
+OWN = _release("00000000-0000-4000-8000-000000000004", BONUS)  # An edition of the bonus songs alone.
 
 
-def test_an_album_with_no_larger_album_in_its_group_gets_no_decision():
+def test_songs_numbered_on_from_the_main_album_s_last_are_its_loose_bonus_tracks():
+    assert _pair(CONTINUED) == {
+        "bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None, "release_mbid": EXPANDED["id"],
+        "bonus_disc": None, "bonus_places": [(1, 13), (1, 14), (1, 15), (1, 16)]}
+    # A gap after the album's last number is no doubt about it.
+    assert _pair(_numbered(14, 17, 18, 21))["state"] == "joined"
+    # The files' numbers decide, not the disc the edition holds the songs on.
+    decision = _pair(CONTINUED, _two_discs("00000000-0000-4000-8000-000000000026"))
+    assert decision["bonus_disc"] is None and decision["bonus_places"] == [(2, 1), (2, 2), (2, 3), (2, 4)]
+
+
+def _two_discs(mbid, title=None):
+    release = _release(mbid, MAIN)
+    release["media"].append({"position": 2, "title": title, "tracks": [
+        {"position": place, "title": song["title"], "length": int(song["duration_seconds"] * 1000),
+         "recording_id": f"rec-{song['title']}"} for place, song in enumerate(BONUS, start=1)]})
+    return release
+
+
+def test_songs_numbered_again_from_one_are_a_bonus_disc_of_the_album():
+    decision = _pair(BONUS, _two_discs("00000000-0000-4000-8000-000000000026"))
+    assert decision["state"] == "joined" and decision["bonus_disc"] == 2
+    # The edition lists them after the album's songs on its one disc: a disc of the files all the same.
+    decision = _pair(BONUS)
+    assert decision["state"] == "joined" and decision["bonus_disc"] == 2
+    assert decision["bonus_places"] == [(1, 13), (1, 14), (1, 15), (1, 16)]
+    # After an album of two discs, the third.
+    halves = [{**song, "disc_number": 1 if song["id"] <= 6 else 2,
+               "track_number": song["id"] if song["id"] <= 6 else song["id"] - 6} for song in MAIN]
+    assert _pair(BONUS, main=halves)["bonus_disc"] == 3
+
+
+def test_numbers_that_are_missing_repeated_or_mixed_keep_the_albums_apart():
+    for numbers in ((None,) * 4, (13, 14, None, 16), (13, 13, 14, 15), (1, 2, 13, 14), (1, 2, 4, 5), (5, 6, 7, 8)):
+        decision = _pair(_numbered(*numbers))
+        assert (decision["state"], decision["reason"]) == ("apart", "bonus_numbers_unclear"), numbers
+    # The main album's last number is not known while one of its songs has none.
+    unnumbered = [{**MAIN[0], "track_number": None}, *MAIN[1:]]
+    assert _pair(CONTINUED, main=unnumbered)["reason"] == "bonus_numbers_unclear"
+    # From 1 on two discs is not one bonus disc.
+    spread = [{**song, "disc_number": 1 + index // 2, "track_number": 1 + index % 2} for index, song in enumerate(BONUS)]
+    assert _pair(spread)["reason"] == "bonus_numbers_unclear"
+
+
+def test_one_song_the_edition_does_not_list_leaves_the_main_album_the_main_album_and_two_do_not():
+    def strange(count):
+        return [{**song, "title": f"Unlisted take {song['id']}", "duration_seconds": 900 + 40 * song["id"]}
+                if song["id"] <= count else song for song in MAIN]
+    for bonus in (BONUS, CONTINUED):
+        assert _pair(bonus, main=strange(1))["state"] == "joined"
+        decision = _pair(bonus, main=strange(2))
+        assert (decision["state"], decision["reason"]) == ("apart", "not_on_one_edition")
+
+
+def test_a_bonus_as_large_as_the_main_album_or_larger_joins_it():
+    for count in (12, 15):
+        for start in (1, 13):
+            songs = [{**song, "track_number": start + index} for index, song in enumerate(_songs(13, count))]
+            edition = _release(EXPANDED["id"], MAIN + songs)
+            # Whichever of the two is read first, the album on the edition's earlier places is the main one.
+            for order in (1, -1):
+                albums = [_album(1, "Glasswork", MAIN), _album(2, "Glasswork Extra", songs)][::order]
+                results = [_result(1, STANDARD), _result(2, edition)][::order]
+                joined = [decision for decision in bonus_join_decisions(
+                    albums, results, {STANDARD["id"]: STANDARD, edition["id"]: edition}) if decision["state"] == "joined"]
+                assert [(item["bonus_album_id"], item["main_album_id"]) for item in joined] == [(2, 1)]
+                assert joined[0]["bonus_disc"] == (2 if start == 1 else None)
+
+
+def test_without_an_edition_of_both_continuing_numbers_join_and_numbers_from_one_need_a_bonus_name():
+    decision = _pair(CONTINUED, OWN)
+    assert decision == {"bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None,
+                        "release_mbid": None, "bonus_disc": None, "bonus_places": None}
+    # Two albums of a group both start at 1: only a name says that one is the other's bonus.
+    assert _pair(BONUS, OWN)["reason"] == "not_on_one_edition"
+    for facts in ({"title": "Glasswork Bonus Disc"}, {"title": "Glasswork", "edition": "Bonus Tracks"}):
+        decision = _pair(BONUS, OWN, **facts)
+        assert decision["state"] == "joined" and decision["bonus_disc"] == 2 and decision["release_mbid"] is None
+    # A name is no numbers.
+    assert _pair(_numbered(2, 3, 4, 5), OWN, title="Glasswork Bonus Disc")["reason"] == "bonus_numbers_unclear"
+
+
+def test_a_later_main_disc_in_a_folder_of_its_own_is_no_bonus_disc():
+    def parts(title, bonus_title="Glasswork CD2"):
+        edition = _two_discs("00000000-0000-4000-8000-000000000026", title)
+        return bonus_join_decisions(
+            [_album(1, "Glasswork CD1", MAIN), _album(2, bonus_title, BONUS)],
+            [{**_result(1, edition), "disc_position": 1}, {**_result(2, edition), "disc_position": 2}],
+            {edition["id"]: edition})
+    assert {(item["bonus_album_id"], item["state"], item["reason"]) for item in parts(None)} == {(2, "apart", "main_disc")}
+    assert [item["bonus_disc"] for item in parts("Bonus Disc")] == [2]
+    assert [item["bonus_disc"] for item in parts(None, "Glasswork Bonus")] == [2]
+
+
+def test_two_bonus_albums_numbered_on_from_each_other_both_join_the_main_album():
+    second = [{**song, "track_number": song["id"]} for song in _songs(17, 3)]
+    edition = _release(EXPANDED["id"], MAIN + BONUS + second)
+    decided = {decision["bonus_album_id"]: decision for decision in bonus_join_decisions(
+        [_album(1, "Glasswork", MAIN), _album(2, "Glasswork Extra", CONTINUED), _album(3, "Glasswork More", second)],
+        [_result(1, STANDARD), _result(2, edition), _result(3, edition)],
+        {STANDARD["id"]: STANDARD, edition["id"]: edition})}
+    assert {key: item["main_album_id"] for key, item in decided.items()} == {2: 1, 3: 1}
+
+
+def test_an_album_alone_in_its_group_gets_no_decision():
     assert _decide((_album(1, "Glasswork", MAIN), _result(1, STANDARD))) == {}
 
 
@@ -87,14 +202,6 @@ def test_another_version_of_a_main_song_is_a_bonus_only_when_the_edition_lists_b
     assert decided[2]["state"] == "apart"
 
 
-def test_a_bonus_album_on_an_edition_of_its_own_songs_only_stays_apart():
-    own = _release("00000000-0000-4000-8000-000000000004", BONUS)
-    decided = {decision["bonus_album_id"]: decision for decision in bonus_join_decisions(
-        [_album(1, "Glasswork", MAIN), _album(2, "Glasswork (Arcade Exclusive)", BONUS)],
-        [_result(1, STANDARD), _result(2, own)], {STANDARD["id"]: STANDARD, own["id"]: own})}
-    assert decided[2]["state"] == "apart" and decided[2]["reason"] == "not_on_one_edition"
-
-
 def test_two_main_albums_that_both_fit_keep_the_bonus_album_apart():
     decided = _decide((_album(1, "Glasswork", MAIN), _result(1, STANDARD)),
                       (_album(3, "Glasswork (copy)", MAIN), _result(3, STANDARD)),
@@ -119,7 +226,9 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
     assert outcome["bonus_joins"] == [{
         "bonus_album_id": 2, "main_album_id": 1, "state": "joined", "reason": None, "release_mbid": EXPANDED["id"],
         "bonus_track_ids": [13, 14, 15, 16], "bonus_signature": songs_signature(BONUS),
-        "main_signature": songs_signature(MAIN)}]
+        "main_signature": songs_signature(MAIN), "bonus_disc": 2,
+        "bonus_places": [{"track_id": 13, "disc": 1, "position": 13}, {"track_id": 14, "disc": 1, "position": 14},
+                         {"track_id": 15, "disc": 1, "position": 15}, {"track_id": 16, "disc": 1, "position": 16}]}]
     # Each side's songs in any order give one signature; a retagged song another.
     assert songs_signature(list(reversed(BONUS))) == songs_signature(BONUS)
     assert songs_signature([{**BONUS[0], "title": "Retitled"}, *BONUS[1:]]) != songs_signature(BONUS)
@@ -129,3 +238,88 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
     failed = {"classification": "retry", "albums": []}
     add_bonus_joins([main, bonus], failed)
     assert "bonus_joins" not in failed
+
+
+# The joined album (after the separation pass applied the join): the main album holds the bonus songs too, in
+# their own folder, and its context names the record (album_bonus_joins) with the record's edition.
+JOINED_BONUS = [{**song, "folder": "Orrin Vale/Glasswork (Arcade Exclusive)"} for song in BONUS]
+
+
+def _rematch(monkeypatch, release_for_main, *, album=None):
+    """resolve_album_releases for the joined album, its matching (_resolve) standing in: it decides
+    ``release_for_main`` from the songs it is given, and the tracks it saw are returned."""
+    from music_app.services import musicbrainz_release_identity as module
+    from music_app.services.musicbrainz_track_order import pair_tracks
+
+    seen = []
+
+    def resolve(_context, albums, _mirror):
+        seen.append([int(track["id"]) for track in albums[0]["tracks"]])
+        tracks = albums[0]["tracks"]
+        best = pair_tracks(tracks, release_for_main)
+        return {"classification": "complete", "release_groups": {}, "releases": {release_for_main["id"]: release_for_main},
+                "albums": [{**_result(1, release_for_main), "local_album_id": 1,
+                            "edition": module._edition_fields(best, tracks, release_for_main)}]}
+
+    class Offline:
+        def __init__(self, _client):
+            pass
+
+        def call(self, *_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(module, "_resolve", resolve)
+    monkeypatch.setattr(module, "_LeftoverMirror", Offline)
+    monkeypatch.setattr(module, "identify_by_disc_toc", lambda album, _client: album)
+    context = {"artist_mbid": "00000000-0000-4000-8000-0000000000ff", "local_name": "", "albums": [album or {
+        **_album(1, "Glasswork", MAIN + JOINED_BONUS),
+        "bonus_joins": [{"release_mbid": EXPANDED["id"], "track_ids": [13, 14, 15, 16], "edition": EXPANDED}]}]}
+    class Client:
+        def get_json(self, *_args, **_kwargs):
+            raise AssertionError("no request")
+
+    return module.resolve_album_releases(context, client=Client()), seen
+
+
+def test_a_joined_album_s_edition_is_chosen_by_the_main_album_s_songs_and_its_bonus_songs_keep_the_label(
+        monkeypatch):
+    outcome, seen = _rematch(monkeypatch, STANDARD)
+    assert seen == [list(range(1, 13))], "the joined songs take no part in choosing the edition"
+    result = outcome["albums"][0]
+    assert result["release_mbid"] == STANDARD["id"], "the main album keeps its own edition"
+    assert [entry["outcome"] for entry in result["leftovers"]] == ["other_edition"]
+    entry = result["leftovers"][0]
+    assert entry["release_mbid"] == EXPANDED["id"], "the label links the record's edition"
+    assert entry["track_ids"] == [13, 14, 15, 16]
+    assert [(place["track_id"], place["release_position"]) for place in entry["edition_tracks"]] == [
+        (13, 13), (14, 14), (15, 15), (16, 16)]
+    assert [pair.get("local_track_id") for pair in result["edition"]["track_pairing"]] == list(range(1, 13))
+
+
+def test_a_joined_song_the_main_album_s_edition_lists_takes_its_place_there_without_a_label(monkeypatch):
+    # The main album's edition lists one of the bonus songs (song 13) at its end.
+    with_one = _release("00000000-0000-4000-8000-000000000013", MAIN + BONUS[:1])
+    outcome, seen = _rematch(monkeypatch, with_one)
+    assert seen == [list(range(1, 13))]
+    result = outcome["albums"][0]
+    assert result["release_mbid"] == with_one["id"]
+    assert sorted((pair["local_track_id"], pair["release_position"]) for pair in result["edition"]["track_pairing"]) == [
+        (number, number) for number in range(1, 14)], "song 13 at the edition's place 13"
+    assert result["edition"]["unpaired_release_positions"] == []
+    assert [entry["track_ids"] for entry in result["leftovers"]] == [[14, 15, 16]]
+    assert result["leftovers"][0]["outcome"] == "other_edition"
+    assert result["leftovers"][0]["release_mbid"] == EXPANDED["id"]
+
+
+def test_an_album_that_holds_no_joined_song_is_decided_as_it_was_before_joins_were_read(monkeypatch):
+    """The matcher's version stays: a join's record changes a decision only once its songs are on the main album,
+    which the separation pass does. An album with no record, and a main album whose record is not applied yet,
+    are given to the matching whole and get the decision an album without the ``bonus_joins`` field gets."""
+    import copy
+
+    plain = _album(1, "Glasswork", MAIN)
+    before = _rematch(monkeypatch, STANDARD, album=copy.deepcopy(plain))
+    for records in (None, [], [{"release_mbid": EXPANDED["id"], "track_ids": [13, 14, 15, 16], "edition": EXPANDED}]):
+        after = _rematch(monkeypatch, STANDARD, album={**copy.deepcopy(plain), "bonus_joins": records})
+        assert after == before, records
+    assert before[1] == [list(range(1, 13))] and before[0]["albums"][0]["leftovers"] == []

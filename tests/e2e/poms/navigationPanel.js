@@ -44,6 +44,12 @@ export class NavigationPanel extends BasePage {
     this.seriesViewButton = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="series"]');
     // The Series mode's rows (series, then Featured In), each a link to its series gallery.
     this.seriesTreeItems = page.locator('#sidebar-list[data-navigation-tree="series"] [data-sidebar-series]');
+    // Every label of the Series tree in its order on screen: the series, the Featured In heading, then its lists.
+    this.seriesTreeLabels = page.locator('#sidebar-list[data-navigation-tree="series"] .artist-name-label');
+    this.seriesTreeFeaturedInHeading = page.locator('#sidebar-list[data-navigation-tree="series"] [data-series-tree-group="featured_in"]');
+    // The menu a right-click on a series opens.
+    this.seriesTreeMenu = page.locator('#artist-tree-context-menu');
+    this.seriesTreeMenuItems = this.seriesTreeMenu.getByRole('button');
     this.mobileArtistTreeButton = page.locator('#mobile-library-button');
     this.sidebarList = page.locator(this.sidebarListSelector);
     // Main's separate collections tree is the one tree element showing Custom Collections.

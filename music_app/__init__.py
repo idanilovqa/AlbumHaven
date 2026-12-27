@@ -1053,7 +1053,9 @@ def create_asgi_app():
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",
                                       roles=ROLES if web_hosts_background else (), logger=runtime.logger,
-                                      announcements=announcements)
+                                      announcements=announcements,
+                                      status_check=None if web_hosts_background else library_scan_job.scan_status_check(
+                                          runtime.library_state, state_cache_lock, runtime.logger))
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
             except Exception:

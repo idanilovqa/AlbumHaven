@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from threading import Lock
 
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -455,13 +456,15 @@ def relation_source_fingerprint(
     *,
     cooperate: Callable[[], None] | None = None,
 ) -> str:
-    facts = set()
+    # By album, the fact's first field: one sort of every fact can't be interrupted, and requests waited for it.
+    facts: dict[int, set[tuple]] = defaultdict(set)
     for row_index, row in enumerate(rows):
         if cooperate is not None and row_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
-        facts.add(
+        album_id = _int_value(row, "album_id")
+        facts[album_id].add(
             (
-                _int_value(row, "album_id"),
+                album_id,
                 _int_value(row, "owner_artist_id"),
                 _text_value(row, "owner_artist_name"),
                 _text_value(row, "album_artist"),
@@ -483,7 +486,8 @@ def relation_source_fingerprint(
     # the whole array held the interpreter lock for its whole length (about a second on a CI runner
     # for 53k rows), so every request in that time waited. The bytes, and so the digest, are unchanged.
     digest = sha256(b"[")
-    for fact_index, fact in enumerate(sorted(facts)):
+    in_order = (fact for album_id in sorted(facts) for fact in sorted(facts[album_id]))
+    for fact_index, fact in enumerate(in_order):
         if cooperate is not None and fact_index % _COOPERATIVE_YIELD_INTERVAL == 0:
             cooperate()
         if fact_index:
@@ -1204,8 +1208,16 @@ def _connect(database_url: str) -> Any:
     return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
+def _json_by_item(items: list[object]) -> str:
+    """``json.dumps(items)``, one call per item: a single call over a library's album facts held the
+    interpreter for its whole length (0.7 s for 77,000 rows), and every request waited."""
+    return "[" + ", ".join(json.dumps(item) for item in items) + "]"
+
+
 def _jsonb(value: object) -> object:
-    return Jsonb(value) if Jsonb is not None else value
+    if Jsonb is None:
+        return value
+    return Jsonb(value, dumps=_json_by_item) if isinstance(value, list) else Jsonb(value)
 
 
 def _row_mapping(row: object) -> dict[str, object]:

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from config import Config
 from music_app.services.library_roots import library_root_cache_identity, save_library_root_settings
-from music_app.services import library_indexing, scan_state, state as state_module
+from music_app.services import foreground_requests, library_indexing, scan_state, state as state_module
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -1096,6 +1096,7 @@ def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_li
 
     def grouped(_file_cache, _separate_release_keys):
         during["grouping"] = gc.get_threshold()[2]
+        during["lets others have the interpreter"] = foreground_requests._gives_up.get()
         library_state["scan_generation"] += 1  # cancelled here: the rest of the scan is not this test's
         return []
 
@@ -1116,6 +1117,7 @@ def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_li
 
     assert during["load"] > 1_000 * usual and during["grouping"] > 1_000 * usual, during
     assert gc.get_threshold()[2] == usual
+    assert during["lets others have the interpreter"] and not foreground_requests._gives_up.get()
 
 
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):

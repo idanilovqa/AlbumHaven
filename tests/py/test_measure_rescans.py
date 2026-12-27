@@ -1,6 +1,5 @@
 """Measurement only, not for main: the process's memory over five loads and groupings of a full-size library."""
 import gc
-import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -28,7 +27,7 @@ class _Node:
 
 
 @pytest.mark.parametrize("rule", ["today", "with the rule"])
-def test_memory_over_five_rescans(rule):
+def test_memory_over_five_rescans(rule, capsys):
     passes, started, stop = [], [0.0], threading.Event()
 
     def note(phase, info):
@@ -70,4 +69,5 @@ def test_memory_over_five_rescans(rule):
         gc.callbacks.remove(note)
         gc.unfreeze()
         lines.append(f"{rule}: garbage left over {gc.collect()} {scan_state._process_memory()}")
-        print("\n".join(["", *(f"MEASURED {line}" for line in lines)]), file=sys.__stdout__, flush=True)
+        with capsys.disabled():
+            print("\n".join(["", *(f"MEASURED {line}" for line in lines)]), flush=True)

@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Callable
 
 from music_app.services.app_logging import log_app_event
+from music_app.services.foreground_requests import giving_the_interpreter_up
 from music_app.services.gc_policy import without_full_passes
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
@@ -347,6 +348,7 @@ def _process_memory() -> str:
     return f"private_mb={counters.private >> 20} peak_mb={counters.peak_private >> 20}"
 
 
+@giving_the_interpreter_up()
 def refresh_library_state(
     library_state: dict[str, object],
     *,
@@ -526,12 +528,15 @@ def refresh_library_state(
         ):
             relations_refreshed_from_disk = True
         else:
+            relations_started_at = time.perf_counter()
             try:
                 repair_stale_relations(
                     expected_scan_generation=scan_generation,
                 )
             except ScanCancelled:
                 return
+            logger.info("Library relations saved elapsed_ms=%.1f",
+                        (time.perf_counter() - relations_started_at) * 1000)
             relations_refreshed_from_disk = True
         existing_cache = file_cache
         last_scan = disk_last_scan

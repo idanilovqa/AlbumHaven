@@ -640,3 +640,66 @@ def test_live_a_scope_a_save_superseded_while_it_was_built_is_built_again_at_the
     assert [built for scope, built in published if scope == missing] == [False, True], \
         f"the refused scope was not built again exactly once: {published}"
     assert _membership(library, missing) == _rebuilt_membership(library, missing)
+
+
+def _forget_the_change_log(fixture):
+    """A library whose change log was never started: no state row, no logged change."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_change_log")
+        connection.execute("delete from library.gallery_membership_change_log_state")
+        connection.commit()
+
+
+def _rename_with_the_replay_open(fixture, monkeypatch, title):
+    """The save commits; the replay it queues waits until the test asks for it."""
+    from music_app.services import gallery_projection_postgres as gallery
+
+    with monkeypatch.context() as held:
+        held.setattr(gallery, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
+        _rename(fixture, title)
+    assert _journal_rows(fixture), "the save's replay is not open"
+
+
+def test_live_a_save_whose_replay_is_still_open_starts_no_catch_up(library, monkeypatch):
+    """A save moves the gallery generation when it commits; its own replay brings the scopes up to it a moment later.
+    On a library whose change log was never started, a coverage check in between took every scope for outdated and
+    started a catch-up of the whole library, which then held the inventory lock against the next save. The journal
+    names the generation before the save: no scope at it is behind. One below it is, during the replay and after."""
+    from music_app.services import gallery_membership_catch_up as catch_up
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+    _publish_custom_scopes(library)
+    _settle(library)
+    _forget_the_change_log(library)
+    connect = lambda: isolatedPostgres._connect(library.setup_url)  # noqa: E731
+    before = _generation(library)
+    _rename_with_the_replay_open(library, monkeypatch, "Saved Between Two Checks")
+    assert _generation(library) > before, "the save did not move the gallery generation"
+    assert set(_headers(library).values()) == {before}
+
+    assert not catch_up.check_coverage(library.config, connect), "a save's open replay started a whole-library catch-up"
+    assert _catch_up_rows(library) == []
+
+    queue_journaled_relation_drain(library.config, connect=isolatedPostgres._connect)
+    _settle(library)
+    assert set(_headers(library).values()) == {_generation(library)}
+    assert not catch_up.check_coverage(library.config, connect)
+
+
+@pytest.mark.parametrize("replay_open", [True, False], ids=["replay-open", "after-the-replay"])
+def test_live_a_scope_behind_the_open_replay_still_starts_the_catch_up(library, monkeypatch, replay_open):
+    from music_app.services import gallery_membership_catch_up as catch_up
+
+    _publish_custom_scopes(library)
+    _settle(library)
+    behind = _common_scope(library)
+    if replay_open:
+        _rename_with_the_replay_open(library, monkeypatch, "Saved With A Scope Behind")
+    _forget_the_change_log(library)
+    _lower(library, behind, 0)
+    started = []
+    monkeypatch.setattr(catch_up, "start_queued_catch_up", lambda *_a: started.append(1) or True)
+
+    assert catch_up.check_coverage(library.config, lambda: isolatedPostgres._connect(library.setup_url))
+    assert started == [1]
+    assert [list(row["scope_keys"]) for row in _catch_up_rows(library)] == [[behind]]

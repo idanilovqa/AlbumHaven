@@ -857,6 +857,11 @@ function buildEditsQueueHtml() {
   return `<div class="edits-queue"><div class="edits-queue-body">${body}</div></div>`;
 }
 
+// The kinds' lists stand below one another: one that opens, closes, gains or loses rows moves the others.
+function moveEditsQueueLists(changed = null) {
+  editsQueue.lists.forEach((list) => { if (list !== changed) list.moved(); });
+}
+
 function disposeEditsQueueLists() {
   editsQueue.lists.forEach((list) => list.dispose());
   editsQueue.lists.clear();
@@ -885,6 +890,8 @@ function renderUtilityEditsQueue() {
   tables.addEventListener?.('click', (event) => {
     const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
     if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+    // The kinds below it come up with the click, before the toggle event.
+    if (heading) moveEditsQueueLists();
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
@@ -1006,6 +1013,12 @@ function editsQueueListRows(key) {
   return rows.map((row) => ({ ...row, key: row.id }));
 }
 
+// Every loaded change in the order the lists show them, mounted or not; a closed kind shows none.
+function editsQueueRowOrder() {
+  const keys = editsQueue.view === 'flat' ? ['flat'] : (editsQueue.kinds || []).map((group) => group.kind).filter(editsQueueKindOpen);
+  return keys.flatMap((key) => editsQueueListRows(key).map((row) => row.id));
+}
+
 // A page arrived: only its kind's rows change (in the flat view, the one list and its count).
 function renderEditsQueueKind(kind, { ahead = false } = {}) {
   if (state.utility.activeTab !== 'edits-queue') return;
@@ -1018,6 +1031,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
+    moveEditsQueueLists(list);
     flashEditsQueueFoundRow();
     return;
   }
@@ -1034,6 +1048,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
     slot.outerHTML = buildEditsQueueKindTableHtml(group);
     mountEditsQueueList(kind);
   }, { visibleTop: editsQueueVisibleTop() });
+  moveEditsQueueLists(editsQueue.lists.get(kind));
   editsQueue.selection?.refreshRows();
   flashEditsQueueFoundRow();
 }
@@ -1047,6 +1062,7 @@ function toggleEditsQueueKind(kind, open) {
   }
   editsQueueClosedKinds().delete(kind);
   mountEditsQueueList(kind);
+  moveEditsQueueLists(editsQueue.lists.get(kind));
   return Promise.all((editsQueueGroup(kind)?.sections || []).map((section) => loadEditsQueueKindPage(section, kind)));
 }
 
@@ -1055,7 +1071,7 @@ function installEditsQueueSelection(root) {
   if (!root || typeof TrackSelectionController !== 'function') return;
   const listed = new Set(editsQueueListedRows().map((row) => row.id));
   editsQueue.selected = new Set([...editsQueue.selected].filter((id) => listed.has(id)));
-  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', onChange: (ids) => {
+  const selection = new TrackSelectionController(root, { rowKey: 'editsQueueRow', rowOrder: editsQueueRowOrder, onChange: (ids) => {
     if (editsQueue.selection !== selection) return;
     editsQueue.selected = new Set(ids);
     const detail = getUtilityModalElements().detail;

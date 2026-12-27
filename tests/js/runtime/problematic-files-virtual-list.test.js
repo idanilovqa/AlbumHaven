@@ -351,6 +351,57 @@ test('a column the page scrolls (the phone Settings page) is windowed against th
   assert.equal(documentListeners.size, 0);
 });
 
+// Twelve open kinds of the Edits Queue stand below one another in one page: each mounted a screen of rows wherever it
+// stood, 364 rows in all, while the first alone filled the screen.
+test('lists far below the screen of a long page mount a few rows, and a whole screen of them before they are seen', () => {
+  const PAGE = { innerHeight: 900, stride: 37, screen: Math.ceil(900 / 37) + 6, few: 7 };
+  let pageScroll = 0;
+  const { api, frames } = loadVirtualList({
+    innerHeight: PAGE.innerHeight,
+    getComputedStyle: () => ({ display: 'block', overflowX: 'visible', overflowY: 'visible' }),
+  });
+  const documentListeners = [];
+  const lists = Array.from({ length: 12 }, (_unused, index) => {
+    const list = createList({ getBoundingClientRect: () => ({ top: 120 + index * (50 * PAGE.stride + 40) - pageScroll }) });
+    list.ownerDocument.addEventListener = (_type, callback) => documentListeners.push(callback);
+    const virtualList = api.create({ list, rowStride: PAGE.stride,
+      renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` });
+    virtualList.render(makeItems(50), '');
+    return { list, virtualList, top: 120 + index * (50 * PAGE.stride + 40) };
+  });
+  const mounted = () => lists.map(({ list }) => mountedKeys(list.innerHTML).length);
+  const settle = () => { while (frames.length) frames.shift()(); };
+  assert.deepEqual(mounted(), [PAGE.screen, ...Array(11).fill(PAGE.few)], 'the first fills the screen');
+
+  // The room of the rows not mounted is kept, so nothing below moves when they mount.
+  assert.match(lists[5].list.innerHTML, new RegExp(`style="height:${(50 - PAGE.few) * PAGE.stride}px"`));
+
+  // Whatever is on screen after any scroll step is mounted, the start of the next list a screen ahead.
+  for (pageScroll = 0; pageScroll < lists[4].top; pageScroll += 150) {
+    documentListeners.forEach((listener) => listener({ type: 'scroll' }));
+    settle();
+    lists.forEach(({ list, top }, index) => {
+      const place = top - pageScroll;
+      if (place < 0 || place > PAGE.innerHeight) return;
+      assert.equal(mountedKeys(list.innerHTML).length, PAGE.screen, `list ${index} at ${place}px`);
+    });
+    assert.ok(mounted().reduce((sum, count) => sum + count, 0) <= 200, `${mounted()} at ${pageScroll}px`);
+  }
+
+  // What stood above goes away without a scroll: the list told so has its rows in the same frame.
+  const later = lists[9];
+  assert.equal(mountedKeys(later.list.innerHTML).length, PAGE.few);
+  pageScroll = later.top - 200;
+  later.virtualList.moved();
+  settle();
+  assert.equal(mountedKeys(later.list.innerHTML).length, PAGE.screen);
+
+  // A row that is not mounted is still brought in.
+  pageScroll = 0;
+  lists[11].virtualList.reveal('album-40');
+  assert.ok(mountedKeys(lists[11].list.innerHTML).includes('album-40'));
+});
+
 test('dispose removes listeners and cancels later rendering', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();

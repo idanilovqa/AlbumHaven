@@ -741,13 +741,15 @@ function hasTextSelectionIn(container) {
 
 var TrackSelectionController = class {
   // options.rowKey names the rows' dataset key (default trackRowPath: data-track-row-path); the Edits Queue
-  // selects its change rows (editsQueueRow) the same way.
+  // selects its change rows (editsQueueRow) the same way. options.rowOrder: a windowed list's keys of every listed row,
+  // in order, as only some are mounted; a range reads it once, when it starts.
   constructor(root, options = {}) {
     this.root = root;
     this.rowKey = /^[a-z][a-zA-Z]*$/.test(options.rowKey || '') ? options.rowKey : 'trackRowPath';
     this.rowSelector = `[data-${this.rowKey.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}]`;
     this.onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
     this.onCountChange = typeof options.onCountChange === 'function' ? options.onCountChange : () => {};
+    this.rowOrder = typeof options.rowOrder === 'function' ? options.rowOrder : null;
     this.scrollTarget = options.scrollTarget || root?.closest?.('.non-album-modal-table-wrap') || root;
     this.selectedPaths = new Set();
     this.anchorPath = '';
@@ -756,9 +758,8 @@ var TrackSelectionController = class {
     this.suppressClick = false;
     this.pointerReleaseTarget = root?.ownerDocument || globalThis.document;
     this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
-    this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
-    this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
+    this.setOrder(this.rowOrder ? [] : [...this.rowByPath.keys()]);
     const rootHandlers = {
       pointerdown: event => this.handlePointerDown(event),
       pointermove: event => this.handlePointerMove(event),
@@ -784,12 +785,18 @@ var TrackSelectionController = class {
     return this.rowList;
   }
 
+  setOrder(paths) {
+    this.pathList = paths;
+    this.indexByPath = new Map(paths.map((path, index) => [path, index]));
+  }
+
   // Rows appended after construction (progressive rendering) join selection and keyboard order.
   refreshRows() {
     this.rowList = Array.from(this.root?.querySelectorAll?.(this.rowSelector) || []);
-    this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
-    this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
+    if (!this.rowOrder) this.setOrder([...this.rowByPath.keys()]);
+    // A row mounted during a drag was drawn from the selection before it.
+    else if (this.gesture?.dragging) this.rowByPath.forEach((_row, path) => this.syncRow(path, this.selectedPaths.has(path)));
     this.rowList.forEach(row => row.setAttribute?.('tabindex', '0'));
   }
 
@@ -848,6 +855,7 @@ var TrackSelectionController = class {
   }
 
   selectRange(fromPath, toPath, additive = false) {
+    if (this.rowOrder) this.setOrder(this.rowOrder());
     const paths = this.pathList;
     const from = this.indexByPath.get(fromPath) ?? -1;
     const to = this.indexByPath.get(toPath) ?? -1;
@@ -859,6 +867,7 @@ var TrackSelectionController = class {
 
   selectGestureRange(toPath) {
     const gesture = this.gesture;
+    if (this.rowOrder && gesture?.rangeToIndex === null) this.setOrder(this.rowOrder());
     const from = this.indexByPath.get(gesture?.path) ?? -1;
     const to = this.indexByPath.get(toPath) ?? -1;
     if (!gesture || from < 0 || to < 0) return;

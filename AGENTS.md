@@ -118,7 +118,7 @@ operate, or contribute to the application.
   the song playing now at its current time, and never loads the page again
   because of what played or was sent while the app was away.
   `apps/android-shell/app/src/androidTest/java/org/albumhaven/shell/ReturnWhilePlayingTest.kt`
-  (FTC-SHELL-028) and `ReturnToAppTest.kt` are the acceptance contract. Do not
+  (FTC-SHELL-028, -029) and `ReturnToAppTest.kt` are the acceptance contract. Do not
   remove, weaken, skip, retime or rewrite their expectations, limits or steps
   without the owner's explicit approval of the exact change. The shell sends a
   page that is not shown no periodic events, and the page asks for the current

@@ -2,6 +2,7 @@ package org.albumhaven.shell
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
@@ -181,6 +182,108 @@ class ReturnWhilePlayingTest {
         assertTrue("the page drew $LONG_TRACK after the return: $frames", current > 0)
     }
 
+    /**
+     * FTC-SHELL-029 (owner report, 2026-12-27): the album plays to its end while the app is away. On
+     * return, within [CURRENT_WITHIN_MS], the mini player shows the album's last song finished: its
+     * title, its full time, Play, and its cover drawn. Every frame drawn since the return showed the
+     * page as it was left or that finished song: never the songs and positions played meanwhile.
+     */
+    @Test
+    fun ftcShell029AReturnAfterTheAlbumEndedAwayShowsItsLastSongFinishedAtOnce() {
+        val app = phone.launch().also { scenario = it }
+        val screen = phone.screen(app)
+        phone.playTrack(screen, SHORT_TRACK)
+        val marker = phone.js(screen, RECORDER) as String
+        var left: Shown? = null
+        phone.waitShowing(screen, "the bar and the row show $SHORT_TRACK playing, three seconds heard") {
+            phone.playback().let { it.state == NativePlaybackState.PLAYING && it.positionMs >= 3_000 } &&
+                coverDrawn(screen) && shown(screen).takeIf { it.plays(SHORT_TRACK) }?.also { left = it } != null
+        }
+        val asLeft = checkNotNull(left)
+
+        // Another app's screen covers this one, and the page does not run until the app is back.
+        screen.onActivity {
+            it.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${phone.context.packageName}".toUri()))
+        }
+        waitUntil("the app stopped", 20_000) { app.state == Lifecycle.State.CREATED }
+        val wakesAt = SystemClock.elapsedRealtime() + AWAY_TO_THE_END_MS
+        val heldUntilWall = System.currentTimeMillis() + AWAY_TO_THE_END_MS
+        screen.onActivity {
+            it.findViewById<WebView>(R.id.shell_web_view)
+                .evaluateJavascript("(() => { while (Date.now() < $heldUntilWall) {} })()", null)
+        }
+        waitUntil("Android advanced to $LONG_TRACK while the app was away", AWAY_TO_THE_END_MS) {
+            phone.playback().let { it.state == NativePlaybackState.PLAYING && it.currentTitle == LONG_TRACK && it.positionMs >= 3_000 }
+        }
+        // The media card's own seekbar brings the end of the 15-minute song near.
+        checkNotNull(phone.mediaCardSession()).transportControls.seekTo(LONG_TRACK_MS - LAST_PART_MS)
+        val returnsAt = wakesAt - WAKES_AFTER_RETURN_MS
+        waitUntil("the album ended while the app was away", (returnsAt - SystemClock.elapsedRealtime()).coerceAtLeast(1)) {
+            phone.playback().let { it.state == NativePlaybackState.ENDED && it.currentTitle == LONG_TRACK }
+        }
+        SystemClock.sleep((returnsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+
+        val returnedWall = System.currentTimeMillis()
+        val returned = SystemClock.elapsedRealtime()
+        phone.device.pressBack()
+        waitUntil("the app back", 10_000) { app.state == Lifecycle.State.RESUMED }
+        while (true) {
+            val now = shown(screen)
+            val drawn = coverDrawn(screen)
+            if (now.finished(LONG_TRACK) && now.rows.isEmpty() && phone.player(screen).playLabel == "Play" && drawn) break
+            assertTrue(
+                "${SystemClock.elapsedRealtime() - returned} ms after the return the page shows $now, its cover " +
+                    "${if (drawn) "drawn" else "not drawn"}, while $LONG_TRACK has finished; limit $CURRENT_WITHIN_MS ms",
+                SystemClock.elapsedRealtime() - returned < CURRENT_WITHIN_MS,
+            )
+            SystemClock.sleep(50)
+        }
+
+        SystemClock.sleep((returned + SETTLED_AFTER_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        val record = phone.js(screen, "window.__ahReturn ? JSON.parse(JSON.stringify(window.__ahReturn)) : null") as JSONObject?
+        assertEquals("the page left is the page returned to, never loaded again", marker, record?.getString("marker"))
+        assertTrue("$LONG_TRACK still shows, finished", shown(screen).finished(LONG_TRACK))
+        assertTrue("its cover still shows", coverDrawn(screen))
+        assertEquals("the phone stays finished", NativePlaybackState.ENDED, phone.playback().state)
+
+        val frames = record!!.getJSONArray("frames").objects().filter { it.getLong("at") >= returnedWall }.map { frame ->
+            frame.getLong("at") to Shown(frame.strings("titles"), frame.getString("time"), frame.strings("rows"), frame.getString("rowTime"))
+        }
+        var finished = 0
+        for ((at, frame) in frames) {
+            when {
+                frame.finished(LONG_TRACK) -> finished += 1
+                finished == 0 && frame == asLeft.copy(time = frame.time, rowTime = frame.rowTime) &&
+                    frame.within(asLeft.barSeconds!!.toDouble(), before = 1.0, after = 1.0) -> Unit
+                else -> throw AssertionError(
+                    "${at - returnedWall} ms after the return the page drew $frame; $LONG_TRACK had finished and the page " +
+                        "was left as $asLeft. Every frame: $frames",
+                )
+            }
+        }
+        assertTrue("the page drew $LONG_TRACK finished after the return: $frames", finished > 0)
+    }
+
+    /** Whether the middle of the shown player's cover box has the fixture cover's colour on the phone's screen. */
+    private fun coverDrawn(screen: Screen): Boolean {
+        val box = phone.js(
+            screen,
+            """(() => {
+              const compact = document.querySelector('.global-player')?.classList.contains('is-compact');
+              const box = document.querySelector(compact ? '[data-compact-player-cover]' : '#player-cover-button').getBoundingClientRect();
+              return { x: box.left + box.width / 2, y: box.top + box.height / 2, ratio: window.devicePixelRatio };
+            })()""",
+        ) as JSONObject
+        val origin = IntArray(2)
+        screen.onActivity { it.findViewById<WebView>(R.id.shell_web_view).getLocationOnScreen(origin) }
+        val picture = phone.instrumentation.uiAutomation.takeScreenshot() ?: return false
+        val x = origin[0] + (box.getDouble("x") * box.getDouble("ratio")).toInt()
+        val y = origin[1] + (box.getDouble("y") * box.getDouble("ratio")).toInt()
+        if (x !in 0 until picture.width || y !in 0 until picture.height) return false
+        val pixel = picture.getPixel(x, y)
+        return listOf(Color.red(pixel) - 200, Color.green(pixel) - 90, Color.blue(pixel) - 40).all { abs(it) <= COVER_TOLERANCE }
+    }
+
     /** The mini player's titles and time, and the rows offering Pause with the first one's time. */
     private data class Shown(val titles: List<String>, val time: String, val rows: List<String>, val rowTime: String) {
         val barSeconds get() = seconds(time)
@@ -188,6 +291,10 @@ class ReturnWhilePlayingTest {
 
         fun plays(title: String) =
             titles.isNotEmpty() && titles.all { title in it } && rows == listOf(title) && barSeconds != null && rowSeconds != null
+
+        /** The bar shows [title] at its end: the 15-minute song's full time. */
+        fun finished(title: String) =
+            titles.isNotEmpty() && titles.all { title in it } && barSeconds?.let { it in 899..900 } == true
 
         /** Both times lie from [before] seconds under to [after] seconds over [real]. */
         fun within(real: Double, before: Double, after: Double) =
@@ -212,6 +319,14 @@ class ReturnWhilePlayingTest {
 
         /** The time away: the rest of the short song and the start of the long one. */
         const val AWAY_MS = 50_000L
+
+        /** The time away in which the short song ends, and the long one starts, is moved near its end and ends. */
+        const val AWAY_TO_THE_END_MS = 70_000L
+        const val LONG_TRACK_MS = 900_000L
+        const val LAST_PART_MS = 6_000L
+
+        /** `phase7PlaybackFixture.py` draws the album's cover in one colour; scaling and encoding move it a little. */
+        const val COVER_TOLERANCE = 24
 
         /** The page runs again this long after the return, as a page Android stopped does. */
         const val WAKES_AFTER_RETURN_MS = 1_000L

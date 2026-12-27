@@ -388,22 +388,25 @@ def _scan_clock(monkeypatch, *, request_ends):
     return clock
 
 
-@pytest.mark.parametrize(("request_ends", "longest_share"), [(False, 0.11), (True, 0.52)])
+@pytest.mark.parametrize(("request_ends", "longest_share"), [(False, 1 / 9), (True, 1 / 4)])
 def test_giving_way_costs_a_scan_that_holds_locks_little(monkeypatch, request_ends, longest_share):
     """A request in flight can be waiting for those locks: the scan must not wait for it at every step."""
     clock = _scan_clock(monkeypatch, request_ends=request_ends)
     foreground_requests.give_way()
     assert clock["waits"] == [], "outside a scan nothing waits"
-    worked = 0.0
+    worked = waited = 0.0
     with foreground_requests.giving_the_interpreter_up():
         for _ in range(20000):
+            before, waits = clock["now"], len(clock["waits"])
             foreground_requests.give_way()
+            waited += (clock["now"] - before) if len(clock["waits"]) > waits else 0.0
             clock["now"] += 0.0005
             worked += 0.0005
     assert set(clock["waits"]) == {foreground_requests.GIVE_WAY_MAX_SECONDS}
-    passed = clock["now"] - 100.0
-    assert (passed - worked) / passed <= longest_share + 0.05
-    assert bool(clock["sleeps"]) is not request_ends
+    one_wait = 0.01 if request_ends else foreground_requests.GIVE_WAY_MAX_SECONDS
+    assert 0 < waited <= worked * longest_share + one_wait
+    assert clock["now"] - 100.0 - worked - waited <= worked * 0.06, "the breaks of 1 ms"
+    assert clock["sleeps"] > 0
 
 
 def test_only_a_scans_loops_give_way(monkeypatch):

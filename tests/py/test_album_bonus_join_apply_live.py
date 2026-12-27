@@ -147,6 +147,40 @@ def test_live_an_album_without_any_release_shows_its_joined_songs_as_their_bonus
         connection.rollback()
 
 
+def test_live_a_listen_on_a_joined_disc_names_the_main_album(pair):
+    """Now playing, the scrobble and the saved listen take their names from this one function, whether the listen
+    names its song by its file (web, Android) or as a CUE sheet's track."""
+    from contextlib import nullcontext
+
+    from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        def listened(album, tag, *, library=library_id):
+            track_id = album["track_ids"][0]
+            path = connection.execute("select private_path from library.local_track_files where track_id = %s",
+                                      (track_id,)).fetchone()["private_path"]
+            tags = {"title": "Song", "artist": "Owner", "album": tag, "album_artist": "Owner"}
+            named = [with_corrected_listen_names({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, {**tags, **song},
+                                                 library_id=library, connect=lambda _url: nullcontext(connection))
+                     for song in ({"path": path}, {"canonical_match": {"library_track_id": str(track_id)}})]
+            assert all({**name, "album": tag}.items() >= tags.items() for name in named), "nothing else is renamed"
+            return {name["album"] for name in named}
+
+        _record(connection, library_id, main, bonus)
+        assert listened(bonus, "Solenium Extras") == {"Solenium Extras"}, "a join not applied yet names nothing"
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        assert listened(bonus, "Solenium Extras") == {"Solenium"}
+        assert listened(main, "Solenium as tagged") == {"Solenium as tagged"}, "the album's own songs keep their tag"
+        assert listened(bonus, "Solenium Extras", library=library_id + 1) == {"Solenium Extras"}
+        connection.execute("update library.local_albums set corrected_title = 'Solénium' where id = %s", (main["id"],))
+        assert listened(bonus, "Solenium Extras") == {"Solénium"}, "the title the app shows"
+
+        _take_apart(connection, library_id, bonus)
+        assert listened(bonus, "Solenium Extras") == {"Solenium Extras"}, "taken apart, the disc is an album again"
+        connection.rollback()
+
+
 def _account(connection):
     return connection.execute("select account_id from app.bootstrap_owners"
                               " where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]

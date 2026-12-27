@@ -254,7 +254,14 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
 
 
 _LISTEN_SQL = """
-    select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
+    select tracks.corrected_title as title, tracks.corrected_artist as artist,
+           -- A song a bonus-only join put on this album (album_bonus_joins, applied) is listened to on this album: its
+           -- own album tag names only the extra disc.
+           coalesce(albums.corrected_title, case when exists (
+             select 1 from library.album_bonus_joins joins
+             where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key
+               and joins.state = 'joined' and joins.applied_at is not null and tracks.id = any(joins.bonus_track_ids)
+           ) then albums.title end) as album,
            tracks.corrected_track_number as track_number,
            albums.corrected_album_artist as album_artist,
            -- The album artist's tag, by which a track by the album artist is told from a guest's; read only where
@@ -286,7 +293,8 @@ def with_corrected_listen_names(config: Mapping[str, object], payload: dict, *, 
     corrections of the track (title, artist, track number) and its album, written to files or not, and the album's
     credited name; the track artist follows the shown album artist only where it is the album artist's
     tag in the library, as in the player (albumTrackShownArtist): a guest keeps its name, whatever album artist the
-    payload names. A field nothing corrects, and an undone change, keep the tags the payload sent. The track
+    payload names. A song of a joined extra disc names the album it is shown on, not the disc its album tag names.
+    A field nothing corrects, and an undone change, keep the tags the payload sent. The track
     is the resolved ``path`` or CUE ``canonical_match``, read by key in ``library_id`` with one
     indexed statement; a failure changes nothing."""
     match = payload.get("canonical_match") if isinstance(payload.get("canonical_match"), Mapping) else {}

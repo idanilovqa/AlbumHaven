@@ -82,7 +82,7 @@ def test_live_each_tag_of_a_track_is_listed_decided_and_written_by_itself(watche
     _also(watcher_repair_inventory, first, "year", "certain", "2001", "1998")
     _also(watcher_repair_inventory, first, "artist", "review", "Coper Tide", "Copper Tide")
     edits = _edits(watcher_repair_inventory)
-    decide = dict(from_states=("pending",), section=None, actor_account_id=None, now=NOW)
+    decide = dict(from_states=("pending",), actor_account_id=None, now=NOW)
 
     assert edits.counts(now=NOW)[0] == {"applied": (2, 3), "review": (1, 1)}
     page, more = edits.page(section="applied", after=None, limit=1, now=NOW)
@@ -123,7 +123,7 @@ def test_live_an_approved_title_is_owed_written_and_then_put_back_after_its_undo
     decide = dict(actor_account_id=None, now=NOW)
 
     assert edits.due(limit=10) == []
-    assert edits.decide(decision="approved", from_states=("pending",), section=None, picked=[_picked(track)],
+    assert edits.decide(decision="approved", from_states=("pending",), picked=[_picked(track)],
                         **decide) == 1
     assert edits.counts(now=NOW) == ({"review": (1, 1)}, 1)
     (due,) = edits.due(limit=10)
@@ -134,7 +134,7 @@ def test_live_an_approved_title_is_owed_written_and_then_put_back_after_its_undo
     assert edits.due(limit=10) == [] and edits.counts(now=NOW) == ({"applied": (1, 1)}, 0)
     assert _shown(edits.page(section="applied", after=None, limit=5, now=NOW)[0]) == [(track, [("title", "applied")])]
 
-    assert edits.decide(decision="undone", from_states=("applied",), section=None, picked=[_picked(track)],
+    assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(track)],
                         **decide) == 1
     (owed,) = edits.due(limit=10, put_backs_only=True)
     assert owed["changes"][0]["put_back"] is True
@@ -149,7 +149,7 @@ def test_live_a_row_is_decided_only_by_the_change_it_showed(watcher_repair_inven
     edits = _edits(watcher_repair_inventory)
     stale = {**_picked(track), "proposed_value": "Another Title"}
 
-    assert edits.decide(decision="approved", from_states=("pending",), section=None, picked=[stale],
+    assert edits.decide(decision="approved", from_states=("pending",), picked=[stale],
                         actor_account_id=None, now=NOW) == 0
     assert edits.due(limit=10) == []
 
@@ -171,7 +171,7 @@ def test_live_an_undone_title_that_was_never_written_owes_the_file_nothing(watch
     (track,) = _seed(watcher_repair_inventory, "certain")
     edits = _edits(watcher_repair_inventory)
 
-    assert edits.decide(decision="undone", from_states=("applied",), section="applied", picked=None,
+    assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(track)],
                         actor_account_id=None, now=NOW) == 1
 
     assert edits.due(limit=10, put_backs_only=True) == []
@@ -186,3 +186,40 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
 
     assert edits.counts(now=NOW + timedelta(seconds=1)) == ({"review": (1, 1)}, 0)
     assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}
+
+
+def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_headings_count_them(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services import musicbrainz_correction_decision_runs as decision_runs
+
+    certain, first, second, asked_again = _seed(watcher_repair_inventory, "certain", "review", "review", "review")
+    _also(watcher_repair_inventory, first, "year", "review", "2001", "1998")
+    monkeypatch.setattr(decision_runs, "RUN_LOOSE_TRACKS", 1)
+    edits = _edits(watcher_repair_inventory)
+    runs = lambda: decision_runs.MusicBrainzCorrectionDecisionRuns(watcher_repair_inventory.config,
+                                                                    connect=isolatedPostgres._connect)
+
+    def decide(action, sections):
+        started = runs().start(action=action, sections=sections, actor_account_id=None, observed_at=NOW)
+        checked, more = [], True
+        while more:
+            more, _decided, _undone_by = runs().decide_next(observed_at=NOW)  # a worker of its own each time, as after a restart
+            checked.append(runs().latest()["checked_changes"])
+        return started["total_changes"], checked
+
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("update library.local_track_musicbrainz_matches set observed_at = %s where track_id = %s",
+                           (NOW + timedelta(minutes=1), asked_again))
+        connection.commit()
+    total, checked = decide("approve", ["review"])
+
+    assert total == edits.counts(now=NOW)[0]["review"][1] == 4
+    assert checked == sorted(checked) and checked[1:4] == [2, 3, 4] and checked[-1] == 4
+    assert _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0]) == [
+        (first, [("title", "approved"), ("year", "approved")]), (second, [("title", "approved")]),
+        (asked_again, [("title", "pending")])], "one compared after the request was not on the page"
+
+    assert decide("undo", ["review", "applied"])[0] == 5
+    assert {state for _track, changes in _shown(edits.page(section="applied", after=None, limit=9, now=NOW)[0])
+            for _field, state in changes} == {"undone"}
+    assert certain in [row["track_id"] for row in edits.page(section="applied", after=None, limit=9, now=NOW)[0]]

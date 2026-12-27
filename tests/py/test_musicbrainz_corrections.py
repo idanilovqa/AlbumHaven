@@ -83,6 +83,11 @@ class Repository:
         self.decisions.append(kwargs)
         return 1
 
+    def start(self, **kwargs):
+        self.runs = [*getattr(self, "runs", []), kwargs]
+        return {"action": kwargs["action"], "checked_changes": 0, "total_changes": 4300, "completed_at": None,
+                "failed": False}
+
 
 ROW = {"album_key": "a", "field": "title", "disc_number": 1, "track_number": 2, "current_value": "x",
        "proposed_value": "X"}
@@ -95,19 +100,29 @@ def test_row_decisions_record_what_they_change_and_from_which_states():
     service.decide_rows(action="undo", section="applied", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="approve", section="review", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="unapprove", section="review", rows=[ROW], actor_account_id=7)
-    service.decide_rows(action="undo", section="review", rows=None, actor_account_id=7)
-    service.decide_rows(action="approve", section="review", rows=None, actor_account_id=7)
 
-    assert [(item["decision"], item["from_states"], item["rows"], item["section"])
+    assert [(item["decision"], item["from_states"], item["rows"])
             for item in repository.decisions] == [
-        ("undone", ("applied",), [ROW], None),
-        ("approved", ("pending",), [ROW], None),
-        (None, ("approved",), [ROW], None),
-        ("undone", ("pending", "approved"), None, "review"),
-        ("approved", ("pending",), None, "review"),
+        ("undone", ("applied",), [ROW]),
+        ("approved", ("pending",), [ROW]),
+        (None, ("approved",), [ROW]),
     ]
-    assert all("skip" not in item for item in repository.decisions), "Approve all covers every waiting row"
     assert all(item["actor_account_id"] == 7 and item["observed_at"] == NOW for item in repository.decisions)
+
+
+def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
+    repository = Repository()
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    started = service.start_decision_run(action="undo", section=None, actor_account_id=7)
+    service.start_decision_run(action="approve", section=None, actor_account_id=7)
+    service.start_decision_run(action="undo", section="applied", actor_account_id=7)
+
+    assert started == {"action": "undo", "checked": 0, "total": 4300, "running": True, "failed": False}
+    assert [(run["action"], run["sections"]) for run in repository.runs] == [
+        ("undo", ["review", "applied"]), ("approve", ["review"]), ("undo", ["applied"])]
+    assert all(run["actor_account_id"] == 7 and run["observed_at"] == NOW for run in repository.runs)
+    assert repository.decisions == [], "nothing is decided by the request itself"
 
 
 @pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
@@ -128,7 +143,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
-        "measuring": None,
+        "measuring": None, "deciding": None,
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
         "a first page ends at about 50 rows"

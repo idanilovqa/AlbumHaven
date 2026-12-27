@@ -10,7 +10,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
+  busy: false, deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
   target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
@@ -348,7 +348,7 @@ function isOwnDialogRow(row) {
 
 function buildEditsQueueApproveHtml(label, approved, attributes, { disabled = false } = {}) {
   return ButtonComponent.renderButton({ label, variant: approved ? 'primary' : 'tonal', size: 'small',
-    disabled: disabled || editsQueue.busy || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
+    disabled: disabled || editsQueueBusy() || !canReviewMusicBrainzCorrections(), attributes: { ...attributes, 'aria-pressed': String(approved) } });
 }
 
 // The one Approve / Undo pair: all of the page, or the selection with its count and a reset. Approve decides only
@@ -365,11 +365,11 @@ function buildEditsQueueTopActionsHtml() {
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   return `${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
-    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueue.busy || !canReviewMusicBrainzCorrections(),
+    ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueueBusy() || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
-      disabled: searching || editsQueue.busy || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
+      disabled: searching || editsQueueBusy() || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
       attributes: { 'data-edits-queue-clear-applied': '1' } })}${
     picked.length ? ButtonComponent.renderActionButton({ ariaLabel: 'Clear selection', title: 'Clear selection', icon: 'close',
       size: 'small', presentation: 'bare', attributes: { 'data-edits-queue-clear-selection': '1' } }) : ''}`;
@@ -396,7 +396,7 @@ function buildEditsQueueRowActionsHtml(row) {
   // Undoing a written CUE sheet removes a file: only where writing files is allowed.
   const removesFile = row.state === 'written' && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true;
   return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
-    disabled: editsQueue.busy || !canReviewMusicBrainzCorrections() || removesFile,
+    disabled: editsQueueBusy() || !canReviewMusicBrainzCorrections() || removesFile,
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
 
@@ -667,9 +667,9 @@ function buildEditsQueueCorrectionsHtml() {
       <span class="edits-queue-top-actions" data-edits-queue-top>${buildEditsQueueTopActionsHtml()}</span>
       <span class="edits-queue-output"><span class="edits-queue-auto-submit" title="${escapeHtml(autoSubmit)}">${buildGallerySwitchHtml({
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
-    disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
+    disabled: editsQueueBusy() || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}${buildEditsQueuePartialHtml()}
+    ${buildEditsQueueDecidingHtml() || buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}${buildEditsQueuePartialHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
 }
 
@@ -770,6 +770,51 @@ function buildEditsQueueRefreshingHtml() {
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+}
+
+// Approve all and Undo all are decided in the background: the queue says how far that is, and its buttons wait for the
+// end.
+const EDITS_QUEUE_RUN_TITLES = { approve: 'Approving changes', unapprove: 'Clearing approvals', undo: 'Undoing changes' };
+const EDITS_QUEUE_RUN_POLL_MS = 1000;
+let editsQueueRunTimer = null;
+
+const editsQueueBusy = () => editsQueue.busy || Boolean(editsQueue.deciding);
+
+function buildEditsQueueDecidingHtml() {
+  const run = editsQueue.deciding;
+  if (!run) return '';
+  const total = Math.max(1, Number(run.total || 0));
+  const checked = Math.min(total, Number(run.checked || 0));
+  return `<div data-edits-queue-deciding>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', title: EDITS_QUEUE_RUN_TITLES[run.action],
+    progress: { label: `${checked.toLocaleString('en-US')} out of ${total.toLocaleString('en-US')}`, value: (checked / total) * 100,
+      labelAtEnd: true } })}</div>`;
+}
+
+// The run as the server last said it; while it goes the page asks again.
+function setEditsQueueDeciding(run) {
+  editsQueue.deciding = run?.running ? run : null;
+  if (editsQueue.deciding && !editsQueueRunTimer) editsQueueRunTimer = setTimeout(pollEditsQueueRun, EDITS_QUEUE_RUN_POLL_MS);
+}
+
+async function pollEditsQueueRun() {
+  editsQueueRunTimer = null;
+  if (!editsQueue.deciding) return;
+  let run = editsQueue.deciding;
+  try {
+    const response = await fetch('/api/musicbrainz/corrections/rows/run', { headers: { Accept: 'application/json' } });
+    if (response.ok) run = (await response.json()).run;
+  } catch { /* Asked again below. */ }
+  setEditsQueueDeciding(run);
+  if (editsQueue.deciding) {
+    // Only the progress repaints; the listed rows stay as they are.
+    const place = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-deciding]');
+    if (place && state.utility.activeTab === 'edits-queue') place.outerHTML = buildEditsQueueDecidingHtml();
+    return;
+  }
+  if (run?.failed) showToast('The change could not be saved.', 'error', 3200);
+  if (state.utility.activeTab === 'edits-queue') await loadUtilityEditsQueue(true);
+  else editsQueue.outdated = true;
 }
 
 // One-file albums' files are measured in the background to find the gaps between their songs; the queue says how
@@ -1095,6 +1140,7 @@ function applyEditsQueueSections(payload) {
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
   editsQueue.refreshing = payload.refreshing || null;
+  setEditsQueueDeciding(payload.deciding);
   editsQueue.measuring = payload.measuring || null;
   mergeEditsQueueKinds();
 }
@@ -1235,7 +1281,7 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
       // With nothing selected it writes the whole queue, not what a search shows.
       : editsQueue.query && !editsQueue.selected.size ? 'Clear the search, or select the changes to write.' : '';
   const button = ButtonComponent.renderButton({ label, variant: 'primary', size: 'small',
-    disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
+    disabled: Boolean(reason) || editsQueueBusy() || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
 }
 
@@ -1459,8 +1505,8 @@ async function setEditsQueueAutoSubmit(on) {
 }
 
 // Approve (or, on a solid Approve, clear the approval) or undo rows: the given ones, each in its own section, or with
-// none all of the page (Approve: the changes waiting for approval). Remembered. A decision on given rows updates them
-// in place and rereads only the counts; all of the page reloads it.
+// none all of the queue, as one run in the background (Approve: the changes waiting for approval). Remembered. A
+// decision on given rows updates them in place and rereads only the counts.
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
@@ -1489,12 +1535,29 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
     .filter((row) => row.save_id).map((row) => row.save_id))];
   discarded.forEach((id) => window.AlbumHavenPendingTagEdits?.discard?.(id));
-  const bodies = [];
-  EDITS_QUEUE_SECTIONS.forEach((section) => {
-    if (!rows) {
-      if ((editsQueue.sections[section] || []).length && (action === 'undo' || section === 'review')) bodies.push({ section, all: true });
+  // Nothing stored to decide: only the discarded saves leave the list.
+  const showDiscarded = () => {
+    if (!discarded.length) return;
+    editsQueue.selected = new Set();
+    applyEditsQueueUnsavedKind();
+    renderUtilityEditsQueue();
+  };
+  if (!rows) {
+    if (!EDITS_QUEUE_SECTIONS.some((section) => (action === 'undo' || section === 'review') && (editsQueue.sections[section] || []).length)) {
+      showDiscarded();
       return;
     }
+    const started = await sendEditsQueueChange(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+      body: JSON.stringify({ all: true }) }, 'The change could not be saved.');
+    if (started) editsQueue.selected = new Set();
+    if (started?.run) {
+      setEditsQueueDeciding(started.run);
+      renderUtilityEditsQueue();
+    } else await loadUtilityEditsQueue(true);
+    return;
+  }
+  const bodies = [];
+  EDITS_QUEUE_SECTIONS.forEach((section) => {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
@@ -1503,11 +1566,7 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
     }
   });
   if (!bodies.length) {
-    if (discarded.length) {
-      editsQueue.selected = new Set();
-      applyEditsQueueUnsavedKind();
-      renderUtilityEditsQueue();
-    }
+    showDiscarded();
     return;
   }
   let sent = 0;
@@ -1522,10 +1581,6 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
     sent += 1;
   }
   editsQueue.selected = new Set();
-  if (!rows) {
-    await loadUtilityEditsQueue(true);
-    return;
-  }
   const ids = new Set(rows.map((row) => row.id));
   const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
   Object.values(editsQueue.pages).forEach((page) => {

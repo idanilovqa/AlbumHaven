@@ -84,12 +84,41 @@ _DECIDE_PICKED_SQL = _active_library_cte() + f""",
       and changes.leaves_at > %(now)s and {_STATE_SQL} = any(%(from_states)s::text[])
     returning changes.track_id
 """
-_DECIDE_SECTION_SQL = _active_library_cte() + f"""
-    {_DECIDE}
-    from active_library
-    where changes.library_id = active_library.library_id and changes.queue_section = %(section)s
-      and changes.leaves_at > %(now)s and {_STATE_SQL} = any(%(from_states)s::text[])
-    returning changes.track_id
+# For Approve all and Undo all (musicbrainz_correction_decision_runs): how many changes the sections list, a query of
+# its own inside one that has the active library.
+LISTED_CHANGES_SQL = f"""select count(*) from {_CHANGES} listed
+      where listed.library_id = (select library_id from active_library)
+        and listed.queue_section = any(%(sections)s::text[]) and listed.leaves_at > %(now)s"""
+# Their next tracks after ``after``, by the table's key: what they list is counted, and decided where its state allows
+# and the track was not asked again after ``started_at``.
+DECIDE_NEXT_TRACKS_SQL = f"""
+    with page as materialized (
+      select changes.track_id from {_CHANGES} changes
+      where changes.library_id = %(library_id)s and changes.track_id > %(after)s
+        and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+      group by changes.track_id
+      order by changes.track_id
+      limit %(limit)s
+    ), listed as materialized (
+      select own.track_id, own.field, own.state = any(%(from_states)s::text[]) and own.on_page as decidable
+      from page
+      cross join lateral (
+        select changes.track_id, changes.field, {_STATE_SQL} as state, coalesce((
+                 select matches.observed_at <= %(started_at)s from library.local_track_musicbrainz_matches matches
+                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false) as on_page
+        from {_CHANGES} changes
+        where changes.library_id = %(library_id)s and changes.track_id = page.track_id
+          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s offset 0
+      ) own
+    ), decided as (
+      {_DECIDE}
+      from listed
+      where listed.decidable and changes.library_id = %(library_id)s and changes.track_id = listed.track_id
+        and changes.field = listed.field
+      returning changes.track_id
+    )
+    select (select max(track_id) from page) as last_track_id, (select count(*) from page) as tracks,
+           (select count(*) from listed) as changes, (select count(*) from decided) as decided
 """
 _CLEAR_SQL = _active_library_cte() + f"""
     update {_CHANGES} changes set leaves_at = %(now)s
@@ -177,17 +206,13 @@ class LooseTrackEdits:
                                       "after_track": int(after[1]) if after else 0})
         return rows[:int(limit)], len(rows) > int(limit)
 
-    def decide(self, *, decision: str | None, from_states: tuple[str, ...], section: str | None,
-               picked: list[Mapping[str, object]] | None, actor_account_id: int | None, now: datetime) -> int:
-        """Record ``decision`` ("approved", "undone", or None to withdraw an approval) for the picked changes, or for
-        every change of ``section``, in one of ``from_states``; how many were decided."""
-        params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now}
-        if picked is None:
-            return len(self._rows(_DECIDE_SECTION_SQL, {**params, "section": section}))
-        if not picked:
-            return 0
+    def decide(self, *, decision: str | None, from_states: tuple[str, ...], picked: list[Mapping[str, object]],
+               actor_account_id: int | None, now: datetime) -> int:
+        """Record ``decision`` ("approved", "undone", or None to withdraw an approval) for the picked changes in one
+        of ``from_states``; how many were decided."""
         return len(self._rows(_DECIDE_PICKED_SQL, {
-            **params, "track_ids": [int(row["track_id"]) for row in picked],
+            "decision": decision, "from_states": list(from_states), "account_id": actor_account_id, "now": now,
+            "track_ids": [int(row["track_id"]) for row in picked],
             "fields": [str(row["field"]) for row in picked],
             "current_values": [str(row["current_value"]) for row in picked],
             "proposed_values": [str(row["proposed_value"]) for row in picked]}))

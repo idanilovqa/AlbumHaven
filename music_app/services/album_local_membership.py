@@ -51,7 +51,7 @@ def rejected_local_album_paths(
     untagged: dict[str, str] = {}
     for count, entry in enumerate(entries, start=1):
         if cooperative:  # a whole-library build steps aside for requests (2026-12-02)
-            foreground_requests.pause_every(count)
+            foreground_requests.pause_every(count, max_wait_seconds=0.05)
         if (
             normalize_exception_value(entry.get("exception_type"))
             in NON_ALBUM_EXCEPTION_VALUES.values()
@@ -99,7 +99,7 @@ def rejected_local_album_paths(
         for entry in files:
             count += 1
             if cooperative:
-                foreground_requests.pause_every(count)
+                foreground_requests.pause_every(count, max_wait_seconds=0.05)
             groups[(_text(entry.get("album_artist") or entry.get("artist")), _text(entry.get("album")), _text(entry.get("edition")), _text(entry.get("year")))].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)

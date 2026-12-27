@@ -278,18 +278,23 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       ci: [920, 459, 1379],
     },
     // A trivial read while the scan loads the stored library in the server's own process: 1.5 times the largest of
-    // eight runs, or 50 ms more, taken before the change that made these reads wait up to 0.9 s.
+    // nine runs before the change that made these reads wait up to 0.9 s. The middle and the 95th percentile get no
+    // extra room: one slow read of a hundred moves neither.
     'search-during-scan.pressP50Ms': {
       local: [50, 200, 250],
-      ci: [20, 44, 64],
+      ci: [20, 9, 29],
     },
     'search-during-scan.pressP95Ms': {
       local: [80, 200, 280],
-      ci: [80, 47, 127],
+      ci: [50, 23, 73],
     },
     'search-during-scan.pressMaxMs': {
       local: [250, 200, 450],
-      ci: [160, 77, 237],
+      ci: [210, 99, 309],
+    },
+    'presses-during-scan-worker.pressP50Ms': {
+      local: [50, 200, 250],
+      ci: [16, 8, 24],
     },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],

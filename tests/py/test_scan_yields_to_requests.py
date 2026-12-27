@@ -38,9 +38,8 @@ def _entry(album: int, track: int, folder: str = "") -> dict[str, object]:
             "year": 2000}
 
 
-@pytest.mark.parametrize("files", [6_000, 12_000])
-def test_the_stored_file_list_is_turned_into_entries_a_few_files_at_a_time(monkeypatch, files):
-    stretches = _Stretches(monkeypatch)
+def _stored_files(monkeypatch, files, on_fetch):
+    """An adapter over `files` stored files, their paths, and the page statements it runs."""
     paths = [f"/music/{index:06d}.mp3" for index in range(files)]
     statements = []
 
@@ -52,7 +51,7 @@ def test_the_stored_file_list_is_turned_into_entries_a_few_files_at_a_time(monke
 
         def fetchmany(self, size):
             taken, self._rows = self._rows[:size], self._rows[size:]
-            stretches.seen[-1].update(taken)
+            on_fetch(taken)
             return [{"private_path": path, "walked_path": path, "file_entry": {"path": path}} for path in taken]
 
         def fetchall(self):
@@ -71,10 +70,39 @@ def test_the_stored_file_list_is_turned_into_entries_a_few_files_at_a_time(monke
     adapter = scan_cache_persistence.PostgresScanCacheAdapter({})
     monkeypatch.setattr(adapter, "_connect_to_database", lambda: nullcontext(Connection()))
     monkeypatch.setattr(scan_cache_persistence, "_ensure_bootstrap_context", lambda _connection: None)
+    return adapter, paths, statements
+
+
+@pytest.mark.parametrize("files", [6_000, 12_000])
+def test_the_stored_file_list_is_turned_into_entries_a_few_files_at_a_time(monkeypatch, files):
+    stretches = _Stretches(monkeypatch)
+    adapter, paths, statements = _stored_files(monkeypatch, files, lambda taken: stretches.seen[-1].update(taken))
 
     assert list(adapter.load_snapshot_strict("root")[0]) == paths
     assert stretches.longest() <= 100
     assert len(statements) == files // scan_cache_persistence._SNAPSHOT_PAGE_ROWS + 1, "no statement is added"
+
+
+def test_requests_without_a_gap_at_most_double_the_read_of_the_stored_file_list(monkeypatch):
+    """The read holds its transaction open: a request always in flight must not keep it from ending."""
+    now, waited = [0.0], []
+
+    def work(taken):
+        now[0] += 0.003 * bool(taken)
+
+    def never_idle(max_wait_seconds):
+        now[0] += max_wait_seconds
+        waited.append(max_wait_seconds)
+        return max_wait_seconds
+
+    monkeypatch.setattr(scan_cache_persistence, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(foreground_requests, "step_aside", never_idle)
+    adapter, paths, _statements = _stored_files(monkeypatch, 40_000, work)
+
+    assert len(adapter.load_snapshot_strict("root")[0]) == len(paths)
+    worked = now[0] - sum(waited)
+    assert waited[0] == 0.05, "a request in flight at the start is waited for"
+    assert sum(waited) <= worked + 0.25 + 1e-6, f"worked {worked:.2f} s, waited {sum(waited):.2f} s"
 
 
 @pytest.mark.parametrize("albums", [600, 1_200])

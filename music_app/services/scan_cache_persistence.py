@@ -108,10 +108,11 @@ _SOURCE = "runtime_scan_cache"
 _SNAPSHOT_PAGE_ROWS = 5_000
 # A page's rows become objects this many at a time, a few ms, and between two such steps requests in flight go
 # first, for this long at most: a request takes the interpreter many times for one answer, and against a page
-# converted in one piece it waited each time. The wait is short because the steps are many (1,600 for 160,000
-# entries): requests without a gap can add 80 s to the read.
+# converted in one piece it waited each time. The read holds its transaction open, so all its waits together are
+# never longer than the time it worked, and a little at its start: requests without a gap at most double it.
 _SNAPSHOT_STEP_ROWS = 100
 _SNAPSHOT_STEP_WAIT_SECONDS = 0.05
+_SNAPSHOT_FIRST_WAITS_SECONDS = 0.25
 
 
 class ScanCacheReadStopped(RuntimeError):
@@ -1838,7 +1839,9 @@ class PostgresScanCacheAdapter:
                             continue  # the walk met it; the read leaves it out
                         if (hydrated := _hydrated_file_entry(mapped)) is not None:
                             file_cache[hydrated[0]] = hydrated[1]
-                    paused += foreground_requests.pause(_SNAPSHOT_STEP_WAIT_SECONDS)
+                    worked = perf_counter() - started - paused
+                    allowed = _SNAPSHOT_FIRST_WAITS_SECONDS + worked - paused
+                    paused += foreground_requests.pause(max(0.0, min(_SNAPSHOT_STEP_WAIT_SECONDS, allowed)))
                 if page_rows < _SNAPSHOT_PAGE_ROWS:
                     break
                 after = _row_mapping(last_row)["walked_path"]

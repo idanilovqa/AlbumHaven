@@ -1567,6 +1567,7 @@ export const test = base.extend({
       expectedTimingMetricIds: [
         'presses-during-scan-worker.scanSearchMs',
         'presses-during-scan-worker.scanArtistSearchMs',
+        'presses-during-scan-worker.pressP50Ms',
         'presses-during-scan-worker.pressP95Ms',
         'presses-during-scan-worker.pressMaxMs',
       ],

@@ -299,13 +299,13 @@ test('FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a s
     }
   });
 
-  await stepLogger.step('The cleared search shows the published tree, read at most once', async () => {
+  await stepLogger.step('The cleared search shows the whole published tree, read at most once', async () => {
     await search.tab.bringToFront();
     const reads = search.recorded.treeReads().length;
     await new SearchToolbarActions(new SearchToolbar(search.tab, testInfo)).clearSearchWithEnter();
-    await expect.poll(async () => (await search.actions.readSidebarArtistNames()).length, {
-      timeout: 60_000, message: 'Expected the whole tree once the search is cleared',
-    }).toBeGreaterThan(1);
+    await expect.poll(() => search.actions.readSidebarArtistNames(), {
+      timeout: 60_000, message: 'Expected the tree the library page shows, with nothing else pressed',
+    }).toEqual(await library.actions.readSidebarArtistNames());
     expect(search.recorded.treeReads().length - reads).toBeLessThanOrEqual(1);
   });
 });

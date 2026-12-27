@@ -396,7 +396,7 @@ test.describe('FTC-MBID-033 Featured In', () => {
         await stepLogger.step('Open the library and let the Series projection answer', () => trees.start());
         await stepLogger.step('The series is a series; the list is under the Featured In heading', async () => {
           await trees.showSeriesTree();
-          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
+          await expect(panel.seriesTreeLabels).toHaveText(['Series', series.name, 'Featured In', list.name], { timeout: 60000 });
           await expect(panel.seriesTreeFeaturedInHeading).toBeVisible();
           await expect(panel.seriesTreeFeaturedInHeading).toHaveAttribute('aria-expanded', 'true');
         });
@@ -442,13 +442,13 @@ test.describe('FTC-MBID-033 Featured In', () => {
           await expect(menuItem('Mark as Featured In')).toBeDisabled();
           await menuItem('Use MusicBrainz default').click();
           await expect(panel.seriesTreeMenu).toBeHidden();
-          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
+          await expect(panel.seriesTreeLabels).toHaveText(['Series', series.name, 'Featured In', list.name], { timeout: 60000 });
         });
         await stepLogger.step('The choice holds after a reload: the series is a series again', async () => {
           await page.reload();
           await expectSeriesTreeAnswers(page, expect);
           await trees.showSeriesTree();
-          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
+          await expect(panel.seriesTreeLabels).toHaveText(['Series', series.name, 'Featured In', list.name], { timeout: 60000 });
         });
       } finally {
         await removeSeriesTreeSeries();

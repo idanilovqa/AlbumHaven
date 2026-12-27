@@ -28,7 +28,8 @@ export async function executeFixtureSql(sql, environment = process.env) {
         '--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
         `--dbname=${connection.databaseTarget}`, '--set=ON_ERROR_STOP=1', '--command', sql,
       ], { encoding: 'utf8', env: childEnvironment, windowsHide: true });
-      return String(result.stdout || '').trim();
+      // psql ends its lines with a carriage return and a line feed on Windows.
+      return String(result.stdout || '').replaceAll('\r\n', '\n').trim();
     } catch (error) {
       if (error?.code !== 'ENOENT' || index === commands.length - 1) throw error;
     }

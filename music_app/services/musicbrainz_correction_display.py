@@ -257,7 +257,9 @@ _LISTEN_SQL = """
     select tracks.corrected_title as title, tracks.corrected_artist as artist, albums.corrected_title as album,
            tracks.corrected_track_number as track_number,
            albums.corrected_album_artist as album_artist,
-           case when not """ + artist_not_shown_sql("albums") + """ then releases.artist_credit end as artist_credit
+           -- Without a credit of the release there is none to hold back, so the changes are not read.
+           case when releases.mbid is null then null
+                when not """ + artist_not_shown_sql("albums") + """ then releases.artist_credit end as artist_credit
     from library.local_tracks tracks
     join library.local_albums albums on albums.id = tracks.album_id and albums.library_id = %(library_id)s
     left join library.local_album_musicbrainz_releases decision

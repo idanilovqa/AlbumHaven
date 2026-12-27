@@ -179,7 +179,7 @@ def test_account_password_form_minimum_length_comes_from_password_policy():
     from music_app.services.two_step_sign_in_postgres import TwoStepOverview
 
     app, _service = _app(password_min=13)
-    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
+    app.state.auth_policy_config |= {"ALBUM_HAVEN_SECRETS_KEY": "k" * 40, "public_base_url": "https://music.test"}
     for overview, minimum in ((TwoStepOverview(True), 15), (TwoStepOverview(True, NOW, 8), 13)):
         app.state.two_step_service = TwoStep(overview)
         status, _headers, body = _request(app, "GET", "/account", session=_session())

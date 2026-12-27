@@ -136,7 +136,7 @@ test('approved registry keeps 36 independently schedulable targets and 77 cases'
   const scrollNavigation = contract.targets.find((target) => (
     target.name === 'artist-tree-scroll-navigation'
   ));
-  assert.equal(scrollNavigation.cases.length, 27);
+  assert.equal(scrollNavigation.cases.length, 28);
   assert.deepEqual(
     scrollNavigation.cases
       .filter((entry) => entry.test.endsWith('galleryNativeScrollStability.spec.js'))
@@ -147,6 +147,7 @@ test('approved registry keeps 36 independently schedulable targets and 77 cases'
       'FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability › mobile Rows › native touch swipes track the commanded gesture without reverse movement or layout jitter',
       'FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability › desktop Cards › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
       'FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stability › desktop Covers › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
+      'FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › desktop Cards follow the wheel alone while rows first drawn above the view take their real height',
     ],
   );
   for (const target of contract.targets) {

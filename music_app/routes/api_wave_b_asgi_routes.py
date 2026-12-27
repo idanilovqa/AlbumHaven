@@ -261,7 +261,7 @@ def _enrich_lastfm_status(config: dict[str, Any], status: JsonDict, *, account_i
 def _build_integrations_payload(config: dict[str, Any], *, account_id=None, library_id=None) -> JsonDict:
     if account_id is not None:
         lastfm = _enrich_lastfm_status(config, build_lastfm_status(config, account_id=account_id), account_id=account_id, library_id=library_id)
-        return {"ok": True, "integrations": [lastfm, build_foobar_integration_payload(build_help_url=lambda: "/utilities/integrations/foobar/help", build_asset_url=build_foobar_asset_url), _build_local_playlist_import_integration()]}
+        return {"ok": True, "integrations": [lastfm, build_foobar_integration_payload(build_help_url=lambda: "/utilities/integrations/foobar/help", build_asset_url=build_foobar_asset_url), _build_discogs_integration(config, account_id), _build_local_playlist_import_integration()]}
     history_counts = build_listen_history_status_counts(config)
     lastfm = build_lastfm_integration_status(
         config,
@@ -279,6 +279,24 @@ def _build_integrations_payload(config: dict[str, Any], *, account_id=None, libr
             ),
             _build_local_playlist_import_integration(),
         ],
+    }
+
+
+def _build_discogs_integration(config: dict[str, Any], account_id) -> JsonDict:
+    """The user's own Discogs connection, for Settings > Integrations. Unavailable rather than an error when it cannot be read."""
+    import psycopg
+
+    from config import Config
+    from music_app.services.discogs_account_postgres import PostgresDiscogsAccounts
+
+    try:
+        status = PostgresDiscogsAccounts(config).status(account_id=account_id)
+    except (psycopg.Error, RuntimeError):
+        status = {"connected": False, "state": "unavailable", "username": "", "pending": 0, "last_error": "", "last_sync_at": None, "copies": 0, "wants": 0}
+    return {
+        "key": "discogs", "title": "Discogs", "description": "Keep your physical collection and want list the same here and on Discogs.",
+        "status_label": f"Connected as {status['username']}" if status["connected"] else "Not connected",
+        "api_configured": bool(Config.DISCOGS_AUTH_ENABLED) and status["state"] != "unavailable", **status,
     }
 
 

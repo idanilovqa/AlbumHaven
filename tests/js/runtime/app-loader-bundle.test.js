@@ -137,6 +137,7 @@ const expectedRuntimeOrder = [
   'mobile-home.js',
   'floating-window.js',
   'physical-collection.js',
+  'discogs-account.js',
   'bootstrap-event-handlers.js',
   'bootstrap-init.js',
 ];

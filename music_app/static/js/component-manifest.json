@@ -103,6 +103,7 @@
       "js/runtime/mobile-home.js",
       "js/runtime/floating-window.js",
       "js/runtime/physical-collection.js",
+      "js/runtime/discogs-account.js",
       "js/runtime/bootstrap-event-handlers.js",
       "js/runtime/bootstrap-init.js"
     ]
@@ -150,7 +151,6 @@
         "css/button-component.css",
         "css/date-range-picker.css",
         "css/mobile-layout.css",
-        "css/physical-collection.css",
         "css/runtime/trigger-anchor.css"
       ],
       "reads": []
@@ -1319,6 +1319,7 @@
         "js/runtime/compact-data-table.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/discogs-account.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
@@ -1909,6 +1910,7 @@
         "js/button-component.js",
         "js/runtime/album-artbox.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/discogs-account.js",
         "js/runtime/floating-window.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
@@ -1919,6 +1921,18 @@
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/track-modal-lightbox-helpers.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/discogs-account.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/physical-collection.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },

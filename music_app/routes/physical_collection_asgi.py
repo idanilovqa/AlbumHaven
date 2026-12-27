@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
 from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
+from music_app.routes.discogs_account_asgi import send_waiting_later
 from music_app.services.physical_collection_discogs import DiscogsUnavailable, album_match_key, shared_discogs_editions
 from music_app.services.physical_collection_postgres import (
     MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, PostgresPhysicalCollection,
@@ -18,8 +19,8 @@ router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
 
 
-def _answer(payload: dict[str, object], status: int = 200) -> JSONResponse:
-    return JSONResponse(payload, status_code=status, headers=_NO_STORE)
+def _answer(payload: dict[str, object], status: int = 200, background=None) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=_NO_STORE, background=background)
 
 
 def _error(code: str, status: int) -> JSONResponse:
@@ -156,7 +157,7 @@ async def add_physical_copy(request: Request) -> JSONResponse:
         return _error(f"discogs_{error}", 503)
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer(copy, 201)
+    return _answer(copy, 201, send_waiting_later(request))
 
 
 @router.patch("/api/physical-collection/copies/{copy_id}")
@@ -174,7 +175,7 @@ async def update_physical_copy(request: Request, copy_id: str) -> JSONResponse:
             media=media, sleeve=sleeve, notes=notes.strip())
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({"copy_id": number}) if found else _error("copy_not_found", 404)
+    return _answer({"copy_id": number}, background=send_waiting_later(request)) if found else _error("copy_not_found", 404)
 
 
 @router.delete("/api/physical-collection/copies/{copy_id}")
@@ -186,7 +187,7 @@ async def remove_physical_copy(request: Request, copy_id: str) -> JSONResponse:
         found = await run_in_threadpool(_repository(request).remove_copy, account_id=request.state.current_actor.account_id, copy_id=number)
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({"copy_id": number}) if found else _error("copy_not_found", 404)
+    return _answer({"copy_id": number}, background=send_waiting_later(request)) if found else _error("copy_not_found", 404)
 
 
 @router.put("/api/physical-collection/wants/{release_id}")
@@ -201,7 +202,7 @@ async def add_physical_want(request: Request, release_id: str) -> JSONResponse:
         return _error(f"discogs_{error}", 503)
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({"release_id": number})
+    return _answer({"release_id": number}, background=send_waiting_later(request))
 
 
 @router.delete("/api/physical-collection/wants/{release_id}")
@@ -213,7 +214,7 @@ async def remove_physical_want(request: Request, release_id: str) -> JSONRespons
         await run_in_threadpool(_repository(request).remove_want, account_id=request.state.current_actor.account_id, release_id=number)
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({"release_id": number})
+    return _answer({"release_id": number}, background=send_waiting_later(request))
 
 
 def _album(value: object) -> tuple[str, str] | None:

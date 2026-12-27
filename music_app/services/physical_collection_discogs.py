@@ -69,7 +69,8 @@ class DiscogsEditions:
         self._lock = threading.Lock()
         self._recent: deque[float] = deque()
 
-    def _get(self, path: str, params: dict[str, object]) -> dict:
+    def reserve(self) -> None:
+        """Takes one request of the per-minute allowance, or refuses. Every Discogs request of the app passes here."""
         if not self._configured:
             raise DiscogsUnavailable("not_configured")
         with self._lock:
@@ -79,6 +80,9 @@ class DiscogsEditions:
             if len(self._recent) >= _REQUESTS_PER_MINUTE:
                 raise DiscogsUnavailable("busy")
             self._recent.append(now)
+
+    def _get(self, path: str, params: dict[str, object]) -> dict:
+        self.reserve()
         payload = self._get_json(path, params)
         if not isinstance(payload, dict):
             raise DiscogsUnavailable("unreachable")
@@ -176,6 +180,26 @@ class DiscogsEditions:
             "format": _text(", ".join(part for part in item.get("format") or [] if isinstance(part, str)), 120),
             "label": _first(item.get("label")), "catalog_number": _text(item.get("catno"), 120), "thumbnail_url": _thumbnail(item.get("thumb")),
         }
+
+
+def edition_from_basic_information(info: object) -> dict[str, object] | None:
+    """The stored facts of an edition, from the `basic_information` of a Discogs collection or want list entry."""
+    release_id = _positive(info.get("id")) if isinstance(info, dict) else None
+    if release_id is None:
+        return None
+    first = lambda value: value[0] if isinstance(value, list) and value and isinstance(value[0], dict) else {}  # noqa: E731
+    artists = [_artist_name(item.get("name")) for item in info.get("artists") or [] if isinstance(item, dict)]
+    artist = _text(", ".join(name for name in artists if name)) or "Unknown artist"
+    title = _text(info.get("title")) or "Untitled"
+    medium, label = first(info.get("formats")), first(info.get("labels"))
+    descriptions = [part for part in medium.get("descriptions") or [] if isinstance(part, str)]
+    return {
+        "release_id": release_id, "master_id": _positive(info.get("master_id")), "artist": artist, "title": title,
+        "album_match_key": album_match_key(artist, title), "year": _year(info.get("year")), "country": "",
+        "format": _text(", ".join([part for part in [_text(medium.get("name"))] if part] + descriptions), 120),
+        "label": _text(label.get("name")), "catalog_number": _text(label.get("catno"), 120), "barcode": "",
+        "thumbnail_url": _thumbnail(info.get("thumb")), "cover_url": _thumbnail(info.get("cover_image")),
+    }
 
 
 def _thumbnail(value: object) -> str:

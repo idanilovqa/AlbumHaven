@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
 from music_app.services.physical_collection_discogs import album_match_key
 from music_app.services.postgres_connections import pooled_connection as _connect
 
@@ -17,6 +19,11 @@ MEDIA_CONDITIONS = ("", "M", "NM", "VG+", "VG", "G+", "G", "F", "P")
 SLEEVE_CONDITIONS = MEDIA_CONDITIONS + ("generic", "not_graded", "no_cover")
 _EDITION_COLUMNS = """e.discogs_release_id as release_id, e.artist, e.title, e.release_year as year, e.country, e.format,
   e.label, e.catalog_number, e.thumbnail_url, e.cover_url, e.album_match_key"""
+
+_INSERT_EDITION = """insert into app.physical_editions(discogs_release_id, discogs_master_id, artist, title, album_match_key, release_year,
+                 country, format, label, catalog_number, barcode, thumbnail_url, cover_url)
+               values (%(release_id)s, %(master_id)s, %(artist)s, %(title)s, %(album_match_key)s, %(year)s, %(country)s, %(format)s,
+                 %(label)s, %(catalog_number)s, %(barcode)s, %(thumbnail_url)s, %(cover_url)s)"""
 
 
 class AlreadyOwned(Exception):
@@ -166,14 +173,12 @@ class PostgresPhysicalCollection:
             return connection.execute("select 1 as found from app.physical_editions where discogs_release_id = %s", (_id(release_id),)).fetchone() is not None
 
     @staticmethod
-    def _save_edition(connection, edition: Mapping[str, object] | None) -> None:
+    def _save_edition(connection, edition: Mapping[str, object] | None, *, keep_existing: bool = False) -> None:
+        """`keep_existing`: a list entry from Discogs has fewer facts than a looked-up edition, so it never replaces one."""
         if edition is None:
             return
         connection.execute(
-            """insert into app.physical_editions(discogs_release_id, discogs_master_id, artist, title, album_match_key, release_year,
-                 country, format, label, catalog_number, barcode, thumbnail_url, cover_url)
-               values (%(release_id)s, %(master_id)s, %(artist)s, %(title)s, %(album_match_key)s, %(year)s, %(country)s, %(format)s,
-                 %(label)s, %(catalog_number)s, %(barcode)s, %(thumbnail_url)s, %(cover_url)s)
+            (_INSERT_EDITION + " on conflict (discogs_release_id) do nothing") if keep_existing else _INSERT_EDITION + """
                on conflict (discogs_release_id) do update set discogs_master_id = excluded.discogs_master_id, artist = excluded.artist,
                  title = excluded.title, album_match_key = excluded.album_match_key, release_year = excluded.release_year,
                  country = excluded.country, format = excluded.format, label = excluded.label,
@@ -181,6 +186,15 @@ class PostgresPhysicalCollection:
                  fetched_at = now()""",
             dict(edition),
         )
+
+    @staticmethod
+    def _queue(connection, owner: int, action: str, release_id: int, copy_id: int | None = None, payload: Mapping[str, object] | None = None) -> None:
+        """Queues the change for Discogs in the caller's transaction, when the account is connected."""
+        connection.execute(
+            """insert into integration.discogs_outbox(account_id, action, release_id, copy_id, payload)
+               select %(owner)s, %(action)s, %(release)s, %(copy)s, %(payload)s
+               where exists (select 1 from integration.discogs_accounts where account_id = %(owner)s and state = 'connected')""",
+            {"owner": owner, "action": action, "release": release_id, "copy": copy_id, "payload": Jsonb(dict(payload or {}))})
 
     def add_copy(self, *, account_id: int, release_id: int, edition: Mapping[str, object] | None, second_copy: bool) -> dict[str, object]:
         """Adds one copy and takes the edition off the want list. `edition` is None when its facts are already stored."""
@@ -195,21 +209,35 @@ class PostgresPhysicalCollection:
                 raise AlreadyOwned()
             row = connection.execute(
                 "insert into app.physical_copies(account_id, discogs_release_id) values (%s, %s) returning id", (owner, release)).fetchone()
-            connection.execute("delete from app.physical_wants where account_id = %s and discogs_release_id = %s", (owner, release))
+            wanted = connection.execute(
+                "delete from app.physical_wants where account_id = %s and discogs_release_id = %s returning 1 as found", (owner, release)).fetchone()
+            self._queue(connection, owner, "add_copy", release, row["id"])
+            if wanted:
+                self._queue(connection, owner, "remove_want", release)
         return {"copy_id": row["id"], "release_id": release}
 
     def update_copy(self, *, account_id: int, copy_id: int, media: str, sleeve: str, notes: str) -> bool:
-        with self._connection() as connection:
-            return connection.execute(
+        with self._connection() as connection, connection.transaction():
+            row = connection.execute(
                 """update app.physical_copies set media_condition = %s, sleeve_condition = %s, notes = %s, updated_at = now()
-                   where id = %s and account_id = %s returning id""",
+                   where id = %s and account_id = %s returning discogs_release_id as release_id""",
                 (media, sleeve, notes, _id(copy_id), _id(account_id)),
-            ).fetchone() is not None
+            ).fetchone()
+            if row:
+                self._queue(connection, account_id, "update_copy", row["release_id"], copy_id)
+            return row is not None
 
     def remove_copy(self, *, account_id: int, copy_id: int) -> bool:
-        with self._connection() as connection:
-            return connection.execute(
-                "delete from app.physical_copies where id = %s and account_id = %s returning id", (_id(copy_id), _id(account_id))).fetchone() is not None
+        with self._connection() as connection, connection.transaction():
+            row = connection.execute(
+                """delete from app.physical_copies where id = %s and account_id = %s
+                   returning discogs_release_id as release_id, discogs_instance_id as instance_id, discogs_folder_id as folder_id""",
+                (_id(copy_id), _id(account_id))).fetchone()
+            # A copy Discogs never received leaves nothing to remove there; its own waiting add finds the copy gone.
+            if row and row["instance_id"] is not None:
+                self._queue(connection, account_id, "remove_copy", row["release_id"], None,
+                            {"instance_id": row["instance_id"], "folder_id": row["folder_id"] or 1})
+            return row is not None
 
     def add_want(self, *, account_id: int, release_id: int, edition: Mapping[str, object] | None) -> None:
         with self._connection() as connection, connection.transaction():
@@ -217,7 +245,9 @@ class PostgresPhysicalCollection:
             connection.execute(
                 "insert into app.physical_wants(account_id, discogs_release_id) values (%s, %s) on conflict do nothing",
                 (_id(account_id), _id(release_id)))
+            self._queue(connection, account_id, "add_want", release_id)
 
     def remove_want(self, *, account_id: int, release_id: int) -> None:
-        with self._connection() as connection:
+        with self._connection() as connection, connection.transaction():
             connection.execute("delete from app.physical_wants where account_id = %s and discogs_release_id = %s", (_id(account_id), _id(release_id)))
+            self._queue(connection, account_id, "remove_want", release_id)

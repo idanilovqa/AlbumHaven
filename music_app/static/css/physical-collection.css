@@ -96,3 +96,6 @@
 /* On a phone the header is not shown, so the album action joins the cover's buttons; elsewhere it stays out of them. */
 :root .physical-album-action--phone { display: none; }
 @media (max-width: 900px) { :root .physical-album-action--phone { display: inline-flex; } }
+/* Settings > Integrations > Discogs: the counts open the user's pages on Discogs, in the text's own colour. */
+.discogs-account-link { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.discogs-account-link:is(:hover, :focus-visible) { color: var(--accent); }

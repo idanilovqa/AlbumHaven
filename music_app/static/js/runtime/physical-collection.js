@@ -212,6 +212,8 @@ function showPhysicalCollectionPage() {
   renderPhysicalCollectionItems();
   page.querySelector('[data-physical-scroll]').focus({ preventScroll: true });
   loadPhysicalCollectionPage(true);
+  // A connected user's lists are checked against Discogs; the page shows the saved ones meanwhile.
+  if (typeof refreshDiscogsCollection === 'function') refreshDiscogsCollection();
   physicalCollectionFetch('/api/physical-collection/members').then((payload) => {
     physicalCollection.members = payload.members || [];
     if (physicalCollection.open) renderPhysicalCollectionChrome();

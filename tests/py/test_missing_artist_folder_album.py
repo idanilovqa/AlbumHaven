@@ -111,7 +111,7 @@ def test_a_song_with_a_track_artist_or_without_an_album_tag_is_not_this_rule_s()
     songs = [_song(FOLDER, 1, number) for number in (1, 2, 4)]
     guest = _song(FOLDER, 1, 3, artist="Mira Stone", album_artist="Orrin Vale")
     unnamed = _song(FOLDER, 1, 5, artist="Mira Stone", album_artist="Unknown Artist")
-    assert folder_album_identities(entry for _path, entry in [*songs, guest, unnamed]) == {}
+    assert folder_album_identities([entry for _path, entry in [*songs, guest, unnamed]]) == {}
     no_album = _untagged(r"C:\Music\Mixed", 1, 3, album="")
     others = [_song(r"C:\Music\Mixed", 1, number) for number in (1, 2, 4)]
     _keys, _albums, _featured, _tracks, files, _artists = _published([*others, no_album])
@@ -135,3 +135,17 @@ def test_only_the_folders_that_hold_such_a_song_are_looked_at(monkeypatch):
         assert len(folder_album_identities(entries.values())) == 6
         counts.append(len(looked))
     assert counts == [6 + 22, 6 + 22]
+
+
+def test_a_flat_folder_of_thousands_costs_a_fixed_number_of_looks_per_file(monkeypatch):
+    """Songs with and without an artist in one folder are never compared pair by pair."""
+    looked = []
+    text = membership._text
+    monkeypatch.setattr(membership, "_text", lambda value: looked.append(value) or text(value))
+    per_file = []
+    for count in (200, 4_000):
+        entries = dict((_untagged if number % 2 else _song)(FOLDER, 1, number) for number in range(1, count + 1))
+        looked.clear()
+        assert len(folder_album_identities(entries.values())) == count // 2
+        per_file.append(len(looked) / count)
+    assert per_file[1] <= per_file[0] <= 12

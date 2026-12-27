@@ -101,13 +101,20 @@ DECISIONS = frozenset({"undone", "approved"})
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
 COMPARE_RULES_VERSION = 17
 
-# A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
+# A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. A clear
+# covers what had finished by then: a change undone later, from Log History, is listed again.
 _CLEARED_SQL = """exists (
       select 1 from library.local_album_musicbrainz_correction_clears cleared
       where cleared.library_id = correction.library_id and cleared.album_key = correction.album_key
         and cleared.field = correction.field and cleared.disc_number = correction.disc_number
         and cleared.track_number = correction.track_number and cleared.current_value = correction.current_value
-        and cleared.proposed_value = correction.proposed_value)"""
+        and cleared.proposed_value = correction.proposed_value
+        and cleared.cleared_at >= coalesce((
+          select later.decided_at from library.local_album_musicbrainz_correction_decisions later
+          where later.library_id = correction.library_id and later.album_key = correction.album_key
+            and later.field = correction.field and later.disc_number = correction.disc_number
+            and later.track_number = correction.track_number and later.current_value = correction.current_value
+            and later.proposed_value = correction.proposed_value), '-infinity'))"""
 # A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
 # hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
 # length follows the session's time zone.
@@ -1494,7 +1501,8 @@ _RECORD_CLEAR_SQL = """
       select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, %(now)s,
              %(account_id)s
       from chosen
-      on conflict do nothing
+      on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
+      do update set cleared_at = excluded.cleared_at, cleared_by_account_id = excluded.cleared_by_account_id
       returning album_key
     )
 """ + _DECIDED_SQL

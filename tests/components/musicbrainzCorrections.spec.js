@@ -1169,7 +1169,8 @@ for (const phone of [false, true]) {
     // A row's control reached by keyboard from below scrolls into view below the bar, not under it.
     const target = detail.locator('[data-edits-queue-row-action]').nth(10);
     await target.focus();
-    const [focused, bar] = await Promise.all([target.boundingBox(), controls.boundingBox()]);
+    // The row that holds the focus: rows mount above it as the list scrolls, so it is no longer the eleventh.
+    const [focused, bar] = await Promise.all([detail.locator('[data-edits-queue-row-action]:focus').boundingBox(), controls.boundingBox()]);
     expect(focused.y).toBeGreaterThanOrEqual(bar.y + bar.height);
   });
 }

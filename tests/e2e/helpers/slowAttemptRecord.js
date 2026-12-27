@@ -11,7 +11,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const READER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/ci/processor_totals.py');
-const READER_TIMEOUT_MS = 1000;
+// It is asked outside the clocks only. A full computer answers late, and that is the one the record is for.
+const READER_TIMEOUT_MS = 5000;
 // Its first answer waits for the program to start, before the test begins.
 const READER_START_MS = 15000;
 const KEPT_CLOCKS = 400;

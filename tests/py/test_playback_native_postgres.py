@@ -2687,6 +2687,28 @@ def _fake_lastfm(monkeypatch):
     return provider_calls
 
 
+def test_a_native_listen_names_the_album_artist_the_app_shows(playback_inventory):
+    fixture = playback_inventory
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
+    reference = issue(service, fixture)["tracks"][0]["playbackRef"]
+
+    def named(stored, *, artist_row):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute(
+                "update library.local_albums album set artist_id = case when %s then album.artist_id end, "
+                "metadata = album.metadata || jsonb_build_object('album_artist', %s::text) "
+                "from library.local_track_files file join library.local_tracks track on track.id = file.track_id "
+                "where file.private_path = %s and album.id = track.album_id",
+                (artist_row, stored, fixture.paths[1]))
+        return service.resolve_listen_identity(fixture.actor, reference)
+
+    path = fixture.paths[1]
+    # Without a name of its own an album has its artist's.
+    assert named("", artist_row=True) == {"path": path, "album_artist": "Owner"}
+    # A joint album has no artist of the library.
+    assert named("Band / Other Band", artist_row=False) == {"path": path, "album_artist": "Band / Other Band"}
+
+
 def test_outbox_replay_stores_a_listen_once_without_a_claim(playback_inventory, playback_app, monkeypatch):
     fixture = playback_inventory
     configure_native_app(playback_app, fixture)

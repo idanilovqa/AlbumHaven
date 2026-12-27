@@ -1,13 +1,16 @@
 """Measurement only, not for main: the process's memory over five loads and groupings of a full-size library."""
 import gc
+import os
+import subprocess
+import sys
 import threading
 import time
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
-from music_app.services import scan_state
-from music_app.services.gc_policy import without_full_passes
+from music_app.services import gc_policy, scan_state
 from music_app.services.library import build_albums_from_file_cache
 
 
@@ -26,8 +29,19 @@ class _Node:
     pass
 
 
-@pytest.mark.parametrize("rule", ["today", "with the rule"])
-def test_memory_over_five_rescans(rule, capsys):
+@pytest.mark.parametrize("rule", ["today", "with the rule", "no freeze"])
+def test_memory_over_eight_rescans_in_a_process_of_its_own(rule, capsys):
+    done = subprocess.run([sys.executable, __file__, rule], capture_output=True, text=True, timeout=600,
+                          env={**os.environ, "PYTHONPATH": os.getcwd()})
+    with capsys.disabled():
+        print("\n" + done.stdout + done.stderr[-2000:], flush=True)
+    assert done.returncode == 0
+
+
+def measure(rule):
+    if rule == "no freeze":
+        gc_policy.gc = SimpleNamespace(get_threshold=gc.get_threshold, set_threshold=gc.set_threshold, freeze=lambda: 0)
+    block = nullcontext if rule == "today" else gc_policy.without_full_passes
     passes, started, stop = [], [0.0], threading.Event()
 
     def note(phase, info):
@@ -49,12 +63,12 @@ def test_memory_over_five_rescans(rule, capsys):
     thread.start()
     lines = [f"{rule}: start {scan_state._process_memory()}"]
     try:
-        for scan in range(1, 6):
+        for scan in range(1, 9):
             passes.clear()
             began = time.perf_counter()
-            with without_full_passes() if rule != "today" else nullcontext():
+            with block():
                 library = _library(14_500)
-            with without_full_passes() if rule != "today" else nullcontext():
+            with block():
                 albums = build_albums_from_file_cache(library)
             took = time.perf_counter() - began
             during = list(passes)
@@ -69,5 +83,8 @@ def test_memory_over_five_rescans(rule, capsys):
         gc.callbacks.remove(note)
         gc.unfreeze()
         lines.append(f"{rule}: garbage left over {gc.collect()} {scan_state._process_memory()}")
-        with capsys.disabled():
-            print("\n".join(["", *(f"MEASURED {line}" for line in lines)]), flush=True)
+        print("\n".join(f"MEASURED {line}" for line in lines), flush=True)
+
+
+if __name__ == "__main__":
+    measure(sys.argv[1])

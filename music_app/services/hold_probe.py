@@ -9,7 +9,7 @@ import time
 from ctypes import wintypes
 
 _LOGGER = logging.getLogger(__name__)
-_TICK_SECONDS = 0.01
+_TICK_SECONDS = 0.025
 _LATE_SECONDS = 0.1
 _DEPTH = 9
 
@@ -67,10 +67,10 @@ def _run() -> None:
             ]
             _LOGGER.warning("HELD late_ms=%.0f window_ms=%.0f\n%s", late * 1000, (now - at) * 1000, "\n".join(lines))
             before, at = after, now
-        elif now - at >= 0.05:
+        elif now - at >= 0.2:
             before, at = clock.times(), now
-        stacks = {ident: _own_stack(frame) for ident, frame in frames.items()
-                  if ident in before and before[ident][0].startswith(("albumhaven", "Main"))}
+        stacks = {ident: _own_stack(frames.get(ident)) for ident, (name, _) in before.items()
+                  if name.startswith(("albumhaven-scan", "albumhaven-cover_", "Main"))}
         del frames
 
 

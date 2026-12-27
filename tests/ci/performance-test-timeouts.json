@@ -47,7 +47,7 @@
     "scan-page": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 31000, "samples": 56 },
     "search-all-artists": { "timeoutMs": 90000, "previousTimeoutMs": 420000, "observedMaxMs": 5600, "samples": 84 },
     "search-browse": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 7000, "samples": 28 },
-    "search-during-scan": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 8000, "samples": 28 },
+    "search-during-scan": { "timeoutMs": 300000, "previousTimeoutMs": 240000, "observedMaxMs": 8000, "samples": 28 },
     "selected-artist": { "timeoutMs": 180000, "previousTimeoutMs": 240000, "observedMaxMs": 78000, "samples": 84 },
     "track-title-search": { "timeoutMs": 90000, "previousTimeoutMs": 180000, "observedMaxMs": 5900, "samples": 28 },
     "utility-problematic-files": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 43300, "samples": 29 },

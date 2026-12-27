@@ -758,7 +758,7 @@ def test_a_saved_cover_choice_counts_as_a_cover(tmp_path, selection):
         tmp_path, "Example Band", _EDITION_TITLE, None, 2010, {".png"}, CoverSearchCache(), "AlbumHavenTests/1.0",
         search_remote_cover_func=search, **selection,
     )
-    assert seen in ([bool(selection)], [])
+    assert seen == [bool(selection)]
 
 
 def test_the_bare_search_sends_one_request_per_provider(monkeypatch):
@@ -1635,3 +1635,91 @@ def test_automatic_cover_write_guard_blocks_before_write_or_commits_with_origin(
         ("accepted-guard", "automatic"),
         ("write", "automatic"),
     ]
+
+
+def _bandcamp_match(year=2010):
+    return [(1.35, "https://f4.bcbits.com/img/a123_10.jpg", {"album": "Harbour Lights", "artist": "Example Band", "year": year})]
+
+
+def _search_bandcamp_only(run=None):
+    return cover_refresh_provider.search_primary_remote_cover(
+        "Example Band", "Harbour Lights", None, 2010, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=False,
+        enabled_provider_groups=frozenset({"bandcamp"}), search_run=run,
+    )
+
+
+def test_a_bandcamp_match_is_returned_when_the_time_ends_before_its_image(monkeypatch):
+    from music_app.services import cover_provider_bandcamp
+    from music_app.services.cover_provider_deadline import AutomaticCoverDeadlineExceeded
+
+    def out_of_time(**_kwargs):
+        raise AutomaticCoverDeadlineExceeded()
+
+    monkeypatch.setattr(cover_refresh_provider, "_select_largest_candidate", out_of_time)
+    monkeypatch.setattr(
+        cover_provider_bandcamp, "_build_bandcamp_matches",
+        lambda *_args, **_kwargs: [("label-catalog:example.bandcamp.com", _bandcamp_match())],
+    )
+    selected, trace = _search_bandcamp_only()
+    assert (selected.source, selected.url, selected.raw_bytes) == ("bandcamp", _bandcamp_match()[0][1], None)
+    assert trace[-1]["status"] == "matched"
+
+
+def test_an_unmeasured_match_is_measured_when_its_image_is_read(tmp_path):
+    image = pytest.importorskip("PIL.Image")
+    buffer = io.BytesIO()
+    image.new("RGB", (1600, 1500), "red").save(buffer, "PNG")
+    candidate = CoverCandidate(source="bandcamp", url="https://f4.bcbits.com/img/a123_10.jpg", score=1.35)
+
+    cover, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        tmp_path, "Example Band", "Harbour Lights", None, 2010, {".jpg"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        search_remote_cover_func=lambda **_kwargs: (candidate, [{"resolver": "_search_bandcamp", "status": "matched"}]),
+        http_get_bytes_func=lambda *_args, **_kwargs: buffer.getvalue(),
+    )
+
+    assert (cover, downloaded, detail["reason"]) == (tmp_path / "cover.jpg", True, "cover_written")
+    assert (candidate.width, candidate.height) == (1600, 1500)
+
+
+def test_a_late_bandcamp_match_is_not_reported_as_a_timeout(monkeypatch):
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 0.01)
+    found = CoverCandidate(source="bandcamp", url="https://f4.bcbits.com/img/a1_10.jpg", score=1.35)
+
+    def slow_match(*_args, **_kwargs):
+        time.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", slow_match)
+    selected, trace = _search_bandcamp_only()
+    assert selected is found
+    assert trace[-1]["status"] == "matched"
+
+
+def test_albums_of_a_run_take_turns_at_bandcamp_and_the_wait_is_not_search_time(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    from music_app.services.cover_provider_deadline import remaining_automatic_cover_seconds
+
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 5.0)
+    active, together, remaining, shared, lock = [], [], [], [], Lock()
+
+    def search(*_args, account_albums, **_kwargs):
+        with lock:
+            active.append(1)
+            together.append(len(active))
+        remaining.append(remaining_automatic_cover_seconds(float("inf")))
+        shared.append(id(account_albums))
+        time.sleep(0.4)
+        with lock:
+            active.pop()
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", search)
+    run = cover_refresh_provider.AutomaticCoverSearchRun()
+    with ThreadPoolExecutor(3) as pool:
+        traces = [future.result()[1] for future in [pool.submit(_search_bandcamp_only, run) for _ in range(3)]]
+    assert together == [1, 1, 1]
+    assert min(remaining) > 4.5  # Waiting 0.4 s and 0.8 s for the turn took nothing from the limit of 5 s.
+    assert len(set(shared)) == 1
+    assert [trace[-1]["status"] for trace in traces] == ["no_candidate"] * 3

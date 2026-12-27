@@ -51,6 +51,15 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
   return musicBrainzLookups.promise;
 }
 
+// A look up runs, asked for or started by an unlink: the toast says so above whatever page is open, and its card
+// appears now. While no look up can run it only waits, and nothing says it is searching.
+function announceMusicBrainzLookup(subject) {
+  if (canRequestMusicBrainzLookups()) {
+    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
+  }
+  void refreshMusicBrainzLookupNotifications({ force: true });
+}
+
 async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtistId = null }) {
   const target = albumKey ? { album_key: String(albumKey) } : { local_artist_id: Number(localArtistId) };
   try {
@@ -61,9 +70,7 @@ async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtist
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz lookup failed. Try again shortly.');
-    const subject = targetKind === 'artist' ? 'artist' : 'album';
-    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
-    void refreshMusicBrainzLookupNotifications({ force: true });
+    announceMusicBrainzLookup(targetKind === 'artist' ? 'artist' : 'album');
     return payload;
   } catch (error) {
     showToast(error?.message || 'MusicBrainz lookup failed. Try again shortly.', 'error', 3200);

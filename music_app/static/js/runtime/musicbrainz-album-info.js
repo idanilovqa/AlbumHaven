@@ -222,16 +222,21 @@ async function openMusicBrainzAlbumInfo(albumKey) {
     return null;
   }
   let readChange = () => null;
+  let change = null;
   const saved = await showAppFormDialog({
     title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
-    onSubmit: async () => saveMusicBrainzAlbumInfo(albumKey, info.revision, readChange()),
+    onSubmit: async () => {
+      change = readChange();
+      return saveMusicBrainzAlbumInfo(albumKey, info.revision, change);
+    },
   });
   if (saved === 'saved') {
     showToast('MusicBrainz Info saved.', 'success', 2400);
-    // An emptied field unlinks the album, which starts its lookup: show that card now.
-    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+    // An emptied field unlinks the album, which starts its look up.
+    if (change?.clear) announceMusicBrainzLookup('album');
+    else void refreshMusicBrainzLookupNotifications({ force: true });
   }
   return saved;
 }

@@ -133,6 +133,8 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         listed = [album for read in _page(setup_url, store._KIND_PAGE_SQL, section) for album in store._kind_albums(read)]
         assert {album.pop("section") for album in listed} == {section}
         assert all(album["rows"] == sorted(album["rows"], key=_row_place) for album in listed), "rows in their order"
+        # The statement before knew no joined artist rows, and these albums, without a track artist change, have none.
+        assert {row.pop("artists_joined") for album in listed for row in album["rows"]} == {False}
         # Two rows of one place and field came in either order before; they are compared in one order.
         after, before = (sorted(json.dumps({**album, "rows": sorted(album["rows"], key=_row_place)}, sort_keys=True,
                                            default=str) for album in albums)

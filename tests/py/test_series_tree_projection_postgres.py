@@ -55,6 +55,76 @@ def _counts(setup_url, params=ALL):
     return {item["mbid"]: item["count"] for item in _tree(setup_url, params)["series_sidebar"]}
 
 
+def series_rule_rows_sql() -> str:
+    """The rule a series' gallery follows, computed from every one of its albums: each visible local album of the series ``%(series_mbid)s`` names, unless it is hidden,
+    read through the series indexes, whatever its album artist, in the
+    series' chronological order: the year of the release group's first release (else the
+    matched release's, else the local year), then the series number, then the full date.
+    MusicBrainz often gives only a year, so within a year the series number decides."""
+    from music_app.services import library_browse_postgres as browse
+
+    return f"""
+        with bootstrap_context as (
+          select library.libraries.id as library_id
+          from app.bootstrap_owners
+          join library.libraries
+            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+           and library.libraries.name = 'Local Library'
+           and library.libraries.library_kind = 'local'
+          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+          limit 1
+        ),
+        series_albums as materialized (
+          select distinct on (integration.musicbrainz_series.mbid, memberships.album_id)
+            integration.musicbrainz_series.mbid as series_mbid, memberships.library_id, memberships.album_id,
+            memberships.ordering_key
+          from integration.musicbrainz_series
+          cross join lateral ({browse._series_album_memberships_sql("integration.musicbrainz_series.mbid")}) memberships
+          join bootstrap_context on bootstrap_context.library_id = memberships.library_id
+          where coalesce(integration.musicbrainz_series.owner_kind, integration.musicbrainz_series.computed_kind) <> 'hidden'
+            and integration.musicbrainz_series.mbid = %(series_mbid)s::uuid
+          order by integration.musicbrainz_series.mbid, memberships.album_id, memberships.level
+        ),
+        search_candidate_album_ids as materialized (
+          select distinct series_albums.library_id, series_albums.album_id
+          from series_albums
+          join library.local_albums
+            on library.local_albums.id = series_albums.album_id
+           and ({browse._visible_album_clause("library.local_albums")})
+        ),
+        {browse._eligible_album_tracks_cte_sql(candidate_albums_only=True)},
+        track_rollups as (
+          select eligible_album_tracks.album_id,
+                 count(distinct eligible_album_tracks.track_id)::integer as track_count,
+                 coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
+          from eligible_album_tracks
+          group by eligible_album_tracks.album_id
+        )
+        select series.mbid::text as series_mbid, series.name as series_name, series.series_type,
+               coalesce(series.owner_kind, series.computed_kind) as series_kind, series.owner_kind as series_owner_kind,
+               artists.id as artist_id, artists.name as artist_name, artists.sort_name as artist_sort_name,
+               'owner' as featured_kind, albums.id as album_id, albums.album_key, albums.title as album_title,
+               albums.release_year as album_release_year, albums.cover_path as album_cover_path,
+               albums.metadata as album_metadata, track_rollups.track_count, track_rollups.total_duration_seconds
+        from series_albums
+        join integration.musicbrainz_series series on series.mbid = series_albums.series_mbid
+        join library.local_albums albums on albums.id = series_albums.album_id
+        join track_rollups on track_rollups.album_id = albums.id
+        left join library.local_artists artists
+          on artists.library_id = albums.library_id and artists.id = albums.artist_id
+        left join library.local_album_musicbrainz_releases decisions
+          on decisions.library_id = albums.library_id and decisions.album_key = albums.album_key
+        left join integration.musicbrainz_release_groups release_groups
+          on release_groups.mbid = decisions.release_group_mbid
+        left join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+        cross join lateral (
+          select coalesce(release_groups.first_release_date, releases.release_date, albums.release_year::text) as value
+        ) release_date
+        order by lower(series.name), series.mbid, left(release_date.value, 4) nulls last,
+                 series_albums.ordering_key nulls last, release_date.value, albums.title, albums.album_key
+    """
+
+
 def _live_tree(setup_url, params=ALL):
     """The tree as the Series view counts each series (the projection must equal it)."""
     from music_app.services import library_browse_postgres as browse
@@ -63,13 +133,16 @@ def _live_tree(setup_url, params=ALL):
         every = [str(row["mbid"]) for row in connection.execute(
             "select mbid from integration.musicbrainz_series order by lower(name), mbid").fetchall()]
         rows = [browse._row_mapping(row) for mbid in every for row in connection.execute(
-            browse._series_album_rows_sql(),
+            series_rule_rows_sql(),
             {**browse._root_sidebar_params(browse._root_sidebar_view_state(params)), "series_mbid": mbid}).fetchall()]
+    grouped: dict[str, list] = {}
+    for row in rows:
+        grouped.setdefault(str(row["series_mbid"]), []).append(row)
     return [{"mbid": mbid, "name": series_rows[0]["series_name"],
              "count": len({row["album_id"] for row in series_rows}),
              "kind": browse._series_projection(series_rows[0])["kind"],
              "owner_kind": series_rows[0]["series_owner_kind"]}
-            for mbid, series_rows in browse._group_series_rows(rows).items()]
+            for mbid, series_rows in grouped.items()]
 
 
 def test_the_tree_waits_for_its_backfill_and_shows_its_progress(monkeypatch):

@@ -5783,6 +5783,50 @@ def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monke
     assert calls == [series]
 
 
+def test_asgi_series_view_takes_its_page_parameters_and_says_when_it_cannot_answer_yet(app, asgi_app, monkeypatch):
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+    from music_app.services.library_browse_postgres import GalleryProjectionPending
+    from music_app.services.series_tree_projection import SeriesPagesChanged
+
+    asked = []
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_series_payload(self, *, query_params=None):
+            asked.append(dict(query_params))
+            if query_params.get("gallery_cursor") == "pending":
+                raise GalleryProjectionPending("not yet")
+            if query_params.get("gallery_cursor") == "old":
+                raise SeriesPagesChanged("The series changed; restart required.")
+            if query_params.get("gallery_cursor") == "broken":
+                raise ValueError("Invalid gallery cursor.")
+            return {"selected_series": "s", "artist_groups": [], "album_count": 0}
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
+    page = {"series": "s", "surface": "albums", "gallery_page_size": "50", "gallery_cursor": "next", "omit_sidebar": "1"}
+    assert _run_asgi_request(asgi_app, "GET", "/view-data", query=page)[0] == 200
+    assert asked == [page]
+    for again in ({"gallery_through": "end"}, {"gallery_through_album": "7"},
+                  # The gallery's restart: its group on screen, a page size of its own.
+                  {"gallery_anchor_artist": "Long Meadow", "gallery_page_size": "50"}):
+        assert _run_asgi_request(asgi_app, "GET", "/view-data", query={"series": "s", **again})[0] == 200
+
+    # The client asks a pending gallery again by itself; a wrong cursor is the request's own fault.
+    status, headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "pending"})
+    assert (status, headers["retry-after"], _decode_json(body)["code"]) == (503, "1", "gallery_projection_pending")
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "broken"})
+    assert (status, _decode_json(body)) == (400, {"ok": False, "error": "Invalid gallery cursor."})
+    # The series changed under the reader: the client starts its gallery again.
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/view-data", query={"series": "s", "gallery_cursor": "old"})
+    assert (status, _decode_json(body)["restart_required"]) == (409, True)
+
+
 def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_app, monkeypatch):
     """The rail's Series button switches the tree; the gallery stays."""
     from music_app.routes import api_read_asgi_routes as asgi_read_routes

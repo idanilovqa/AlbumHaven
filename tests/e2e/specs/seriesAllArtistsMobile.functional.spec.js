@@ -12,6 +12,8 @@
 //   used to be marked while the Loose Tracks page stayed over the gallery.
 // - FTC-MBID-041: collapsing the side bar over a tree only browsed is one motion. The browsed tree used to be put
 //   back as the collapse started: its heading and rows were swapped while the panel was still folding.
+// - FTC-MBID-050: a series or list larger than one page opens with its first page and its full count; the rest loads
+//   while scrolling. Every opening used to load all of its albums.
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { expectSeriesTreeAnswers, orderSeriesAlbums, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
@@ -449,6 +451,123 @@ test.describe('FTC-MBID-033 Featured In', () => {
           await expectSeriesTreeAnswers(page, expect);
           await trees.showSeriesTree();
           await expect(panel.seriesTreeLabels).toHaveText(['Series', series.name, 'Featured In', list.name], { timeout: 60000 });
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+test.describe('FTC-MBID-050 a series larger than one page', () => {
+  test('FTC-MBID-050 a series larger than one page shows its full count at once, scrolls through to its last album with no card missing or twice, and a return from an album keeps the place', tag,
+    async ({ galleryActions, navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(480000);
+      // One series of five and one list of 230 albums: more than the 200 of a page.
+      const seeded = await seedSeriesTreeSeries({ albums: 235, series: 1, lists: 1, listSize: 230 });
+      const list = seeded.largestList;
+      const mobile = new MobileLayoutPage(page);
+      const responses = [];
+      page.on('response', (response) => {
+        const url = new URL(response.url());
+        if (url.pathname === '/view-data' && url.searchParams.get('series') === list.mbid) responses.push(response);
+      });
+      // What the server answered for the list so far: its count, and how many albums each answer held.
+      const answers = () => Promise.all(responses.map(async (response) => {
+        const view = await response.json();
+        return { later: new URL(response.url()).searchParams.has('gallery_cursor'), count: view.album_count,
+          albums: view.artist_groups.flatMap((group) => group.albums).length };
+      }));
+      const title = (key) => mobile.galleryCardTitle(key);
+      const cardTop = async (key) => Math.round((await title(key).boundingBox()).y);
+      const expectList = async () => {
+        await expect(mobile.galleryBar).toHaveAttribute('data-gallery-context-kind', 'series', { timeout: 60000 });
+        await expect(mobile.galleryContextName).toHaveText(list.name);
+        await expect.poll(async () => (await mobile.readGalleryHeaderLayout()).subLine, { timeout: 60000 }).toContain('230 albums');
+      };
+      // Scrolls from the first album to the last. At every stop the cards drawn are one unbroken stretch of the series.
+      const scrollThrough = async (expected) => {
+        const seen = new Set();
+        await expect(title(expected[0])).toBeInViewport({ timeout: 60000 });
+        for (let stop = 0; stop < 150; stop += 1) {
+          await expect(async () => {
+            const drawn = await mobile.readGalleryCardKeys();
+            const from = expected.indexOf(drawn[0]);
+            expect(drawn.length).toBeGreaterThan(0);
+            expect(drawn, 'the cards on screen follow each other as in the series').toEqual(expected.slice(from, from + drawn.length));
+            drawn.forEach((key) => seen.add(key));
+          }).toPass({ timeout: 30000 });
+          const { clientHeight, hasMore, maxScrollTop, scrollTop } = await galleryActions.readGalleryScrollState();
+          if (!hasMore && scrollTop >= maxScrollTop - 2) break;
+          await galleryActions.scrollGalleryBy(Math.min(clientHeight, Math.max(1, maxScrollTop - scrollTop)));
+          await expect.poll(async () => {
+            const now = await galleryActions.readGalleryScrollState();
+            return now.scrollTop > scrollTop || now.maxScrollTop > maxScrollTop || (!now.hasMore && now.scrollTop >= now.maxScrollTop - 2);
+          }, { timeout: 30000 }).toBe(true);
+        }
+        expect([...seen], 'every album had its card').toEqual(expected);
+        await expect(title(expected.at(-1))).toBeInViewport();
+        await expectList();
+      };
+      const expectSamePlace = async (key, top) => {
+        await expectList();
+        await expect(title(key)).toBeInViewport({ timeout: 60000 });
+        await expect.poll(async () => Math.abs((await cardTop(key)) - top), { timeout: 30000 }).toBeLessThanOrEqual(2);
+        await expect(title(key)).toHaveCount(1);
+      };
+
+      try {
+        const expected = await orderSeriesAlbums(list.mbid);
+        expect(expected).toHaveLength(list.count);
+        const last = expected.at(-1);
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        await stepLogger.step('Open the library and the Series tree', async () => {
+          await trees.start();
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await trees.showSeriesTree();
+        });
+        await stepLogger.step('Open the list: its first 200 albums are loaded and its header says 230 albums', async () => {
+          // The first page is more than the eight screens the gallery loads ahead, so nothing loads before a scroll.
+          await page.setViewportSize({ width: 1280, height: 800 });
+          const row = navigationPanelActions.navigationPanel.seriesTreeItems.filter({ hasText: list.name }).first();
+          await expect(row).toBeVisible({ timeout: 60000 });
+          await row.click();
+          await expect(page).toHaveURL(new RegExp(`[?&]series=${list.mbid}`));
+          await expectList();
+          await expect(title(expected[0])).toBeInViewport({ timeout: 60000 });
+          await expect.poll(answers, { message: 'one answer, one page' }).toEqual([{ later: false, count: 230, albums: 200 }]);
+        });
+        await stepLogger.step('Scroll to the end: every album is drawn, in order, and the rest came as one more page', async () => {
+          await scrollThrough(expected);
+          await expect.poll(answers).toEqual([{ later: false, count: 230, albums: 200 }, { later: true, count: 230, albums: 30 }]);
+        });
+        await stepLogger.step('Open the last album and close it: the gallery stands where it was', async () => {
+          const top = await cardTop(last);
+          await title(last).click();
+          await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
+          await expect(mobile.albumRows.first()).toBeVisible({ timeout: 60000 });
+          await page.keyboard.press('Escape');
+          await expect(mobile.albumDetails).toBeHidden();
+          await expectSamePlace(last, top);
+        });
+        await stepLogger.step('Leave for the account page and go Back: the gallery stands where it was', async () => {
+          const top = await cardTop(last);
+          await page.goto('/account');
+          await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+          await page.goBack({ waitUntil: 'domcontentloaded' });
+          await expectSamePlace(last, top);
+        });
+        await stepLogger.step('On a phone the list scrolls to its last album, and Back from that album returns to it', async () => {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.goto(`/albums?series=${list.mbid}`);
+          await expectList();
+          await scrollThrough(expected);
+          const top = await cardTop(last);
+          await title(last).click();
+          await expect(mobile.albumPage).toBeVisible({ timeout: 60000 });
+          await expect(mobile.albumRows.first()).toBeVisible({ timeout: 60000 });
+          await mobile.backButton.click();
+          await expect(mobile.albumPage).toBeHidden();
+          await expectSamePlace(last, top);
         });
       } finally {
         await removeSeriesTreeSeries();

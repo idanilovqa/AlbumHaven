@@ -185,7 +185,14 @@ async function returnToGalleryPlace(attempt, place) {
     if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
-  if (!found && place.album && canLoadReturnArtist(place.artist)) {
+  const series = resolveViewSeries(state.view || {});
+  if (!found && series && place.album?.id && state.view.gallery_page?.has_more) {
+    // A series opens with its first page: it is read once more, through the album it was left at.
+    await fetchAndRender(buildApiUrl(state.view, { seriesThroughAlbum: place.album.id }), false, { preserveScroll: false });
+    if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+  }
+  if (!found && !series && place.album && canLoadReturnArtist(place.artist)) {
     // One window around its artist, as the artist tree's own jump asks for.
     await fetchAndRender(
       buildApiUrl(state.view, { galleryAnchorArtist: place.artist, omitSidebar: true }),

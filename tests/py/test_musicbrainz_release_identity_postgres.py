@@ -223,6 +223,30 @@ def test_gallery_cards_add_the_tags_classed_as_genres_after_the_release_groups_g
     assert shown == ["jazz", "progressive rock", "Fusion"]
 
 
+def test_gallery_cards_leave_out_a_genre_or_genre_tag_voted_below_zero(monkeypatch):
+    from music_app.services.library_browse_postgres import _album_genre_sql
+
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    repository.enqueue(reason="test", observed_at=NOW)
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    genres = [{"name": "jazz", "count": 5}, {"name": "polka", "count": -2}, {"name": "ambient", "count": 0}]
+    tags = [{"name": "Fusion", "count": 2}, {"name": "Skiffle", "count": -1}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update integration.musicbrainz_release_groups set genres = %s::jsonb, tags = %s::jsonb",
+                           (__import__("json").dumps(genres), __import__("json").dumps(tags)))
+        for tag in ("fusion", "skiffle"):
+            connection.execute(
+                """insert into integration.musicbrainz_tag_classes (tag_normalized, computed_class, reviewed_class,
+                     classified_at) values (%s, 'unclassified', 'genre', now())
+                   on conflict (tag_normalized) do update set reviewed_class = excluded.reviewed_class""", (tag,))
+        shown = connection.execute(f"select {_album_genre_sql('%s::bigint')}", (albums["cedar"],)).fetchone()["album_genres"]
+    assert shown == ["jazz", "ambient", "Fusion"]
+
+
 def test_a_version_scoped_to_uncertain_decisions_re_checks_only_them_unless_forced(monkeypatch):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     from music_app.services import musicbrainz_release_identity_postgres as stored

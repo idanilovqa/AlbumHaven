@@ -3148,6 +3148,38 @@ test('handleSidebarArtistSelectionClick ignores a complete cached family view fo
   assert.equal(calls.fetchAndRender.length, 1);
 });
 
+test('an album whose corrected title alone matches the search keeps its artist\'s gallery as a tag title match does', () => {
+  const clickWith = (album) => {
+    const { context, calls } = createContext();
+    context.state.view = {
+      ...context.state.view,
+      query: 'winter embers', selected_artist: 'Lead Artist', all_artists_active: false,
+      related_filter_artists: [], primary_filter_active: false,
+      search_context: {
+        selected_artist: 'Lead Artist', artist_name_match_artists: ['Lead Artist'],
+        direct_match_artists: ['Lead Artist'], related_match_artists: ['Family Artist'],
+      },
+      related_artists: ['Family Artist'],
+      primary_artist_groups: [{ artist: 'Lead Artist', albums: [{ key: 'lead-one', name: 'Lead One' }] }],
+      family_artist_groups: [{ artist: 'Family Artist', albums: [{ key: 'family-one', ...album }] }],
+      artist_groups: [],
+      artists_sidebar: [{ artist: 'Lead Artist', count: 1 }, { artist: 'Family Artist', count: 1 }],
+    };
+    // The clicked artist is outside the search's classified artists only when the search never named it.
+    context.state.view.search_context.related_match_artists = [];
+    context.handleSidebarArtistSelectionClick(createSidebarArtistEvent('Family Artist').event);
+    return JSON.stringify([context.state.view, calls.fetchAndRender.map((call) => call)]);
+  };
+  const byTag = clickWith({ name: 'Winter Embers' });
+  const byCorrection = clickWith({ name: 'wntr embrs', display_title: 'Winter Embers' });
+  const neither = clickWith({ name: 'wntr embrs', display_title: 'Another Title' });
+  const comparable = (value) => value.replaceAll('"name":"Winter Embers"', '"album"')
+    .replaceAll('"name":"wntr embrs","display_title":"Winter Embers"', '"album"')
+    .replaceAll('"name":"wntr embrs","display_title":"Another Title"', '"album"');
+  assert.equal(comparable(byCorrection), comparable(byTag));
+  assert.notEqual(comparable(neither), comparable(byTag));
+});
+
 test('tree selection preserves search while promoting a visible family group to primary', () => {
   const speedMenu = { hidden: false };
   const { context, calls } = createContext({

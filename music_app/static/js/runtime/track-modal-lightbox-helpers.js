@@ -63,7 +63,7 @@ function renderTrackModalLoadingState(album) {
     els.header.innerHTML = buildTrackModalHeaderHtml(album);
     els = getTrackModalElements();
   } else {
-    els.title.textContent = [album.display_artist || album.album_artist || '', album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
+    els.title.textContent = [album.display_artist || album.album_artist || '', album.display_title || album.name || 'Album', album.year || ''].filter(Boolean).join(' - ');
   }
   els.subtitle.textContent = 'Loading album details...';
   if (els.folder) {
@@ -97,7 +97,7 @@ function renderTrackModalLoadingState(album) {
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
-      label: `Album cover for ${album.name || 'Album'}`,
+      label: `Album cover for ${album.display_title || album.name || 'Album'}`,
       coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });

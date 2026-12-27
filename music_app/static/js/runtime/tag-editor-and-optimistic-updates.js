@@ -1070,7 +1070,7 @@ function scheduleTagEditSaveTaskWatch(taskId, options) {
 function buildTagEditAlertCopy(album, editedTrackCount) {
   const trackCount = Math.max(1, Number(editedTrackCount) || 0);
   const trackLabel = trackCount === 1 ? 'track' : 'tracks';
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return {
     savingMessage: `Updating ${trackCount} ${trackLabel} in “${albumName}”.`,
     completionMessage: `Saved changes to ${trackCount} ${trackLabel} in “${albumName}”.`,
@@ -1087,7 +1087,7 @@ function nameTracksInAlert(tracks) {
 }
 
 function buildUnsavedTracksAlertMessage(album, editedTrackCount, unsavedTracks) {
-  const albumName = String(album?.name || '').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || '').trim() || 'this album';
   return `Saved changes to ${editedTrackCount - unsavedTracks.length} of ${editedTrackCount} tracks in “${albumName}”. Not saved: ${nameTracksInAlert(unsavedTracks)}.`;
 }
 
@@ -2367,7 +2367,7 @@ function canConfirmMissingAlbumRemoval(album) {
 }
 
 function buildMissingAlbumRemovalConfirmation(album) {
-  const albumName = String(album?.name || 'this album').trim() || 'this album';
+  const albumName = String(album?.display_title || album?.name || 'this album').trim() || 'this album';
   return {
     title: 'Remove album?',
     message: `Remove “${albumName}” from Album Haven? Its local files are already missing. This removes the album and its Album Haven data. It does not delete files from disk.`,
@@ -2983,8 +2983,8 @@ function renderTrackModalRelease(album) {
       : ' data-lightbox-gallery="visible"';
     const frontCoverHtml = renderAlbumArtbox({
       state: 'ready',
-      label: `Album cover for ${album.name}`,
-      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
+      label: `Album cover for ${album.display_title || album.name}`,
+      coverHtml: `<button class="track-modal-cover-button" type="button" data-open-lightbox="1" data-cover-src="${escapeHtml(lightboxSrc)}" data-cover-preview-src="${escapeHtml(coverSrc)}" data-cover-alt="${escapeHtml(`Album cover for ${album.display_title || album.name}`)}" data-album-key="${albumKey}" data-selected-cover-index="${selectedCoverIndex}"${lightboxGalleryAttribute}><span class="track-modal-cover-image-slot"></span></button>`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'
@@ -3036,7 +3036,7 @@ function renderTrackModalRelease(album) {
           else mountedCoverImage.removeAttribute('data-cover-ref');
           if (remoteCoverUrlRaw) mountedCoverImage.setAttribute('data-remote-cover-url', remoteCoverUrlRaw);
           else mountedCoverImage.removeAttribute('data-remote-cover-url');
-          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.name || '')}`);
+          mountedCoverImage.setAttribute('alt', `Album cover for ${String(album?.display_title || album?.name || '')}`);
         }
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
@@ -3089,8 +3089,8 @@ function renderTrackModalRelease(album) {
     const emptyCoverHtml = renderAlbumArtbox({
       state: activeSelectedCover ? 'missing' : 'empty',
       label: activeSelectedCover
-        ? `Selected cover ${selectedCoverIndex + 1} for ${album.name || 'Album'} is unavailable`
-        : `${album.name || 'Album'} has no cover art`,
+        ? `Selected cover ${selectedCoverIndex + 1} for ${album.display_title || album.name || 'Album'} is unavailable`
+        : `${album.display_title || album.name || 'Album'} has no cover art`,
       overlayHtml: coverToolsHtml,
     });
     const coverPresentationHtml = typeof buildAlbumDetailsCoverStackHtml === 'function'

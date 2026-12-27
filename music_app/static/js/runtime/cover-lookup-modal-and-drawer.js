@@ -623,11 +623,12 @@ function getCoverLookupDeleteConfirmElements() {
 function buildCoverLookupAlbumSubtitleHtml(album) {
   if (!album) return '';
   const artist = album.display_artist || album.album_artist;
+  const title = album.display_title || album.name;
   return [
     artist
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(artist)}</span>` : '',
-    album.name
-      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(album.name)}</button>` : '',
+    title
+      ? `<button class="ui-text-link cover-lookup-modal-album-link" type="button" data-open-cover-lookup-album-details="1">${escapeHtml(title)}</button>` : '',
     album.year
       ? `<span class="cover-lookup-modal-subtitle-meta">${escapeHtml(album.year)}</span>` : '',
   ].filter(Boolean).join('<span class="cover-lookup-modal-subtitle-separator" aria-hidden="true"> · </span>');
@@ -6224,7 +6225,7 @@ function handleCoverLookupSplitResponse(releases) {
 function buildCoverLookupSplitReleaseItemsHtml(releases, itemAttribute = 'data-cover-lookup-split-release') {
   return releases.map((release) => {
     const album = (typeof getIndexedAlbum === 'function' && getIndexedAlbum(release.key)) || release;
-    const label = String(release.name || album.name || 'Album');
+    const label = String(album.display_title || release.name || album.name || 'Album');
     return window.NavigationTree.renderItem({
       variant: 'wide',
       action: true,

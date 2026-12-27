@@ -3011,7 +3011,7 @@ class PostgresLibraryBrowseRepository:
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            )))), musicbrainz.get("credit_galleries")), track_sections),
+            ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
@@ -11687,7 +11687,7 @@ _ALBUM_RELEASE_COLUMN = """(
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
 # The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
 # matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
-# tracks, by its key; split where track_rows splits a credit: at a guest marker, "/" and ";"), keyed as
+# tracks, by its key; whole between guest markers, "/" and ";", and split at "&" and "," as well), keyed as
 # local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
       select jsonb_object_agg(artists.artist_key, artists.name)
@@ -11702,8 +11702,10 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               union
               select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
               from library.local_tracks corrected
-              cross join lateral regexp_split_to_table(
-                corrected.corrected_artist, '\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*', 'i') name
+              -- Each name, whole and at "&" and ",": a release joins two guests with them, and a band may hold one.
+              cross join lateral unnest(array['\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*',
+                                             '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
+              cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
               where corrected.album_id = album.id and corrected.corrected_artist is not null
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
@@ -12179,21 +12181,50 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
     return album
 
 
-def _apply_corrected_track_credits(album: dict[str, object] | None) -> dict[str, object] | None:
-    """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist, as a
-    tag of the same text would: a guest the correction adds shows as "feat. …" under the title though the tag
-    names the album artist alone, and each name is a part of its own to link. Track rows only; the tags stay."""
+_GUEST_JOIN = re.compile(r"\b(?:feat|featuring|ft|with)\b", re.IGNORECASE)
+
+
+def _release_credit_parts(credit: list[dict[str, object]], album: Mapping[str, object]) -> list[dict[str, str]]:
+    """A release track's artist credit as the parts of a credit line: each credited name a part of its own, joined
+    as the release joins them ("&", ","). The album's own artist leading the credit is not repeated: what follows a
+    guest marker after it reads "feat. …"."""
+    from music_app.services.musicbrainz_release_identity import collapsed_credit
+
+    owner = local_inventory_identity_key(album.get("album_artist") or album.get("artist") or "")
+    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""))
+             for part in collapsed_credit(credit)]
+    names = [(name, join) for name, join in names if name]
+    lead = ""
+    while len(names) > 1 and owner and local_inventory_identity_key(names[0][0]) == owner:
+        lead = "feat. " if _GUEST_JOIN.search(names.pop(0)[1]) else ""
+    return [{**({"lead": lead} if index == 0 and lead else {}), "name": name,
+             "join": join if index + 1 < len(names) else ""} for index, (name, join) in enumerate(names)]
+
+
+def _apply_corrected_track_credits(album: dict[str, object] | None,
+                                   media: object = None) -> dict[str, object] | None:
+    """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist: a
+    guest the correction adds shows as "feat. …" under the title though the tag names the album artist alone, and
+    each name is a part of its own to link. The names are the matched release's own list for that credit (``media``,
+    read with the album's detail), so two guests joined by "&" or "," are two names; a corrected artist no release
+    track credits is split as a tag of the same text would be. Track rows only; the tags stay."""
+    from music_app.services.musicbrainz_release_identity import credit_text
     from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
 
     corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
                  if isinstance(track, Mapping) and track.get("display_artist")}
     if not corrected:
         return album
+    credits = {credit_text(track["artist_credit"]): track["artist_credit"]
+               for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
+               for track in medium.get("tracks") or []
+               if isinstance(track, Mapping) and isinstance(track.get("artist_credit"), list)}
     for row in album.get("track_rows") or []:
         track = corrected.get(str(row.get("path") or ""))
         if track is None:
             continue
-        parts = _track_row_display_values(
+        credit = credits.get(str(track["display_artist"]))
+        parts = _release_credit_parts(credit, album) if credit else _track_row_display_values(
             {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
         row["secondary_artist"] = secondary_credit_text(parts)
         row["secondary_credit"] = parts or None

@@ -123470,7 +123470,7 @@
     "appProcessOrder": "after-shared",
     "setupGroup": "corrected-title-search-match",
     "databaseScenarios": [
-      "album-details:owned-track-corrections-one-album"
+      "album-details:owned-release-and-track-corrections-one-album"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
@@ -123488,7 +123488,7 @@
       "currentBoundary": "own invocation (owned-mutation, isolated app process group corrected-title-search-match): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
-          "seeds 3 correction rows of one album and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
         ],
         "filesystem": [],
         "settings": [
@@ -123501,7 +123501,7 @@
         "background": []
       },
       "ownedResources": [
-        "three correction rows of one fixture album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
       ],
       "cleanup": {
         "owner": "case finally block, then harness whole restore",
@@ -123513,7 +123513,7 @@
       "processGroup": "compatible-shared-app",
       "boundary": {
         "kind": "owned-harness-restore",
-        "reason": "seeds applied MusicBrainz corrections of three tracks, which Album Details and its search highlight read"
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
       },
       "evidence": [
         "tests/e2e/specs/correctedTrackValues.functional.spec.js",
@@ -123547,6 +123547,45 @@
             "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
             "ops": [
               "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
             ],
             "shared": false,
             "derived": false
@@ -123568,7 +123607,7 @@
     "appProcessOrder": "after-shared",
     "setupGroup": "corrected-artist-guest-line",
     "databaseScenarios": [
-      "album-details:owned-track-corrections-one-album"
+      "album-details:owned-release-and-track-corrections-one-album"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
@@ -123586,7 +123625,7 @@
       "currentBoundary": "own invocation (owned-mutation, isolated app process group corrected-artist-guest-line): whole-database checkpoint restore, whole-media restore and app cold start before it",
       "writes": {
         "database": [
-          "seeds 3 correction rows of one album and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
         ],
         "filesystem": [],
         "settings": [
@@ -123599,7 +123638,7 @@
         "background": []
       },
       "ownedResources": [
-        "three correction rows of one fixture album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
       ],
       "cleanup": {
         "owner": "case finally block, then harness whole restore",
@@ -123611,7 +123650,7 @@
       "processGroup": "compatible-shared-app",
       "boundary": {
         "kind": "owned-harness-restore",
-        "reason": "seeds applied MusicBrainz corrections of three tracks, which Album Details and its search highlight read"
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
       },
       "evidence": [
         "tests/e2e/specs/correctedTrackValues.functional.spec.js",
@@ -123645,6 +123684,45 @@
             "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
             "ops": [
               "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
             ],
             "shared": false,
             "derived": false

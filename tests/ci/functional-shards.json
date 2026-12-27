@@ -3831,6 +3831,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
       "area": "tag-edit",

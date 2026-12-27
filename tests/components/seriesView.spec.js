@@ -195,18 +195,20 @@ async function loadSeriesTree(page) {
   return render;
 }
 
-test('4B: the series sit directly under the panel heading, Featured In under its dimmed collapsible heading, never "All" rows', async ({ page }) => {
+test('4B: the series sit under a "Series" heading, Featured In under its own, both dimmed and collapsible, never "All" rows', async ({ page }) => {
   const render = await loadSeriesTree(page);
   await render({});
   const list = page.locator('#sidebar-list');
-  // One "Series" heading: the panel's own, never a group heading as well.
-  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
+  // Each kind has its subsection heading, under the panel's own "Series".
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(list).not.toContainText('All series');
   await expect(list).not.toContainText('All Featured In');
   const headings = list.locator('button[data-series-tree-group]');
-  await expect(headings).toHaveCount(1);
-  await expect(headings).toHaveAttribute('aria-expanded', 'true');
+  await expect(headings).toHaveCount(2);
+  await expect(headings.nth(0)).toHaveAttribute('data-series-tree-group', 'series');
+  await expect(headings.nth(1)).toHaveAttribute('data-series-tree-group', 'featured_in');
+  for (const index of [0, 1]) await expect(headings.nth(index)).toHaveAttribute('aria-expanded', 'true');
   await expect(headings.locator('.navigation-tree-count')).toHaveCount(0);
   await expect(list.locator('[aria-current="true"]')).toHaveText(/1001 Albums/);
   // Headings are dimmed beside the series rows, and start at the rows' left edge.
@@ -219,8 +221,14 @@ test('4B: the series sit directly under the panel heading, Featured In under its
 
   // A collapsed Featured In keeps its heading and hides its series.
   await render({ featured_in: true });
-  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes', 'Featured In']);
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes', 'Featured In']);
   await expect(list.locator('[data-series-tree-group="featured_in"]')).toHaveAttribute('aria-expanded', 'false');
+
+  // A collapsed Series keeps its heading and hides its series; Featured In stays.
+  await render({ series: true });
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Featured In',
+    '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
+  await expect(list.locator('[data-series-tree-group="series"]')).toHaveAttribute('aria-expanded', 'false');
 
   // Where NavigationTree draws a separator, it sits between the last series and Featured In.
   await page.evaluate(() => { window.NavigationTree.renderSeparator = () => '<div role="separator" style="height:1px"></div>'; });
@@ -292,13 +300,13 @@ test('the Series mode switches only the tree; the gallery header, URL and histor
   await page.evaluate(() => setLibraryNavigationMode('series'));
   const list = page.locator('#sidebar-list');
   await expect(page.locator('#library-navigation-heading')).toHaveText('Series');
-  await expect(list.locator('.artist-name-label')).toHaveText(['Cendrel project', 'Drift Theatre Archive Tapes',
+  await expect(list.locator('.artist-name-label')).toHaveText(['Series', 'Cendrel project', 'Drift Theatre Archive Tapes',
     'Featured In', '1001 Albums You Must Hear Before You Die', 'Pitchfork: 10/10']);
   await expect(header).toHaveText('Mavra');
   await expect(list.locator('[aria-current], .is-selected')).toHaveCount(0);
-  // The Featured In heading carries the artist tree's fold arrow, pointing down while its group is open.
+  // Each subsection heading carries the artist tree's fold arrow, pointing down while its group is open.
   const arrows = list.locator('.navigation-tree-group-heading__chevron svg');
-  await expect(arrows).toHaveCount(1);
+  await expect(arrows).toHaveCount(2);
   expect(await arrows.first().evaluate((svg) => getComputedStyle(svg).transform)).not.toBe('none');
 
   await page.evaluate(() => setLibraryNavigationMode('artists'));

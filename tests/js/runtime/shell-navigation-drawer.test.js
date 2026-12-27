@@ -1187,6 +1187,41 @@ test('collapsing the side bar shows the tree of the page on screen, not one only
   }
 });
 
+test('an animated collapse moves the rail highlight at its start and swaps the tree only once the panel is hidden', () => {
+  const { context, pendingTimers } = loadHelper({ isMobile: false });
+  const calls = [];
+  context.setLibraryNavigationMode = async (mode) => { calls.push(`tree:${mode}`); };
+  context.markLibraryNavigationModeButtons = (mode) => { calls.push(`highlight:${mode}`); };
+  context.state.view = { ...context.state.view, selected_artist: 'Artist A' };
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.ui.artistTreeFolded = false;
+  context.syncArtistTreeFoldVisibility();
+
+  assert.equal(context.toggleArtistTreeFold(), true);
+
+  assert.deepEqual(calls, ['highlight:artists'], 'while the panel folds, only the highlight has moved, once');
+  assert.equal(context.state.ui.libraryNavigationMode, 'series', 'the panel still holds the tree it showed');
+  for (const callback of [...pendingTimers.values()]) callback();
+  assert.deepEqual(calls, ['highlight:artists', 'tree:artists'], 'the tree is put back after the panel is out of sight');
+});
+
+test('expanding again before a collapse has settled keeps the browsed tree and its highlight', () => {
+  const { context, pendingTimers } = loadHelper({ isMobile: false });
+  const calls = [];
+  context.setLibraryNavigationMode = async (mode) => { calls.push(`tree:${mode}`); };
+  context.markLibraryNavigationModeButtons = (mode) => { calls.push(`highlight:${mode}`); };
+  context.state.view = { ...context.state.view, selected_artist: 'Artist A' };
+  context.state.ui.libraryNavigationMode = 'series';
+  context.state.ui.artistTreeFolded = false;
+  context.syncArtistTreeFoldVisibility();
+
+  context.toggleArtistTreeFold();
+  context.toggleArtistTreeFold();
+  for (const callback of [...pendingTimers.values()]) callback();
+
+  assert.deepEqual(calls, ['highlight:artists', 'highlight:series']);
+});
+
 test('desktop Collapse button shares the "Artists" heading centre line', () => {
   // Owner 2026-11-16: "the back fold button in navigation tree is not aligned with Artists".
   const css = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'css', 'app-chrome.css'), 'utf8');

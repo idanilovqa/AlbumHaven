@@ -8,6 +8,10 @@
 // - FTC-SERIES-NAV-004: collapsing the desktop side bar marks the tree of the page on screen. A tree only opened,
 //   with no item picked, used to stay marked in the collapsed rail over a gallery it does not own. (A phone has no
 //   collapsed rail: its trees live in the drawer.)
+// - FTC-MBID-040: a series chosen in the tree while a Loose Tracks page is shown opens the series gallery. The row
+//   used to be marked while the Loose Tracks page stayed over the gallery.
+// - FTC-MBID-041: collapsing the side bar over a tree only browsed is one motion. The browsed tree used to be put
+//   back as the collapse started: its heading and rows were swapped while the panel was still folding.
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { expectSeriesTreeAnswers, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
@@ -220,6 +224,122 @@ test.describe('FTC-SERIES-NAV-004 desktop collapsed side bar', () => {
           await expect(panel.allLooseTracksTreeItem).toHaveAttribute('aria-current', 'true');
           await expectCollapsedRailMarks(mobile, navigationPanelActions, 'custom-collections');
           await expect(looseTracksPage).toBeVisible();
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+test.describe('FTC-MBID-040 a series chosen from a Loose Tracks page', () => {
+  test('FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+      try {
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const panel = navigationPanelActions.navigationPanel;
+        const mobile = new MobileLayoutPage(page);
+        const { galleryBar, looseTracksPage } = mobile;
+        const series = seeded.largestSeries;
+        await stepLogger.step('Open the library', () => trees.start());
+        await stepLogger.step('Open All Loose Tracks: its page is shown', async () => {
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await navigationPanelActions.revealLibraryViewButton(panel.viewRailLooseTracksEntryPoint);
+          await panel.viewRailLooseTracksEntryPoint.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'custom-collections');
+          await panel.allLooseTracksTreeItem.click();
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
+        });
+        await stepLogger.step('Choose a series in the Series tree: its header and cards show, the Loose Tracks page is gone', async () => {
+          await navigationPanelActions.revealLibraryViewButton(panel.seriesViewButton);
+          await panel.seriesViewButton.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'series');
+          const row = panel.seriesTreeItems.filter({ hasText: series.name }).first();
+          await expect(row).toBeVisible({ timeout: 60000 });
+          await row.click();
+          await expect(looseTracksPage).toBeHidden({ timeout: 60000 });
+          await expect(page).toHaveURL(new RegExp(`[?&]series=${series.mbid}`));
+          await expect(galleryBar).toHaveAttribute('data-gallery-context-kind', 'series', { timeout: 60000 });
+          await expect(mobile.galleryContextName).toHaveText(series.name);
+          await expect(galleryBar).toBeInViewport();
+          await expect(mobile.galleryCards).toHaveCount(series.count, { timeout: 60000 });
+          await expect(mobile.galleryCards.first()).toBeInViewport();
+          await expect(row).toHaveAttribute('aria-current', 'true');
+        });
+        await stepLogger.step('Back returns to the Loose Tracks page', async () => {
+          await page.goBack();
+          await expect(looseTracksPage).toBeVisible({ timeout: 60000 });
+          await expect(page).not.toHaveURL(/[?&]series=/u);
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+// Records, from now on, every change of the panel's heading and rows made while the panel is on screen, and every
+// collapsed-rail view button that becomes the pressed one.
+function watchSideBarCollapse(page) {
+  return page.evaluate(() => {
+    const panel = document.getElementById('artist-tree-expanded');
+    const heading = document.getElementById('library-navigation-heading');
+    const list = document.getElementById('sidebar-list');
+    const seen = { content: [], pressed: [] };
+    const shown = () => !panel.hidden && panel.getClientRects().length > 0;
+    const content = new MutationObserver(() => {
+      if (shown()) seen.content.push(`${heading.textContent}|${list.dataset.navigationTree}`);
+    });
+    content.observe(heading, { childList: true, characterData: true, subtree: true });
+    content.observe(list, { childList: true, attributes: true, attributeFilter: ['data-navigation-tree'] });
+    const pressed = new MutationObserver((records) => records.forEach((record) => {
+      if (record.target.getAttribute('aria-pressed') === 'true' && record.oldValue !== 'true') {
+        seen.pressed.push(record.target.getAttribute('data-library-navigation-mode'));
+      }
+    }));
+    document.querySelectorAll('#shell-navigation-compact [data-library-navigation-mode]').forEach((button) => {
+      pressed.observe(button, { attributes: true, attributeFilter: ['aria-pressed'], attributeOldValue: true });
+    });
+    window.sideBarCollapseSeen = seen;
+  });
+}
+
+test.describe('FTC-MBID-041 desktop side bar collapse over a browsed tree', () => {
+  test('FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+      try {
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const panel = navigationPanelActions.navigationPanel;
+        const mobile = new MobileLayoutPage(page);
+        await stepLogger.step('Open the library and a series gallery', async () => {
+          await trees.start();
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await trees.openSeries();
+        });
+        await stepLogger.step('Open the Artists tree and choose nothing', async () => {
+          await navigationPanelActions.revealLibraryViewButton(panel.artistsViewButton);
+          await panel.artistsViewButton.click();
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'artists');
+          await expect(mobile.allArtistsTreeEntry).toBeVisible();
+        });
+        await stepLogger.step('Collapse: the panel keeps the Artists tree while it shows, and Series becomes the marked button once', async () => {
+          await watchSideBarCollapse(page);
+          await navigationPanelActions.setArtistTreeFolded(true);
+          await expect(mobile.collapsedRailViewButton('series')).toHaveAttribute('aria-pressed', 'true');
+          await expect(mobile.collapsedRailViewButton('artists')).toHaveAttribute('aria-pressed', 'false');
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'series');
+          const seen = await page.evaluate(() => window.sideBarCollapseSeen);
+          expect(seen.content, 'the heading and rows did not change while the panel was on screen').toEqual([]);
+          expect(seen.pressed, 'the marked rail button changed once, to Series').toEqual(['series']);
+        });
+        await stepLogger.step('The series gallery stayed, and the expanded side bar shows the Series tree with its series marked', async () => {
+          await expect(mobile.galleryBar).toHaveAttribute('data-gallery-context-kind', 'series');
+          await expect(mobile.galleryContextName).toHaveText(seeded.largestSeries.name);
+          await navigationPanelActions.setArtistTreeFolded(false);
+          await expect(panel.seriesTreeItems.filter({ hasText: seeded.largestSeries.name }).first())
+            .toHaveAttribute('aria-current', 'true');
         });
       } finally {
         await removeSeriesTreeSeries();

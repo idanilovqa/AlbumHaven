@@ -370,7 +370,10 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 }
 .on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress) > .on-page-alert__title { font-size: inherit; }
 .on-page-alert--compact .on-page-alert__progress { display: contents; }
-.on-page-alert--compact .on-page-alert__progress--label-end { text-align: right; font-variant-numeric: tabular-nums; }
+/* The label's own cell is anonymous and takes its alignment from the grid. */
+.on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress--label-end) { text-align: right; }
+.on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress--label-end) > .on-page-alert__title { text-align: left; }
+.on-page-alert--compact .on-page-alert__progress--label-end { font-variant-numeric: tabular-nums; }
 .on-page-alert--compact .on-page-alert__progress progress {
   grid-column: 1 / -1;
   width: auto;

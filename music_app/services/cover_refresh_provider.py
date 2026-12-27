@@ -1118,6 +1118,10 @@ def ensure_best_cover_for_folder(
     effective_negative_cache_ttl_seconds = float(
         _NEGATIVE_CACHE_TTL_SECONDS if negative_cache_ttl_seconds is None else negative_cache_ttl_seconds
     )
+    if cached:
+        effective_negative_cache_ttl_seconds = min(
+            effective_negative_cache_ttl_seconds, cover_provider_cache.miss_ttl_seconds(cached),
+        )
     detail["negative_cache_ttl_seconds"] = effective_negative_cache_ttl_seconds
     effective_allow_apple_web_fallback = allow_apple_web_fallback and (
         local_cover is None or allow_apple_web_fallback_when_has_cover
@@ -1238,6 +1242,11 @@ def ensure_best_cover_for_folder(
         detail["elapsed_ms"] = round((time.perf_counter() - fetch_started_at) * 1000, 2)
         if not timed_out and not failed:
             cache.set(cache_key, {"updated_at": now, "missing": True, "minimum_cover_edge": minimum_edge})
+        elif not failed and any(item.get("status") == "no_candidate" for item in resolver_trace):
+            # Some providers found nothing and the others only ran out of time: a miss, but not a full one.
+            cache.set(cache_key, {
+                "updated_at": now, "missing": True, "incomplete": True, "minimum_cover_edge": minimum_edge,
+            })
         return local_cover, False, detail
     detail["source"] = candidate.source
     detail["candidate_url"] = candidate.url

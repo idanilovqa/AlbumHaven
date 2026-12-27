@@ -1723,3 +1723,49 @@ def test_albums_of_a_run_take_turns_at_bandcamp_and_the_wait_is_not_search_time(
     assert min(remaining) > 4.5  # Waiting 0.4 s and 0.8 s for the turn took nothing from the limit of 5 s.
     assert len(set(shared)) == 1
     assert [trace[-1]["status"] for trace in traces] == ["no_candidate"] * 3
+
+
+def _search_with_statuses(folder, cache, statuses, **options):
+    searched = []
+
+    def search(**_kwargs):
+        searched.append(True)
+        return None, [{"resolver": f"_search_{index}", "status": status} for index, status in enumerate(statuses)]
+
+    _cover, _downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Example Band", "Harbour Lights", None, 2010, {".jpg"}, cache, "AlbumHavenTests/1.0",
+        search_remote_cover_func=search, **options,
+    )
+    return bool(searched), detail
+
+
+def test_a_miss_with_a_timeout_is_remembered_for_twelve_hours(tmp_path, monkeypatch):
+    cache, statuses = CoverSearchCache(), ["no_candidate", "no_candidate", "timeout"]
+    now = [1_000_000.0]
+    monkeypatch.setattr(cover_refresh_provider.time, "time", lambda: now[0])
+    searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert (searched, detail["reason"]) == (True, "remote_search_timed_out")
+    assert cache.get(detail["cache_key"])["incomplete"] is True
+
+    now[0] += 11 * 3600
+    searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert (searched, detail["reason"]) == (False, "negative_cache_ttl_active")
+    # A rescan someone starts asks again.
+    assert _search_with_statuses(tmp_path, cache, statuses, negative_cache_ttl_seconds=0.0)[0] is True
+    assert _search_with_statuses(tmp_path, cache, statuses, force_search=True)[0] is True
+    now[0] += 13 * 3600
+    assert _search_with_statuses(tmp_path, cache, ["no_candidate"])[0] is True
+
+    # The later search in which every provider answered is a full miss again.
+    now[0] += 13 * 3600
+    assert "incomplete" not in cache.get(detail["cache_key"])
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is False
+
+
+@pytest.mark.parametrize("statuses", [
+    ["timeout", "timeout"], ["failed", "failed"], ["no_candidate", "timeout", "failed"], ["no_candidate", "exception"],
+])
+def test_a_search_without_an_answer_or_with_a_failure_is_not_remembered(tmp_path, statuses):
+    cache = CoverSearchCache()
+    _searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert cache.get(detail["cache_key"]) is None

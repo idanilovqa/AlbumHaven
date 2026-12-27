@@ -1,5 +1,5 @@
-"""A connection plans the search statement once and keeps the plan (real isolated PostgreSQL): every kind of search
-gives the rows, in the order, of a plan made for its own values, also after the tables' statistics or indexes change,
+"""A connection plans the search statement once and keeps the plan for every text that holds a trigram; a shorter or
+non-Latin one is planned for itself (real isolated PostgreSQL): every kind of search gives the rows, in the order, of a plan made for its own values, also after the tables' statistics or indexes change,
 and the planner setting never outlives the statement."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ RELEASE = "00000000-0000-4000-8000-0000000000c1"
 SERIES = "00000000-0000-4000-8000-0000000000d1"
 # What a search finds: the album keys, in the answer's order whatever that is.
 SEARCHES = {
-    "short artist name": ("amber", {"rel-cedar", "rel-harbor", "rel-harbor-deluxe"}),
+    "short artist name": ("amberline", {"rel-cedar", "rel-harbor", "rel-harbor-deluxe"}),
     "several words": ("amber cedar", {"rel-cedar"}),
     "many albums": ("common", {f"common-{number}" for number in range(60)}),
     "one letter": ("ю", {"rel-cyrillic"}),
@@ -37,6 +37,8 @@ SEARCHES = {
     "wildcard": ("amber%cedar", {"rel-cedar"}),
     "nothing": ("zzqqxx nowhere", set()),
 }
+PLANNED_FOR_ITSELF = {"one letter", "two letters", "cyrillic"}
+KEPT = SEARCHES.keys() - PLANNED_FOR_ITSELF
 
 
 @pytest.fixture
@@ -68,6 +70,8 @@ def library(monkeypatch):
             " from library.local_tracks tracks")
         run("update library.local_albums set corrected_title = 'Willow Gate' where album_key = 'rel-else'")
         run("update library.local_tracks set corrected_artist = 'Fennel Row' where track_key = 'rel-else-1'")
+        run("insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)"
+            " select library_id, id, artist_id, 'owner' from library.local_albums")
         run("insert into library.local_album_latin_titles (album_id, library_id, source_title, latin, search_key)"
             " select id, library_id, title, 'Severnyy yug', 'severnyyyug' from library.local_albums"
             " where album_key = 'rel-cyrillic'")
@@ -134,9 +138,10 @@ def test_live_every_kind_of_search_gives_the_same_rows_on_the_kept_plan(library)
             for kind in SEARCHES:
                 _assert_same_rows(connection, kind)
         plans = _kept_plans(connection)
-    # With and without the prefilter on paths, and without any for a wildcard: never a plan per search.
-    assert len(plans) == 3 and sum(plan["generic_plans"] for plan in plans) == 2 * len(SEARCHES), plans
-    assert all(plan["custom_plans"] == 0 for plan in plans)
+    # One plan, and one without the prefilter for a wildcard: never a plan per search.
+    kept = [plan for plan in plans if plan["generic_plans"]]
+    assert len(kept) == 2 and sum(plan["generic_plans"] for plan in kept) == 2 * len(KEPT), plans
+    assert all(plan["custom_plans"] == 0 for plan in kept)
 
 
 def test_live_the_setting_ends_with_the_search_also_when_it_fails(library):
@@ -150,10 +155,10 @@ def test_live_the_setting_ends_with_the_search_also_when_it_fails(library):
         connection.execute("set local statement_timeout = 1")
         with pytest.raises(psycopg.errors.QueryCanceled):
             for _attempt in range(200):
-                _search(connection, "ю")
+                _search(connection, "common")
         connection.rollback()
         assert connection.execute(mode).fetchone()["mode"] == "auto"
-        _assert_same_rows(connection, "cyrillic")
+        _assert_same_rows(connection, "many albums")
 
 
 def test_live_a_kept_plan_is_right_after_new_rows_new_statistics_and_another_index(library):
@@ -184,7 +189,8 @@ def test_live_the_kept_plan_reads_no_more_than_a_plan_of_its_own(library):
     """Blocks read, not time: a plan made without the values may pick another index."""
     _setup_url, runtime_url = library
     with isolatedPostgres._connect(runtime_url) as connection:
-        for kind, (query, _found) in SEARCHES.items():
+        for kind in sorted(KEPT):
+            query, _found = SEARCHES[kind]
             _rows, (statement, params) = _search(connection, query)
             own = connection.execute("explain (analyze, buffers, format json) " + statement, params,
                                      prepare=False).fetchone()["QUERY PLAN"][0]["Plan"]
@@ -193,3 +199,19 @@ def test_live_the_kept_plan_reads_no_more_than_a_plan_of_its_own(library):
             read = [plan["Shared Hit Blocks"] + plan["Shared Read Blocks"] for plan in (kept, own)]
             print(f"{kind}: {read[0]} blocks on the kept plan, {read[1]} on its own")
             assert read[0] <= read[1] * 1.25 + 50, (kind, read)
+
+
+def test_live_a_common_word_never_compares_every_pair_of_found_albums(library):
+    """Postgres expects a handful of albums and may join two lists of them row by row: 63 M comparisons for 11,000."""
+    _setup_url, runtime_url = library
+    with isolatedPostgres._connect(runtime_url) as connection:
+        _rows, (statement, params) = _search(connection, "common")
+        plan = explain_kept_plan(connection, statement, params)
+
+    def compared(node):
+        yield node.get("Rows Removed by Join Filter") or 0
+        for child in node.get("Plans") or ():
+            yield from compared(child)
+
+    found = len(SEARCHES["many albums"][1])
+    assert max(compared(plan["Plan"])) < found * found / 2

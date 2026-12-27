@@ -257,7 +257,7 @@ test('a SmallAlert badge shows its name when tapped and hides it on the next tap
     const classes = new Set(['small-alert--badge']);
     return {
       closest: (selector) => (fixed && selector === '[data-badges-fixed]' ? {} : null),
-      classList: { toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)), remove: (name) => classes.delete(name), has: (name) => classes.has(name) },
+      classList: { toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)), remove: (name) => classes.delete(name), has: (name) => classes.has(name), contains: (name) => classes.has(name) },
     };
   };
   const hoard = makeBadge();
@@ -390,4 +390,12 @@ test('an OnPageAlert with no message renders no empty message line', () => {
   assert.doesNotMatch(html, /on-page-alert__message/);
   assert.match(buildOnPageAlertHtml({ title: 'T', message: '', messageId: 'live' }), /<p class="on-page-alert__message" id="live"><\/p>/,
     'a message line another element names by id stays');
+});
+
+test('a SmallAlert glyph can ask to open under a pointer, toward its end or its start', () => {
+  const context = loadAlertComponents();
+  const glyph = (hoverOpens) => context.buildSmallAlertHtml({ severity: 'warning', message: 'Duplicate files', interactive: true, presentation: 'glyph', hoverOpens });
+  assert.match(glyph('end'), /class="small-alert small-alert--warning small-alert--badge small-alert--glyph small-alert--hover-opens"/);
+  assert.match(glyph('start'), /class="small-alert small-alert--warning small-alert--badge small-alert--glyph small-alert--hover-opens small-alert--opens-to-start"/);
+  assert.doesNotMatch(glyph(''), /hover-opens|opens-to-start/);
 });

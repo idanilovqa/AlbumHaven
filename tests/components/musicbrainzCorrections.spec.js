@@ -270,8 +270,9 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   await expect(copper).toHaveClass(/album-track-table__row--selected/);
   await quay.locator('[data-cdt-column="field"]').click();
   await expect(quay).toHaveAttribute('aria-selected', 'true');
-  await expect(top).toHaveText(/2 selected/);
-  await expect(top.getByRole('button')).toHaveText(['Approve selected', 'Undo selected', 'Clear applied', '']);
+  // The selection's count stands in its buttons; nothing else says it.
+  await expect(top.getByRole('button')).toHaveText(['Approve selected (2)', 'Undo selected (2)', 'Clear applied', '']);
+  await expect(top).toHaveText('Approve selected (2)Undo selected (2)Clear applied');
   await expect(top.getByRole('button', { name: 'Clear selection' })).toBeVisible();
   await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveClass(/ui-button--tonal/);
 
@@ -1822,7 +1823,7 @@ function pinnedControls(page) {
   return page.evaluate(() => {
     const bar = document.querySelector('.edits-queue-controls');
     const box = bar.getBoundingClientRect();
-    const shown = [...bar.querySelectorAll('input, button, .edits-queue-selected-count, .gallery-switch-text, [role="switch"]')]
+    const shown = [...bar.querySelectorAll('input, button, .gallery-switch-text, [role="switch"]')]
       .filter((node) => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden');
     // Controls whose vertical centres are less than half a small button apart stand on one line.
     const centres = shown.map((node) => node.getBoundingClientRect()).map((rect) => (rect.top + rect.bottom) / 2).sort((a, b) => a - b);
@@ -1836,7 +1837,7 @@ function pinnedControls(page) {
 }
 
 const searchBox = (page) => page.getByRole('searchbox', { name: 'Search changes' });
-const selectedCount = (page) => page.locator('.edits-queue-selected-count');
+const undoPair = (page) => page.locator('[data-edits-queue-top-action="undo"]');
 // Selects the first `count` listed rows, `have` of them selected already: a hold selects the first, a click adds
 // each further one.
 async function selectRows(page, count, have = 0) {
@@ -1845,7 +1846,7 @@ async function selectRows(page, count, have = 0) {
   for (let index = Math.max(1, have); index < count; index += 1) {
     await rows.nth(index).locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first().click({ position: { x: 4, y: 8 } });
   }
-  await expect(selectedCount(page)).toHaveText(`${count} selected`);
+  await expect(undoPair(page)).toHaveText(`Undo selected (${count})`);
 }
 
 for (const [name, viewport] of VIEWPORTS) {
@@ -1862,7 +1863,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await selectRows(page, 3, 1);
     await record('several selected');
     await page.locator('[data-edits-queue-clear-selection]').click();
-    await expect(selectedCount(page)).toHaveCount(0);
+    await expect(undoPair(page)).toHaveText('Undo all');
     await searchBox(page).fill('harbor');
     await expect(page.locator('#utility-problematic-detail [data-edits-queue-row]')).toHaveCount(10);
     await record('searching');
@@ -1879,8 +1880,9 @@ for (const [name, viewport] of VIEWPORTS) {
       // The same height in every state: selecting or searching never moves the list.
       expect(seen.height, `${state}: the controls' height`).toBe(states['nothing selected'].height);
     }
-    // The selection's count is small type inside those lines, and its pair replaces the whole queue's.
-    expect(states['one selected'].buttons).toEqual(expect.arrayContaining(['Approve selected', 'Undo selected']));
+    // The selection's count stands in its pair's buttons, which replace the whole queue's; its reset has a name.
+    expect(states['one selected'].buttons).toEqual(expect.arrayContaining(['Approve selected (1)', 'Undo selected (1)']));
+    expect(states['several selected'].buttons).toEqual(expect.arrayContaining(['Approve selected (3)', 'Undo selected (3)']));
     expect(states['several selected'].buttons).not.toEqual(expect.arrayContaining(['Approve all']));
     if (viewport.phone) {
       expect(states['several selected'].buttons, 'Clear applied is the whole queue\'s: not shown with a selection').not.toContain('Clear applied');
@@ -1965,10 +1967,10 @@ for (const [name, viewport] of VIEWPORTS) {
     for (const label of ['Approve all', 'Undo all', 'Clear applied']) await expect(detail.getByRole('button', { name: label })).toBeDisabled();
     await expect(detail.getByRole('button', { name: /^Write to files/ })).toBeDisabled();
 
-    // Two letters search nothing yet: the whole queue stays, and the page says what it waits for.
+    // Two letters search nothing yet: the whole queue stays, with no message.
     await searchBox(page).fill('ha');
-    await expect(detail.locator('[data-edits-queue-partial]')).toHaveText(/Type at least 3 letters to search/);
     await expect(rows).toHaveCount(40);
+    await expect(detail.locator('[data-edits-queue-partial]')).toHaveCount(0);
     await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
     expect(await page.evaluate(() => window.queueReads.filter(Boolean)), 'no read for two letters').toEqual(['SESSIONS harbor']);
 
@@ -1999,5 +2001,6 @@ test('D2-SEARCH: at a 1180 px window the controls stay one line with several cha
   const narrow = await searchBox(page).evaluate((node) => node.closest('.edits-queue-search').getBoundingClientRect().width);
   expect(narrow).toBeLessThanOrEqual(wide);
   expect(narrow, 'the search box keeps a usable width').toBeGreaterThanOrEqual(120);
-  await expect(selectedCount(page)).toHaveText('3 selected');
+  await expect(undoPair(page)).toHaveText('Undo selected (3)');
+  await expect(page.getByRole('button', { name: 'Clear selection' })).toBeVisible();
 });

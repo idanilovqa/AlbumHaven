@@ -2186,7 +2186,7 @@ test('a search reads the queue once with the typed words, lists what it found, a
   assert.deepEqual(requests, []);
 });
 
-test('words of one or two letters alone search nothing and say what is needed; beside a longer word they are sent', async () => {
+test('words of one or two letters alone search nothing and say nothing: the whole queue stays; beside a longer word they are sent', async () => {
   const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, sections: { review: { kinds: [], pages: {} },
     applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
   const { context, detail, requests } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all&query=k9%20sail': { status: 200, body: found } });
@@ -2196,13 +2196,43 @@ test('words of one or two letters alone search nothing and say what is needed; b
 
   assert.equal(context.searchEditsQueue('k9 a'), null);
   assert.deepEqual(requests, [], 'no read: such a search would read every change');
-  assert.match(text(detail.innerHTML), /Type at least 3 letters to search/);
-  assert.equal(text(detail.innerHTML).replace('Type at least 3 letters to search', '').replace(/\s+/g, ' ').trim(), whole, 'the whole queue stays');
+  assert.equal(text(detail.innerHTML), whole, 'the whole queue stays, with no message');
 
   await context.searchEditsQueue('k9 - sail');
   assert.deepEqual(requests.map(([, url]) => url).filter((url) => url.includes('/corrections/')),
     ['/api/musicbrainz/corrections/edits?section=all&query=k9%20sail']);
-  assert.doesNotMatch(text(detail.innerHTML), /Type at least 3 letters/);
+});
+
+test('a selection\'s count stands in its two buttons, with a named reset beside them and no count of its own', async () => {
+  const { context, detail } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  vm.runInContext('editsQueue.selected = new Set(editsQueueShownListedRows().slice(0, 2).map((row) => row.id))', context);
+  const count = vm.runInContext('editsQueueSelectedRows().length', context);
+  const top = context.buildEditsQueueTopActionsHtml();
+  assert.match(text(top), new RegExp(`Undo selected \\(${count}\\)`));
+  assert.doesNotMatch(text(top).replace(/(Approve|Undo) selected \(\d+\)/g, ''), /selected|\d/, 'the count is said in the buttons only');
+  assert.match(top, /aria-label="Clear selection"[^>]*data-edits-queue-clear-selection|data-edits-queue-clear-selection[^>]*aria-label="Clear selection"/);
+});
+
+test('a search ends the background reads of the kinds below the first screen', async () => {
+  const kinds = ['case', 'spacing', 'accents', 'small_edit'];
+  const found = { section: 'all', write_count: 7, settings: APPLIED.settings, partial: false, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }], pages: { case: { albums: [{ ...ALBUM, rows: [CASE_ROW] }], next_after: null } } } } };
+  const { context, detail } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)),
+    'GET /api/musicbrainz/corrections/edits?section=all&query=sail': { status: 200, body: found } });
+  const traffic = kindPageTraffic(context);
+  let search = null;
+  traffic.onFirst = () => { search = context.searchEditsQueue('sail'); };
+  const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
+  detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  detail.querySelectorAll = () => [];
+  context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.view = 'flat'", context);
+  await context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  await search;
+  await settleEditsQueue();
+  assert.equal(traffic.seen, 1, 'the read on its way ends; no further kind is asked for');
 });
 
 test('a search that finds nothing says so and keeps the search box, and one the server cut short says it shows a part', async () => {
@@ -2300,71 +2330,108 @@ test('bounded interaction: typing in the Edits Queue search box keeps one timer 
   });
 });
 
-test('the queue opens with its first screen\'s kinds: a kind below it reads its first page once, when its place comes into view', async () => {
-  const spacing = { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [{ ...CASE_ROW, kind: 'spacing' }] }], next_after: null };
-  const opened = { section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
-    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }, { kind: 'spacing', albums: 1, rows: 1 }], pages: FIRST_PAGES.applied } } };
-  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
-    'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200, body: spacing } });
-  const watched = [];
-  context.IntersectionObserver = class {
-    constructor(seen) { this.seen = seen; watched.push(this); this.places = []; }
-    observe(place) { this.places.push(place); }
-    unobserve(place) { this.places = this.places.filter((entry) => entry !== place); }
-    disconnect() { this.places = []; }
+// The first pages of the kinds the opening left out, as the page asks for them: each request of a kind's page is
+// counted while it is on its way, and ``hold`` keeps one kind's answer back until it is released.
+function kindPageTraffic(context, { hold = null } = {}) {
+  const real = context.fetch;
+  const traffic = { flying: 0, most: 0, release: () => {}, onFirst: null, seen: 0 };
+  const gate = hold ? new Promise((resolve) => { traffic.release = resolve; }) : null;
+  context.fetch = async (url, options) => {
+    const kind = String(url).match(/\/corrections\/edits\/(\w+)\?/)?.[1];
+    if (!kind) return real(url, options);
+    traffic.flying += 1;
+    traffic.most = Math.max(traffic.most, traffic.flying);
+    traffic.seen += 1;
+    if (traffic.seen === 1) traffic.onFirst?.();
+    try {
+      if (kind === hold) await gate;
+      return await real(url, options);
+    } finally {
+      traffic.flying -= 1;
+    }
   };
-  const place = (kind) => ({ getAttribute: () => kind });
+  return traffic;
+}
+const settleEditsQueue = async () => { for (let turn = 0; turn < 60; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+const kindPage = (key) => ({ albums: [{ ...ALBUM, album_key: key, album_title: `Album ${key}`, rows: [{ ...CASE_ROW, kind: key }] }], next_after: null });
+const kindPageUrl = (kind) => `/api/musicbrainz/corrections/edits/${kind}?section=applied&limit=50`;
+const openedWithKinds = (kinds) => ({ section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
+  applied: { kinds: kinds.map((kind) => ({ kind, albums: 1, rows: 1 })), pages: FIRST_PAGES.applied } } });
+const kindPageRoutes = (kinds) => Object.fromEntries(kinds.map((kind) => [`GET ${kindPageUrl(kind)}`, { status: 200, body: kindPage(kind) }]));
+
+test('the queue opens with its first screen\'s kinds, then every other open kind fills in by itself: one read at a time, a kind in view first, a collapsed one never', async () => {
+  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(['case', 'spacing', 'accents', 'small_edit', 'punctuation']) },
+    ...kindPageRoutes(['spacing', 'accents', 'small_edit', 'punctuation']) });
+  const traffic = kindPageTraffic(context);
+  // The place of "small_edit" is on screen as soon as it is watched.
+  context.IntersectionObserver = class {
+    constructor(seen) { this.seen = seen; }
+    observe(place) { if (place.getAttribute() === 'small_edit') this.seen([{ isIntersecting: true, target: place }], this); }
+    disconnect() {}
+  };
   const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: (selector) => {
     const kind = selector.match(/^\[data-edits-queue-kind-body="(\w+)"\]$/)?.[1];
-    return kind ? place(kind) : null;
+    return kind ? { getAttribute: () => kind } : null;
   } };
   detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
   context.installEditsQueueSelection = () => {};
+  // Collapsed while the first read is on its way: by its turn it is no longer an open kind.
+  traffic.onFirst = () => vm.runInContext("editsQueue.collapsed.add('punctuation')", context);
 
   await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /Spacing only 1 album, 1 change/, 'a kind not read yet shows its heading and counts at once');
+  await settleEditsQueue();
 
-  assert.equal(JSON.stringify(requests.map(([, url]) => url)), JSON.stringify([QUEUE_URL, '/api/musicbrainz/lookups']), 'nothing is read for a kind below the screen');
-  assert.match(text(detail.innerHTML), /Spacing only 1 album, 1 change/, 'its heading and counts show at once');
-  const watch = watched.at(-1);
-  assert.deepEqual(watch.places.map((entry) => entry.getAttribute()), ['spacing'], 'only the unread open kind is watched');
-
-  const [entry] = watch.places;
-  watch.seen([{ isIntersecting: false, target: entry }], watch);
-  assert.equal(requests.length, 2, 'not yet in view');
-  watch.seen([{ isIntersecting: true, target: entry }], watch);
-  watch.seen([{ isIntersecting: true, target: entry }], watch);
-  await vm.runInContext("editsQueue.pageReads.get('applied:spacing')", context);
-  assert.equal(JSON.stringify(requests.slice(2).map(([, url]) => url)),
-    JSON.stringify(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']), 'read once');
-  assert.match(text(detail.innerHTML), /The Sample/);
-  assert.equal(watched.at(-1).places.length, 0, 'nothing is left to watch');
+  const asked = requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url));
+  assert.equal(JSON.stringify(asked), JSON.stringify(['small_edit', 'spacing', 'accents'].map(kindPageUrl)),
+    'the kind in view first, then the order shown; each once; the collapsed kind not at all');
+  assert.equal(traffic.most, 1, 'never two reads at once');
+  for (const kind of ['small_edit', 'spacing', 'accents']) assert.match(text(detail.innerHTML), new RegExp(`Album ${kind}`));
 });
 
-test('the flat view lists every kind: the kinds the opening left out are read in turn, one at a time', async () => {
-  const page = (key) => ({ albums: [{ ...ALBUM, album_key: key, album_title: `Album ${key}`, rows: [{ ...CASE_ROW, kind: key }] }], next_after: null });
-  const opened = { section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
-    applied: { kinds: ['case', 'spacing', 'accents'].map((kind) => ({ kind, albums: 1, rows: 1 })), pages: FIRST_PAGES.applied } } };
-  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
-    'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200, body: page('spacing') },
-    'GET /api/musicbrainz/corrections/edits/accents?section=applied&limit=50': { status: 200, body: page('accents') } });
+test('the flat view fills the same way, and the chain ends when the Edits Queue is left', async () => {
+  const kinds = ['case', 'spacing', 'accents', 'small_edit'];
+  const flat = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)) });
+  const flatTraffic = kindPageTraffic(flat.context);
+  const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
+  flat.detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  flat.context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.view = 'flat'", flat.context);
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.equal(JSON.stringify(flat.requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
+    JSON.stringify(kinds.slice(1).map(kindPageUrl)));
+  assert.equal(flatTraffic.most, 1, 'never two reads at once');
+  assert.match(text(flat.detail.innerHTML), /Album accents/);
+
+  const left = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)) });
+  const leftTraffic = kindPageTraffic(left.context);
+  leftTraffic.onFirst = () => vm.runInContext("state.utility.activeTab = 'rules'", left.context);
+  left.detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  left.context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.view = 'flat'", left.context);
+  await left.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.equal(leftTraffic.seen, 1, 'the read on its way ends; no further kind is asked for');
+});
+
+test('a kind whose read fails is not asked for again by the chain, and the kinds after it are still read', async () => {
+  const kinds = ['case', 'spacing', 'accents'];
+  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) },
+    [`GET ${kindPageUrl('spacing')}`]: { status: 500, body: { detail: 'The changes could not be read.' } }, ...kindPageRoutes(['accents']) });
   const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
   detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
   context.installEditsQueueSelection = () => {};
   vm.runInContext("editsQueue.view = 'flat'", context);
-
   await context.loadUtilityEditsQueue(true);
-  for (let turn = 0; turn < 30; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-
-  assert.equal(JSON.stringify(requests.slice(2).map(([, url]) => url)), JSON.stringify([
-    '/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50',
-    '/api/musicbrainz/corrections/edits/accents?section=applied&limit=50']));
-  assert.match(text(detail.innerHTML), /Album spacing/);
-  assert.match(text(detail.innerHTML), /Album accents/);
+  await settleEditsQueue();
+  assert.equal(JSON.stringify(requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
+    JSON.stringify(['spacing', 'accents'].map(kindPageUrl)));
 });
 
-test('bounded interaction: a kind coming into view reads its first page once and draws only its own place, however many rows the queue lists', async () => {
+test('bounded interaction: the background read of a kind draws only its own place and is the only read on its way, however many rows the queue lists', async () => {
   const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
-  const intoView = async (listedRows) => {
+  const filled = async (listedRows) => {
     const counter = createInteractionCounter();
     const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
       current_value: `song ${index}`, proposed_value: `Song ${index}` }));
@@ -2372,20 +2439,14 @@ test('bounded interaction: a kind coming into view reads its first page once and
       applied: { kinds: [{ kind: 'case', albums: 1, rows: listedRows }, { kind: 'spacing', albums: 1, rows: 1 }],
         pages: { case: { albums: [{ ...ALBUM, rows }], next_after: null } } } } };
     const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
-      'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200,
+      [`GET ${kindPageUrl('spacing')}`]: { status: 200,
         body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [{ ...CASE_ROW, kind: 'spacing' }] }], next_after: null } } });
+    const traffic = kindPageTraffic(context, { hold: 'spacing' });
     // The shared virtualized list mounts the rows; here it only keeps the place and takes the rows it is given.
-    const lists = [];
     context.window.ProblematicFilesVirtualList = { visibleBottom: () => 900, keepRoomBelow() {},
       keepPlaceBelow: (_node, change) => change(),
-      create: () => { const list = { render: (items) => { list.items = items; }, dispose() {}, reveal() {} }; lists.push(list); return list; } };
-    const watched = [];
-    context.IntersectionObserver = class {
-      constructor(seen) { this.seen = seen; this.places = []; watched.push(this); }
-      observe(place) { this.places.push(place); counter.count('observers'); }
-      unobserve() {}
-      disconnect() {}
-    };
+      create: () => { const list = { render: (items) => { list.items = items; }, dispose() {}, reveal() {} }; return list; } };
+    context.IntersectionObserver = class { observe() {} disconnect() {} };
     const slot = { closest: () => ({}), set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } };
     const place = { getAttribute: () => 'spacing' };
     const tables = { querySelectorAll: () => [], addEventListener() {},
@@ -2399,21 +2460,24 @@ test('bounded interaction: a kind coming into view reads its first page once and
       return selector.includes('kind-body="spacing"') ? slot : null;
     };
     context.installEditsQueueSelection = () => {};
+    // The queue is drawn and the chain's one read is on its way, held; what follows its answer is measured.
     await context.loadUtilityEditsQueue(true);
-    const sent = requests.length;
+    assert.equal(traffic.flying, 1);
     const measured = await counter.measure(async () => {
-      watched.at(-1).seen([{ isIntersecting: true, target: place }], watched.at(-1));
+      traffic.release();
       await vm.runInContext("editsQueue.pageReads.get('applied:spacing')", context);
-      counter.count('requests', requests.length - sent);
+      await settleEditsQueue();
+      counter.count('requests', traffic.seen);
     });
-    assert.equal(requests.at(-1)[1], '/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50');
+    assert.equal(requests.at(-1)[1], kindPageUrl('spacing'));
+    assert.equal(traffic.most, 1, 'never two reads at once');
     return measured;
   };
   await measureScalePair({
     id: 'js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds',
     small: 1,
     large: 500,
-    run: intoView,
+    run: filled,
     budgets: { requests: 1, renderCommits: 0, domMutations: 1, domQueries: 3, markupBytes: 1700 },
     growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
   });

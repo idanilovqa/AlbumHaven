@@ -1132,6 +1132,11 @@ test('every track table marks a matching row, never its letters (owner 2026-11-2
   const trackList = albumDetails.slice(albumDetails.indexOf('function buildTrackListHtml'));
   assert.match(trackList, /isSearchMatch: discMatchesSearch \|\| rowMatchesSearch\(displayTitle, secondaryArtist\)/);
   assert.match(highlightPass, /track\?\.secondary_artist/, 'the server is asked about the shown artist too');
+  // A row is looked up by the text it shows: a correction shown in place of a tag is asked about as well.
+  assert.match(highlightPass, /track\?\.display_title/, 'the server is asked about a corrected title');
+  assert.match(highlightPass, /track\?\.display_artist/, 'the server is asked about a corrected artist');
+  assert.match(trackList, /!trackRow && taggedSecondary && track\.display_artist/,
+    "the server's row holds a corrected artist's line; only a track without that row shows the artist itself");
   assert.match(highlightPass, /album-track-table__secondary/, 'a row on screen is tinted by its shown artist too');
   assert.doesNotMatch(trackList.slice(0, trackList.indexOf('isSearchMatch')), /titleHighlightRanges/);
   assert.match(read('modal-and-overlay-helpers.js'), /isSearchMatch/, 'Loose Tracks and collections tint the row too');

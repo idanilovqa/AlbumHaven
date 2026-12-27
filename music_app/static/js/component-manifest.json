@@ -449,6 +449,7 @@
         "css/appearance-backgrounds.css",
         "css/gallery-main.css",
         "css/mobile-layout.css",
+        "css/runtime/alert-components.css",
         "css/runtime/non-album-and-player.css",
         "css/runtime/track-modal-and-lightbox.css"
       ],

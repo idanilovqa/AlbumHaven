@@ -68,10 +68,15 @@ with connect(database_url) as connection:
     connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit,"
                        " media, refreshed_at) values (%s, %s, %s, %s, %s, now())",
                        (release, group, album, json.dumps(credit), json.dumps(media)))
+    # The app runs with its workers on: its matcher may have stored its own decision for the new album already, and
+    # would decide the album again under an older matcher version. The fixture's decision replaces it, pinned.
+    connection.execute("delete from library.local_album_musicbrainz_releases decided using library.local_albums albums"
+                       " where albums.id = %s and decided.library_id = albums.library_id"
+                       " and decided.album_key = albums.album_key", (found["id"],))
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
         " release_mbid, matcher_version, observed_at, match_quality, signals)"
-        " select library_id, album_key, 'release', %s, %s, 4, now(), 'order_exact', array['durations']"
+        " select library_id, album_key, 'release', %s, %s, 999, now(), 'order_exact', array['durations']"
         " from library.local_albums where id = %s", (group, release, found["id"]))
 MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, connect=connect).refresh(album_ids=[found["id"]])

@@ -156,6 +156,12 @@ function syncLibraryNavigationModePresentation(mode) {
   const foldLabel = libraryNavigationFoldLabel(normalized);
   fold?.setAttribute('aria-label', foldLabel);
   fold?.setAttribute('title', foldLabel);
+  markLibraryNavigationModeButtons(normalized);
+}
+
+// The view rail's highlight alone: which tree's button is pressed.
+function markLibraryNavigationModeButtons(mode) {
+  const normalized = normalizeLibraryNavigationMode(mode);
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -949,9 +955,12 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
-  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back.
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back. One motion:
+  // the highlight moves as the collapse starts, and the panel keeps the browsed tree until it is out of sight (its
+  // heading and rows swapped under the user's eyes while it was still folding). Expanding again first keeps it.
   const mainPanelMode = libraryNavigationModeForMainPanel();
-  if (nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode) void setLibraryNavigationMode(mainPanelMode);
+  const putBack = nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode;
+  markLibraryNavigationModeButtons(putBack ? mainPanelMode : state.ui.libraryNavigationMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
@@ -962,6 +971,7 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   const settleArtistTree = () => {
     if (Boolean(state.ui.artistTreeFolded) !== isFolded) return;
     syncArtistTreeFoldVisibility();
+    if (putBack) void setLibraryNavigationMode(mainPanelMode);
     // The expanded view rail takes over exactly where the travelling compact buttons stopped.
     compactNavigation?.querySelectorAll?.('[data-library-navigation-mode]')
       .forEach(clearLibraryViewButtonTravel);

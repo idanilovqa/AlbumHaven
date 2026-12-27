@@ -29,7 +29,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
-from music_app.services.musicbrainz_corrections_search import row_search_text
+from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     numbers_parts_bare)
@@ -96,7 +96,7 @@ DECISIONS = frozenset({"undone", "approved"})
 # albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
 # album titled as its release, or by a name of its disc's own, keeps that title, a disc's label ("bonus disc") is never
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
-COMPARE_RULES_VERSION = 16
+COMPARE_RULES_VERSION = 15
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (
@@ -1979,6 +1979,15 @@ class MusicBrainzCorrectionsPostgresRepository:
             if len(left) < LEFT_GROUPS_BATCH:
                 return
 
+    def _fill_search_texts(self, connection: Any) -> None:
+        """The one-time fill of the search texts (0774), a batch per transaction. No read waits for it."""
+        while True:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                connection.execute(_LOCK_SQL)
+                if not fill_search_texts(connection):
+                    return
+
     def _changed(self, album_keys: tuple[str, ...]) -> None:
         """Search, gallery and Problematic Files caches follow the changed corrected values."""
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
@@ -2346,6 +2355,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                         synced.extend(changed)
                     if len(marks) < REFRESH_BATCH_MARKS:
                         self._remove_left_groups(connection)
+                        self._fill_search_texts(connection)
                         return total
                     # Past this batch even where an album failed: it never holds back the albums after it.
                     after = marks[-1]["id"]

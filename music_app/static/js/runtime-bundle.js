@@ -5479,7 +5479,7 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
 }
 
 // The Series tree (one "Series" heading): the artist tree's own items,
-// the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
+// the series under their "Series" subsection heading, then a separator (where NavigationTree draws one) and Featured In
 // under a collapsible heading made from the same item and never selected.
 // The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
 function resolveSeriesTreeItems() {
@@ -5503,19 +5503,23 @@ function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTre
     count: item.count, selected: item.mbid === selected,
     attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
   })).join('');
-  const series = rows(items.filter((item) => item.kind !== 'featured_in'));
-  const featured = items.filter((item) => item.kind === 'featured_in');
-  if (!featured.length) return series;
-  const collapsed = collapsedGroups.featured_in === true;
   // The artist tree's own fold arrow, turned to show whether the group is open.
   const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
-  const label = 'Featured In';
-  return series + (series && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '')
-    + tree.renderItem({
-      label, key: 'series-group:featured_in', action: true, variant: 'panel', expanded: !collapsed,
-      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': 'featured_in' },
+  // One subsection: its heading (a fold button, with no count) and, while open, its rows; nothing for no members.
+  const group = (kind, label, members) => {
+    if (!members.length) return '';
+    const collapsed = collapsedGroups[kind] === true;
+    return tree.renderItem({
+      label, key: `series-group:${kind}`, action: true, variant: 'panel', expanded: !collapsed,
+      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': kind },
       trailingHtml: chevron && `<span class="navigation-tree-group-heading__chevron">${chevron}</span>`,
-    }) + (collapsed ? '' : rows(featured));
+    }) + (collapsed ? '' : rows(members));
+  };
+  const series = group('series', 'Series', items.filter((item) => item.kind !== 'featured_in'));
+  const featured = group('featured_in', 'Featured In', items.filter((item) => item.kind === 'featured_in'));
+  const separator = series && featured && typeof tree.renderSeparator === 'function'
+    ? tree.renderSeparator({ label: 'Featured In' }) : '';
+  return series + separator + featured;
 }
 
 // Sidebar artist lists are replaced, never edited in place, so each list's
@@ -5657,7 +5661,10 @@ function buildSmallAlertHtml(config = {}) {
   const tone = ['hoard', 'new_arrivals'].includes(String(config.tone || '')) ? String(config.tone) : '';
   // presentation: 'badge' is the framed icon marker; 'glyph' is that badge without its frame (D2 rows 38/39).
   const presentationClass = { badge: ' small-alert--badge', glyph: ' small-alert--badge small-alert--glyph' }[config.presentation] || '';
-  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}`;
+  // hoverOpens: a glyph that, where a pointer hovers, grows its frame and name under it. 'start': its host anchors it
+  // at its end, so the name comes before the glyph and the glyph keeps its place; 'end': the name follows the glyph.
+  const hoverOpensClass = { end: ' small-alert--hover-opens', start: ' small-alert--hover-opens small-alert--opens-to-start' }[config.hoverOpens] || '';
+  const toneClass = `${tone ? ` small-alert--tone-${tone}` : ''}${presentationClass}${hoverOpensClass}`;
   const classes = `small-alert small-alert--${severity}${toneClass}${className ? ` ${escapeAlertHtml(className)}` : ''}`;
   const attributes = buildSmallAlertAttributes(config.attributes);
   const iconHtml = String(config.iconHtml || '') || buildAlertIconHtml(severity);
@@ -5770,6 +5777,8 @@ function toggleSmallAlertBadge(event) {
   document.querySelectorAll('.small-alert--badge.is-expanded').forEach((node) => { if (node !== badge) node.classList.remove('is-expanded'); });
   if (!badge || badge.closest('[data-badges-fixed]')) return;
   if (event.type === 'keydown') event.preventDefault();
+  // Where a pointer hovers, such a glyph opens under the pointer or with focus (alert-components.css), not by a press.
+  if (badge.classList.contains('small-alert--hover-opens') && window.matchMedia?.('(hover: hover)').matches) return;
   badge.classList.toggle('is-expanded');
 }
 
@@ -7735,7 +7744,8 @@ function buildGalleryCardHtml(config = {}) {
     : 'none';
   // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
   // they are the shared SmallAlert. On a phone each is its glyph alone over the cover (D2 rows 38/39): the source at
-  // the top-left, the warning's triangle at the bottom-right.
+  // the top-left, the warning's triangle at the bottom-right. The warning is that glyph on the web too; its end
+  // anchors it, so under a pointer its name opens toward the start.
   const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
     severity: category === 'duplicate' ? 'warning' : 'info',
@@ -7744,7 +7754,8 @@ function buildGalleryCardHtml(config = {}) {
     iconHtml: glyphHtml,
     className: `gallery-source-action gallery-source-action--${category}`,
     interactive: true,
-    presentation: badgePresentation,
+    presentation: category === 'duplicate' ? 'glyph' : badgePresentation,
+    hoverOpens: category === 'duplicate' ? 'start' : '',
     attributes: {
       'aria-label': label,
       tabindex: '-1',
@@ -18592,6 +18603,12 @@ function syncLibraryNavigationModePresentation(mode) {
   const foldLabel = libraryNavigationFoldLabel(normalized);
   fold?.setAttribute('aria-label', foldLabel);
   fold?.setAttribute('title', foldLabel);
+  markLibraryNavigationModeButtons(normalized);
+}
+
+// The view rail's highlight alone: which tree's button is pressed.
+function markLibraryNavigationModeButtons(mode) {
+  const normalized = normalizeLibraryNavigationMode(mode);
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -19385,9 +19402,12 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
-  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back.
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back. One motion:
+  // the highlight moves as the collapse starts, and the panel keeps the browsed tree until it is out of sight (its
+  // heading and rows swapped under the user's eyes while it was still folding). Expanding again first keeps it.
   const mainPanelMode = libraryNavigationModeForMainPanel();
-  if (nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode) void setLibraryNavigationMode(mainPanelMode);
+  const putBack = nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode;
+  markLibraryNavigationModeButtons(putBack ? mainPanelMode : state.ui.libraryNavigationMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
@@ -19398,6 +19418,7 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   const settleArtistTree = () => {
     if (Boolean(state.ui.artistTreeFolded) !== isFolded) return;
     syncArtistTreeFoldVisibility();
+    if (putBack) void setLibraryNavigationMode(mainPanelMode);
     // The expanded view rail takes over exactly where the travelling compact buttons stopped.
     compactNavigation?.querySelectorAll?.('[data-library-navigation-mode]')
       .forEach(clearLibraryViewButtonTravel);
@@ -25081,10 +25102,10 @@ function isCurrentNonAlbumModalRequest(options = {}) {
       === String(options.collectionName || '').trim();
 }
 
-// Choosing an artist or All artists in the tree, or the logo (the library landing page, owner 2026-11-15), leaves
-// the Loose Tracks page, on the desktop page and on a phone.
+// Choosing an artist, All artists or a series in the tree, or the logo (the library landing page, owner
+// 2026-11-15), leaves the Loose Tracks page, on the desktop page and on a phone: every tree row that opens a gallery.
 function closeNonAlbumPageOnTreeNavigation(event) {
-  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], [data-library-home="1"]')) return;
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], #sidebar-list [data-sidebar-series], [data-library-home="1"]')) return;
   const overlay = document.querySelector('#non-album-modal:not([hidden])');
   if (!['is-mobile-page', 'non-album-modal--page'].some(name => overlay?.classList.contains(name))) return;
   // Close in place, never by history traversal: a Back step lands after the artist's
@@ -59859,11 +59880,11 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
   selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
-  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, target: null, finding: null,
-  found: null,
+  busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
+  target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
-  query: '', searchShort: false, searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
+  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -60220,11 +60241,11 @@ function buildEditsQueueTopActionsHtml() {
   if (!(editsQueue.kinds || []).length && !searching) return '';
   const picked = editsQueueSelectedRows();
   const whole = searching && !picked.length;
-  const scope = picked.length ? 'selected' : 'all';
+  const scope = picked.length ? `selected (${picked.length})` : 'all';
   const waiting = picked.length ? picked.filter((row) => row.section === 'review') : null;
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
-  return `${picked.length ? `<span class="edits-queue-selected-count">${picked.length} selected</span>` : ''}${
+  return `${
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: whole }) : ''}${
     ButtonComponent.renderButton({ label: `Undo ${scope}`, size: 'small', disabled: whole || editsQueue.busy || !canReviewMusicBrainzCorrections(),
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
@@ -60538,11 +60559,9 @@ function buildEditsQueueCorrectionsHtml() {
     ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
 }
 
-// What a search says about itself: that it needs a longer word before it starts, or that it found more changes than
-// it reads, so what is listed is only a part.
+// What a search says about itself: that it found more changes than it reads, so what is listed is only a part.
 function buildEditsQueuePartialHtml() {
-  const note = editsQueue.searchShort ? { title: `Type at least ${EDITS_QUEUE_SEARCH_WORD_MIN} letters to search` }
-    : editsQueue.query && editsQueue.partial ? { title: 'Showing only the first matches', message: 'Type more to narrow the search.' } : null;
+  const note = editsQueue.query && editsQueue.partial ? { title: 'Showing only the first matches', message: 'Type more to narrow the search.' } : null;
   return note ? `<div data-edits-queue-partial>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', ...note })}</div>` : '';
 }
@@ -60611,12 +60630,7 @@ function searchEditsQueue(value) {
     .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
   const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
   const query = short ? '' : words.join(' ');
-  const noted = short !== editsQueue.searchShort;
-  editsQueue.searchShort = short;
-  if (query === editsQueue.query) {
-    if (noted) renderUtilityEditsQueue();
-    return null;
-  }
+  if (query === editsQueue.query) return null;
   editsQueue.query = query;
   // Nothing acts on a row the search no longer shows.
   editsQueue.selected = new Set();
@@ -60733,30 +60747,50 @@ function renderUtilityEditsQueue() {
   flashEditsQueueFoundRow();
 }
 
-const readEditsQueueKindFirstPages = (kind) => Promise.all((editsQueueGroup(kind)?.sections || [])
-  .map((section) => loadEditsQueueKindPage(section, kind)));
+// The open kinds whose first page is not here yet and was not asked for since the queue was read.
+const editsQueueUnreadKinds = () => (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind)
+  && !editsQueueKindPages(group).length && !editsQueue.filled.has(group.kind));
 
-// The queue opens with the kinds of its first screen. Every other open kind reads its first page when its place
-// comes into view; the flat view lists every kind's rows together, so there they are read in turn, one at a time.
+// The queue opens with the kinds of its first screen. Every other open kind then fills in by itself: one read at a
+// time, in the order shown, a kind whose place is in view first. A read is one section's first page of one kind
+// (EDITS_QUEUE_PAGE_SIZE albums at most), so the whole chain grows with the number of kinds, never with the
+// queue. A collapsed kind is not read; the chain ends when the Edits Queue is left or a search starts.
 function watchEditsQueueUnreadKinds(tables) {
   editsQueue.unread?.disconnect();
   editsQueue.unread = null;
-  const unread = (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind) && !editsQueueKindPages(group).length);
+  const unread = editsQueueUnreadKinds();
   if (!unread.length) return;
-  if (editsQueue.view === 'flat' || typeof IntersectionObserver !== 'function') {
-    void unread.reduce((before, group) => before.then(() => readEditsQueueKindFirstPages(group.kind)), Promise.resolve());
-    return;
-  }
-  editsQueue.unread = new IntersectionObserver((entries, observer) => {
-    entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
-      observer.unobserve(entry.target);
-      void readEditsQueueKindFirstPages(entry.target.getAttribute('data-edits-queue-kind-body'));
+  if (editsQueue.view !== 'flat' && typeof IntersectionObserver === 'function') {
+    editsQueue.unread = new IntersectionObserver((entries) => entries.forEach((entry) => {
+      const kind = entry.target.getAttribute('data-edits-queue-kind-body');
+      if (entry.isIntersecting) editsQueue.inView.add(kind);
+      else editsQueue.inView.delete(kind);
+    }));
+    unread.forEach((group) => {
+      const body = tables.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"]`);
+      if (body) editsQueue.unread.observe(body);
     });
-  });
-  unread.forEach((group) => {
-    const body = tables.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(group.kind)}"]`);
-    if (body) editsQueue.unread.observe(body);
-  });
+  }
+  void fillEditsQueueUnreadKinds();
+}
+
+async function fillEditsQueueUnreadKinds() {
+  if (editsQueue.filling) return;
+  editsQueue.filling = true;
+  try {
+    for (;;) {
+      // A search lists what it found, whole: nothing more is read for it, and it ends the chain.
+      if (state.utility.activeTab !== 'edits-queue' || editsQueue.query) return;
+      const unread = editsQueueUnreadKinds();
+      const group = unread.find((candidate) => editsQueue.inView.has(candidate.kind)) || unread[0];
+      if (!group) return;
+      // Asked once per read of the queue: a kind whose read failed is not asked again in a loop.
+      editsQueue.filled.add(group.kind);
+      for (const section of group.sections || []) await loadEditsQueueKindPage(section, group.kind);
+    }
+  } finally {
+    editsQueue.filling = false;
+  }
 }
 
 // A collapsed kind's rows are measured and mounted when it opens.
@@ -60974,6 +61008,8 @@ function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
   editsQueue.pages = {};
+  editsQueue.filled = new Set();
+  editsQueue.inView = new Set();
   EDITS_QUEUE_SECTIONS.forEach((section) => Object.entries(payload.sections?.[section]?.pages || {}).forEach(([kind, page]) => {
     editsQueue.pages[`${section}:${kind}`] = { rows: editsQueuePageRows(page, section), nextAfter: page.next_after ?? null };
   }));
@@ -61644,9 +61680,9 @@ function openEditsQueueRow(key) {
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
   // The row is opened in the whole queue: a search would hide it.
-  if (editsQueue.query || editsQueue.searchShort) {
-    if (editsQueue.query) editsQueue.kinds = null;
-    Object.assign(editsQueue, { query: '', searchShort: false });
+  if (editsQueue.query) {
+    editsQueue.kinds = null;
+    editsQueue.query = '';
     const input = editsQueue.searchBox?.querySelector?.('input[type="search"]');
     if (input) {
       input.value = '';
@@ -65476,7 +65512,9 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   list.albumTrackSearchHighlightRender = render;
   if (!query) return;
   const rows = Array.isArray(album?.track_rows) ? album.track_rows : [];
-  const texts = [...(tracks || []), ...rows].flatMap((track) => [track?.title, track?.secondary_artist]);
+  // Every text a row can show: the tag title and credit line, and a correction shown in their place.
+  const texts = [...(tracks || []), ...rows].flatMap((track) => [
+    track?.title, track?.secondary_artist, track?.display_title, track?.display_artist]);
   void requestSearchHighlights(texts).then((answered) => {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
@@ -65657,7 +65695,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
         : fallbackTrackSecondaryArtist(track, album);
-      const secondaryArtist = taggedSecondary && track.display_artist ? String(track.display_artist) : taggedSecondary;
+      // The server's row already holds a corrected artist's line and its names; only a track without that row
+      // shows the corrected artist itself.
+      const secondaryArtist = !trackRow && taggedSecondary && track.display_artist
+        ? String(track.display_artist) : taggedSecondary;
       return {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
@@ -78536,6 +78577,10 @@ function handleGalleryBootstrapClick(event) {
   const link = event.target.closest('a[data-nav="1"]');
   if (link) {
     event.preventDefault();
+    // A series row opens its gallery from the Status page too, as an artist row does (its own handler above).
+    if (link.matches?.('[data-sidebar-series]') && (state.ui.scanPageReturnContext || state.ui.forceScanPageVisible)) {
+      abandonScanPageForNavigation();
+    }
     fetchAndRender(link.href, true);
   }
   return false;

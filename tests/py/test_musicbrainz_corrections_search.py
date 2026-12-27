@@ -45,6 +45,8 @@ def test_a_change_is_found_by_its_albums_artist_and_title_its_song_and_both_valu
     ("valecopper", ["Mira Vale", "Copper Hills"], False),  # a word never spans two names
     ("acdc", ["AC/DC"], True),
     ("deja", ["D\u00e9j\u00e0 Vu"], True),
+    ("reconfort", ["R\u00e9confort"], True),  # typed without the accent
+    ("R\u00c9CONF", ["Reconfort"], True),  # and typed with one the name does not have
     ("\u0431\u043e\u0438", ["\u0411\u043e\u0439"], False),  # only Latin accents fold
     # A Cyrillic title is found by a part of it, whatever the case typed.
     ("\u0424\u041e\u041d\u0410\u0420", ["\u0421\u0438\u043d\u0438\u0435 \u0444\u043e\u043d\u0430\u0440\u0438 \u0438 \u0432\u0435\u0442\u0435\u0440"], True),

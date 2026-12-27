@@ -2281,22 +2281,18 @@
 /* Auto submit bulks, then Write to files at the end; on a phone they take their own line, Write to files at the
    left edge and the switch at the right, right under the page header. */
 .edits-queue-output { display: inline-flex; flex: none; align-items: center; gap: 16px; }
-.edits-queue-selected-count { color: var(--muted); white-space: nowrap; }
-/* A phone pins exactly three lines: the search box (with the selection's count and its reset beside it, in small
-   type); the Approve / Undo pair and the view; Write to files and Auto submit bulks. The pair's buttons are the
-   controls' own items there, so the count can sit on the first line. */
+/* A phone pins exactly three lines: the search box and the view; the Approve / Undo pair (with a selection, its
+   count in the buttons and its reset beside them); Write to files and Auto submit bulks. The pair's line is the
+   buttons' alone, so a count of any length keeps to it. */
 #utility-modal.is-mobile-page .edits-queue-controls { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
 /* A phone's page has no insets of its own around the list: the surface is the controls' own box. */
 #utility-modal.is-mobile-page .edits-queue-controls::before { inset: 0; }
-#utility-modal.is-mobile-page .edits-queue-search { flex: 1 1 100%; max-width: none; }
-#utility-modal.is-mobile-page .edits-queue-controls:has(.edits-queue-selected-count) .edits-queue-search { flex-basis: calc(100% - 128px); }
+#utility-modal.is-mobile-page .edits-queue-search { flex: 1 1 calc(100% - 110px); max-width: none; }
 #utility-modal.is-mobile-page .edits-queue-top-actions { display: contents; }
-#utility-modal.is-mobile-page .edits-queue-selected-count { order: 1; font-size: .6875rem; }
-#utility-modal.is-mobile-page [data-edits-queue-clear-selection] { order: 1; }
-#utility-modal.is-mobile-page :is([data-edits-queue-top-action], [data-edits-queue-clear-applied]) { order: 2; }
+#utility-modal.is-mobile-page :is([data-edits-queue-top-action], [data-edits-queue-clear-applied], [data-edits-queue-clear-selection]) { order: 2; }
 /* Clear applied clears the whole queue, not a selection: with rows selected the line keeps to the selection's pair. */
-#utility-modal.is-mobile-page .edits-queue-controls:has(.edits-queue-selected-count) [data-edits-queue-clear-applied] { display: none; }
-#utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 3; margin-left: auto; }
+#utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection]) [data-edits-queue-clear-applied] { display: none; }
+#utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 1; margin-left: auto; }
 #utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; }
 #utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }

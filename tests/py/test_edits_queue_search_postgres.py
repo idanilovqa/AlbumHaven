@@ -114,3 +114,59 @@ def test_a_finished_file_change_keeps_the_search_text_of_its_queue_row(monkeypat
             "select search_text from library.replaced_file_changes where album_key = 'rel-cedar'").fetchone()
 
     assert kept["search_text"] == row["search_text"] == "amberline\nambercedar\ndontwander"
+
+
+def test_changes_stored_before_the_search_take_their_text_from_stored_values_in_batches_with_progress(monkeypatch):
+    """The one-time fill: no comparison, a batch of albums per transaction, a run row that says how far it is."""
+    from music_app.services import musicbrainz_corrections_search as search
+
+    setup_url, service = _searched(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = dict(connection.execute(
+            "select library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
+            " from library.local_album_musicbrainz_correction_rows where album_key = 'rel-cedar' and track_number = 1"
+            " and field = 'title'").fetchone())
+        connection.execute(replaced_files_postgres._START_CHANGE_SQL, {
+            **row, "kind": "one_file_split", "made": None, "run_id": str(uuid.uuid4()),
+            "old_file": json.dumps({"1": {"name": "One.ape", "state": "in_bin", "reason": None}})})
+        before = {stored["id"]: stored["search_text"] for stored in connection.execute(
+            "select id, search_text from library.local_album_musicbrainz_correction_rows").fetchall()}
+        # As a database stood before the search: no change has a text, and nothing has changed in the albums.
+        connection.execute("update library.local_album_musicbrainz_correction_rows set search_text = null")
+        connection.execute("update library.replaced_file_changes set search_text = null")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = 'search-text'")
+        signatures = connection.execute(
+            "select album_key, signature, computed_at from library.local_album_musicbrainz_corrections"
+            " order by album_key").fetchall()
+    assert _queue(service, "harbor")[0] == set(), "not found before the fill"
+
+    monkeypatch.setattr(search, "FILL_ALBUMS", 1)
+    monkeypatch.setattr(search, "FILL_FILE_CHANGES", 1)
+    progress = []
+    with isolatedPostgres._connect(setup_url) as connection:
+        while True:
+            more = search.fill_search_texts(connection)
+            runs = connection.execute(
+                "select total_albums, checked_albums, completed_at is not null as completed"
+                " from library.musicbrainz_correction_refresh_runs where reason = 'search-text'").fetchall()
+            progress.append([(run["checked_albums"], run["total_albums"], run["completed"]) for run in runs])
+            if not more:
+                break
+        after = {stored["id"]: stored["search_text"] for stored in connection.execute(
+            "select id, search_text from library.local_album_musicbrainz_correction_rows").fetchall()}
+        kept = connection.execute("select search_text from library.replaced_file_changes").fetchall()
+        unchanged = connection.execute(
+            "select album_key, signature, computed_at from library.local_album_musicbrainz_corrections"
+            " order by album_key").fetchall()
+        assert search.fill_search_texts(connection) is False, "a finished fill reads its two empty indexes and stops"
+        assert connection.execute("select count(*) as n from library.musicbrainz_correction_refresh_runs"
+                                  " where reason = 'search-text'").fetchone()["n"] == 1
+
+    albums = len({key for key in (stored["album_key"] for stored in unchanged)})
+    assert after == before, "each change has the text its comparison would store"
+    assert [change["search_text"] for change in kept] == ["amberline\nambercedar\ndontwander"]
+    assert list(map(dict, unchanged)) == list(map(dict, signatures)), "no album is compared again"
+    # The file change's batch first (no run yet), then an album a batch, then the pass that finds none left.
+    assert progress[0] == [] and progress[-1] == [(albums, albums, True)]
+    assert [step[0][0] for step in progress[1:-1]] == list(range(1, albums + 1))
+    assert _queue(service, "harbor")[0], "found once filled"

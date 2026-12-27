@@ -73,3 +73,118 @@ def search_patterns(query: object) -> list[str]:
     if words and max(map(len, words)) < QUERY_WORD_MIN:
         raise ValueError("The search needs a longer word.")
     return ["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]
+
+
+# The one-time fill of the changes stored before they kept a search text (0774). It reads only what is stored: a
+# change's own two values, its album's artist and title and its song's title, by their keys. Nothing is compared
+# again and nothing is asked of a remote service. A batch is FILL_ALBUMS albums of the queue, found by 0774's index of
+# the rows without a text, which empties as the fill goes; a library's run row (0456) says how far it is and, once
+# completed, that it is done.
+FILL_REASON = "search-text"
+FILL_ALBUMS = 25
+FILL_FILE_CHANGES = 200
+# A change's song as the album's tracks name it, by the change's disc and track.
+_NUMBERED_SONG_SQL = """(select tracks.title from library.local_tracks tracks
+       where {row}.track_number > 0 and tracks.album_id = local.id and tracks.track_number = {row}.track_number
+         and coalesce(tracks.disc_number, 0) in ({row}.disc_number, case when {row}.disc_number = 1 then 0 end)
+       order by tracks.id limit 1)"""
+_SONG_SQL = ("coalesce((select tracks.title from library.local_tracks tracks where tracks.id = correction.local_track_id), "
+             + _NUMBERED_SONG_SQL.format(row="correction") + ", '')")
+_OPEN_FILL_SQL = f"""
+    insert into library.musicbrainz_correction_refresh_runs (library_id, reason, total_albums, completed_at)
+    select libraries.id, '{FILL_REASON}', waiting.albums, case when waiting.albums = 0 then now() end
+    from library.libraries
+    cross join lateral (
+      select count(*) as albums from (
+        select distinct correction.album_key from library.local_album_musicbrainz_correction_rows correction
+        where correction.library_id = libraries.id and correction.search_text is null) album) waiting
+    where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
+                      where earlier.library_id = libraries.id and earlier.reason = '{FILL_REASON}');
+"""
+_UNFILLED_ROWS_SQL = f"""
+    with albums as (
+      select distinct correction.library_id, correction.album_key
+      from library.local_album_musicbrainz_correction_rows correction
+      where correction.search_text is null
+      order by correction.library_id, correction.album_key limit %(albums)s
+    )
+    select correction.id, correction.library_id, correction.album_key, correction.current_value,
+           correction.proposed_value, local.title as album_title, artists.name as artist_name,
+           {_SONG_SQL} as song
+    from albums
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = albums.library_id and correction.album_key = albums.album_key
+     and correction.search_text is null
+    join library.local_albums local
+      on local.library_id = correction.library_id and local.album_key = correction.album_key
+    left join library.local_artists artists on artists.id = local.artist_id;
+"""
+_FILL_ROWS_SQL = """
+    update library.local_album_musicbrainz_correction_rows correction
+    set search_text = filled.search_text
+    from jsonb_to_recordset(%(rows)s::jsonb) as filled(id bigint, search_text text)
+    where correction.id = filled.id and correction.search_text is null;
+"""
+_COUNT_FILL_SQL = f"""
+    update library.musicbrainz_correction_refresh_runs run
+    set checked_albums = least(run.total_albums, run.checked_albums + counted.albums)
+    from jsonb_to_recordset(%(counted)s::jsonb) as counted(library_id bigint, albums bigint)
+    where run.library_id = counted.library_id and run.reason = '{FILL_REASON}' and run.completed_at is null;
+"""
+_COMPLETE_FILL_SQL = f"""
+    update library.musicbrainz_correction_refresh_runs run
+    set checked_albums = run.total_albums, completed_at = now()
+    where run.reason = '{FILL_REASON}' and run.completed_at is null;
+"""
+# A finished split or conversion: its own values and its album's names; one whose album is gone is listed nowhere
+# and takes an empty text.
+_UNFILLED_FILE_CHANGES_SQL = f"""
+    select change.id, change.current_value, change.proposed_value, local.title as album_title,
+           artists.name as artist_name,
+           coalesce({_NUMBERED_SONG_SQL.format(row="change")}, '') as song
+    from library.replaced_file_changes change
+    left join library.local_albums local
+      on local.library_id = change.library_id and local.album_key = change.album_key
+    left join library.local_artists artists on artists.id = local.artist_id
+    where change.search_text is null
+    order by change.id limit %(limit)s;
+"""
+_FILL_FILE_CHANGES_SQL = """
+    update library.replaced_file_changes change
+    set search_text = filled.search_text
+    from jsonb_to_recordset(%(rows)s::jsonb) as filled(id bigint, search_text text)
+    where change.id = filled.id and change.search_text is null;
+"""
+
+
+def _stored_text(row: dict) -> str:
+    return search_text((row.get("artist_name"), row.get("album_title"), row.get("song"), row.get("current_value"),
+                        row.get("proposed_value")))
+
+
+def fill_search_texts(connection: object) -> bool:
+    """One batch of the one-time fill, in the caller's transaction; whether another batch is left.
+
+    The finished file changes go first, so a completed run means both tables are filled."""
+    import json
+
+    changes = [dict(row) for row in connection.execute(
+        _UNFILLED_FILE_CHANGES_SQL, {"limit": FILL_FILE_CHANGES}).fetchall()]
+    if changes:
+        connection.execute(_FILL_FILE_CHANGES_SQL, {"rows": json.dumps(
+            [{"id": row["id"], "search_text": _stored_text(row)} for row in changes])})
+        return True
+    connection.execute(_OPEN_FILL_SQL)
+    rows = [dict(row) for row in connection.execute(_UNFILLED_ROWS_SQL, {"albums": FILL_ALBUMS}).fetchall()]
+    if rows:
+        connection.execute(_FILL_ROWS_SQL, {"rows": json.dumps(
+            [{"id": row["id"], "search_text": _stored_text(row)} for row in rows])})
+        albums: dict[int, set[str]] = {}
+        for row in rows:
+            albums.setdefault(int(row["library_id"]), set()).add(str(row["album_key"]))
+        connection.execute(_COUNT_FILL_SQL, {"counted": json.dumps(
+            [{"library_id": library, "albums": len(keys)} for library, keys in sorted(albums.items())])})
+        if sum(map(len, albums.values())) >= FILL_ALBUMS:
+            return True
+    connection.execute(_COMPLETE_FILL_SQL)
+    return False

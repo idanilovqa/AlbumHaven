@@ -30,6 +30,9 @@ test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) =>
   }
 });
 
+// Album Details names the album as its header does: artist, album and year.
+const detailsTitle = (fixture) => `${fixture.artist} • ${fixture.album} • ${WRITE_UNDO_YEAR}`;
+
 test('FTC-MBID-031 a change written by Write to files leaves with Clear applied, and Undo from its Log History entry puts the old tag back in the file', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
   appBarActions,
   galleryActions,
@@ -83,7 +86,7 @@ test('FTC-MBID-031 a change written by Write to files leaves with Clear applied,
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: WRITE_UNDO_YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: fixture.album, trackTitles: [WRITTEN.released, KEPT.tagged] });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: [WRITTEN.released, KEPT.tagged] });
     await trackModalActions.close();
     expect(await readWriteUndoTitles(fixture), 'clearing writes nothing').toEqual([WRITTEN.released, KEPT.tagged]);
   });
@@ -108,6 +111,6 @@ test('FTC-MBID-031 a change written by Write to files leaves with Clear applied,
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: WRITE_UNDO_YEAR });
-    await trackModalActions.waitForExactAlbumDetails({ title: fixture.album, trackTitles: tagged });
+    await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: tagged });
   });
 });

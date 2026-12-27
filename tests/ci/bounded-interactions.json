@@ -7395,7 +7395,7 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds",
-      "action": "An open Edits Queue kind the opening left out comes into view: its first page is read once and drawn in its own place",
+      "action": "The open Edits Queue kinds the opening left out fill in by themselves: one read on its way at most, in the order shown, a kind in view first; a read is one section's first page of one kind (50 albums at most), so the chain is at most one read per kind and section, whatever the queue holds, and it ends when the Edits Queue is left",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds:observer:IntersectionObserver"
       ],
@@ -7423,7 +7423,7 @@
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-corrections.test.js",
-      "testIdentity": "bounded interaction: a kind coming into view reads its first page once and draws only its own place, however many rows the queue lists",
+      "testIdentity": "bounded interaction: the background read of a kind draws only its own place and is the only read on its way, however many rows the queue lists",
       "performanceTargets": [],
       "rollback": "Read every open kind's first page with the opening again (edits_queue_sections without _first_screen_kinds) and remove watchEditsQueueUnreadKinds; this entry is removed with it."
     },

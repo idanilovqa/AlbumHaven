@@ -1843,7 +1843,7 @@ class PostgresScanCacheAdapter:
 
     def persist_ordered_cover_selection(
         self, *, track_paths, album_root, expected_album_id, expected_revision,
-        mutation_id, references, commit_guard=None, downloads=None,
+        mutation_id, references, commit_guard=None, downloads=None, settle_written=None,
     ):
         from music_app.services.ordered_cover_selection import (
             prepare_selection, primary_cover_revision, primary_projection, validate_save_request,
@@ -1912,7 +1912,7 @@ class PostgresScanCacheAdapter:
             include_cover_candidates=any(item.get("kind") == "remote" for item in references),
             ordered_reference_save=True, check_scope=refuse_the_second_artboxs_picture,
             validate_cover_roots=bool(downloads) or any(item.get("kind") == "local" for item in references),
-            commit_guard=guard if commit_guard else None,
+            commit_guard=guard if commit_guard else None, settle_written=settle_written,
         )
         return result["value"]
 
@@ -1921,13 +1921,15 @@ class PostgresScanCacheAdapter:
         affected_paths=(), selection_options=None, allow_ordered_selection=False,
         expected_inventory_mutation_revision=None, expected_album_id=None,
         commit_guard=None, reserve_variant_bytes=None, include_cover_candidates=False,
-        ordered_reference_save=False, validate_cover_roots=False, check_scope=None,
+        ordered_reference_save=False, validate_cover_roots=False, check_scope=None, settle_written=None,
     ) -> dict[str, object]:
         """Own one connection from source locks through compensation or commit.
 
         `source_paths` declares all read/selected local sources; `affected_paths`
         declares files replaced or removed. Ordered metadata is rejected unless
         explicitly allowed for a non-primary effect such as unrelated deletion.
+        `settle_written` is (source paths this save wrote, callback): under the locks the callback puts a
+        file back that an automatic write replaced meanwhile. Only those files may have changed while waiting.
         No callback may acquire another DB transaction or folder lock. A runtime
         guard receives only commit + the completed effect, never media work.
         """
@@ -1951,18 +1953,23 @@ class PostgresScanCacheAdapter:
                 affected = (*affected, reserved_path)
         declared = tuple(dict.fromkeys(Path(path) for path in (*source_paths, *affected)))
         identities = {path: cover_source_keys(path) for path in declared}
-        keys = sorted(set().union(*identities.values())) if identities else []
+        written_paths, settle = settle_written or ((), None)
+        written_paths = {Path(path) for path in written_paths} & identities.keys()
         # The album folder lock comes first, then the database locks, in the same order as every other cover
         # writer, so two writers can never wait on each other.
         def locked():
             with self._connect_to_database() as connection:
                 connection.execute(_bounded_cover_mutation_inventory_lock_sql())
                 _ensure_bootstrap_context(connection)
-                for key in keys:
+                identities.update({path: cover_source_keys(path) for path in written_paths})
+                for key in sorted(set().union(*identities.values())):
                     connection.execute(
                         "select pg_advisory_xact_lock(hashtextextended(%(source_key)s, 0));",
                         {"source_key": "album-haven:cover-source:" + key},
                     )
+                if settle is not None:
+                    settle(connection)
+                    identities.update({path: cover_source_keys(path) for path in written_paths})
                 if any(cover_source_keys(path) != identity for path, identity in identities.items()):
                     raise OrderedCoverSelectionConflict("An image source changed while waiting. Reload and retry.")
                 row = _first_row(connection.execute(

@@ -24,12 +24,13 @@ export async function samplePresses(page, { count = PRESS_SAMPLE_COUNT, interval
   await new Promise((resolve) => {
     const timer = setInterval(() => {
       const sentAt = performance.now();
+      const at = new Date().toISOString();
       pending.push(
         page.request.get(request.target, request.options)
           .then(async (response) => {
             await response.body();
             if (!response.ok()) throw new Error(`GET ${PRESS_SAMPLE_PATH} answered ${response.status()}.`);
-            return { ms: performance.now() - sentAt };
+            return { at, ms: performance.now() - sentAt };
           })
           // Held until every read has settled, then thrown below: a failure must not go unhandled meanwhile.
           .then((sample) => sample, (error) => ({ error })),
@@ -49,5 +50,7 @@ export async function samplePresses(page, { count = PRESS_SAMPLE_COUNT, interval
     p50Ms: percentile(sorted, 0.5),
     p95Ms: percentile(sorted, 0.95),
     maxMs: sorted[sorted.length - 1],
+    // Each read's sending time and duration, to find what the server's log says of the same moment.
+    timeline: samples.map(({ at, ms }) => [at, Math.round(ms * 10) / 10]),
   };
 }

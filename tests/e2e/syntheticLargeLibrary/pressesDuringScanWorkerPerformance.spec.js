@@ -71,6 +71,7 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
       pressP50Ms: presses.p50Ms,
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
+      pressTimeline: presses.timeline,
       laterPresses: presses.later,
       pressP95LimitMs: PRESS_P95_LIMIT_MS,
       pressMaxLimitMs: PRESS_MAX_LIMIT_MS,

@@ -38,6 +38,9 @@ test('samplePresses sends a bounded number of signed-in reads and reports their 
     && request.options.headers.Cookie === '__Host-album_haven_session=session'
   )));
   assert.ok(presses.p50Ms <= presses.p95Ms && presses.p95Ms <= presses.maxMs);
+  assert.equal(presses.timeline.length, 20);
+  assert.equal(presses.timeline[6][1], presses.maxMs, 'the slow read keeps its place and its time');
+  assert.ok(Date.parse(presses.timeline[0][0]) <= Date.parse(presses.timeline[19][0]));
   assert.ok(presses.maxMs >= 35, `the one slow read is the maximum, got ${presses.maxMs}`);
   assert.ok(presses.p50Ms < 35, `the median is a fast read, got ${presses.p50Ms}`);
 });

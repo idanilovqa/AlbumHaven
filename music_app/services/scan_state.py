@@ -8,6 +8,7 @@ from threading import Lock
 from typing import Callable
 
 from music_app.services.app_logging import log_app_event
+from music_app.services.gc_policy import without_full_passes
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_indexing import (
@@ -453,7 +454,8 @@ def refresh_library_state(
         snapshot_started_at = time.perf_counter()
         try:
             # A scan cancelled during this read (a Cancel, a stopping worker) leaves it between two pages.
-            with stoppable_snapshot_read(lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
+            with without_full_passes(), stoppable_snapshot_read(
+                    lambda: int(library_state.get("scan_generation") or 0) != scan_generation):
                 file_cache, disk_last_scan, disk_relation_views, disk_relations_last_built, disk_error = (
                     scan_cache_adapter.load_snapshot(root_identity))
         except ScanCacheReadStopped:
@@ -476,7 +478,8 @@ def refresh_library_state(
 
     if file_cache and (not existing_cache or published_since_load or disk_last_scan > last_scan):
         albums_started_at = time.perf_counter()
-        rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
+        with without_full_passes():
+            rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
         logger.info("Library scan cache grouped album_count=%d elapsed_ms=%.1f", len(rebuilt_albums),
                     (time.perf_counter() - albums_started_at) * 1000)
         previous_album_keys = album_key_snapshot(rebuilt_albums)

@@ -65,6 +65,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       pressP50Ms: presses.p50Ms,
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
+      pressTimeline: presses.timeline,
       laterPresses: presses.later,
     });
     const pressTimings = { pressP50Ms: presses.p50Ms, pressP95Ms: presses.p95Ms, pressMaxMs: presses.maxMs };

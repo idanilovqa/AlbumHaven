@@ -1079,6 +1079,45 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
     foreground_requests.pause()  # the question is asked only during that read
 
 
+def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_library(
+    runtime_config, runtime_logger, library_state, monkeypatch,
+):
+    """Such a pass walks everything loaded so far and stops every request for that long."""
+    import gc
+
+    usual, during = gc.get_threshold()[2], {}
+
+    class StoredLibrary:
+        backend = "fake"
+
+        def load_snapshot(self, _root_identity):
+            during["load"] = gc.get_threshold()[2]
+            return {"/music/a.mp3": {"path": "/music/a.mp3"}}, 1.0, {}, 0.0, None
+
+    def grouped(_file_cache, _separate_release_keys):
+        during["grouping"] = gc.get_threshold()[2]
+        library_state["scan_generation"] += 1  # cancelled here: the rest of the scan is not this test's
+        return []
+
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
+    monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: StoredLibrary())
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", grouped)
+    try:
+        scan_state.refresh_library_state(
+            library_state, config=runtime_config, logger=runtime_logger, force=False, cache_lock=scan_state.Lock(),
+            scan_music_incremental=lambda **_kwargs: pytest.fail("a cancelled scan walks nothing"),
+            refresh_relation_views=lambda **_kwargs: None,
+            start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+            start_background_cover_refresh=lambda **_: None,
+        )
+    finally:
+        gc.unfreeze()
+
+    assert during["load"] > 1_000 * usual and during["grouping"] > 1_000 * usual, during
+    assert gc.get_threshold()[2] == usual
+
+
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):
     class FakePsycopg:
         def connect(self):

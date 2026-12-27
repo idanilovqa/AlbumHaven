@@ -16,6 +16,7 @@ from music_app.services.relation_projection_builder import (
     _normalize_key, build_component_relation_views, build_postgres_relation_views, serialized_family_key,
 )
 from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.keyset_pages import pages_by_key
 from music_app.services.relation_projection_postgres import _first_row
 
 _LIST_KEYS = {'artists': None, 'artists_sidebar': 'artist', 'sidebar_families': 'family'}
@@ -171,40 +172,84 @@ _ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key t
                   'connection_keys text[]', 'low_value_keys text[]')
 
 
-def _diff_publication_sql(table, columns, key):
-    """One statement that makes the library's rows of ``table`` equal the desired rows (U6.3b): it deletes the
-    stored rows whose key is not desired and writes only the desired rows that differ from the stored ones.
-    Unchanged rows are filtered out before ``on conflict``, which would lock (and log) them even when an
-    update ``where`` refuses them."""
-    names = [column.split()[0] for column in columns]
-    compared = [name for name in names if name not in key]
-    same_key = ' and '.join(f'stored.{name}=desired.{name}' for name in key)
-    return f"""with desired as (
-          select * from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(columns)})),
-        removed as (
-          delete from {table} stored where stored.library_id=%(library_id)s
-            and not exists (select 1 from desired where {same_key})
-          returning 1),
-        written as (
-          insert into {table} (library_id,{','.join(names)})
-          select %(library_id)s,{','.join('desired.' + name for name in names)} from desired
-          where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s and {same_key}
-            and ({','.join('stored.' + name for name in compared)})
-              is not distinct from ({','.join('desired.' + name for name in compared)}))
-          on conflict (library_id,{','.join(key)}) do update
-            set {','.join(f'{name}=excluded.{name}' for name in compared)}
-          returning 1)
-        select (select count(*) from removed) + (select count(*) from written) as changed"""
+# A full publication reads and writes its tables in pages of at most this many rows and characters. As one parameter,
+# the facts of a large library took one statement of 4 s, and requests beside it waited up to 1.4 s.
+_PAGE_ROWS = 500
+_PAGE_CHARACTERS = 256 * 1024
+
+
+def _json_pages(records):
+    """``records`` as JSON arrays, one per page. A record larger than a page is a page of its own."""
+    texts, characters = [], 0
+    for record in foreground_requests.giving_way(records):
+        text = json.dumps(record)
+        if texts and (len(texts) >= _PAGE_ROWS or characters + len(text) > _PAGE_CHARACTERS):
+            yield '[' + ','.join(texts) + ']'
+            texts, characters = [], 0
+        texts.append(text)
+        characters += len(text)
+    if texts:
+        yield '[' + ','.join(texts) + ']'
+
+
+def _delete_undesired_rows(connection, table, key, library_id, desired):
+    """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order."""
+    names = ','.join(name for name, _type in key)
+    wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
+    undesired = []
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS):
+        foreground_requests.give_way()
+        stored = (tuple(row[name] for name, _type in key) for row in page)
+        undesired += [row_key for row_key in stored if row_key not in wanted]
+    for start in range(0, len(undesired), _PAGE_ROWS):
+        columns = zip(*undesired[start:start + _PAGE_ROWS])
+        connection.execute(f"""delete from {table} stored
+            using unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})
+            where stored.library_id=%(library_id)s
+              and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)}""",
+            {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}})
+
+
+def _write_changed_rows_sql(table, columns, key):
+    """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them."""
+    names = [name for name, _type in columns]
+    key_names = [name for name, _type in key]
+    compared = [name for name in names if name not in key_names]
+    return f"""insert into {table} (library_id,{','.join(names)})
+        select %(library_id)s,{','.join('desired.' + name for name in names)}
+        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)})
+        where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s
+          and {' and '.join(f'stored.{name}=desired.{name}' for name in key_names)}
+          and ({','.join('stored.' + name for name in compared)})
+            is not distinct from ({','.join('desired.' + name for name in compared)}))
+        on conflict (library_id,{','.join(key_names)}) do update
+          set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
+
+
+def _write_table_diff(connection, table, columns, key, library_id, records):
+    """Make the library's rows of ``table`` equal ``records``: delete the rows no record names, then write only the
+    records that differ from the stored rows, a page at a time in the caller's transaction."""
+    _delete_undesired_rows(connection, table, key, library_id, records)
+    write = _write_changed_rows_sql(table, columns, key)
+    for rows in _json_pages(records):
+        connection.execute(write, {'library_id': library_id, 'rows': rows})
+
+
+_FACT_KEY = (('album_id', 'bigint'),)
+_FACT_COLUMNS = (*_FACT_KEY, ('album_key', 'text'), ('source_rows', 'jsonb'), ('connection_keys', 'text[]'),
+                 ('low_value_keys', 'text[]'), ('low_value_artists', 'jsonb'))
+_ENTRY_KEY = (('section', 'text'), ('entry_key', 'text'))
+_ENTRY_COLUMNS = (*_ENTRY_KEY, ('payload', 'jsonb'), ('sort_key', 'text'), ('artist_names', 'text[]'),
+                  ('connection_keys', 'text[]'), ('low_value_keys', 'text[]'))
 
 
 def _write_facts_diff(connection, library_id, records):
-    connection.execute(_diff_publication_sql('library.local_relation_album_facts', _FACT_COLUMNS, ('album_id',)),
-                       {'library_id': library_id, 'rows': _jsonb(records)})
+    _write_table_diff(connection, 'library.local_relation_album_facts', _FACT_COLUMNS, _FACT_KEY, library_id, records)
 
 
 def _write_entries_diff(connection, library_id, entries, *, compatibility=False):
-    connection.execute(_diff_publication_sql(_entry_table(compatibility), _ENTRY_COLUMNS, ('section', 'entry_key')),
-                       {'library_id': library_id, 'rows': _jsonb(entries)})
+    _write_table_diff(connection, _entry_table(compatibility), _ENTRY_COLUMNS, _ENTRY_KEY, library_id, entries)
 
 
 def replace_scoped_relation_projection(connection, rows, views, *, metadata, relations_last_built=None):

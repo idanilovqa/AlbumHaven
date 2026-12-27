@@ -39,6 +39,7 @@
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
     "music_app/services/relation_projection_postgres.py",
+    "music_app/services/keyset_pages.py",
     "music_app/services/gallery_projection_postgres.py",
     "music_app/routes/api_read_asgi_routes.py",
     "music_app/routes/web_asgi.py",
@@ -195,6 +196,7 @@
         "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
         "music_app/services/gallery_artist_tree.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py"
       ],
       "targets": [
@@ -257,6 +259,7 @@
         "migrations/postgres/0314_index_auto_removal_touch_lookups.sql",
         "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
         "music_app/services/relation_projection_postgres.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/local_cover_inventory.py",
         "music_app/services/cover_state.py",
@@ -644,6 +647,7 @@
         "music_app/services/state.py",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/relation_reconciliation.py",
+        "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/problematic_index.py",
         "music_app/services/loose_track_store.py",

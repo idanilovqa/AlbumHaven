@@ -443,13 +443,15 @@ for (const width of [1440, 390]) {
       expect(kinds.at(-1)).toBe('more');
     }
     expect(expectOneCentrePerLine(items)).toHaveLength(1);
-    // The edition is a secondary label: not the type label's colour or outline, and not a genre's gold.
+    // The edition is a secondary label: the type label's accent with a fainter outline and dimmed text; not a genre's gold.
     const look = (selector) => page.locator(selector).first().evaluate((node) => {
       const style = getComputedStyle(node); return { color: style.color, border: style.borderTopColor }; });
     const [type, edition, genre] = [await look('.album-details-header__release-type'), await look('.album-details-header__tag'), await look('.album-details-header__genres .ui-metadata-pill--genre')];
     expect(edition.color).not.toBe(type.color);
     expect(edition.border).not.toBe(type.border);
     expect(edition.color).not.toBe(genre.color);
+    const alpha = (value) => { const parts = value.match(/[\d.]+/g).map(Number); return parts.length > 3 ? parts[3] : 1; };
+    expect(alpha(edition.border), 'a fainter outline than the type label').toBeLessThan(alpha(type.border));
     await page.evaluate(() => document.querySelector('.album-details-header__tag').insertAdjacentHTML('afterend', '<span class="album-details-header__tag album-details-header__tag--missing">Missing</span>'));
     expect((await look('.album-details-header__tag--missing')).color, 'Missing keeps its warning colour').not.toBe(edition.color);
   });

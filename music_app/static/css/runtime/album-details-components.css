@@ -21,9 +21,9 @@
 .album-details-header__secondary { min-width: 0; }
 .album-details-header__release-type { flex: none; }
 .album-details-header__tag { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The edition is a secondary label: a neutral outline and the plain text colour, quieter than the type label. This
-   one rule is its whole look. */
-.album-details-header__tag:not(.album-details-header__tag--missing) { border-color: var(--appearance-line, var(--border, #526173)); color: var(--appearance-ink, var(--text)); font-weight: 600; }
+/* The edition is a secondary label: the type label's accent, dimmed in its outline and its text. This one rule is
+   its whole look; another colour is another --album-details-tag-accent here. */
+.album-details-header__tag:not(.album-details-header__tag--missing) { border-color: color-mix(in srgb, var(--album-details-tag-accent) 24%, transparent); color: color-mix(in srgb, var(--album-details-tag-accent) 62%, var(--panel, #141414)); font-weight: 600; }
 .album-details-header .album-details-header__genres { flex-shrink: 1000; min-width: 6rem; }
 /* The artist's romanized name: desktop shows only its hover text; phones show this line (J3). */
 .album-details-header .album-details-header__romanized { display: none; color: var(--muted); }

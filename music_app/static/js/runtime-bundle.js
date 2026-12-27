@@ -73561,6 +73561,15 @@ function playerShownArtist(track) {
   return albumTrackShownArtist(track, typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot);
 }
 
+// The title and album a playing track is named by, as Album Details names them: the track's and the album's
+// applied corrections in place of their tags. Display only, like the artist.
+function playerShownNames(track) {
+  const album = typeof state === 'undefined' ? null : state.player?.playbackQueue?.albumSnapshot;
+  const albumTrack = Array.isArray(album?.tracks) ? album.tracks.find((item) => item?.path === track?.path) : null;
+  return { title: albumTrack?.display_title || track?.title || '',
+    album: (albumTrack && album.display_title) || track?.album || '' };
+}
+
 function renderGlobalPlayerMetadata(els, track) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   const setText = (row, text) => {
@@ -73573,11 +73582,12 @@ function renderGlobalPlayerMetadata(els, track) {
     els.artist.hidden = !mobile || !track;
     setText(els.artist, playerShownArtist(track));
   }
-  const parts = (mobile ? [track?.title] : [playerShownArtist(track), track?.title]).filter(Boolean);
-  setText(els.title, parts.length ? `${parts.join(' - ')}${!mobile && track?.album ? ' /' : ''}` : '');
+  const shown = playerShownNames(track);
+  const parts = (mobile ? [shown.title] : [playerShownArtist(track), shown.title]).filter(Boolean);
+  setText(els.title, parts.length ? `${parts.join(' - ')}${!mobile && shown.album ? ' /' : ''}` : '');
   if (els.albumLink) {
-    setText(els.albumLink, track?.album || '');
-    els.albumLink.hidden = !track?.album;
+    setText(els.albumLink, shown.album);
+    els.albumLink.hidden = !shown.album;
   }
   syncGlobalPlayerMetadataMotion(els, mobile);
 }

@@ -175,6 +175,7 @@ def test_changes_stored_before_the_search_take_their_text_from_stored_values_in_
 
 def test_the_fill_steps_aside_for_a_request_before_every_batch_and_a_new_library_has_nothing_to_walk(monkeypatch):
     from music_app.services import foreground_requests, musicbrainz_corrections_search as search
+    from music_app.services.musicbrainz_corrections_postgres import _LOCK_SQL
 
     setup_url, service = _searched(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
@@ -189,7 +190,15 @@ def test_the_fill_steps_aside_for_a_request_before_every_batch_and_a_new_library
                                     " from library.local_album_musicbrainz_correction_rows").fetchone()["n"]
     monkeypatch.setattr(search, "FILL_ALBUMS", 1)
     steps = []
-    monkeypatch.setattr(foreground_requests, "step_aside", lambda: steps.append("aside"))
+
+    def step_aside():
+        # A request that came during the last batch has the corrections lock at once: it waited for that batch alone.
+        with isolatedPostgres._connect(setup_url) as request, request.transaction():
+            request.execute("set local lock_timeout = '1ms'")
+            request.execute(_LOCK_SQL)
+        steps.append("aside")
+
+    monkeypatch.setattr(foreground_requests, "step_aside", step_aside)
     batches = search.fill_search_texts
     monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres.fill_search_texts",
                         lambda connection, **options: steps.append("batch") or batches(connection, **options))

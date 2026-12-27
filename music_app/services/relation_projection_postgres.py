@@ -767,7 +767,7 @@ def _ensure_relation_projection_ready(
                 with _cancel_active_connection_on_request(connection, cancel_requested):
                     # Inventory writers lock library metadata before replacing family
                     # rows. Join that publication order only after source building.
-                    connection.execute(inventory_publication_advisory_lock_sql())
+                    connection.execute(inventory_publication_advisory_lock_sql(caller="relation_rebuild"))
                     connection.execute(relation_projection_advisory_lock_sql())
                     locked_snapshot_row = _first_row(connection.execute(_load_scan_cache_sql()))
                     locked_scan_cache = _scan_cache_from_row(locked_snapshot_row)
@@ -1839,9 +1839,22 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
     return sql
 
 
-def inventory_publication_advisory_lock_sql(*, shared: bool = False) -> str:
+# Who takes the inventory publication lock. The word stands in the statement's text, so a wait in the server's log says
+# who waited; a caller that gives no name is logged as "unnamed", never as another.
+INVENTORY_LOCK_CALLERS = (
+    "unnamed", "album_move", "album_separation", "copy_label_pass", "cover_write", "credit_repair", "cue",
+    "duplicate_removal", "entry_update", "gallery_catch_up", "maintenance", "missing_album_removal",
+    "missing_album_rescan", "missing_marks", "musicbrainz_file", "musicbrainz_one_file", "part_carry_over",
+    "publication_wait", "quick_scan", "reconciliation", "regroup_backfill", "relation_rebuild", "relation_replay",
+    "relation_upgrade", "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
+)
+
+
+def inventory_publication_advisory_lock_sql(*, shared: bool = False, caller: str = "unnamed") -> str:
+    if caller not in INVENTORY_LOCK_CALLERS:
+        raise ValueError("Unknown caller of the inventory publication lock.")
     lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
-    return f"select {lock}(hashtext('album-haven:local-inventory-publication'));"
+    return f"select {lock}(hashtext('album-haven:local-inventory-publication')) /* {caller} */;"
 
 
 def relation_projection_advisory_lock_sql() -> str:

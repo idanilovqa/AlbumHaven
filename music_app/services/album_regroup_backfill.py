@@ -171,12 +171,12 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
         _CONTEXT, _first_row, publish_affected_relation_projection)
 
     refresh = refresh or refresh_album_separation_parts
-    publish = publish or publish_affected_relation_projection
+    publish_relations = publish or publish_affected_relation_projection
     queue = queue or queue_matching
     now = now or (lambda: datetime.now(timezone.utc))
     changed_total = 0
     while True:
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="regroup_backfill"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if context is None:
@@ -203,7 +203,7 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
         if changed:
             albums = connection.execute(_CHANGED_ALBUMS_SQL, {"library_id": library_id,
                                                               "album_keys": list(changed)}).fetchall()
-            publish(connection, album_ids=sorted(int(album["id"]) for album in albums), album_keys=list(changed),
+            publish_relations(connection, album_ids=sorted(int(album["id"]) for album in albums), album_keys=list(changed),
                     reason=REASON, config=config, context=context)
             queue(connection, library_id, albums, now())
             changed_total += len(changed)

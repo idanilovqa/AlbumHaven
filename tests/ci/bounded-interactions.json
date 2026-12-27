@@ -25051,7 +25051,25 @@
         "BI-14"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "filesystem_enumerations": 0,
+        "stat_calls": 61,
+        "open_calls": 0,
+        "media_parses": 0,
+        "sql_statements": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_media_path_bounded_contracts.py::test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "testIdentity": "test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count",
+      "rollback": "Revert the recovery that leaves files alone whose tag write broke off, with its contract."
     },
     {
       "id": "py:services/tag_edit_recovery.py#reconcile_unfinished_tag_edit_intents_on_startup",

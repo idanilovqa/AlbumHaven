@@ -191,7 +191,7 @@ def retire_batch(connection: Any, *, limit: int | None = None) -> dict[str, obje
     Refuses while a tag edit is between its file writes and its save, as the script does."""
     limit = limit or BATCH_SIZE
     with connection.transaction():
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="maintenance"))
         connection.execute(_START_SQL)
         state = connection.execute(_STATE_SQL + " for update").fetchone()
         if state is None or state["completed_at"] is not None:

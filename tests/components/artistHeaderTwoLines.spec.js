@@ -58,7 +58,7 @@ async function mount(page, width, profile) {
   await page.setViewportSize({ width, height: 700 });
   await page.setContent(`<!doctype html><html data-client-profile="${profile}"><body><div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface"></main></div></body></html>`);
   for (const file of STYLES) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  for (const content of [...SCRIPTS, `window.headerDots = ${headerDots};`]) await page.addScriptTag({ content });
+  for (const content of ["window.resolveViewAlbumTop = () => '';", ...SCRIPTS, `window.headerDots = ${headerDots};`]) await page.addScriptTag({ content });
 }
 
 async function header(page, { width, buttons, artist, addLater = 0 }) {

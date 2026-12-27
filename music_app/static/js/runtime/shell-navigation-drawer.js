@@ -585,7 +585,9 @@ function handleLibraryNavigationClick(event) {
       setMobileLibraryModeRailVisible(true);
       if (Number(event.detail || 0) > 0) modeButton.blur?.();
     }
-    void setLibraryNavigationMode(modeButton.getAttribute('data-library-navigation-mode'));
+    // The phone's menu button on a playlist or an Album Top opens the tree that list is in.
+    const shown = modeButton.getAttribute('data-toggle-artists-drawer') ? libraryNavigationModeForMainPanel() : '';
+    void setLibraryNavigationMode(Object.hasOwn(SAVED_LIST_KINDS, shown) ? shown : modeButton.getAttribute('data-library-navigation-mode'));
     return true;
   }
   if (handleSavedListClick(event)) return true;

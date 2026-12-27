@@ -196,16 +196,20 @@ def test_loose_tracks_is_a_side_panel_mode_with_its_own_collections_tree(render)
     # Artists tree and Custom Collections, whose tree (drawn by the client) holds Loose Tracks.
     rail = shell.one(**{"aria-label": "Library views"})
     modes = rail.find_all(**{"data-library-navigation-mode": None})
-    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == ["artists", "custom-collections"]
-    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false"]
+    assert [mode.attrs["data-library-navigation-mode"] for mode in modes] == [
+        "artists", "custom-collections", "playlists", "album-tops",
+    ]
+    assert [mode.attrs["aria-pressed"] for mode in modes] == ["true", "false", "false", "false"]
     artists = shell.one(id="sidebar-list")
     assert artists.attrs["data-navigation-tree"] == "artists"
     assert artists.find_all(**{"data-open-non-album-tracks": None}) == []
     compact = shell.one(id="shell-navigation-compact")
     buttons = compact.find_all("button")
     assert buttons[0].attrs["id"] == "artist-tree-navigation-button"
-    assert buttons[1].attrs["data-library-navigation-mode"] == "custom-collections"
-    assert "disabled" not in buttons[1].attrs
+    assert [button.attrs["data-library-navigation-mode"] for button in buttons[1:]] == [
+        "custom-collections", "playlists", "album-tops",
+    ]
+    assert not any("disabled" in button.attrs for button in buttons[1:])
 
 
 def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):

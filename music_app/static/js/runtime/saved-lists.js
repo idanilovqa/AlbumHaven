@@ -21,7 +21,9 @@ async function requestSavedLists(url, { method = 'GET', json, body } = {}) {
     ...(json ? { body: JSON.stringify(json) } : body ? { body } : {}),
   });
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok || answer.ok === false) throw new Error(answer.error || 'This could not be done. Please try again.');
+  if (!response.ok || answer.ok === false) {
+    throw Object.assign(new Error(answer.error || 'This could not be done. Please try again.'), { gone: response.status === 404 });
+  }
   return answer;
 }
 
@@ -140,14 +142,26 @@ function playlistPageTitle(pageKey) {
   return openPlaylist(pageKey)?.title || savedLists.titles[playlistPageRef(pageKey)] || 'Playlist';
 }
 
+// The phone's page header takes the place of the playlist's own.
+function syncMobilePlaylistEditButton(header, page) {
+  const shown = page?.kind === 'non-album' && Boolean(openPlaylist(page.collectionName));
+  const actions = header.querySelector('[data-playlist-actions]');
+  if (!shown) actions?.remove();
+  else if (!actions) {
+    header.insertAdjacentHTML('beforeend', `<div class="gallery-bar__actions" data-playlist-actions>${savedListEditButtonHtml('playlists', 'gallery-action-button')}</div>`);
+  }
+}
+
+let playlistReads = 0;
 async function loadPlaylistPage(pageKey, { more = false } = {}) {
   const ref = playlistPageRef(pageKey);
   const held = openPlaylist(pageKey);
   const after = more ? held?.after : 0;
   if (more && !after) return [];
+  const read = more ? playlistReads : ++playlistReads;
   const answer = await requestSavedLists(`/playlists/${encodeURIComponent(ref)}/songs?after=${after || 0}`);
   // Another playlist was opened, or this one was read again, while the page was on its way.
-  if (more && openPlaylist(pageKey) !== held) return [];
+  if (read !== playlistReads || (more && openPlaylist(pageKey) !== held)) return [];
   const rows = answer.library_non_album_tracks || [];
   savedLists.playlist = more
     ? Object.assign(held, { rows: held.rows.concat(rows), after: answer.after })
@@ -191,7 +205,8 @@ function refreshSavedLists(mode) {
     return;
   }
   if (mode === 'playlists') {
-    void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage).catch(() => closeNonAlbumModal());
+    void loadPlaylistPage(state.ui.nonAlbumCollectionName).then(refreshOpenLooseTracksPage)
+      .catch((error) => { if (error.gone) closeNonAlbumModal(); });
   } else void showAlbumTopGallery({ selected_album_top: ref }, false);
 }
 
@@ -234,6 +249,8 @@ function openSavedListDialog(mode, saved = null) {
   let files = null;
   let remove = false;
   let extra = null;
+  // The list this dialog works on: a new one is made once, also when adding its entries has to be tried again.
+  let list = saved;
   const finished = showAppFormDialog({
     title: `${saved ? 'Edit' : 'New'} ${name}`,
     submitLabel: saved ? 'Save' : 'Create',
@@ -289,9 +306,8 @@ function openSavedListDialog(mode, saved = null) {
     onClose() { clearTimeout(timer); generation += 1; extra?.remove(); },
     async onSubmit(content) {
       const title = content.querySelector('[data-saved-list-title]').value;
-      let list = saved;
-      if (!saved) ({ list } = await changeSavedList(mode, 'POST', '', { title }));
-      else if (title.trim() !== saved.title) await changeSavedList(mode, 'PATCH', saved.ref, { title });
+      if (!list) ({ list } = await changeSavedList(mode, 'POST', '', { title }));
+      else if (title.trim() !== list.title) await changeSavedList(mode, 'PATCH', list.ref, { title });
       const added = [...chosen.keys()].filter((id) => !held.has(id));
       const dropped = [...held].filter((id) => !chosen.has(id));
       if (dropped.length) await changeSavedList(mode, 'DELETE', `${list.ref}/items`, { [ids]: dropped });
@@ -299,10 +315,14 @@ function openSavedListDialog(mode, saved = null) {
       return list;
     },
   });
-  return finished.then(async (list) => {
+  return finished.then(async (done) => {
     if (files) return openPlaylistImport(files);
     if (remove) return deleteSavedList(mode, saved);
-    if (!list) return null;
+    if (!done) {
+      // Closed after its entries could not be added: the made list is there.
+      if (list && !saved) refreshSavedLists(mode);
+      return null;
+    }
     if (saved) {
       refreshSavedLists(mode);
     } else {

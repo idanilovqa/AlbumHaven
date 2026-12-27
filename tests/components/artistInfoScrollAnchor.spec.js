@@ -59,6 +59,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.getAlbumRequestKey = album => album.key;
     window.getAlbumPathSignature = album => album.key;
     window.resolveGalleryRendererMode = () => 'cards';
+    window.resolveViewAlbumTop = () => '';
     window.getGalleryArtistMusicBrainzStatus = () => ({ problem: '', state: '' });
     window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
     window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);

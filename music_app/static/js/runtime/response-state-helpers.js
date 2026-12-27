@@ -895,10 +895,8 @@ function resolveMainGalleryCategorySelection(fallbackCategories = null) {
 function resolveRuntimeAlbumTopFields(source, base) {
   const owns = (key) => Object.prototype.hasOwnProperty.call(source, key);
   const from = owns('selected_album_top') ? source : ['artist_groups', 'selected_artist', 'query'].some(owns) ? {} : base;
-  return {
-    selected_album_top: normalizeRuntimeString(from.selected_album_top, ''),
-    album_top: isRuntimePlainObject(from.album_top) ? { ...from.album_top } : null,
-  };
+  const selected = normalizeRuntimeString(from.selected_album_top, '');
+  return selected ? { selected_album_top: selected, album_top: isRuntimePlainObject(from.album_top) ? { ...from.album_top } : null } : {};
 }
 
 function normalizeViewPayload(payload, fallbackView = null) {

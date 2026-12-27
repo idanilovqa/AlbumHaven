@@ -205,6 +205,11 @@ function loadHelper({ isMobile = false, artistTreeFolded = false, savedArtistTre
     },
     persistShellLayoutPreferencesCallCount: 0,
   };
+  // saved-lists.js and view-state-helpers.js own these.
+  context.SAVED_LIST_KINDS ??= { playlists: {}, 'album-tops': {} };
+  context.resolveViewAlbumTop ??= () => '';
+  context.handleSavedListClick ??= () => false;
+  context.renderSavedListNavigation ??= () => {};
   vm.createContext(context);
   // The Interviews key and its helpers are owned by the Loose Tracks module; run that exact snippet.
   vm.runInContext(looseTracksPageKeySource, context);

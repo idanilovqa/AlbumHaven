@@ -33,7 +33,7 @@ class FakeEventSource {
 
 function load({ locks = 'granted', allows = true, channel = true } = {}) {
   FakeEventSource.instances = [];
-  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
+  const calls = { viewRefreshes: 0, viewRefreshRevisions: [], ratedAlbumKeys: [], artwork: [], savedLists: [], loops: 0, loopLoads: [], appearance: 0, settings: 0, posted: [] };
   const timers = [];
   const channels = [];
   const context = {
@@ -71,6 +71,7 @@ function load({ locks = 'granted', allows = true, channel = true } = {}) {
       calls.viewRefreshRevisions.push(revision);
       calls.ratedAlbumKeys.push([...ratedAlbumKeys].sort());
     },
+    refreshSavedLists: (mode) => { calls.savedLists.push(mode); },
     loadCustomCollectionArtwork: async (name) => { calls.artwork.push(name); },
     loadUtilityLoops: async (force, options) => { calls.loops += 1; calls.loopLoads.push({ force, ...options }); },
     loadUtilityLibrarySettings: async () => { calls.settings += 1; },
@@ -154,9 +155,11 @@ test('each change kind goes to the owner of the surface that shows it', () => {
   source.emit('change', { kinds: ['loops'], refs: {} }, '3');
   source.emit('change', { kinds: ['appearance'], refs: {} }, '4');
   source.emit('change', { kinds: ['library_settings'], refs: {} }, '5');
+  source.emit('change', { kinds: ['playlist.updated'], refs: {} }, '6');
   runTimers();
 
   assert.equal(calls.viewRefreshes, 0, 'none of these needs the gallery refetched');
+  assert.deepEqual(calls.savedLists, ['playlists']);
   assert.deepEqual(calls.artwork, ['Night'], 'only artwork this tab has loaded or shows');
   assert.equal(calls.loops, 1);
   assert.deepEqual(calls.loopLoads, [{ force: true, background: true }], 'the open Loops list keeps its view');
@@ -187,6 +190,7 @@ test('a resync refreshes every surface and an unknown kind still refreshes the v
   runTimers();
   assert.equal(calls.viewRefreshes, 1);
   assert.deepEqual(calls.artwork, ['Night', 'Day']);
+  assert.deepEqual(calls.savedLists, ['playlists', 'album-tops']);
   assert.equal(calls.loops, 1);
   assert.equal(vm.runInContext('libraryLiveEvents.cursor', context), 90);
 

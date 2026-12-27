@@ -43,7 +43,7 @@ async function header(page, { width, profile, artist }) {
   await page.setViewportSize({ width, height: 800 });
   await page.setContent(`<!doctype html><html data-client-profile="${profile === 'phone' ? 'mobile' : 'desktop'}"><body style="margin:0"><div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface" style="display:block"></main></div></body></html>`);
   for (const file of STYLES) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  for (const content of SCRIPTS) await page.addScriptTag({ content });
+  for (const content of ["window.resolveViewAlbumTop = () => '';", ...SCRIPTS]) await page.addScriptTag({ content });
   return page.evaluate(async (context) => {
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     document.getElementById('shell-main-surface').innerHTML = `<header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary" aria-label="Gallery controls">

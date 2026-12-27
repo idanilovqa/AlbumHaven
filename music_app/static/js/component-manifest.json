@@ -1894,6 +1894,7 @@
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/saved-lists.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",

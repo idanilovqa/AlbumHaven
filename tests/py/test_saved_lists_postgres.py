@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services import playlist_import, saved_lists
+from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.saved_lists import ALBUM_TOP, PLAYLIST, SavedListError
 from tests.py.test_background_jobs_postgres import connect, runtime_url  # noqa: F401 (live fixtures)
 from tests.py.test_lastfm_history_import_postgres import _add_album, library  # noqa: F401 (live fixture)
@@ -25,6 +26,9 @@ def music(library):  # noqa: F811
     albums = {album: _add_album(library, artist, album, titles) for artist, album, titles in ALBUMS}
     with library.owner_connect() as connection:
         for artist, album, titles in ALBUMS:
+            # The library keys an artist by its name; the shared helper gives a random key.
+            connection.execute("update library.local_artists set artist_key = %s where library_id = %s and name = %s",
+                               (local_inventory_identity_key(artist), library.library_id, artist))
             for number, (track, title) in enumerate(zip(albums[album], titles), 1):
                 connection.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
                                    (track, f"{ROOT}\\{artist}\\{album}\\{number:02} {title}.flac"))
@@ -78,7 +82,7 @@ def test_a_same_named_file_of_another_song_is_not_taken(db, music):
 
 
 def test_a_deleted_file_is_not_found(db, music):
-    db.execute("update library.local_track_files set scan_cache_stale = true where track_id = %s",
+    db.execute("""update library.local_track_files set metadata = '{"scan_cache": {"stale": true}}' where track_id = %s""",
                (music.albums["Dawn"][0],))
     preview = read(db, music, entry(f"{ROOT}\\Northern Lights\\Dawn\\01 Arrival.flac"))
     assert preview["missing"] == 1

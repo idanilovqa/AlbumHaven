@@ -671,6 +671,7 @@ function createRuntimeContext() {
     },
   };
 
+  context.resolveViewAlbumTop ??= () => '';
   vm.createContext(context);
   vm.runInContext(alertComponentSource, context, { filename: alertComponentPath });
   vm.runInContext(fs.readFileSync(path.join(path.dirname(alertComponentPath), 'offline-notice.js'), 'utf8'), context);

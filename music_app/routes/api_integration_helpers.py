@@ -3,8 +3,6 @@ from __future__ import annotations
 import mimetypes
 from pathlib import Path
 
-from fastapi import Request
-
 from music_app.services.foobar_integrations import resolve_foobar_reference_asset
 
 
@@ -21,22 +19,3 @@ def resolve_foobar_asset(asset_key: str) -> tuple[dict[str, str], Path]:
         "mime_type": mime_type or "text/plain",
         "filename": asset_path.name,
     }, asset_path
-
-
-async def read_limited_body(request: Request, *, max_bytes: int) -> tuple[bytes, bool]:
-    content_length = str(request.headers.get("content-length") or "").strip()
-    if content_length:
-        try:
-            if int(content_length) > max_bytes:
-                return b"", True
-        except ValueError:
-            pass
-
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > max_bytes:
-            return b"", True
-        chunks.append(chunk)
-    return b"".join(chunks), False

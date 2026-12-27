@@ -184,3 +184,33 @@ test('an import names repeats for a playlist only, since an Album Top holds each
   assert.equal(context.playlistImportSummary(preview, 'playlist'), '1 song found · 2 repeats removed · 4 songs not in your library');
   assert.equal(context.playlistImportSummary(preview, 'album_top'), '31 albums found · 4 songs not in your library');
 });
+
+test('a slow answer for the playlist that was left never replaces the one opened since', async () => {
+  const { context } = load();
+  const answers = {};
+  context.fetch = url => new Promise((resolve) => {
+    const ref = url.includes('/p1/') ? 'p1' : 'p2';
+    answers[ref] = () => resolve(jsonResponse({ ok: true, list: { ref, title: ref, count: 1 }, library_non_album_tracks: [{ track_id: 1 }], after: null }));
+  });
+  const left = context.loadPlaylistPage('@playlist:p1');
+  const opened = context.loadPlaylistPage('@playlist:p2');
+  answers.p2();
+  await opened;
+  answers.p1();
+  assert.equal((await left).length, 0);
+  assert.equal(context.openPlaylist('@playlist:p2').title, 'p2');
+});
+
+test('a lost connection leaves the open playlist on screen; a deleted playlist closes', async () => {
+  const { context } = load();
+  let closed = 0;
+  Object.assign(context, { closeNonAlbumModal: () => { closed += 1; }, refreshOpenLooseTracksPage: () => {} });
+  context.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
+  context.refreshSavedLists('playlists');
+  await settle(); await settle();
+  assert.equal(closed, 0);
+  context.fetch = async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'This list no longer exists.' }) });
+  context.refreshSavedLists('playlists');
+  await settle(); await settle();
+  assert.equal(closed, 1);
+});

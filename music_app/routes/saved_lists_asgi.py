@@ -8,7 +8,6 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from music_app.routes.api_integration_helpers import read_limited_body
 from music_app.routes.api_read_asgi_routes import _project_album_payload_for_request
 from music_app.services import playlist_import, saved_lists
 from music_app.services.log_history import history_scope_for_request
@@ -42,6 +41,26 @@ async def _answer(request: Request, work: Callable[[Any, int, int], dict[str, ob
         return JSONResponse({"ok": False, "error": _GONE}, status_code=404)
     except (SavedListError, PlaylistFileError) as error:
         return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+
+
+async def _read_limited_body(request: Request, *, max_bytes: int) -> tuple[bytes, bool]:
+    """The request's body, or that it is larger than allowed: reading stops there."""
+    content_length = str(request.headers.get("content-length") or "").strip()
+    if content_length:
+        try:
+            if int(content_length) > max_bytes:
+                return b"", True
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            return b"", True
+        chunks.append(chunk)
+    return b"".join(chunks), False
 
 
 async def _body(request: Request) -> dict[str, object]:
@@ -190,7 +209,7 @@ async def list_search(request: Request, q: str = "", kind: str = PLAYLIST) -> JS
 @router.post("/utilities/imports/local-playlists/analyze")
 async def playlist_file_read(request: Request, filename: str = "") -> JSONResponse:
     """Reads a playlist file (the request's body) for its preview. Nothing is added before it is imported."""
-    data, too_large = await read_limited_body(request, max_bytes=MAX_PLAYLIST_BYTES)
+    data, too_large = await _read_limited_body(request, max_bytes=MAX_PLAYLIST_BYTES)
     if too_large:
         return JSONResponse({"ok": False, "error": f"This playlist is larger than {MAX_PLAYLIST_BYTES >> 20} MB."},
                             status_code=413)

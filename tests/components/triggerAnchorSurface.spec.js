@@ -107,6 +107,7 @@ async function mountGalleryAnchor(page, name) {
     window.ensureGalleryMainState = () => ({ sources: {}, albumTypes: [] });
     window.prefetchGallerySourceTotalsForAllScopes = () => {};
     window.hydrateDeferredNonAlbumTracksForAlbumTypes = () => {};
+    window.resolveViewAlbumTop = () => '';
     window.shouldFocusGalleryMainSurface = () => false;
     window.focusGalleryMainSurface = () => {};
   });

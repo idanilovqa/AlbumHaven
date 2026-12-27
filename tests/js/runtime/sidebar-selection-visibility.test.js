@@ -168,6 +168,7 @@ function createHarness() {
     Set,
     console,
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   vm.runInContext(`${helperSource}
 ${responseHelperSource}

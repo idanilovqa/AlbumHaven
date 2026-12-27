@@ -28,6 +28,7 @@ function loadHelpers() {
     state: { view: {} },
     window: { location: { origin: 'http://localhost:5000' } },
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   sources.forEach(source => vm.runInContext(source, context));
   return context;
@@ -240,6 +241,7 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
     Set,
     console,
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   vm.runInContext(sources.at(-1), context);
   vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
@@ -311,6 +313,7 @@ test('a root tree short enough to render whole reads the rows past the page wind
       Set,
       console,
     };
+    context.SAVED_LIST_KINDS ??= {};
     vm.createContext(context);
     sources.forEach(source => vm.runInContext(source, context));
     vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
@@ -368,6 +371,7 @@ test('window replacement restores keyboard focus to the same artist link', () =>
     Set,
     console,
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   vm.runInContext(`${coreSource}\n;globalThis.__capture = captureSidebarFocus; globalThis.__restore = restoreSidebarFocus;`, context);
 
@@ -472,6 +476,7 @@ async function sidebarWindowScroll(cardinality, { frameOnly = false, scheduledRe
       WeakMap,
       console,
     };
+    context.SAVED_LIST_KINDS ??= {};
     vm.createContext(context);
     sources.forEach(item => vm.runInContext(item, context));
     vm.runInContext(schedulingSource, context);
@@ -600,6 +605,7 @@ async function navigationWithoutTree(cardinality) {
     WeakMap,
     console,
   };
+  context.SAVED_LIST_KINDS ??= {};
   vm.createContext(context);
   sources.forEach(item => vm.runInContext(item, context));
   vm.runInContext(runtimeSource('browser-scheduling-helpers.js'), context);

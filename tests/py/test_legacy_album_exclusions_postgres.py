@@ -71,8 +71,10 @@ def test_live_only_a_complete_unreadable_album_is_converted(library):
 def test_live_a_stale_file_neither_counts_nor_blocks_its_album(library):
     rules = library.seed_library(0)
     with psycopg.connect(library.setup_url) as connection:
-        connection.execute("update library.local_track_files set scan_cache_stale = true where private_path = %s",
-                           (rules[PARTIAL, 2].removesuffix("::album"),))
+        marked = connection.execute(
+            "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true') "
+            "where private_path = %s returning scan_cache_stale", (rules[PARTIAL, 2].removesuffix("::album"),)).fetchall()
+        assert marked == [(True,)]
     _store(library, rules[PARTIAL, 1])
 
     assert migrate_legacy_album_exclusions(library.config)["migrated_album_count"] == 1

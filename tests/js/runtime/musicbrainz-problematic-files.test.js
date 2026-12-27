@@ -689,7 +689,8 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
     'MBID: Edition missing on MusicBrainz', 'MBID: Album not found', 'File may be cut off'];
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
     'MBID: Rare edition', 'File split suggested',
-    "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
+    "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
+    'MBID: Lengths differ slightly'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow] });

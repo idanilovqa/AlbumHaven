@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
-from collections.abc import Mapping, Iterable
+from collections.abc import Collection, Iterable, Mapping
 
 from music_app.services import foreground_requests
 from music_app.services.rule_state_postgres import pending_exception_override_payload_sql
@@ -222,36 +222,41 @@ def missing_album_identity_tags(entry: Mapping[str, object]) -> str | None:
 NO_ALBUM_ARTIST = frozenset({None, "", "Unknown Artist"})
 
 
-def folder_album_identities(entries: Iterable[Mapping[str, object]]) -> dict[str, dict[str, object]]:
+def folder_album_identities(entries: Collection[object]) -> dict[str, dict[str, object]]:
     """The artist and year its folder's album gives each file that lacks only its artist tag, by path: the files of
     its folder with its album tag name one album artist, at most one year and one edition, its own, and its disc and
-    number are free among them. The other files are left out. Only the folders that hold such a file are looked at."""
+    number are free among them. The other files are left out. Without such a file this is one look at each file's album
+    artist; with one, only the files with its album tag are looked at further."""
     from music_app.services.utils import safe_int
 
-    entries = list(entries)
-    lacking: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for entry in [entry for entry in entries if entry.get("album_artist") in NO_ALBUM_ARTIST]:
+    lacking: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
+    for entry in [entry for entry in entries
+                  if isinstance(entry, dict) and entry.get("album_artist") in NO_ALBUM_ARTIST]:
         if entry.get("path") and missing_album_identity_tags(entry) == "Missing artist" and _of_an_album(entry):
-            lacking[_folder(entry["path"])].append(entry)
+            lacking[_folder(entry["path"]), _text(entry["album"])].append(entry)
     if not lacking:
         return {}
-    named: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for entry in [entry for entry in entries if _folder(entry.get("path")) in lacking]:
-        if not missing_album_identity_tags(entry) and _of_an_album(entry):
-            named[_folder(entry["path"])].append(entry)
+    named: dict[tuple[str, str], list[Mapping[str, object]]] = defaultdict(list)
+    albums = {album for _folder_path, album in lacking}
+    tags = {tag: _text(tag) for tag in {entry.get("album") for entry in entries if isinstance(entry, dict)}}
+    tags = {tag: album for tag, album in tags.items() if album in albums}
+    for entry in [entry for entry in entries if isinstance(entry, dict) and entry.get("album") in tags]:
+        key = (_folder(entry.get("path")), tags[entry.get("album")])
+        if key in lacking and not missing_album_identity_tags(entry) and _of_an_album(entry):
+            named[key].append(entry)
     found: dict[str, dict[str, object]] = {}
-    for folder, files in lacking.items():
-        places = Counter((_text(entry["album"]), _place(entry)) for entry in files)
-        for entry in files:
-            album = [other for other in named[folder] if _text(other.get("album")) == _text(entry["album"])]
-            sides = {(_text(other.get("album_artist") or other.get("artist")), _text(other.get("edition")))
-                     for other in album}
-            years = {year: other for other in album if (year := safe_int(other.get("year")))}
+    for key, album in named.items():
+        artists = {_text(entry.get("album_artist") or entry.get("artist")) for entry in album}
+        editions = {_text(entry.get("edition")) for entry in album}
+        years = {year: entry for entry in album if (year := safe_int(entry.get("year")))}
+        if len(artists) != 1 or len(editions) != 1 or len(years) > 1:
+            continue
+        places = Counter(_place(entry) for entry in (*album, *lacking[key]))
+        source = next(iter(years.values()), album[0])
+        artist = str(source.get("album_artist") or source.get("artist"))
+        for entry in lacking[key]:
             place = _place(entry)
-            if len(sides) == 1 and len(years) <= 1 and next(iter(sides))[1] == _text(entry.get("edition")) and place is not None \
-                    and places[_text(entry["album"]), place] == 1 and place not in {_place(other) for other in album}:
-                source = next(iter(years.values()), album[0])
-                artist = str(source.get("album_artist") or source.get("artist"))
+            if place is not None and places[place] == 1 and _text(entry.get("edition")) in editions:
                 found[str(entry["path"])] = {
                     "album_artist": artist, "artist": artist, "artists": [artist],
                     "year": source.get("year"), "release_date": source.get("release_date")}

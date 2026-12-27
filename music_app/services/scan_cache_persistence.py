@@ -6028,7 +6028,7 @@ def _file_cache_with_inferred_blank_album_memberships(
     (`folder_album_identities`)."""
     from music_app.services.album_local_membership import folder_album_identities
 
-    identities = folder_album_identities(entry for entry in file_cache.values() if isinstance(entry, dict))
+    identities = folder_album_identities(file_cache.values())
     if identities:
         file_cache = {
             key: {**entry, **identity}

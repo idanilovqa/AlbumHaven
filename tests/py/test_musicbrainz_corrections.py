@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +84,11 @@ class Repository:
         self.decisions.append(kwargs)
         return 1
 
+    def start(self, **kwargs):
+        self.runs = [*getattr(self, "runs", []), kwargs]
+        return {"action": kwargs["action"], "checked_changes": 0, "total_changes": 4300, "completed_at": None,
+                "failed": False}
+
 
 ROW = {"album_key": "a", "field": "title", "disc_number": 1, "track_number": 2, "current_value": "x",
        "proposed_value": "X"}
@@ -95,19 +101,29 @@ def test_row_decisions_record_what_they_change_and_from_which_states():
     service.decide_rows(action="undo", section="applied", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="approve", section="review", rows=[ROW], actor_account_id=7)
     service.decide_rows(action="unapprove", section="review", rows=[ROW], actor_account_id=7)
-    service.decide_rows(action="undo", section="review", rows=None, actor_account_id=7)
-    service.decide_rows(action="approve", section="review", rows=None, actor_account_id=7)
 
-    assert [(item["decision"], item["from_states"], item["rows"], item["section"])
+    assert [(item["decision"], item["from_states"], item["rows"])
             for item in repository.decisions] == [
-        ("undone", ("applied",), [ROW], None),
-        ("approved", ("pending",), [ROW], None),
-        (None, ("approved",), [ROW], None),
-        ("undone", ("pending", "approved"), None, "review"),
-        ("approved", ("pending",), None, "review"),
+        ("undone", ("applied",), [ROW]),
+        ("approved", ("pending",), [ROW]),
+        (None, ("approved",), [ROW]),
     ]
-    assert all("skip" not in item for item in repository.decisions), "Approve all covers every waiting row"
     assert all(item["actor_account_id"] == 7 and item["observed_at"] == NOW for item in repository.decisions)
+
+
+def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
+    repository = Repository()
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    started = service.start_decision_run(action="undo", section=None, actor_account_id=7)
+    service.start_decision_run(action="approve", section=None, actor_account_id=7)
+    service.start_decision_run(action="undo", section="applied", actor_account_id=7)
+
+    assert started == {"action": "undo", "checked": 0, "total": 4300, "running": True, "failed": False}
+    assert [(run["action"], run["sections"]) for run in repository.runs] == [
+        ("undo", ["review", "applied"]), ("approve", ["review"]), ("undo", ["applied"])]
+    assert all(run["actor_account_id"] == 7 and run["observed_at"] == NOW for run in repository.runs)
+    assert repository.decisions == [], "nothing is decided by the request itself"
 
 
 @pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
@@ -128,7 +144,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
-        "measuring": None,
+        "measuring": None, "deciding": None,
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
         "a first page ends at about 50 rows"
@@ -522,6 +538,49 @@ def test_a_request_waits_for_one_small_batch_of_a_refresh_and_no_other_batch_sta
     assert repository.refresh() == 500 and not marks and compared == sorted(compared)
     assert len(aside) == 1, "the refresh steps aside at the end of the batch the request arrived in"
     assert (aside[0] - 215 + store.REFRESH_BATCH_MARKS) * seconds_an_album < 0.5
+
+
+def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_survives_a_failed_comparison(monkeypatch):
+    from contextlib import contextmanager, nullcontext
+
+    from music_app.services import musicbrainz_corrections_postgres as store
+
+    steps, told = [], []
+
+    @contextmanager
+    def transaction(_connection):
+        steps.append("begin")
+        yield
+        steps.append("commit")
+
+    class Connection:
+        def execute(self, sql, params=None):
+            if sql == store._UNDO_WRITTEN_SQL:
+                steps.append("decide")
+                return SimpleNamespace(fetchone=lambda: {"decided": 1, "album_keys": ["harbor"]})
+            if sql == store._ALBUM_IDS_SQL:
+                assert params == {"library_id": 7, "album_keys": ["harbor"]}
+                return SimpleNamespace(fetchall=lambda: [{"id": 41}])
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
+
+    def compare(_connection, ids, _now):
+        steps.append(("compare", ids))
+        if fails:
+            raise RuntimeError("deadlock")
+        return 1, ("harbor",)
+
+    monkeypatch.setattr(store, "_transaction", transaction)
+    repository = store.MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "unused"}, connect=lambda _url: nullcontext(Connection()))
+    monkeypatch.setattr(repository, "_store_derived", lambda _connection, _keys: ())
+    monkeypatch.setattr(repository, "_refresh_albums", compare)
+    monkeypatch.setattr(repository, "_changed", told.append)
+    for fails in (False, True):
+        steps.clear()
+        assert repository.undo_written(library_id=7, rows=[{"album_key": "harbor"}], actor_account_id=3,
+                                       observed_at=datetime(2026, 1, 2, tzinfo=timezone.utc)) == 1
+        assert steps[:5] == ["begin", "decide", "commit", "begin", ("compare", [41])]
+    assert told == [("harbor",), ()]
 
 
 def test_a_refresh_steps_aside_outside_its_transaction_and_never_waits_for_long(monkeypatch):

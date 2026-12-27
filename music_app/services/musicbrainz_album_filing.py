@@ -8,6 +8,7 @@ album's artist. Tags, files, the album key and ``local_albums.artist_id`` stay.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
@@ -39,7 +40,10 @@ def album_artist_sql(albums: str) -> str:
 def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool) -> None:
     """In the transaction that saves the choice, with the album's row locked: its owner is ``artist_name``, or
     the tags' own where ``another_band`` is false or an owner credit names that artist already."""
-    unfile_album(connection, album["library_id"], album["album_key"])
+    owners = _owners(connection, album["album_id"])
+    if any(owner["filed"] for owner in owners):
+        unfile_album(connection, album["library_id"], album["album_key"])
+        owners = _owners(connection, album["album_id"])
     if not another_band:
         return
     params = {"library_id": album["library_id"], "album_id": album["album_id"], "artist_mbid": artist_mbid,
@@ -47,7 +51,18 @@ def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, 
     found = _row_mapping(connection.execute(_FIND_ARTIST_SQL, params).fetchone())
     if not found:
         found = _row_mapping(connection.execute(_INSERT_ARTIST_SQL, params).fetchone())
-    connection.execute(_FILE_SQL, {**params, "artist_id": found["id"]})
+    if any(owner["artist"]["id"] == found["id"] for owner in owners):
+        return
+    # The first owner row takes the band in place: a row deleted and one inserted would mark the album twice.
+    params |= {"artist_id": found["id"], "kept": json.dumps([owner["artist"] for owner in owners]),
+               "owner_ids": [owner["id"] for owner in owners]}
+    if len(owners) > 1:
+        connection.execute(_DROP_OTHER_OWNERS_SQL, params)
+    connection.execute(_RENAME_OWNER_SQL if owners else _INSERT_OWNER_SQL, params)
+
+
+def _owners(connection: Any, album_id: int) -> list[dict[str, Any]]:
+    return [_row_mapping(row) for row in connection.execute(_OWNERS_SQL, {"album_id": album_id}).fetchall()]
 
 
 def unfile_album(connection: Any, library_id: int, album_key: str) -> None:
@@ -57,17 +72,17 @@ def unfile_album(connection: Any, library_id: int, album_key: str) -> None:
 
 # The library's artist matched to this MusicBrainz artist, one spelled alike first; else the one of that name.
 _FIND_ARTIST_SQL = """
-    select artists.id
+    select found.id
     from (
-      select matches.local_artist_id as id, 0 as rank from library.local_artist_musicbrainz_matches matches
+      select artists.id, artists.artist_key, 0 as rank from library.local_artist_musicbrainz_matches matches
+      join library.local_artists artists on artists.id = matches.local_artist_id
       where matches.library_id = %(library_id)s and matches.artist_mbid = %(artist_mbid)s::uuid
         and matches.state = 'matched'
       union all
-      select named.id, 1 from library.local_artists named
+      select named.id, named.artist_key, 1 from library.local_artists named
       where named.library_id = %(library_id)s and named.artist_key = %(artist_key)s
     ) found
-    join library.local_artists artists on artists.id = found.id
-    order by found.rank, artists.artist_key <> %(artist_key)s, artists.id
+    order by found.rank, found.artist_key <> %(artist_key)s, found.id
     limit 1;
 """
 
@@ -79,23 +94,32 @@ _INSERT_ARTIST_SQL = """
     returning id;
 """
 
-_FILE_SQL = f"""
-    with left_owners as (
-      delete from library.local_album_featured_artists credits
-      where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
-        and not exists (
-          select 1 from library.local_album_featured_artists held
-          where held.album_id = %(album_id)s and held.featured_kind = 'owner' and held.artist_id = %(artist_id)s)
-      returning credits.artist_id
-    ), kept as (
-      select jsonb_agg(jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
-                                          'sort_name', artists.sort_name) order by artists.id) as owners
-      from left_owners join library.local_artists artists on artists.id = left_owners.artist_id
-    )
+# The album's owner credits, each with its artist as a filed credit keeps it.
+_OWNERS_SQL = f"""
+    select credits.id, credits.metadata ? '{FILED}' as filed,
+           jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
+                              'sort_name', artists.sort_name) as artist
+    from library.local_album_featured_artists credits
+    join library.local_artists artists on artists.id = credits.artist_id
+    where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
+    order by artists.id;
+"""
+
+_FILED_METADATA_SQL = f"jsonb_build_object('source', 'runtime_scan_cache', '{FILED}', %(kept)s::jsonb)"
+
+_RENAME_OWNER_SQL = f"""
+    update library.local_album_featured_artists
+    set artist_id = %(artist_id)s, metadata = {_FILED_METADATA_SQL}, last_seen_at = now()
+    where id = (%(owner_ids)s::bigint[])[1];
+"""
+
+_DROP_OTHER_OWNERS_SQL = """
+    delete from library.local_album_featured_artists where id = any((%(owner_ids)s::bigint[])[2:]);
+"""
+
+_INSERT_OWNER_SQL = f"""
     insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind, metadata)
-    select %(library_id)s, %(album_id)s, %(artist_id)s, 'owner', jsonb_build_object(
-             'source', 'runtime_scan_cache', '{FILED}',
-             coalesce((select owners from kept), '[]'::jsonb))
+    values (%(library_id)s, %(album_id)s, %(artist_id)s, 'owner', {_FILED_METADATA_SQL})
     on conflict (library_id, album_id, artist_id, featured_kind) do nothing;
 """
 

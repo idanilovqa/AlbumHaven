@@ -9,10 +9,13 @@ proves the same bounds with the rows real PostgreSQL reads.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
+from music_app.routes.musicbrainz_correction_decisions_asgi import EditsQueueDecisionRunner
 from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
+from music_app.services.musicbrainz_correction_decision_runs import RUN_ALBUMS, MusicBrainzCorrectionDecisionRuns
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
 from tests.py.in_process_route_proofs import in_process_proof
@@ -56,6 +59,7 @@ class _Library:
 
     def __init__(self, albums: int, counts: OperationCounts, *, changed: int = CHANGED):
         self.albums, self.counts, self.pending, self.in_kind = albums, counts, changed, changed
+        self.loose_track_id = None  # where a run stands in the loose tracks; None while it decides albums
 
     def connect(self, _url):
         self.counts.pool_leases += 1
@@ -72,6 +76,8 @@ class _Library:
         return self
 
     def _reached(self, sql: str, params: dict) -> int:
+        if "changes.track_id > %(after)s" in sql:
+            return params["limit"] * 4  # a run's next loose tracks with their changes, by the table's primary key
         if not _LIBRARY_SIZED.search(sql):
             return 0
         for value in params.values():
@@ -98,6 +104,10 @@ class _Library:
         if (paged and "offset %(offset)s" in sql
                 and tables == {"library.local_album_musicbrainz_correction_groups"}):
             return params["offset"] + params["limit"]  # an index walk, no table of summaries
+        if "insert into library.musicbrainz_correction_decision_runs" in sql:
+            return 1  # the newest change's id, by the primary key's end
+        if "groups.album_key > %(cursor)s" in sql:
+            return params["limit"]  # a run's next albums, by the groups' primary key
         if ", queued as (" in sql:
             return self.in_kind  # the queued albums of one section, by the page index
         return self.albums
@@ -113,6 +123,18 @@ class _Library:
                 found, self.pending = self.pending, 0
                 return _Result([{"id": n + 1, "album_id": n + 1} for n in range(found)])
             return _Result([])
+        if "insert into library.musicbrainz_correction_decision_runs" in sql:
+            return _Result([{"action": "approve", "checked_changes": 0, "total_changes": self.albums,
+                             "completed_at": None, "failed": False}])
+        if "for update of run" in sql:
+            return _Result([{"id": 1, "library_id": 1, "action": "approve", "sections": ["review"], "account_id": None,
+                             "last_row_id": 9, "cursor_album_key": "", "loose_track_id": self.loose_track_id,
+                             "started_at": None}])
+        if "changes.track_id > %(after)s" in sql:
+            limit = params["limit"]
+            return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
+        if "groups.album_key > %(cursor)s" in sql:
+            return _Result([{"album_key": f"album-{n}", "changes": 1} for n in range(min(params["limit"], self.albums))])
         if "musicbrainz_correction_group_counts" in sql and "page_key" not in sql:
             # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
             return _Result([{"section": section, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
@@ -147,11 +169,11 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
     def run(album_count: int) -> OperationCounts:
         counts = OperationCounts()
         library = _Library(album_count, counts, changed=changed)
-        repository = corrections.MusicBrainzCorrectionsPostgresRepository(
+        repository = MusicBrainzCorrectionDecisionRuns(
             {"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
         owner = actor_with("library.problems.read", "library.metadata_matches.review")
         status, _payload = request(app(owner, MusicBrainzCorrectionService(repository)), method, path, json_body=body)
-        assert status == 200
+        assert status == (202 if (body or {}).get("all") else 200)
         return counts
 
     return run
@@ -217,12 +239,33 @@ PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_num
           "proposed_value": "Album 1"}
 
 
-def test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count():
+def test_decide_rows_contract_touches_only_the_picked_rows_or_records_a_run_at_production_album_count():
     contract = in_process_proof("py:routes/musicbrainz_corrections_asgi.py#decide_rows")
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
                                   {"section": "review", "rows": [PICKED]}), **contract)
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
                                   {"section": "review", "all": True}), **contract)
+
+
+def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_production_album_count():
+    class OneBatch(MusicBrainzCorrectionDecisionRuns):
+        def decide_next(self, *, observed_at):
+            more, decided, undone_by = super().decide_next(observed_at=observed_at)
+            assert more, "a full batch has more after it"
+            return False, decided, undone_by
+
+    def run(album_count: int, loose_track_id: int | None = None) -> OperationCounts:
+        counts = OperationCounts()
+        library = _Library(album_count, counts)
+        library.loose_track_id = loose_track_id
+        runs = OneBatch({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
+        asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
+        return counts
+
+    contract = _registered("py:routes/musicbrainz_correction_decisions_asgi.py#EditsQueueDecisionRunner._run")
+    assert contract["small"] == RUN_ALBUMS
+    measure_scale_pair(run=run, **contract)
+    measure_scale_pair(run=lambda count: run(count, loose_track_id=0), **contract)
 
 
 def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():

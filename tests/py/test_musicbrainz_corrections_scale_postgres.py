@@ -9,6 +9,7 @@ import contextlib
 
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_runs_testing import decision_runs
 from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
 
@@ -138,9 +139,11 @@ def _approve_rows(_connection, repository):
 
 def _approve_all(_connection, repository):
     # Approve all stores again only the albums it approves (1-3), at every library size.
-    touched = _touched_albums(repository)
-    assert repository.decide(decision="approved", from_states=("pending",), section="review",
-                             actor_account_id=None, observed_at=NOW) == 3
+    runs = decision_runs(repository)
+    touched = _touched_albums(runs)
+    assert runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW)["total_changes"] == 3
+    assert runs.decide_next(observed_at=NOW) == (True, 3, None)
+    assert runs.decide_next(observed_at=NOW) == (False, 0, None), "then the loose tracks, of which there are none"
     assert touched == [("scale::1", "scale::2", "scale::3")]
 
 

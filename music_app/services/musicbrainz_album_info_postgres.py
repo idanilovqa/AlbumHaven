@@ -34,7 +34,7 @@ from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_original_year import album_years
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import (
-    _UPSERT_GROUP,
+    _UPSERT_GROUP_WITH_CREDIT,
     _UPSERT_RELEASE,
     _group_params,
     _release_params,
@@ -63,11 +63,12 @@ class MusicBrainzAlbumInfoPostgresRepository:
                 _SUGGESTIONS_SQL, {**params, "library_id": row["library_id"]}).fetchall()]
         return _info(row, suggestions)
 
-    def verify_context(self, *, album_key: str, actor_account_id: int) -> dict[str, object] | None:
-        """What verifying compares: the album's title, tag year and tracks, and its current band."""
+    def verify_context(self, *, album_key: str, actor_account_id: int,
+                       with_band: bool = True) -> dict[str, object] | None:
+        """What verifying compares: the album's title, tag year and tracks; ``with_band`` also its current band."""
         params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id)}
         with self._connect(self._database_url) as connection:
-            row = _row_mapping(connection.execute(_CONTEXT_SQL, params).fetchone())
+            row = _row_mapping(connection.execute(_CONTEXT_WITH_BAND_SQL if with_band else _CONTEXT_SQL, params).fetchone())
         if not row:
             return None
         current = ({"artist_mbid": str(row["artist_mbid"]), "name": row["artist_name"]}
@@ -119,9 +120,8 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
                                                 "observed_at": observed})
     group_mbid = decision["release_group_mbid"]
     group_row = {**group, "id": group_mbid}
-    connection.execute(_UPSERT_GROUP, _group_params(group_row, observed))
-    connection.execute(_GROUP_CREDIT_SQL, {"mbid": group_mbid, "artist_credit": json.dumps(group.get("artist_credit")
-                                                                                           or [])})
+    connection.execute(_UPSERT_GROUP_WITH_CREDIT, {
+        **_group_params(group_row, observed), "artist_credit": json.dumps(group.get("artist_credit") or [])})
     if release is not None:
         release_row = {**release, "id": decision["release_mbid"], "release_group_id": group_mbid}
         connection.execute(_UPSERT_RELEASE, _release_params(release_row, {group_mbid: group_row}, observed))
@@ -207,17 +207,15 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
 
 
 # Every fact a revision covers, read by the album's keys.
-_FACTS_SQL = """
+def _facts_sql(release_facts: str) -> str:
+    """``release_facts``: the album's release decision as text. ``identities`` is its joined identity row."""
+    return f"""
     concat_ws('|', albums.id,
       (select string_agg(tracks.id::text, ',' order by tracks.id) from library.local_tracks tracks
        where tracks.album_id = albums.id),
-      (select row(identities.artist_mbid, identities.decision_source, identities.updated_at)::text
-       from library.local_album_artist_identities identities
-       where identities.library_id = albums.library_id and identities.album_key = albums.album_key),
-      (select row(releases.state, releases.release_group_mbid, releases.release_mbid, releases.decision_source,
-                  releases.updated_at)::text
-       from library.local_album_musicbrainz_releases releases
-       where releases.library_id = albums.library_id and releases.album_key = albums.album_key),
+      case when identities.album_key is not null
+           then row(identities.artist_mbid, identities.decision_source, identities.updated_at)::text end,
+      {release_facts},
       (select row(unlinks.unlinked_at)::text from library.local_album_release_unlinks unlinks
        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key),
       (select row(discogs.discogs_release_id, discogs.updated_at)::text
@@ -229,7 +227,11 @@ _FACTS_SQL = """
          and lookups.state = 'found')) as facts
 """
 
-_READ_SQL = _active_library_cte() + """
+
+_RELEASE_FACTS = ("row(releases.state, releases.release_group_mbid, releases.release_mbid, releases.decision_source,"
+                  " releases.updated_at)::text")
+
+_READ_SQL = _active_library_cte(owner=True) + """
     select albums.library_id, albums.album_key, albums.title, artists.name as local_artist_name,
            identities.artist_mbid, identities.decision_source as identity_source,
            remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
@@ -240,7 +242,8 @@ _READ_SQL = _active_library_cte() + """
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
            discogs.discogs_release_id, discogs_release.title as discogs_title,
            discogs_release.release_year as discogs_year,
-""" + _FACTS_SQL + """
+""" + _facts_sql(f"""(select {_RELEASE_FACTS} from library.local_album_musicbrainz_releases releases
+       where releases.library_id = albums.library_id and releases.album_key = albums.album_key)""") + """
     from active_library
     join library.local_albums albums
       on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
@@ -267,8 +270,10 @@ _SUGGESTIONS_SQL = """
     order by suggestions.rank
     limit """ + str(SUGGESTION_LIMIT) + ";"
 
-_CONTEXT_SQL = _active_library_cte() + """
-    select albums.title, albums.release_year as year, identities.artist_mbid, remote.canonical_name as artist_name,
+
+def _context_sql(band_columns: str = "", band_joins: str = "") -> str:
+    return _active_library_cte(owner=True) + f"""
+    select albums.title, albums.release_year as year, {band_columns}
            (select jsonb_agg(jsonb_build_object(
                      'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                      'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
@@ -277,14 +282,19 @@ _CONTEXT_SQL = _active_library_cte() + """
     from active_library
     join library.local_albums albums
       on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
+    {band_joins}
+""" + ALBUM_REVIEWER_SQL + ";"
+
+
+_CONTEXT_SQL = _context_sql()
+_CONTEXT_WITH_BAND_SQL = _context_sql("identities.artist_mbid, remote.canonical_name as artist_name,", """
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
-    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid
-""" + ALBUM_REVIEWER_SQL + ";"
+    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid""")
 
 _KNOWN_ARTIST_SQL = "select 1 from integration.musicbrainz_artists where mbid = %(artist_mbid)s::uuid;"
 
-_LOCK_SQL = _active_library_cte() + """
+_LOCK_SQL = _active_library_cte(owner=True) + """
     select albums.id as album_id, albums.library_id, albums.album_key, albums.artist_id as local_artist_id,
            albums.title, albums.release_year as year, artists.name as local_artist_name
     from active_library
@@ -295,16 +305,16 @@ _LOCK_SQL = _active_library_cte() + """
     for update of albums;
 """
 
+# The locked album's own values; its row is not read again.
 _REVISION_SQL = """
     select identities.artist_mbid, identities.decision_source as identity_source,
            releases.release_group_mbid, releases.release_mbid, releases.decision_source as release_source,
-""" + _FACTS_SQL + """
-    from library.local_albums albums
+""" + _facts_sql(f"case when releases.album_key is not null then {_RELEASE_FACTS} end") + """
+    from (values (%(album_id)s::bigint, %(library_id)s::bigint, %(album_key)s::text)) albums(id, library_id, album_key)
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
     left join library.local_album_musicbrainz_releases releases
-      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
-    where albums.id = %(album_id)s;
+      on releases.library_id = albums.library_id and releases.album_key = albums.album_key;
 """
 
 # A credited artist the catalogue has not seen yet; a stored one is kept as its re-check left it.
@@ -316,11 +326,6 @@ _INSERT_ARTIST_SQL = """
             %(disambiguation)s, %(discogs_artist_id)s::bigint, %(area_mbid)s::uuid, %(area_name)s,
             %(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (mbid) do nothing;
-"""
-
-_GROUP_CREDIT_SQL = """
-    update integration.musicbrainz_release_groups set artist_credit = %(artist_credit)s::jsonb
-    where mbid = %(mbid)s::uuid and artist_credit is distinct from %(artist_credit)s::jsonb;
 """
 
 _GROUP_EDITIONS_SQL = """

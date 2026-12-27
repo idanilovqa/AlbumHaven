@@ -84,36 +84,40 @@ def mirror_browse(config: Mapping[str, object], *, deadline_seconds: float = MIR
 
 # One keyed read: the album, its band, whether it has a MusicBrainz or Discogs match (the artist fallback's, or
 # its own found look up), the band's other local album titles, and the releases stored for the band's matched albums.
+# The band's albums, the album itself among them, are read once, each with its decision and its Discogs match.
 NEW_ALBUM_FACTS_SQL = _active_library_cte() + f"""
     select albums.title as album_title, artists.name as artist_name, matches.artist_mbid::text as artist_mbid,
-           (exists (select 1 from library.local_album_musicbrainz_releases decision
-                    where decision.library_id = albums.library_id and decision.album_key = albums.album_key
-                      and decision.state in ('release', 'release_group'))
-            or {discogs_release_id_sql("albums")} is not null) as matched,
-           coalesce((select array_agg(distinct band.title) from library.local_albums band
-                     where band.library_id = albums.library_id and band.artist_id = albums.artist_id
-                       and band.title is not null), '{{}}') as local_titles,
-           coalesce((select jsonb_agg(distinct jsonb_build_object('title', known.title, 'year', known.year,
-                                                                  'source', known.source, 'id', known.id))
-                     from (select groups.title, left(groups.first_release_date, 4) as year, 'musicbrainz' as source,
-                                  groups.mbid::text as id
-                           from library.local_albums band
-                           join library.local_album_musicbrainz_releases decision
-                             on decision.library_id = band.library_id and decision.album_key = band.album_key
-                           join integration.musicbrainz_release_groups groups on groups.mbid = decision.release_group_mbid
-                           where band.library_id = albums.library_id and band.artist_id = albums.artist_id
-                           union
-                           select releases.title, releases.release_year, 'discogs', releases.id::text
-                           from library.local_albums band
-                           join integration.discogs_releases releases on releases.id = {discogs_release_id_sql("band")}
-                           where band.library_id = albums.library_id and band.artist_id = albums.artist_id) known),
-                    '[]'::jsonb) as known
+           band.matched, band.local_titles, band.known
     from active_library
     join library.local_albums albums on albums.library_id = active_library.library_id
     join library.local_artists artists on artists.id = albums.artist_id
     left join library.local_artist_musicbrainz_matches matches
       on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
      and matches.state = 'matched'
+    cross join lateral (
+      with held as materialized (
+        select own.id, own.title, decision.state, decision.release_group_mbid,
+               {discogs_release_id_sql("own")} as discogs_release_id
+        from library.local_albums own
+        left join library.local_album_musicbrainz_releases decision
+          on decision.library_id = own.library_id and decision.album_key = own.album_key
+        where own.library_id = albums.library_id and own.artist_id = albums.artist_id
+      )
+      select coalesce(bool_or(held.id = albums.id
+                              and (held.state in ('release', 'release_group') or held.discogs_release_id is not null)),
+                      false) as matched,
+             coalesce(array_agg(distinct held.title) filter (where held.title is not null), '{{}}') as local_titles,
+             coalesce(jsonb_agg(distinct jsonb_build_object('title', known.title, 'year', known.year,
+                                                            'source', known.source, 'id', known.id))
+                      filter (where known.id is not null), '[]'::jsonb) as known
+      from held
+      left join lateral (
+        select groups.title, left(groups.first_release_date, 4) as year, 'musicbrainz' as source, groups.mbid::text as id
+        from integration.musicbrainz_release_groups groups where groups.mbid = held.release_group_mbid
+        union all
+        select releases.title, releases.release_year, 'discogs', releases.id::text
+        from integration.discogs_releases releases where releases.id = held.discogs_release_id
+      ) known on true) band
     where albums.album_key = %(album_key)s;
 """
 

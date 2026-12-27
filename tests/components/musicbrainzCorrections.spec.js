@@ -650,8 +650,7 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
 
   await detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Undo all' }).click();
   await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
-    ['/api/musicbrainz/corrections/rows/undo', { section: 'review', all: true }],
-    ['/api/musicbrainz/corrections/rows/undo', { section: 'applied', all: true }]]);
+    ['/api/musicbrainz/corrections/rows/undo', { all: true }]]);
 });
 
 test('R4: an Edit Tags save the server never answered is listed in its fields\' kinds, Applied with Undo, and Undo discards it', async ({ page }) => {

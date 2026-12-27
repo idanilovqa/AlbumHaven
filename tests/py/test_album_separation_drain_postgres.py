@@ -317,6 +317,8 @@ def test_a_family_waiting_on_a_siblings_own_job_wakes_when_that_job_ends(library
 def test_nothing_of_an_album_that_is_gone_stays_in_the_queue(library):  # noqa: F811
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]
+    # The artist's job is awaited by both of the artist's albums that lie in two folders.
+    present = {solenium["id"], albums["Interleaved"]["id"]}
     gone, also_gone = 900_000_001, 900_000_002  # ids no album has: a removed album's marks have no foreign key
     mark = ("insert into library.album_separation_due (library_id, album_id, marked_xid, waiting)"
             " values (%s, %s, %s::xid8, %s)")
@@ -333,10 +335,10 @@ def test_nothing_of_an_album_that_is_gone_stays_in_the_queue(library):  # noqa: 
         separation.drop_marks_of_gone_albums(connection)
         connection.commit()
         assert _due(connection, library_id) == set()
-        assert _due(connection, library_id, waiting=True) == {solenium["id"], also_gone}
-        # A pass finds the waiting mark of an album a scan removed; a present album goes on waiting.
+        assert _due(connection, library_id, waiting=True) == present | {also_gone}
+        # A pass finds the waiting mark of an album a scan removed; the present albums go on waiting.
         separation.wake_for_switched_off_sources(connection, MATCHING_ON)
-        assert _due(connection, library_id, waiting=True) == {solenium["id"]}
+        assert _due(connection, library_id, waiting=True) == present
 
 
 def test_a_switched_off_source_or_a_changed_artist_match_wakes_waiting_families(library):  # noqa: F811

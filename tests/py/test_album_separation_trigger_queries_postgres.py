@@ -20,6 +20,7 @@ QUEUE_FUNCTIONS = {
     "queue_album_separation": "bigint[], bigint[]",
     "queue_album_separation_families": "bigint[], text[], boolean",
     "wake_album_separation_families": "bigint[], bigint[]",
+    "wake_album_separation_families_by_key": "bigint[], text[]",
 }
 
 
@@ -272,3 +273,29 @@ def test_live_a_save_asks_the_queue_only_for_what_changed(saved_album, target, c
             _stop_counting(connection)
     assert titles == {target, "Second Row Album"}
     assert made == dict.fromkeys(QUEUE_FUNCTIONS, 0) | calls
+
+
+_DUE_READ = """select seq_tup_read + coalesce(idx_tup_fetch, 0) as read from pg_stat_xact_user_tables
+    where schemaname = 'library' and relname = 'album_separation_due'"""
+
+
+@pytest.mark.parametrize("call", (
+    "select library.wake_album_separation_families(array[%(library)s::bigint], array[%(album)s::bigint])",
+    "select library.wake_album_separation_families_by_key(array[%(library)s::bigint], array[%(key)s::text])",
+), ids=("by-id", "by-key"))
+def test_a_family_is_woken_by_one_mark_of_an_album_however_many_it_has(library, call):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    album = albums["Solenium"]
+    values = {"library": library_id, "album": album["id"], "key": album["album_key"]}
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.album_separation_due where library_id = %(library)s", values)
+        connection.execute(call, values)
+        assert _queue(connection, library_id) == [], "an album without a mark is not due"
+        connection.execute("""insert into library.album_separation_due (library_id, album_id, marked_xid, waiting)
+            select %(library)s, %(album)s, number::text::xid8, true from generate_series(3, 42) number""", values)
+        before = connection.execute(_DUE_READ).fetchone()["read"]
+        connection.execute(call, values)
+        read = connection.execute(_DUE_READ).fetchone()["read"] - before
+        assert (album["id"], False, True) in _queue(connection, library_id)
+        connection.rollback()
+    assert read <= 2

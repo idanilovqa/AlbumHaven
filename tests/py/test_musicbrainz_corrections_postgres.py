@@ -17,6 +17,7 @@ from music_app.services.musicbrainz_corrections_postgres import (
     album_display_rows,
 )
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_runs_testing import decide_all
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER, GROUP, NOW, RELEASE, _seed
 
 BOX = "00000000-0000-4000-8000-0000000000c2"
@@ -147,7 +148,7 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
     assert shown["corrected_album_artist"] == "Robin Example", "shown at once"
     if state == "applied":
         return
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == \
+    assert decide_all(service, action="approve", section="review") == \
         len(rows) - 1, "Approve all approves the songs' artist changes; the album artist was applied already"
     assert {row[-1] for row in _rows(repository, "rel-cedar")} == {"applied"}, "written only once approved"
 
@@ -201,7 +202,7 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert named(path=path) == {**tagged, "path": path}, "nor is the release's own credit while the change waits"
     credited("Robin Example")
     # The album artist and each of its two tracks' artists.
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 3
+    assert decide_all(service, action="approve", section="review") == 3
     shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
     assert named(path=path) == {**shown, "path": path}
     assert named(canonical_match={"library_track_id": str(first["id"])}) == {
@@ -436,6 +437,36 @@ def test_a_written_change_cleared_from_the_queue_is_listed_again_as_undone_when_
     assert service.edits_queue(section="applied")["kinds"] == []
 
 
+def test_a_written_change_is_listed_as_undone_as_soon_as_log_history_undid_it(monkeypatch):
+    # The page reads the queue once the undo answers: the background comparison, a second after the save, is too late.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    def save_title(title):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_tracks set title = %s where album_id = (select id from"
+                               " library.local_albums where album_key = 'rel-cedar') and track_number = %s",
+                               (title, written["track_number"]))
+            connection.execute("update library.local_album_musicbrainz_corrections set signature = 'stale'"
+                               " where album_key = 'rel-cedar'")
+
+    repository.refresh(observed_at=NOW)
+    [written] = [row for row in repository.album_rows(album_key="rel-cedar")
+                 if row["mode"] == "auto" and row["field"] == "title"]
+    library_id = repository.album_write(album_key="rel-cedar")["library_id"]
+    service.clear_applied(actor_account_id=None)
+    save_title(written["proposed_value"])
+    repository.refresh(observed_at=NOW)
+    assert written["current_value"] not in {row["current_value"] for row in repository.album_rows(album_key="rel-cedar")}
+
+    save_title(written["current_value"])  # Put back by the undo's Edit Tags save; nothing compared it yet.
+    assert repository.undo_written(library_id=library_id, actor_account_id=None, observed_at=NOW, rows=[
+        {**{name: written[name] for name in ("field", "disc_number", "track_number", "current_value",
+                                             "proposed_value")}, "album_key": "rel-cedar"}]) == 1
+    assert list(_queue(service, "applied", written["kind"]).values()) == ["undone"]
+
+
 def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comparison_and_write(monkeypatch):
     # Corrections written into a CUE sheet also save the album's own fields to its album; once the undo puts them
     # back, the next lookup and Write to files leave the old album title.
@@ -463,8 +494,7 @@ def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comp
 
     set_album("amber cedar")
     [written] = [row for row in repository.album_rows(album_key="rel-cedar") if row["field"] == "album"]
-    MusicBrainzCorrectionService(repository, now=lambda: NOW).decide_rows(
-        action="approve", section="review", rows=None, actor_account_id=None)
+    decide_all(MusicBrainzCorrectionService(repository, now=lambda: NOW), action="approve", section="review")
     record_write_rows(config, library_id=library_id, undo_ref="cue_tags:1", rows=[written], album_key="rel-cedar",
                       connect=lambda _url: isolatedPostgres._connect(setup_url))
     set_album(written["proposed_value"])  # Saved to the image's album with the sheet.
@@ -658,7 +688,7 @@ def test_approve_all_approves_every_waiting_row_and_touches_only_the_albums_it_a
     repository.refresh(observed_at=NOW)
     touched = _touched_albums(repository)
 
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 2, \
+    assert decide_all(service, action="approve", section="review") == 2, \
         "Approve all approves the album title and the artist change"
 
     assert touched == [("rel-cedar", "rel-harbor")], "only the two albums with a waiting row are stored again"
@@ -715,7 +745,7 @@ def test_clear_applied_hides_applied_and_undone_rows_keeps_waiting_ones_and_stil
     repository.refresh(observed_at=NOW)
     assert service.edits_queue(section="applied")["kinds"] == [] and service.clear_applied(actor_account_id=None) == 0
     # Undo all no longer reaches a cleared row.
-    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 0
+    assert decide_all(service, action="undo", section="applied") == 0
 
 
 def test_clear_applied_finds_the_cleared_rows_by_their_key():
@@ -753,11 +783,11 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     assert _queue(service, "review", "track_artist_joined") == {("artist", 2, "Song 2"): "pending"}
     assert service.edits_queue(section="review")["write_count"] == 3
 
-    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 3
+    assert decide_all(service, action="undo", section="applied") == 3
     assert service.edits_queue(section="applied")["write_count"] == 0
     assert set(_queue(service, "applied", "case").values()) == {"undone"}, \
         "undone automatic rows stay listed in the history"
-    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 2
+    assert decide_all(service, action="undo", section="review") == 2
     assert service.edits_queue(section="review")["kinds"] == []
 
 
@@ -779,7 +809,7 @@ def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares
     assert _rows(repository, "rel-cedar") == [("album", "amber cedar", "Amber Cedar", "case", "review", "pending")]
     assert "whole_album" in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
     touched = _touched_albums(repository)
-    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == \
+    assert decide_all(service, action="approve", section="review") == \
         len(_rows(repository, "rel-harbor")) + 1, "Approve all approves albums under review whole too"
     assert touched == [("rel-cedar", "rel-harbor")]
     assert {row[-1] for key in ("rel-cedar", "rel-harbor") for row in _rows(repository, key)} == {"applied"}, \

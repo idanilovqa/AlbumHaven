@@ -87636,6 +87636,29 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+    "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:lookups-053"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-album-lookup-asks-each-song",
+      "lookup-card-and-results-show-the-originals-release",
+      "manual-match-kept-by-a-new-lookup"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-lookups-053"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
     "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
     "profile": "functional-core",

@@ -4011,6 +4011,14 @@
       "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
       "area": "album-details",
       "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+      "case": "FTC-MBID-053 a look up of an album of loose tracks shows the release its songs are copies of",
+      "area": "album-details",
+      "suite": "metadata-mutations"
     }
   ]
 }

@@ -21,9 +21,11 @@ async function openGallery(page) {
   for (const file of ['button-component.js', 'runtime-bundle.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
 }
 
-async function scrollUpPastATallerRow(page, taller) {
+// `slowly`: a few pixels at a time where the row is about to be drawn, each after a rest, so every other drawn row is
+// measured. Holding the card then moves the scroll position on by more than the step that drew the row.
+async function scrollUpPastATallerRow(page, taller, slowly = false) {
   await openGallery(page);
-  return page.evaluate(async ({ taller, step, long }) => {
+  return page.evaluate(async ({ taller, slowly, stride, long }) => {
     const frames = (count) => new Promise((resolve) => {
       const next = (left) => (left ? requestAnimationFrame(() => next(left - 1)) : resolve());
       next(count);
@@ -49,35 +51,46 @@ async function scrollUpPastATallerRow(page, taller) {
     // the step and nothing else.
     const beyondTheScroll = [];
     let rows = null;
+    let firstShown = null;
     // On past the row for six more steps: the gallery measures it once the scroll rests.
     for (let count = 0, past = 0; count < 60 && past < 6; count += 1, past += rows ? 1 : 0) {
       const held = [...document.querySelectorAll('.album-card[data-gallery-card-key]')].find((element) => element.getBoundingClientRect().bottom - viewTop() >= 1);
       const heldKey = held.getAttribute('data-gallery-card-key');
       const before = held.getBoundingClientRect().top;
+      const section = virtualGrid.sections.find((entry) => entry.blockOffsets?.length);
+      const row = TALL / virtualGrid.columns;
+      const rowBottom = section.top + virtualGrid.sectionHeaderHeight + section.blockOffsets[row] + section.blockHeights[row];
+      const beforeRow = scroll.scrollTop - virtualGrid.overscanPx - rowBottom;
+      const step = slowly && beforeRow < stride + 24 ? 8 : stride;
+      if (step !== stride) await new Promise((resolve) => setTimeout(resolve, 200));
       scroll.scrollTop -= step;
       scroll.dispatchEvent(new Event('scroll'));
       await frames(4);
       beyondTheScroll.push(Math.round((card(heldKey).getBoundingClientRect().top - before - step) * 100) / 100);
+      if (firstShown === null && card(tallKey)) firstShown = step;
       if (!rows && card(tallKey)) rows = { taller: rowHeight(tallKey), tallerBottom: card(tallKey).closest('.album-row').getBoundingClientRect().bottom - viewTop(), other: rowHeight(heldKey), edition: card(tallKey).querySelector('.album-title-button').dataset.galleryEditionLine || '' };
     }
-    return { drawnAtBottom, rows, beyondTheScroll };
-  }, { taller, step: STEP, long: LONG });
+    return { drawnAtBottom, rows, beyondTheScroll, firstShown };
+  }, { taller, slowly, stride: STEP, long: LONG });
 }
 
-for (const [taller, title, extraLines] of [
-  ['title', 'a row with a two-line title', 1],
-  ['edition', 'a row whose card has its edition on a third line', 2],
+for (const [taller, title, extraLines, slowly] of [
+  ['title', 'a row with a two-line title', 1, false],
+  ['edition', 'a row whose card has its edition on a third line', 2, false],
+  ['title', 'a row with a two-line title', 1, true],
+  ['edition', 'a row whose card has its edition on a third line', 2, true],
 ]) {
-  test(`scrolling up to ${title} first drawn above the view moves the held card by the scroll alone`, async ({ page }) => {
-    const { drawnAtBottom, rows, beyondTheScroll } = await scrollUpPastATallerRow(page, taller);
+  test(`scrolling up ${slowly ? 'slowly ' : ''}to ${title} first drawn above the view moves the held card by the scroll alone`, async ({ page }) => {
+    const { drawnAtBottom, rows, beyondTheScroll, firstShown } = await scrollUpPastATallerRow(page, taller, slowly);
+    const jump = beyondTheScroll.reduce((worst, moved) => (Math.abs(moved) > Math.abs(worst) ? moved : worst), 0);
+    expect(Math.abs(jump), `the held card jumped ${jump} px beyond the scroll (steps: ${beyondTheScroll.join(', ')})`).toBeLessThanOrEqual(1);
     expect(drawnAtBottom, 'the taller row is not drawn while the gallery is at its bottom').toBe(false);
     expect(rows, 'the taller row was drawn on the way up').not.toBeNull();
     expect(rows.tallerBottom, 'it was first drawn above the view').toBeLessThanOrEqual(0);
     // It is taller than the others by its extra title lines, so the gallery's estimate for it was short.
     expect(rows.taller - rows.other).toBeGreaterThan(15 * extraLines);
+    expect(firstShown, 'the step that drew it').toBe(slowly ? 8 : STEP);
     if (taller === 'edition') expect(rows.edition).toBe('below');
-    const jump = beyondTheScroll.reduce((worst, moved) => (Math.abs(moved) > Math.abs(worst) ? moved : worst), 0);
-    expect(Math.abs(jump), `the held card jumped ${jump} px beyond the scroll (steps: ${beyondTheScroll.join(', ')})`).toBeLessThanOrEqual(1);
   });
 }
 

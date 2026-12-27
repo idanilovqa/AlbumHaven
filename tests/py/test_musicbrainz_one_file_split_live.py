@@ -51,22 +51,23 @@ def _ffmpeg(*arguments: str) -> bytes:
                           capture_output=True, timeout=120, creationflags=hidden_subprocess_creation_flags()).stdout
 
 
-def _write_album_file(folder: Path, extension: str, encoder: str) -> tuple[Path, bytes]:
+def _write_album_file(folder: Path, extension: str, encoder: str, album: str = ALBUM) -> tuple[Path, bytes]:
     """The whole album in one file (each song its own tone, then silence), and its decoded sound. A disc image
     (".iso.wv") wraps its WavPack stream as an ISO image does."""
     from tests.py.lossless_formats_testing import wrap_in_iso_image
 
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (f"{ALBUM}{extension}" if extension != ".iso.wv" else "stream.wv")
+    path = folder / (f"{album}{extension}" if extension != ".iso.wv" else "stream.wv")
     tone = (f"0.5*lt(mod(t\\,{SONG_SECONDS})\\,{TONE_SECONDS})"
             f"*sin(2*PI*(440+220*floor(t/{SONG_SECONDS}))*t)")
     _ffmpeg("-f", "lavfi", "-i",
             f"aevalsrc={tone}|{tone}:s={SAMPLE_RATE}:d={SONG_SECONDS * len(SONGS)}",
-            "-c:a", encoder, "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
-            "-metadata", f"album={ALBUM}", "-metadata", f"title={ALBUM}", "-metadata", "date=2011", str(path))
+            # Whole-number samples, as a disc has: the tones are made as floating-point ones, which WavPack would keep.
+            "-c:a", encoder, *(("-sample_fmt", "s16p") if encoder == "wavpack" else ()), "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
+            "-metadata", f"album={album}", "-metadata", f"title={album}", "-metadata", "date=2011", str(path))
     sound = _pcm(path)
     if extension == ".iso.wv":
-        image = wrap_in_iso_image(path, folder / f"{ALBUM}{extension}")
+        image = wrap_in_iso_image(path, folder / f"{album}{extension}")
         path.unlink()
         path = image
     return path, sound
@@ -91,8 +92,9 @@ def _album(fixture) -> dict:
 
 
 def _tracks(fixture, album_id: int) -> list[dict]:
-    """The album's tracks in order, with the file each plays (its own, or for a song of a sheet the sheet's audio)
-    and, for a song of a sheet, its start."""
+    """The album's live tracks in order, with the file each plays (its own, or for a song of a sheet the sheet's
+    audio) and, for a song of a sheet, its start. A track whose every file is gone is none; one with no file row at
+    all is listed, as the matcher counts it."""
     with _connect(fixture) as connection:
         return [dict(row) for row in connection.execute(
             """
@@ -104,6 +106,8 @@ def _tracks(fixture, album_id: int) -> list[dict]:
             left join library.cue_track_segments segments on segments.track_id = tracks.id
             left join library.cue_media_sources sources on sources.id = segments.media_source_id
             where tracks.album_id = %s
+              and (files.id is not null or segments.track_id is not null
+                   or not exists (select 1 from library.local_track_files gone where gone.track_id = tracks.id))
             order by coalesce(tracks.track_number, 0), tracks.id
             """, (album_id,)).fetchall()]
 
@@ -342,9 +346,9 @@ def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the
     assert {kind: row["state"] for kind, row in rows.items()} == {"one_file_cue": "written", "one_file_split": "pending"}
     assert identity(rows["one_file_split"]) == split_key, "the album of several songs keeps its split row"
 
-    # Approved now, it stays approved through the next refresh.
+    # Approved now, it stays approved through the next refresh (an album's rows call an approved change applied).
     _match_and_approve_split(fixture, repository, key, rows["one_file_split"])
-    assert one_file_rows()["one_file_split"]["state"] == "approved"
+    assert one_file_rows()["one_file_split"]["state"] == "applied"
 
     # The sheet undone: one song again, the split row still approved with its own key, and no sheet written again
     # by itself.
@@ -352,15 +356,101 @@ def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the
     assert sheet_songs() == []
     rows = one_file_rows()
     assert "one_file_cue" not in rows or rows["one_file_cue"]["state"] == "undone"
-    assert (identity(rows["one_file_split"]), rows["one_file_split"]["state"]) == (split_key, "approved")
+    assert (identity(rows["one_file_split"]), rows["one_file_split"]["state"]) == (split_key, "applied")
     assert writer._sheet_rows(key) == []
 
     # Its Write to files still writes a sheet first, then cuts at its songs: one sheet entry, one split entry.
     before = len(_history(fixture, library_id))
     assert _write_to_files(fixture, _album(fixture)["album_key"], _listener(fixture, library_id), monkeypatch) == 1
-    assert not source.exists()
+    parts = [str(fixture.folder / f"{number:02} - {song}.mp3") for number, song in enumerate(SONGS, start=1)]
+    assert [track["file"] for track in _tracks(fixture, int(_album(fixture)["id"]))] == parts
+    # The original, in use, waits in its folder for the Recycle Bin; it is no song of the album.
+    assert [(row["path"], row["kind"], row["state"]) for row in _replaced(fixture)] == [(str(source), "split", "not_moved")]
     assert [entry[0] for entry in _history(fixture, library_id)[before:]
             if entry[0] in ("cue_sheet_write", "file_split")] == ["cue_sheet_write", "file_split"]
+
+
+def test_live_an_undone_sheet_takes_its_songs_from_the_album_and_can_be_written_again(split_inventory, monkeypatch):
+    """The app's own sheet goes with Undo and so do its songs; the whole file is the album's song again. A song the user
+    rated keeps its row for the next sheet. A sheet the user made for another album is left as it is."""
+    from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+    fixture = split_inventory
+    _write_album_file(fixture.folder, ".mp3", "libmp3lame")
+    own_album, own_songs = "Lantern Ferry", ["Rope Walk", "Tin Weather"]
+    own_folder = fixture.folder.parent / own_album
+    _write_album_file(own_folder, ".mp3", "libmp3lame", own_album)
+    own_sheet = own_folder / f"{own_album}.cue"
+    own_sheet.write_text(f'PERFORMER "{ARTIST}"\nTITLE "{own_album}"\nFILE "{own_album}.mp3" MP3\n' + "".join(
+        f'  TRACK {number:02d} AUDIO\n    TITLE "{song}"\n    INDEX 01 00:{start:02d}:00\n'
+        for number, (song, start) in enumerate(zip(own_songs, (0, 5)), start=1)), encoding="utf-8")
+    own_bytes = own_sheet.read_bytes()
+    _scan_and_publish(fixture, monkeypatch)
+    album = _album(fixture)
+    key, library_id = album["album_key"], int(album["library_id"])
+    browse = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+
+    def page(album_key):
+        return [track["title"] for track in browse.build_album_detail_payload(album_key)["tracks"]]
+
+    def own():
+        with _connect(fixture) as connection:
+            own_key = connection.execute("select album_key from library.local_albums where title = %s",
+                                         (own_album,)).fetchone()["album_key"]
+            programs = [tuple(row.values()) for row in connection.execute(
+                "select id, is_active, is_valid, source_status from library.cue_programs"
+                " where source_identity like %s order by id", (f"%{own_album}.cue",)).fetchall()]
+        return page(own_key), programs, own_sheet.read_bytes()
+
+    own_before = own()
+    assert own_before[0] == own_songs and own_before[1] and own_before[2] == own_bytes
+    assert page(key) == [ALBUM]
+
+    repository = MusicBrainzCorrectionsPostgresRepository(fixture.config)
+    writer = MusicBrainzCorrectionsWriter(SimpleNamespace(state=SimpleNamespace(
+        config=fixture.config, library_state={"scan_in_progress": False})))
+    with _connect(fixture) as connection:
+        media = [_medium(1, *[(song, ARTIST) for song in SONGS])]
+        for track in media[0]["tracks"]:
+            track["length"] = int(SONG_SECONDS * 1000)
+        _store_release(connection, RELEASE, ALBUM, _credit(ARTIST), media)
+        _decide(connection, key, release=RELEASE, signals=("durations", "whole_release_in_one_file"))
+    _measure(fixture, int(album["id"]))
+    repository.refresh(album_ids=[int(album["id"])], observed_at=NOW)
+    asyncio.run(writer._write_sheet(key))
+    assert page(key) == SONGS
+    sheet_tracks = [track for track in _tracks(fixture, int(album["id"])) if track["start_frame"] is not None]
+    listener = _listener(fixture, library_id)
+    _rate_love_and_play(fixture, listener, library_id, sheet_tracks[:1])
+    kept = _kept(fixture, listener)
+
+    assert OneFileSteps(fixture.config).undo_cue(album_key=key, actor_account_id=None, part=0, file=None) is None
+    assert page(key) == [ALBUM], "the whole file is the album's one song again"
+    with _connect(fixture) as connection:
+        left = [row["id"] for row in connection.execute(
+            "select id from library.local_tracks where id = any(%s)",
+            ([track["id"] for track in sheet_tracks],)).fetchall()]
+        waiting = connection.execute("select count(*) as albums from library.local_relation_dirty_albums"
+                                     " where library_id = %s", (library_id,)).fetchone()["albums"]
+    assert left == [sheet_tracks[0]["id"]], "only the rated song keeps its row"
+    assert _kept(fixture, listener) == kept
+    assert waiting == 0, "the album is published with the Undo"
+    assert own() == own_before
+
+    # Asked for again: the sheet is written again, and the rated song is the same song.
+    with _connect(fixture) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_decisions where album_key = %s", (key,))
+    repository.refresh(album_ids=[int(album["id"])], observed_at=NOW)
+    writer._sheet_tried.clear()  # The writer does not repeat a try by itself.
+    asyncio.run(writer._write_sheet(key))
+    assert page(key) == SONGS
+    again = [track for track in _tracks(fixture, int(album["id"])) if track["start_frame"] is not None]
+    assert [track["title"] for track in again] == SONGS and again[0]["id"] == sheet_tracks[0]["id"]
+    assert _kept(fixture, listener) == kept
+    assert own() == own_before
 
 
 def _match_and_approve_split(fixture, repository, album_key: str, row) -> None:

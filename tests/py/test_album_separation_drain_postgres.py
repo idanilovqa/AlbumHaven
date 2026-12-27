@@ -70,6 +70,70 @@ def test_a_change_committed_while_a_batch_runs_stays_queued(library):  # noqa: F
         assert other["id"] in _due(connection, library_id), "the other writer's change is not lost"
 
 
+def test_a_scan_and_a_look_up_that_mark_the_same_albums_in_another_order_never_wait_for_each_other(library):  # noqa: F811
+    """Each writer's transaction marks one album with its first statement and the other's with its second. A full
+    rescan ended with "deadlock detected" when both wrote one row for each album."""
+    setup_url, library_id, _root_id, albums = library
+    first, second = albums["Other 000"], albums["Other 001"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _drain(connection)
+
+    def scanned(connection, album):
+        connection.execute("update library.local_tracks set title = title || ' (scanned)' where album_id = %s",
+                           (album["id"],))
+
+    def looked_up(connection, album):
+        connection.execute("""insert into library.local_album_discogs_lookups
+            (library_id, album_key, state, searched_signature, observed_at) values (%s, %s, 'not_found', 'test', now())""",
+                           (library_id, album["album_key"]))
+
+    with isolatedPostgres._connect(setup_url) as scan, isolatedPostgres._connect(setup_url) as look_up:
+        for connection in (scan, look_up):
+            connection.execute("set lock_timeout = '2s'")
+        scanned(scan, second)
+        looked_up(look_up, first)
+        scanned(scan, first)
+        looked_up(look_up, second)
+        look_up.commit()
+        scan.commit()
+        assert _due(scan, library_id) == {first["id"], second["id"]}
+        _drain(scan)
+        assert _due(scan, library_id) == set(), "both writers' marks are cleared"
+
+
+def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  # noqa: F811
+    """Only an album that could separate is decided: after a first fill the pass read every song of every album."""
+    setup_url, library_id, _root_id, albums = library
+    decided = []
+
+    def refresh(connection, library, album_ids, *rest):
+        from music_app.services.album_separation_postgres import refresh_album_separation_parts
+
+        decided.extend(album_ids)
+        return refresh_album_separation_parts(connection, library, album_ids, *rest)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        due = _due(connection, library_id)
+        folders = {row["album_id"]: row["folders"] for row in connection.execute(
+            """select tracks.album_id, count(distinct regexp_replace(files.private_path, '[^\\/]*$', '')) as folders
+               from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
+               where tracks.library_id = %s group by tracks.album_id""", (library_id,)).fetchall()}
+        batches = 0
+        while separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None) is not None:
+            batches += 1
+        assert _due(connection, library_id) == set() and batches == 1
+        assert set(decided) == {album_id for album_id in due if folders.get(album_id, 0) > 1}
+        assert albums["Solenium"]["id"] in decided and albums["Other 000"]["id"] not in decided
+        # A part is decided with its family though its own songs lie in one folder, and so is the family's base album.
+        parts = _album_ids(connection, library_id, albums["Solenium"]["album_key"])
+        assert len(parts) == 2
+        decided.clear()
+        connection.execute("select library.queue_album_separation(array_agg(%s::bigint), array_agg(id))"
+                           " from unnest(%s::bigint[]) id", (library_id, sorted(parts)))
+        separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None)
+        assert set(decided) == parts
+
+
 def test_a_family_being_matched_waits_out_of_the_queue_until_its_job_ends(library):  # noqa: F811
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]

@@ -85,7 +85,9 @@ def test_only_the_release_matcher_writes_the_partial_album_reason():
     root = Path(__file__).resolve().parents[2] / "music_app"
     writers = sorted(str(path.relative_to(root)).replace("\\", "/") for path in root.rglob("*.py")
                      if "'musicbrainz_incomplete'" in path.read_text(encoding="utf-8"))
-    assert writers == ["services/musicbrainz_problem_labels.py", "services/musicbrainz_release_identity_postgres.py"]
+    # musicbrainz_album_info_postgres only deletes it, when a person chooses the album's release.
+    assert writers == ["services/musicbrainz_album_info_postgres.py", "services/musicbrainz_problem_labels.py",
+                       "services/musicbrainz_release_identity_postgres.py"]
 
 
 def test_no_matching_edition_and_an_edition_musicbrainz_lacks_are_one_label():

@@ -128,22 +128,29 @@ export function normalizeCdpResponseEpoch(responseTime) {
 // From the frame samples of several scroll stretches: the rows the gallery measured during them that came out
 // taller than the height it had laid them out with, from its own measurement record. Without one the stretches
 // crossed nothing that could move the card, and a case would pass whatever the gallery did.
-export function nativeScrollTallerRowsMet(stretches) {
+const ROW_MEASUREMENT_EVENTS = new Set(['measure-completed', 'drawn-rows-measured']);
+
+// The rows drawn during the stretches whose real height was not the one the gallery estimated.
+export function nativeScrollMisestimatedRowsMet(stretches) {
   const startedAt = Math.max(0, ...(stretches[0]?.[0]?.gridEvents || []).map(event => event.sequence));
   const measurements = new Map();
   for (const sample of stretches.flat()) {
     for (const event of sample.gridEvents || []) {
-      if (event.sequence > startedAt && event.type === 'measure-completed') measurements.set(event.sequence, event);
+      if (event.sequence > startedAt && ROW_MEASUREMENT_EVENTS.has(event.type)) measurements.set(event.sequence, event);
     }
   }
   return [...measurements.values()].flatMap(event => (event.rowMeasurements || [])
-    .filter(row => !row.skipped && row.measuredHeight - row.modeledHeight >= 1)
+    .filter(row => !row.skipped && Math.abs(row.measuredHeight - row.modeledHeight) >= 1)
     .map(row => ({
       sectionKey: row.sectionKey,
       blockIndex: row.blockIndex,
       estimated: row.modeledHeight,
       measured: row.measuredHeight,
     })));
+}
+
+export function nativeScrollTallerRowsMet(stretches) {
+  return nativeScrollMisestimatedRowsMet(stretches).filter(row => row.measured > row.estimated);
 }
 
 export function nativeScrollStepsMatchCommand(signedStepDeltas, maximumForwardStep) {

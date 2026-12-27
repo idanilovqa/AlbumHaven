@@ -26862,13 +26862,14 @@ function albumHasLoadedDetails(album) {
 }
 
 // MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
-// track's sub-section or Latin title) that the gallery copy never carries, so the page shows it only
-// when drawn again.
+// track's sub-section or Latin title) or a place apart in the track list (a joined bonus song, a song set on
+// another edition's disc) that the gallery copy never carries, so the page shows it only when drawn again.
 function albumDetailsCarryProviderData(album) {
   const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
   return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
     || Boolean(album?.display_title || album?.display_artist || album?.display_edition)
-    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => row?.section || row?.title_transliteration)
+    || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => (
+      row?.section || row?.title_transliteration || row?.edition_disc || row?.joined_bonus))
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);
 }
 
@@ -39097,6 +39098,7 @@ async function watchSaveTask(taskId, context = {}) {
             showRepairAlert(completion.message, completion.severity,
               completion.severity === 'warning' ? 8000 : 2000, { title: completion.title });
           }
+          if (context.musicBrainzUnlinked) announceMusicBrainzLookup('album');
         }
         viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);
@@ -59432,6 +59434,15 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
   return musicBrainzLookups.promise;
 }
 
+// A look up runs, asked for or started by an unlink: the toast says so above whatever page is open, and its card
+// appears now. While no look up can run it only waits, and nothing says it is searching.
+function announceMusicBrainzLookup(subject) {
+  if (canRequestMusicBrainzLookups()) {
+    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
+  }
+  void refreshMusicBrainzLookupNotifications({ force: true });
+}
+
 async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtistId = null }) {
   const target = albumKey ? { album_key: String(albumKey) } : { local_artist_id: Number(localArtistId) };
   try {
@@ -59442,9 +59453,7 @@ async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtist
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz lookup failed. Try again shortly.');
-    const subject = targetKind === 'artist' ? 'artist' : 'album';
-    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
-    void refreshMusicBrainzLookupNotifications({ force: true });
+    announceMusicBrainzLookup(targetKind === 'artist' ? 'artist' : 'album');
     return payload;
   } catch (error) {
     showToast(error?.message || 'MusicBrainz lookup failed. Try again shortly.', 'error', 3200);
@@ -59905,16 +59914,21 @@ async function openMusicBrainzAlbumInfo(albumKey) {
     return null;
   }
   let readChange = () => null;
+  let change = null;
   const saved = await showAppFormDialog({
     title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
-    onSubmit: async () => saveMusicBrainzAlbumInfo(albumKey, info.revision, readChange()),
+    onSubmit: async () => {
+      change = readChange();
+      return saveMusicBrainzAlbumInfo(albumKey, info.revision, change);
+    },
   });
   if (saved === 'saved') {
     showToast('MusicBrainz Info saved.', 'success', 2400);
-    // An emptied field unlinks the album, which starts its lookup: show that card now.
-    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+    // An emptied field unlinks the album, which starts its look up.
+    if (change?.clear) announceMusicBrainzLookup('album');
+    else void refreshMusicBrainzLookupNotifications({ force: true });
   }
   return saved;
 }
@@ -63580,6 +63594,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       optimisticAlbums: optimisticUpdatedAlbums,
       pendingProblematicEntry,
       tagEditAlert: completionAlert,
+      musicBrainzUnlinked: !responseIsTerminal && musicbrainzChoice === 'unlink',
       coverLookupOptimisticSplit,
     };
     if (
@@ -63637,10 +63652,8 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }
-    // Unlinking the album started its MusicBrainz lookup: show that card now.
-    if (responseIsTerminal && musicbrainzChoice === 'unlink' && typeof refreshMusicBrainzLookupNotifications === 'function') {
-      void refreshMusicBrainzLookupNotifications({ force: true });
-    }
+    // Unlinking the album started its MusicBrainz look up; a save still at work says so once it completes.
+    if (responseIsTerminal && musicbrainzChoice === 'unlink') announceMusicBrainzLookup('album');
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
       pendingProblematicEntry.settle();
@@ -70984,11 +70997,12 @@ class VirtualArtistGrid {
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
-    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
-      && Number.isFinite(this.scrollEl.clientHeight)) {
-      // A pinch can make its focal point unreachable at a scroll boundary.
-      // Clamp that target before compensating for subpixel scroll quantization.
+  // The visual phase makes up only for the subpixels the browser rounds off a scroll position. A target outside the
+  // scroll range (a pinch's focal point, or an anchor near the end while the rows are shorter than their estimates)
+  // is brought inside it first: booked as a phase, the unreachable rest shifted the whole gallery away from its
+  // modeled place, and the rows on screen were not the rows drawn (a return to a series' end left its last row blank).
+  applyAnchoredScrollTop(requestedScrollTop) {
+    if (Number.isFinite(this.scrollEl.scrollHeight) && Number.isFinite(this.scrollEl.clientHeight)) {
       const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
       requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
     }
@@ -71096,9 +71110,7 @@ class VirtualArtistGrid {
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
         const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
-          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
-        });
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -71130,7 +71142,6 @@ class VirtualArtistGrid {
             this.applyAnchoredScrollTop(
               Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
                 + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
-              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -72007,6 +72018,10 @@ class VirtualArtistGrid {
           : height;
       });
     }
+    this.reflowSectionBlocks(section);
+  }
+
+  reflowSectionBlocks(section) {
     const previousHeight = section.height;
     this.layoutSectionBlocks(section);
     const delta = section.height - previousHeight;
@@ -72563,7 +72578,8 @@ class VirtualArtistGrid {
         return range ? `${section.sectionKey}:${range.firstIndex}:${range.lastIndex}` : `${section.sectionKey}:label`;
       })
       .join('|');
-    const rangeKey = `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const keyOfRange = () => `${firstIndex}:${lastIndex}:${this.columns}:${this.totalHeight}:${visibleRanges}`;
+    const rangeKey = keyOfRange();
     if (!force && rangeKey === this.lastKey) {
       const skippedRender = {
         bottomSpacerHeight: Number.parseFloat(this.bottomSpacerEl?.style?.height || '0') || 0,
@@ -72615,7 +72631,11 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldCard) this.holdCardInView(heldCard);
+    if (heldCard) {
+      this.keepDrawnRowHeights();
+      this.lastKey = keyOfRange();
+      this.holdCardInView(heldCard);
+    }
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -73206,15 +73226,8 @@ class VirtualArtistGrid {
     });
   }
 
-  measureRenderedRows(reflowAnchor = undefined) {
-    if (this._pinchPreview) return;
-    if (!this.hasMeasurableScrollSurface()) return;
-    const absoluteScrollActive = (
-      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
-    );
-    const preservedAnchor = absoluteScrollActive
-      ? null
-      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+  // Takes the real height of every drawn row not measured yet into its section's row heights.
+  readDrawnRowHeights() {
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -73253,6 +73266,28 @@ class VirtualArtistGrid {
         changedSections.add(section);
       }
     });
+    return { rows, changedSections, rowMeasurements };
+  }
+
+  // A row drawn by a scroll takes its real height at once. Left at its estimate until the scroll rests, a taller one
+  // that leaves the window first would leave a space of the estimated height, and the view would jump by the rest.
+  // The rows not drawn keep their estimates, so the space above the drawn ones stays what it is.
+  keepDrawnRowHeights() {
+    const { changedSections, rowMeasurements } = this.readDrawnRowHeights();
+    changedSections.forEach((section) => this.reflowSectionBlocks(section));
+    this.recordDiagnosticEvent('drawn-rows-measured', { rowMeasurements: rowMeasurements.slice(0, 32) });
+  }
+
+  measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
+    if (!this.hasMeasurableScrollSurface()) return;
+    const absoluteScrollActive = (
+      this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
+    );
+    const preservedAnchor = absoluteScrollActive
+      ? null
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
+    const { rows, changedSections, rowMeasurements } = this.readDrawnRowHeights();
     const changed = changedSections.size > 0;
     const measurement = {
       changed,
@@ -73368,7 +73403,7 @@ class VirtualArtistGrid {
     if (Math.abs(moved) < 1 / 64) return;
     const phase = Number(this._scrollAnchorVisualPhase || 0);
     this.applyScrollAnchorVisualPhase(0);
-    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved);
   }
 
   getVisibleBlockRange(section, start, end) {

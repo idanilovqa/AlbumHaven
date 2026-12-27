@@ -705,7 +705,7 @@ def _series_of_every_album(app) -> None:
                            " values (%(series)s, 'Every Album', 'Release group series', now())", params)
         connection.execute(
             "insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
-            " select md5(album_key)::uuid, title, (1970 + id % 40)::text, now()"
+            " select md5(album_key)::uuid, title, (1970 + id %% 40)::text, now()"
             " from library.local_albums where library_id = %(library)s", params)
         connection.execute(
             "insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid, ordering_key)"

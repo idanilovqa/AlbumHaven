@@ -533,6 +533,8 @@ test.describe('FTC-MBID-050 a series larger than one page', () => {
           await row.click();
           await expect(page).toHaveURL(new RegExp(`[?&]series=${list.mbid}`));
           await expectList();
+          // Beside an open tree the view rail hides after 30 seconds, and the wider gallery takes one more column.
+          await navigationPanelActions.foldArtistTreeAndSettle();
           await expect(title(expected[0])).toBeInViewport({ timeout: 60000 });
           await expect.poll(answers, { message: 'one answer, one page' }).toEqual([{ later: false, count: 230, albums: 200 }]);
         });

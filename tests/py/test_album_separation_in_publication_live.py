@@ -44,7 +44,7 @@ def _folders_by_album(connection, title="marrowind"):
 
 def _due(connection):
     return connection.execute(
-        "select album_id, waiting from library.album_separation_due order by album_id").fetchall()
+        "select album_id, bool_and(waiting) as waiting from library.album_separation_due group by album_id order by album_id").fetchall()
 
 
 def _scan(fixture, *entries):
@@ -103,13 +103,15 @@ def test_live_a_family_still_being_matched_is_left_waiting_for_the_pass(library)
         connection.commit()
         assert len(_family(connection, library_id, solenium["album_key"])) == 1, "not split while matched"
         queued = "select waiting, marked_xid::text as xid from library.album_separation_due where library_id = %s and album_id = %s"
-        assert dict(connection.execute(queued, (library_id, solenium["id"])).fetchone()) == {
-            "waiting": True, "xid": write_xid}, "queued again as the write's own, waiting for the match"
+        marks = [dict(row) for row in connection.execute(queued, (library_id, solenium["id"])).fetchall()]
+        assert {"waiting": True, "xid": write_xid} in marks, "queued again as the write's own, waiting for the match"
         # The match arrives: the family is due again for the pass.
         connection.execute("update ops.metadata_enrichment_jobs set state = 'succeeded', completed_at = now()"
                            " where library_id = %s", (library_id,))
         connection.commit()
-        assert connection.execute(queued, (library_id, solenium["id"])).fetchone()["waiting"] is False
+        assert not all(row["waiting"] for row in connection.execute(queued, (library_id, solenium["id"])).fetchall())
+        earlier = {row["xid"] for row in connection.execute(
+            "select marked_xid::text as xid from library.album_separation_due").fetchall()}
         # Decided without matching: the same write separates it at once.
         connection.execute("update library.local_tracks set title = rtrim(title) where album_id = %s",
                            (solenium["id"],))
@@ -119,8 +121,30 @@ def test_live_a_family_still_being_matched_is_left_waiting_for_the_pass(library)
         assert connection.execute(
             """select count(*) as due from library.album_separation_due due
                join library.local_albums albums on albums.id = due.album_id
-               where due.library_id = %s and split_part(albums.album_key, '::part::', 1) = %s""",
-            (library_id, solenium["album_key"])).fetchone()["due"] == 0, "the split's own moves queue nothing for the pass"
+               where due.library_id = %s and split_part(albums.album_key, '::part::', 1) = %s
+                 and due.marked_xid::text <> all(%s)""", (library_id, solenium["album_key"], sorted(earlier))
+            ).fetchone()["due"] == 0, "the split's own moves queue nothing for the pass"
+
+
+def test_live_a_write_takes_only_the_marks_it_made_itself(library):  # noqa: F811
+    from music_app.services.album_separation_drain import decide_own_marks
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("""insert into library.album_separation_due (library_id, album_id, marked_xid)
+                              values (%s, %s, '3'::xid8), (%s, %s, '4'::xid8)""",
+                           (library_id, solenium["id"], library_id, solenium["id"]))
+        connection.commit()
+        connection.execute("update library.local_tracks set title = title || ' ' where album_id = %s",
+                           (solenium["id"],))
+        assert decide_own_marks(connection, {"MUSICBRAINZ_ENRICHMENT_ENABLED": False})
+        connection.commit()
+        left = connection.execute("""select marked_xid::text as xid from library.album_separation_due
+                                     where library_id = %s and album_id = %s order by 1""",
+                                  (library_id, solenium["id"])).fetchall()
+        assert [row["xid"] for row in left] == ["3", "4"], "another writer's marks stay for the pass"
 
 
 def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_pass(

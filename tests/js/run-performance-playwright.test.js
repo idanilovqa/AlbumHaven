@@ -520,6 +520,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'gallery-artwork-diversity',
       'app-open-all-artists',
       'problematic-files-focused',
+      'edits-queue-long-albums',
       'scan-cold',
       'scan-cached',
       'scan-add-album',
@@ -539,7 +540,7 @@ test('resolveRequestedTargets defaults to the approved performance suite when no
       'presses-during-scan-worker',
     ]
   );
-  assert.equal(targets.length, 36);
+  assert.equal(targets.length, 37);
 });
 test('resolveRequestedTargets rejects an unknown performance group', () => {
   assert.throws(() => _private.resolveRequestedTargets({
@@ -697,6 +698,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['selected-artist'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['notification-history'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['series-tree-navigation'], 'real-app-library-browse-load');
+  assert.equal(classesByTarget['edits-queue-long-albums'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['edit-tags-post-edit'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['cover-lookup'], 'real-app-library-browse-load');
   assert.equal(classesByTarget['album-title-search'], 'real-app-library-browse-load');
@@ -711,7 +713,7 @@ test('summarizePerformanceTargets exposes the Phase 6 coverage classifications',
   assert.equal(classesByTarget['scan-add-album'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-metadata'], 'scanner-index-cache');
   assert.equal(classesByTarget['scan-page'], 'scanner-index-cache');
-  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 25);
+  assert.equal(summary.filter((target) => target.coverageClass === 'real-app-library-browse-load').length, 26);
   assert.equal(classesByTarget['paired-search-calibration'], 'real-app-library-browse-load');
 });
 
@@ -1248,7 +1250,7 @@ test('broad utility problematic-files target forces the Postgres browse selector
   );
 });
 
-test('both Problematic Files targets select the dedicated fixture profile', () => {
+test('every Problematic Files and Edits Queue target selects the dedicated fixture profile', () => {
   const profiledTargets = Object.entries(performanceRunner.PERFORMANCE_TARGETS)
     .filter(([, target]) => target.env?.ALBUM_HAVEN_E2E_FIXTURE_PROFILE)
     .map(([targetName, target]) => [
@@ -1259,6 +1261,7 @@ test('both Problematic Files targets select the dedicated fixture profile', () =
   assert.deepEqual(profiledTargets, [
     ['utility-problematic-files', 'utility-problematic-files'],
     ['problematic-files-focused', 'utility-problematic-files'],
+    ['edits-queue-long-albums', 'utility-problematic-files'],
   ]);
 });
 
@@ -1547,6 +1550,13 @@ test('buildScanStatusSamplesEnv uses a cross-process nonce for identical attempt
     fs.rmSync(first, { force: true });
     fs.rmSync(second, { force: true });
   }
+});
+
+test('the search target during a scan gets a copy of the app log, other synthetic targets none', () => {
+  const { PERFORMANCE_TARGETS } = performanceRunner;
+  const env = _private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-during-scan'], 4174, 1);
+  assert.match(env.ALBUM_HAVEN_SCAN_APP_LOG_PATH, /search-during-scan-port-4174-attempt-1-.*\.app\.log$/);
+  assert.deepEqual(_private.buildScanStatusSamplesEnv(PERFORMANCE_TARGETS['search-browse'], 4174, 1), {});
 });
 
 test('scan status sample file is removed when the Playwright attempt throws', (t) => {
@@ -2958,7 +2968,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 36);
+  assert.equal(calls.length, 37);
   assert.equal(calls.every((call) => call.options.windowsHide === true), true);
   assert.equal(
     calls.every((call) => call.options.maxBuffer >= 64 * 1024 * 1024),
@@ -2970,7 +2980,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   );
   assert.deepEqual(
     calls.map((call) => call.args.slice(0, 3).map((arg) => path.basename(arg))),
-    new Array(36).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
+    new Array(37).fill(['performance-progress-tee.cjs', 'run-playwright.cjs', 'test']),
   );
   assert.equal(calls.every((call) => call.options.stdio?.[3] === 1), true);
   assert.equal(calls[3].args.includes('--real-app-port=5001'), true);
@@ -2984,7 +2994,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[11].args.includes('--real-app-port=5101'), true);
   assert.equal(calls[12].args.includes('--real-app-port=5111'), true);
   assert.equal(calls[13].args.includes('--real-app-port=5121'), true);
-  for (const call of calls.slice(3, 19)) {
+  for (const call of calls.slice(3, 20)) {
     assert.deepEqual(call.options.env.ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE, 'postgres');
   }
   assert.equal(calls[6].options.env.ALBUM_HAVEN_E2E_PROBLEMATIC_SEED_KEY, undefined);
@@ -3001,12 +3011,12 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-016')).options.env.PLAYWRIGHT_PORT, '4176');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-017')).options.env.PLAYWRIGHT_PORT, '4177');
   assert.equal(calls.find((call) => call.args.includes('--grep=FTC-OPS-003(C|E)')).options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[19].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
-  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
-  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
-  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
-  const scanSamplePaths = calls.slice(19, 26).map(
+  assert.equal(calls[20].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cold');
+  assert.equal(calls[21].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[22].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'add-album');
+  assert.equal(calls[23].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'metadata');
+  assert.equal(calls[24].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'scan-page');
+  const scanSamplePaths = calls.slice(20, 27).map(
     (call) => call.options.env.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH,
   );
   assert.equal(new Set(scanSamplePaths).size, 7);
@@ -3016,8 +3026,8 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.match(scanSamplePaths[3], /scan-metadata-port-4177-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[4], /scan-page-port-4178-attempt-1-[0-9a-f-]{36}\.jsonl$/);
   assert.match(scanSamplePaths[6], /scan-error-port-4180-attempt-1-[0-9a-f-]{36}\.jsonl$/);
-  assert.equal(calls[25].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
-  assert.equal(calls[25].args.includes('--grep=FTC-OPS-003G'), true);
+  assert.equal(calls[26].options.env.ALBUM_HAVEN_SCAN_PERFORMANCE_SCENARIO, 'cached');
+  assert.equal(calls[26].args.includes('--grep=FTC-OPS-003G'), true);
   for (const samplesPath of scanSamplePaths) assert.equal(fs.existsSync(samplesPath), false);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
@@ -3041,8 +3051,8 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[16].args.includes('--timeout=240000'), true);
   assert.equal(calls[17].args.includes('--timeout=240000'), true);
   assert.equal(calls[18].args.includes('--timeout=240000'), true);
-  assert.equal(calls[19].args.includes('--timeout=240000'), true);
-  assert.equal(calls[21].args.includes('--timeout=240000'), true);
+  assert.equal(calls[20].args.includes('--timeout=240000'), true);
+  assert.equal(calls[22].args.includes('--timeout=240000'), true);
   assert.equal(calls[3].args.includes('--grep=FTC-GALLERY-STARTUP-005A'), true);
   assert.equal(calls[4].args.includes('--grep=FTC-SEARCH-NAV-005A'), false);
   assert.equal(calls[5].args.includes('--grep=FTC-SEARCH-NAV-003A'), true);
@@ -3059,12 +3069,12 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);
-  assert.equal(calls[19].args.includes('--grep=FTC-OPS-014'), true);
-  assert.equal(calls[20].args.includes('--grep=FTC-OPS-015'), true);
-  assert.equal(calls[21].args.includes('--grep=FTC-OPS-016'), true);
-  assert.equal(calls[22].args.includes('--grep=FTC-OPS-017'), true);
-  assert.equal(calls[23].args.includes('--grep=FTC-OPS-003(C|E)'), true);
-  assert.equal(calls[27].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
+  assert.equal(calls[20].args.includes('--grep=FTC-OPS-014'), true);
+  assert.equal(calls[21].args.includes('--grep=FTC-OPS-015'), true);
+  assert.equal(calls[22].args.includes('--grep=FTC-OPS-016'), true);
+  assert.equal(calls[23].args.includes('--grep=FTC-OPS-017'), true);
+  assert.equal(calls[24].args.includes('--grep=FTC-OPS-003(C|E)'), true);
+  assert.equal(calls[28].args.includes('--grep=FTC-NOTIFICATIONS-001P'), true);
 });
 
 test('resolvePerformanceAttemptStatus rejects a false-zero child status when Playwright reported a failed test', () => {
@@ -3228,12 +3238,12 @@ test('runSequentialPerformanceSuite keeps fixed per-invocation timeouts even aft
   });
 
   assert.equal(exitCode, 0);
-  assert.equal(calls.length, 36);
+  assert.equal(calls.length, 37);
   for (const call of calls) {
     assert.equal(call.args.some((arg) => String(arg).startsWith('--run-timeout-ms=')), false);
   }
-  assert.equal(calls[23].options.env.PLAYWRIGHT_PORT, '4178');
-  assert.equal(calls[23].args.includes('--timeout=240000'), true);
+  assert.equal(calls[24].options.env.PLAYWRIGHT_PORT, '4178');
+  assert.equal(calls[24].args.includes('--timeout=240000'), true);
 });
 
 test('a production-calibration target refuses the standard synthetic library', () => {

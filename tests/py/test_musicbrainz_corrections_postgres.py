@@ -191,7 +191,15 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     def named(**track):
         return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
 
+    def credited(name):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update integration.musicbrainz_releases set artist_credit = %s::jsonb where mbid = %s", (
+                json.dumps([{"name": name, "artist_name": "Robin Example", "join_phrase": ""}]), RELEASE))
+
     assert named(path=path) == {**tagged, "path": path}, "a waiting change is not shown on an uncertain match"
+    credited("Robin Ex.")
+    assert named(path=path) == {**tagged, "path": path}, "nor is the release's own credit while the change waits"
+    credited("Robin Example")
     # The album artist and each of its two tracks' artists.
     assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 3
     shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
@@ -205,6 +213,12 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert decide_album(service, "undo", "rel-cedar", "review") == 3
 
     assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
+    credited("Robin Ex.")
+    assert named(path=path) == {**tagged, "path": path}, "undone, the release's own credit is not sent either"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows"
+                           " where album_key = 'rel-cedar' and field = 'album_artist'")
+    assert named(path=path)["album_artist"] == "Robin Ex.", "with no change of the album artist its credit is"
 
 
 def test_an_untagged_album_matched_by_file_names_fills_its_placeholder_artists_automatically(monkeypatch):
@@ -394,6 +408,32 @@ def test_an_undo_from_log_history_sticks_through_the_next_comparison_and_write(m
     assert writes() == [], "the next Write to files leaves the old value"
     assert repository.undo_written(library_id=library_id, rows=rows, actor_account_id=None, observed_at=NOW) == 1, \
         "a second undo (its record failed) records the same decision again"
+
+
+def test_a_written_change_cleared_from_the_queue_is_listed_again_as_undone_when_log_history_undoes_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    library_writes_tags(setup_url, True)
+    repository.refresh(observed_at=NOW)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    [written] = [row for row in repository.album_rows(album_key="rel-cedar") if row["mode"] == "auto"]
+    assert service.clear_applied(actor_account_id=None) > 0
+    assert service.edits_queue(section="applied")["kinds"] == []
+    library_id = service._repository.album_write(album_key="rel-cedar")["library_id"]
+
+    later = NOW + timedelta(minutes=5)
+    assert repository.undo_written(library_id=library_id, actor_account_id=None, observed_at=later, rows=[
+        {**{name: written[name] for name in ("field", "disc_number", "track_number", "current_value",
+                                             "proposed_value")}, "album_key": "rel-cedar"}]) == 1
+
+    listed = _queue(service, "applied", written["kind"])
+    assert list(listed.values()) == ["undone"], "only the change taken back is listed again"
+    assert [(group["kind"], group["rows"]) for group in service.edits_queue(section="applied")["kinds"]] == [
+        (written["kind"], 1)]
+    # Clear applied takes it off the list again, and it stays off.
+    service = MusicBrainzCorrectionService(repository, now=lambda: later + timedelta(minutes=5))
+    assert service.clear_applied(actor_account_id=None) == 1
+    repository.refresh(observed_at=later + timedelta(minutes=6))
+    assert service.edits_queue(section="applied")["kinds"] == []
 
 
 def test_an_undone_album_field_of_a_cue_sheet_write_sticks_through_the_next_comparison_and_write(monkeypatch):

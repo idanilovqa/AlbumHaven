@@ -325,3 +325,78 @@ def test_live_in_worker_mode_cancel_in_web_stops_the_workers_cover_batch(worker_
     finally:
         worker.stop(timeout_seconds=30)
         web.stop(timeout_seconds=30)
+
+
+@pytest.mark.parametrize("published_meanwhile", (False, True))
+def test_live_the_worker_scan_reads_the_stored_library_once_and_again_only_after_a_publication(
+    worker_scan, monkeypatch, published_meanwhile,
+):
+    """The job loads the library and its scan starts from that. Only what was published since that load makes it read
+    again, and the scan then starts from the new read."""
+    from music_app.services import state as state_service
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
+    fixture, web_state, kept = worker_scan
+    observed = {root["id"] for root in fixture.roots}
+    fixture.adapter.save_snapshot({kept["path"]: kept}, library_root_cache_identity(fixture.config), 1.0,
+                                  observed_library_root_ids=observed)
+    saved = {**fixture.entry("Newcomer/Arrival/01.flac", artist="Newcomer", album="Arrival"), "album_artist": "Newcomer"}
+    _walk(monkeypatch, fixture, {kept["path"]: kept, saved["path"]: saved}, changed=False)
+    walk, started_from = state_service.scan_music_incremental, []
+    monkeypatch.setattr(state_service, "scan_music_incremental", lambda **options: (
+        started_from.append(set(options["publication_state"]["file_cache"])), walk(**options))[1])
+    read, reads = PostgresScanCacheAdapter.load_snapshot_strict, []
+    monkeypatch.setattr(PostgresScanCacheAdapter, "load_snapshot_strict", lambda adapter, identity: (
+        reads.append(identity), read(adapter, identity))[1])
+    announce = worker_library.announce_cover_state
+
+    def between_the_load_and_the_scan(*args):
+        if published_meanwhile:
+            fixture.adapter.persist_targeted_inventory_mutation(
+                root_id=fixture.roots[0]["id"], active_file_entries={saved["path"]: saved})
+        return announce(*args)
+
+    monkeypatch.setattr(worker_library, "announce_cover_state", between_the_load_and_the_scan)
+    web, worker, heard = _web_and_worker(fixture.config, web_state)
+    try:
+        assert state_service.start_background_refresh_for_state(
+            web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
+        assert _wait(lambda: web_state["scan_outcome"] == "completed" and not web_state["scan_in_progress"]), (
+            web_state["scan_outcome"], web_state["last_error"], heard)
+    finally:
+        worker.stop(timeout_seconds=30)
+        web.stop(timeout_seconds=30)
+
+    assert len(reads) == (2 if published_meanwhile else 1)
+    assert started_from == [{kept["path"], saved["path"]} if published_meanwhile else {kept["path"]}]
+
+
+def test_live_web_ends_the_scan_whose_job_failed_without_an_announcement(worker_scan):
+    """The worker claims the job and dies for good before its scan says anything; only the row knows."""
+    from music_app.services import library_scan_job, state as state_service
+    from music_app.services.state import _CACHE_LOCK
+    from music_app.worker import build_runner, connection_factory, job_store
+    from music_app.worker.instances import WorkerInstances
+
+    fixture, web_state, _kept = worker_scan
+    instances = WorkerInstances(connection_factory(fixture.config))
+    instances.register("scan-worker", mode="worker", roles=("scan",), code_version="tests")
+    instances.mark_ready("scan-worker", {})
+    web = build_runner(fixture.config, mode="web", roles=(),
+                       announcements=library_scan_job.web_announcements(web_state, fixture.config, _CACHE_LOCK),
+                       status_check=library_scan_job.scan_status_check(web_state, _CACHE_LOCK))
+    web.heartbeat_seconds = 0.2
+    web.start()
+    try:
+        assert state_service.start_background_refresh_for_state(
+            web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
+        job = job_store(fixture.config).claim([library_scan_job.SCAN_JOB_KIND], "scan-worker")
+        time.sleep(1)
+        assert web_state["scan_in_progress"] is True, "its job runs"
+        job_store(fixture.config)._finish(job, "failed", error="RuntimeError: the library could not be loaded")
+        assert _wait(lambda: not web_state["scan_in_progress"], seconds=10), "web shows a scan nobody runs"
+    finally:
+        web.stop(timeout_seconds=30)
+    assert web_state["scan_outcome"] == "failed"
+    assert web_state["last_error"] == "The scan stopped before it finished."

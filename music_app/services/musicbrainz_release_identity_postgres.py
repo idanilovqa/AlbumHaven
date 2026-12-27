@@ -1503,7 +1503,7 @@ def _week_over_sql(owner: str) -> str:
     decided less than three days before that hour waits for the next."""
     return f"""(%(weekly)s and releases.state <> 'release'
                           and releases.observed_at < date_bin(interval '7 days', %(observed_at)s,
-                                timestamptz '2024-01-01 00:00+00' + ({owner}.id % 168) * interval '1 hour')
+                                timestamptz '2024-01-01 00:00+00' + mod({owner}.id, 168) * interval '1 hour')
                               - interval '3 days')"""
 
 

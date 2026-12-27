@@ -675,9 +675,9 @@
     grid-column: art; grid-row: 1 / span 2; margin-inline-end: 8px;
   }
   /* Owner (MOBILE-SETTINGS-HEADER 4): the i sits right after the name; its 40px hit area overlaps the gaps. */
-  [data-gallery-bar-layout="mobile-primary"] .gallery-bar__title .gallery-info-button {
-    margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2); margin-inline: -12px -8px;
-  }
+  [data-gallery-bar-layout="mobile-primary"] .gallery-bar__title .gallery-info-button { margin-inline: -12px -8px; }
+  /* Any button on the title line (the i, a series' edit icon) is centred on it without making it taller. */
+  [data-gallery-bar-layout="mobile-primary"] .gallery-bar__title button { margin-block: calc((var(--gallery-bar-title-line) - 40px) / 2); }
   .family-artist-header > .gallery-info-button { margin-inline-start: -8px; }
   /* Owner (MOBILE-SETTINGS-HEADER 2): the subtext sits right under the title, as on the Gallery header. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__summary {

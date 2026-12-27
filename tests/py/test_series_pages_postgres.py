@@ -26,8 +26,8 @@ SMALL = 260
 
 def _add_series(setup_url, library_id, first, last):
     """Albums ``first``..``last`` of one series, each with a song and a release group of its own. Many share a year,
-    some have no date and some no number; titles and keys run against the numbers. As many albums again are in no
-    series."""
+    some have no date and some no number; titles and keys run against the numbers, and
+    the edition tells albums of one title and year apart. As many albums again are in no series."""
     with isolatedPostgres._connect(setup_url) as connection:
         params = {"first": first, "last": last, "library": library_id, "series": LONG, "now": NOW}
         connection.execute("insert into integration.musicbrainz_series (mbid, name, series_type, refreshed_at)"
@@ -40,7 +40,8 @@ def _add_series(setup_url, library_id, first, last):
             connection.execute(
                 "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
                 " select artists.library_id, artists.id, %(kind)s || '::' || md5(n::text),"
-                "        'Field ' || (9 - n %% 10), case when n %% 11 > 0 then 1990 end, '{}'::jsonb"
+                "        'Field ' || (9 - n %% 10), case when n %% 11 > 0 then 1990 end,"
+                "        jsonb_build_object('edition', %(kind)s || ' ' || n)"
                 " from generate_series(%(first)s::int, %(last)s::int) n cross join library.local_artists artists"
                 " where artists.library_id = %(library)s and artists.artist_key = 'meadow'", {**params, "kind": kind})
         connection.execute(
@@ -122,8 +123,8 @@ def test_only_the_shown_sources_are_counted_and_paged(monkeypatch):
     setup_url, library_id = _database(monkeypatch)
     _add_series(setup_url, library_id, 1, SMALL)
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_albums set metadata = jsonb_build_object('root_provenance',"
-                           " jsonb_build_object('primary_category', 'hoard')) where id % 2 = 0")
+        connection.execute("update library.local_albums set metadata = metadata || jsonb_build_object("
+                           "'root_provenance', jsonb_build_object('primary_category', 'hoard')) where id % 2 = 0")
     pages = _pages(_browse(setup_url), LONG, category=["hoard"], gallery_scope="all")
     expected = _rule_order(setup_url, LONG, ("hoard",))
     assert 0 < len(expected) < SMALL

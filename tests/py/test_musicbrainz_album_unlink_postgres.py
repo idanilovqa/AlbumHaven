@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from music_app.services.musicbrainz_lookup_queue_postgres import MANUAL_LOOKUP_PRIORITY
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
@@ -146,14 +147,17 @@ def test_unlink_shows_the_tags_again(album_pair):
     assert shown == {"ul-chosen": (None, None), "ul-other": ("Resolvance", 1977)}
 
 
-def test_unlink_puts_the_album_in_the_look_up_queue_once(album_pair):
+def test_unlink_starts_the_albums_look_up_at_once_and_once(album_pair):
     url, library_id = album_pair
     _unlink(url, library_id)
     assert _unlink(url, library_id) is False
     with isolatedPostgres._connect(url) as connection:
         rows = connection.execute(
-            "select album_key, mode, state from ops.musicbrainz_lookup_requests").fetchall()
-    assert [(row["album_key"], row["mode"], row["state"]) for row in rows] == [("ul-chosen", "queue", "queued")]
+            "select requests.album_key, requests.state, requests.batch_id is not null as card, jobs.state as job,"
+            " jobs.priority from ops.musicbrainz_lookup_requests requests"
+            " left join ops.metadata_enrichment_jobs jobs on jobs.id = requests.job_id").fetchall()
+    assert [(row["album_key"], row["state"], row["card"], row["job"], row["priority"]) for row in rows] == [
+        ("ul-chosen", "running", True, "queued", MANUAL_LOOKUP_PRIORITY)]
 
 
 def test_unlink_belongs_to_the_callers_transaction(album_pair):
@@ -161,6 +165,7 @@ def test_unlink_belongs_to_the_callers_transaction(album_pair):
     _unlink(url, library_id, commit=False)
     assert _count(url, "library.local_album_musicbrainz_releases", "ul-chosen") == 1
     assert _count(url, "library.local_album_release_unlinks", "ul-chosen") == 0
+    assert _count(url, "ops.musicbrainz_lookup_requests", "ul-chosen") == 0
 
 
 def test_an_album_without_a_match_is_left_alone(album_pair):

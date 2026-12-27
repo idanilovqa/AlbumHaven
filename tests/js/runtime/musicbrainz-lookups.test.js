@@ -10,7 +10,7 @@ const ButtonComponent = require(path.join(repoRoot, 'music_app/static/js/button-
 const navigationItemTemplate = read('music_app/templates/components/navigation-tree-item.html');
 const MBID = '6f3c2a1e-1111-4222-8333-444455556b51';
 
-function loadContext({ allowed = true, responses = {}, queueAvailable = true } = {}) {
+function loadContext({ allowed = true, responses = {}, lookupsAvailable = true } = {}) {
   const requests = [];
   const toasts = [];
   const renders = [];
@@ -59,25 +59,25 @@ function loadContext({ allowed = true, responses = {}, queueAvailable = true } =
   const drawer = read('music_app/static/js/runtime/cover-lookup-modal-and-drawer.js').replace(/\r\n/g, '\n');
   const start = drawer.indexOf('const NOTIFICATION_CARD_TITLES');
   vm.runInContext(drawer.slice(start, drawer.indexOf('\n}\n', start) + 3), context);
-  // As the server's lookup list said (queue_available).
-  vm.runInContext(`musicBrainzLookups.queueAvailable = ${queueAvailable};`, context);
+  // As the server's lookup list said (lookups_available).
+  vm.runInContext(`musicBrainzLookups.lookupsAvailable = ${lookupsAvailable};`, context);
   return { context, requests, toasts, renders };
 }
 
 test('no menu offers a lookup until the server says one can run, nor while enrichment is not running', async () => {
-  const off = loadContext({ queueAvailable: false, responses: {
-    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: false } } } });
+  const off = loadContext({ lookupsAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { batches: [], lookups_available: false } } } });
   assert.deepEqual([...off.context.buildAlbumMenuMusicBrainzItems()], []);
   const shown = menu();
-  await off.context.appendAlbumMenuMusicBrainzSearchItems(shown, shown.albumContext);
+  await off.context.appendAlbumMenuMusicBrainzInfoItem(shown, shown.albumContext);
   assert.deepEqual(shown.inserted, []);
-  // Only MusicBrainz Info, which needs no queue, asks for the album's target status.
+  // Only MusicBrainz Info, which needs no lookup, asks for the album's target status.
   assert.deepEqual(off.requests.map(([method, url]) => `${method} ${url}`), ['GET /api/musicbrainz/lookups/target?album_key=k1']);
 
   await off.context.refreshMusicBrainzLookupNotifications({ force: true });
   assert.equal(off.context.canRequestMusicBrainzLookups(), false);
-  const on = loadContext({ queueAvailable: false, responses: {
-    'GET /api/musicbrainz/lookups': { status: 200, body: { queued: [], batches: [], queue_available: true } } } });
+  const on = loadContext({ lookupsAvailable: false, responses: {
+    'GET /api/musicbrainz/lookups': { status: 200, body: { batches: [], lookups_available: true } } } });
   await on.context.refreshMusicBrainzLookupNotifications({ force: true });
   assert.equal(on.context.buildAlbumMenuMusicBrainzItems().length, 3);
 });
@@ -87,68 +87,58 @@ function menu(albumKey = 'k1') {
   return { hidden: false, albumContext: { key: albumKey }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
-test('the album menu offers both queue lookups, in full MusicBrainz wording, only to the library owner', () => {
+test('the album menu offers a search for the artist and for the album, matched or not, only to the library owner', () => {
   const owner = loadContext().context.buildAlbumMenuMusicBrainzItems().join('');
   assert.match(owner, /class="account-menu-separator"/);
-  assert.match(owner, />Queue MusicBrainz lookup for the artist</);
-  assert.match(owner, />Queue MusicBrainz lookup for the album</);
-  assert.doesNotMatch(owner, /\bMB\b/);
+  assert.match(owner, />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
+  assert.doesNotMatch(owner, /\bMB\b|Queue/);
   assert.equal(loadContext({ allowed: false }).context.buildAlbumMenuMusicBrainzItems().length, 0);
 });
 
-test('search items appear only for what has no MBID, and only on the menu still showing that album', async () => {
-  const target = (artist, album) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': {
-    status: 200, body: { target: { artist_has_mbid: artist, album_has_mbid: album } } } });
-
+test('MusicBrainz Info joins only the menu still showing that album', async () => {
+  const responses = { 'GET /api/musicbrainz/lookups/target?album_key=k1': {
+    status: 200, body: { target: { album_has_mbid: true, identity_editable: true } } } };
   let open = menu();
-  const loaded = loadContext({ responses: target(false, false) });
-  // The entries make the open menu taller: it is fitted again once they are in.
+  const loaded = loadContext({ responses });
+  // The entry makes the open menu taller: it is fitted again once it is in.
   const refitted = [];
   loaded.context.refitPointerMenu = (shown) => refitted.push([shown === open, shown.inserted.length]);
-  await loaded.context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
-  assert.match(open.inserted[0], />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
+  await loaded.context.appendAlbumMenuMusicBrainzInfoItem(open, open.albumContext);
+  assert.match(open.inserted.join(''), />Edit MusicBrainz ID</);
+  assert.doesNotMatch(open.inserted.join(''), /Search MusicBrainz/, 'the menu lists the searches itself');
   assert.deepEqual(refitted, [[true, 1]]);
 
-  open = menu();
-  await loadContext({ responses: target(true, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
-  assert.doesNotMatch(open.inserted[0], /for the artist/);
-  assert.match(open.inserted[0], /for the album/);
-
-  open = menu();
-  await loadContext({ responses: target(true, true) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
-  assert.deepEqual(open.inserted, []);
-
   open = menu('k2');
-  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, { key: 'k1' });
+  await loadContext({ responses }).context.appendAlbumMenuMusicBrainzInfoItem(open, { key: 'k1' });
   assert.deepEqual(open.inserted, [], 'another album\'s menu is left alone');
 
   const { context, requests } = loadContext({ allowed: false });
-  await context.appendAlbumMenuMusicBrainzSearchItems(menu(), { key: 'k1' });
+  await context.appendAlbumMenuMusicBrainzInfoItem(menu(), { key: 'k1' });
   assert.deepEqual(requests, []);
 });
 
 test('each album menu action sends its own lookup for that album', async () => {
   const { context, requests, toasts } = loadContext({ responses: {
-    'POST /api/musicbrainz/lookups': { status: 202, body: { request_id: 1, state: 'queued' } } } });
+    'POST /api/musicbrainz/lookups': { status: 202, body: { request_id: 1, state: 'running' } } } });
 
   assert.equal(context.runAlbumMenuMusicBrainzAction('musicbrainz-search-artist', { key: 'k1' }), true);
-  assert.equal(context.runAlbumMenuMusicBrainzAction('musicbrainz-queue-album', { key: 'k1' }), true);
+  assert.equal(context.runAlbumMenuMusicBrainzAction('musicbrainz-search-album', { key: 'k1' }), true);
   assert.equal(context.runAlbumMenuMusicBrainzAction('mark-version', { key: 'k1' }), false);
   await new Promise((resolve) => setImmediate(resolve));
 
   const posts = requests.filter(([method]) => method === 'POST').map(([, , body]) => body);
   assert.deepEqual(posts, [
-    { target_kind: 'artist', mode: 'search', album_key: 'k1' },
-    { target_kind: 'album', mode: 'queue', album_key: 'k1' },
+    { target_kind: 'artist', album_key: 'k1' },
+    { target_kind: 'album', album_key: 'k1' },
   ]);
   assert.ok(toasts.some(([, message]) => /Searching MusicBrainz for the artist/.test(message)));
-  assert.ok(toasts.some(([, message]) => /starts within an hour, or with the next MusicBrainz sync/.test(message)));
+  assert.ok(toasts.some(([, message]) => /Searching MusicBrainz for the album/.test(message)));
 });
 
-test('a refused lookup shows the server reason and queues nothing', async () => {
+test('a refused lookup shows the server reason and starts nothing', async () => {
   const { context, toasts } = loadContext({ responses: {
     'POST /api/musicbrainz/lookups': { status: 404, body: { detail: 'Artist or album was not found.' } } } });
-  assert.equal(await context.requestMusicBrainzLookup({ targetKind: 'album', mode: 'queue', albumKey: 'gone' }), null);
+  assert.equal(await context.requestMusicBrainzLookup({ targetKind: 'album', albumKey: 'gone' }), null);
   assert.deepEqual(toasts, [['error', 'Artist or album was not found.']]);
 });
 
@@ -228,7 +218,7 @@ test('result rows are navigation-tree rows with the MBID or the Problematic File
 
 test('notifications load only for the library owner and are throttled between status polls', async () => {
   const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
-    queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
+    batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
   const { context, requests, renders } = loadContext({ responses: listed });
 
   assert.equal(await context.refreshMusicBrainzLookupNotifications(), true);
@@ -247,7 +237,7 @@ test('notifications load only for the library owner and are throttled between st
 
 test('an opened drawer asks for the lookups only when the last answer is over a minute old', async () => {
   const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
-    queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
+    batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
   const { context, requests } = loadContext({ responses: listed });
   let now = 1_000_000;
   context.Date = { now: () => now };
@@ -261,7 +251,7 @@ test('an opened drawer asks for the lookups only when the last answer is over a 
   assert.equal(requests.length, 2);
 });
 
-test('Problematic Files offers the same lookups for an artist, Search only while it has no MBID', () => {
+test('Problematic Files offers one lookup for an artist, also when it has an MBID', () => {
   const { context } = loadContext();
   const html = (detail) => context.buildMusicBrainzArtistProblemDetail({
     key: 'musicbrainz-artist:7', local_artist_id: 7, problem_reasons: ['MBID: Not found'],
@@ -269,11 +259,11 @@ test('Problematic Files offers the same lookups for an artist, Search only while
       actions_available: true, ...detail },
     musicbrainz_ui: { manualValue: '' },
   });
-  assert.match(html({ artist_mbid: null }), />Search MusicBrainz for the artist<.*>Queue MusicBrainz lookup for the artist<.*>Assign MBID</s);
-  assert.doesNotMatch(html({ artist_mbid: MBID, problem_reason_code: 'musicbrainz_artist_metadata_conflict' }), /Search MusicBrainz/);
-  assert.match(html({ artist_mbid: MBID, problem_reason_code: 'musicbrainz_artist_metadata_conflict' }), /Queue MusicBrainz lookup for the artist/);
+  assert.match(html({ artist_mbid: null }), />Search MusicBrainz for the artist<.*>Assign MBID</s);
+  assert.match(html({ artist_mbid: MBID, problem_reason_code: 'musicbrainz_artist_metadata_conflict' }), />Search MusicBrainz for the artist</);
+  assert.doesNotMatch(html({ artist_mbid: null }), /Queue MusicBrainz/);
   assert.doesNotMatch(html({ actions_available: false }), /MusicBrainz lookup|Search MusicBrainz/);
-  assert.equal(loadContext({ allowed: false }).context.buildMusicBrainzLookupButtonsHtml({ subject: 'artist' }), '');
+  assert.equal(loadContext({ allowed: false }).context.buildMusicBrainzLookupButtonHtml({ subject: 'artist' }), '');
 });
 
 const ALBUM_ROW = JSON.parse(read('tests/fixtures/musicbrainz/problematic-album-summary-item.json'));
@@ -290,22 +280,22 @@ test('an album MusicBrainz has no info on is a valid summary row that never requ
   assert.equal(context.isMusicBrainzAlbumProblem(album), false);
 });
 
-test('the album entry shows its label and the album lookups for its own album key', async () => {
+test('the album entry shows its label and the album lookup for its own album key', async () => {
   const { context, requests } = loadContext({ responses: {
     'POST /api/musicbrainz/lookups': { status: 202, body: { request_id: 3, state: 'running' } } } });
   context.buildUtilityAlbumArtbox = (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`;
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
   assert.match(html, /utility-detail-title">…Фонарь Ветров…</);
   assert.match(html, /MusicBrainz has no info/);
-  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="search"[^>]*>.*Search MusicBrainz for the album/s);
-  assert.match(html, /Queue MusicBrainz lookup for the album/);
+  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Search MusicBrainz for the album/s);
+  assert.doesNotMatch(html, /Queue MusicBrainz|next MusicBrainz sync/);
 
-  const button = { dataset: { musicbrainzLookup: 'search', musicbrainzLookupAlbum: 'lantern' } };
+  const button = { dataset: { musicbrainzLookup: 'album', musicbrainzLookupAlbum: 'lantern' } };
   const event = { type: 'click', target: { closest: (selector) => (selector === '[data-musicbrainz-lookup-album]' ? button : null) },
     preventDefault() {} };
   assert.equal(context.handleMusicBrainzLookupEvent(event), true);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', mode: 'search', album_key: 'lantern' });
+  assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', album_key: 'lantern' });
 
   assert.doesNotMatch(loadContext({ allowed: false }).context.buildMusicBrainzAlbumLookupHtml(ALBUM_ROW), /<button/);
 });

@@ -814,9 +814,9 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0932_index_albums_filed_by_choice.sql",
         "0933_look_for_other_editions_once_per_statement_of_new_albums.sql",
         "0934_index_musicbrainz_correction_marks_by_album.sql",
-        "0935_add_musicbrainz_lookup_search_text.sql",
         "0938_index_release_groups_by_refresh.sql",
         "0940_show_song_corrections_a_pair_proves.sql",
+        "0943_store_the_order_of_series_albums.sql",
     ]
 
 

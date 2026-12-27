@@ -56,9 +56,9 @@ function menu() {
   return { hidden: false, albumContext: { key: 'k1' }, inserted, insertAdjacentHTML: (_where, html) => inserted.push(html) };
 }
 
-// MusicBrainz Info verifies with its own client, so it is offered while lookups cannot be queued (enrichment off)
-// and the Search items, which queue one, are not.
-test('the album menu offers MusicBrainz Info after the Search items, worded by whether the album has an ID', async () => {
+// MusicBrainz Info verifies with its own client, so it is offered while no lookup can run (enrichment off)
+// and the Search items, which start one, are not.
+test('the album menu offers MusicBrainz Info also while no lookup can run, worded by whether the album has an ID', async () => {
   const target = (extra) => ({ 'GET /api/musicbrainz/lookups/target?album_key=k1': { status: 200, body: { target: {
     album_key: 'k1', artist_has_mbid: true, album_has_mbid: false, identity_editable: true, ...extra } } } });
   for (const [extra, expected] of [
@@ -66,12 +66,11 @@ test('the album menu offers MusicBrainz Info after the Search items, worded by w
   ]) {
     const { context } = loadContext({ responses: target(extra) });
     const shown = menu();
-    await context.appendAlbumMenuMusicBrainzSearchItems(shown, shown.albumContext);
+    await context.appendAlbumMenuMusicBrainzInfoItem(shown, shown.albumContext);
     const html = shown.inserted.join('');
-    assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while lookups cannot be queued');
+    assert.doesNotMatch(html, /musicbrainz-search/, 'no Search items while no lookup can run');
     if (expected) {
       assert.match(html, new RegExp(`data-album-card-action="musicbrainz-album-info">${expected}<`));
-      assert.ok(html.indexOf('musicbrainz-album-info') > html.lastIndexOf('musicbrainz-search'), 'after the Search items');
     } else {
       assert.doesNotMatch(html, /musicbrainz-album-info/);
     }
@@ -148,6 +147,20 @@ test('opening reads once into a phone-sheet dialog, and Cancel writes nothing', 
   assert.equal(dialog.submitLabel, 'Save');
   assert.equal(dialog.phoneSheet, true);
   assert.equal(dialog.submitEnabled, false, 'nothing to save before a change');
+});
+
+test('a save asks for the look ups at once, so the look up an unlinked album starts shows its card', async () => {
+  const { context, requests, toasts } = loadContext({ responses: {
+    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info({ identity: IDENTITY, release: RELEASE_ROW }) },
+    'GET /api/musicbrainz/lookups': { status: 200, body: { batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } } });
+  context.renderCoverLookupDrawer = () => {};
+  context.dialogAnswer = 'saved';
+  await context.openMusicBrainzAlbumInfo('k1');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(toasts, [['success', 'MusicBrainz Info saved.']]);
+  assert.equal(requests.at(-1)[1], '/api/musicbrainz/lookups');
+  assert.equal(context.getMusicBrainzLookupBatches()[0].batch_id, 4);
 });
 
 test('save sends the album, its revision and the typed reference, and a stale album reads as a refusal', async () => {

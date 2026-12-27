@@ -2687,6 +2687,15 @@ function resolveViewSeries(view = {}) {
   return view.query || view.selected_artist ? '' : String(view.selected_series || '').trim();
 }
 
+// Where the loaded albums of the series on screen end, once it has loaded more than its first page: read again in
+// place (an edit, a scan, the way back from an album's page), nothing on screen goes away.
+function resolveLoadedSeriesEnd(series) {
+  const shown = (typeof state === 'undefined' ? null : state?.view) || {};
+  const page = shown.gallery_page;
+  const loaded = (shown.artist_groups || []).reduce((total, group) => total + (group.albums || []).length, 0);
+  return page?.end_cursor && resolveViewSeries(shown) === series && loaded > Number(page.page_size || 0) ? page.end_cursor : '';
+}
+
 // Whether the gallery shown is All artists: the albums surface with no search, artist or series of its own. The
 // Artists tree marks its All artists row only then, never as a default for another tree's view.
 function isAllArtistsViewShown(view = {}) {
@@ -2782,8 +2791,14 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
-  // A series is one bounded view: never paged, tiered, anchored or filtered like artists.
-  if (resolvedSurface === 'albums' && resolveViewSeries(view)) return `/view-data?${params.toString()}`;
+  // A series is never tiered, anchored or filtered like artists; its pages follow its own order. A return to
+  // one of its albums asks for every album up to that one; the series on screen, for all it has loaded.
+  if (resolvedSurface === 'albums' && resolveViewSeries(view)) {
+    const loadedTo = resolveLoadedSeriesEnd(resolveViewSeries(view));
+    if (options.seriesThroughAlbum) params.set('gallery_through_album', String(options.seriesThroughAlbum));
+    else if (loadedTo) params.set('gallery_through', loadedTo);
+    return `/view-data?${params.toString()}`;
+  }
   (view.related_filter_artists || []).forEach((artist) => {
     if (artist) params.append('related_artist', artist);
   });
@@ -23256,8 +23271,8 @@ function showAlbumCardContextMenu(x, y, album, card = null) {
   if (typeof activateTriggerSurface === 'function') {
     activateTriggerSurface(menu, hideAlbumCardContextMenu);
   }
-  if (!phone && typeof appendAlbumMenuMusicBrainzSearchItems === 'function') {
-    void appendAlbumMenuMusicBrainzSearchItems(menu, album);
+  if (!phone && typeof appendAlbumMenuMusicBrainzInfoItem === 'function') {
+    void appendAlbumMenuMusicBrainzInfoItem(menu, album);
   }
 }
 
@@ -40740,9 +40755,7 @@ function buildMusicBrainzArtistProblemDetail(item) {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
-  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonsHtml({
-    subject: 'artist', hasMbid: Boolean(detail.artist_mbid), disabled: ui.busy,
-  }) : ''}${actions}`;
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -40761,14 +40774,12 @@ function buildMusicBrainzArtistProblemDetail(item) {
     <div class="utility-detected-actions">${actions}</div>`;
 }
 
-// G: the album menu's lookups for an artist or album entry: queue it, or search now while it
-// has no MBID.
-function buildMusicBrainzLookupButtonsHtml({ subject, hasMbid = false, disabled = false, attributes = {} }) {
+// G: the album menu's lookup for an artist or album entry, also when it already has a match.
+function buildMusicBrainzLookupButtonHtml({ subject, disabled = false, attributes = {} }) {
   if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
-  const button = (mode, label) => ButtonComponent.renderButton({
-    label, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': mode },
+  return ButtonComponent.renderButton({
+    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': subject },
   });
-  return `${hasMbid ? '' : button('search', `Search MusicBrainz for the ${subject}`)}${button('queue', `Queue MusicBrainz lookup for the ${subject}`)}`;
 }
 
 function isMusicBrainzAlbumProblem(item) {
@@ -40791,7 +40802,7 @@ const MUSICBRAINZ_EDITION_WORDING = {
   combineSuggestion: 'Suggested: join these files into one track',
 };
 
-// An album MusicBrainz has no info on (S5): its label and lookups. A listed album shows
+// An album MusicBrainz has no info on (S5): its label and lookup. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
@@ -41063,8 +41074,8 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {
-  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags, or queue it for the next MusicBrainz sync.</p>
-    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonsHtml({
+  return `<p class="utility-detail-meta">No release of this artist on MusicBrainz has this album's title. Search MusicBrainz again after fixing its tags.</p>
+    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
       subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
     })}</div>`;
 }
@@ -41436,12 +41447,9 @@ function handleMusicBrainzArtistProblemEvent(event) {
     );
     return true;
   }
-  const lookup = target?.closest?.('[data-musicbrainz-lookup]');
-  if (lookup) {
+  if (target?.closest?.('[data-musicbrainz-lookup]')) {
     event.preventDefault();
-    void requestMusicBrainzLookup({
-      targetKind: 'artist', mode: lookup.dataset.musicbrainzLookup, localArtistId: item.local_artist_id,
-    });
+    void requestMusicBrainzLookup({ targetKind: 'artist', localArtistId: item.local_artist_id });
     return true;
   }
   if (target?.closest?.('[data-musicbrainz-keep-current]')) {
@@ -59372,26 +59380,26 @@ function settleArtistTreeEdit(id, { failed = false, committedRevision = null } =
 // BEGIN js/runtime/musicbrainz-lookups.js
 
 // The library owner's manual MusicBrainz lookups (Delivery 2, S5). The album menu and Problematic
-// Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
+// Files start one for an artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
-const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000, drawer: 60000 };
-const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
+const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, idle: 300000, drawer: 60000 };
+const musicBrainzLookups = { batches: [], signature: '', loadedAt: 0, promise: null, lookupsAvailable: false };
 
 function mayRequestMusicBrainzLookups() {
   return state.status?.allowed_actions?.['catalogue.enrichment.request'] === true;
 }
 
-// Queue and search items appear only once the server says a lookup can run (not while enrichment is off).
+// Search items appear only once the server says a lookup can run (not while enrichment is off).
 function canRequestMusicBrainzLookups() {
-  return mayRequestMusicBrainzLookups() && musicBrainzLookups.queueAvailable;
+  return mayRequestMusicBrainzLookups() && musicBrainzLookups.lookupsAvailable;
 }
 
 function getMusicBrainzLookupBatches() {
   return musicBrainzLookups.batches;
 }
 
-// Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
+// Piggybacks on the status poll: soon while a batch runs.
 function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = false } = {}) {
   if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
@@ -59399,15 +59407,14 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.drawer
     : musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
-    : musicBrainzLookups.queuedCount ? MUSICBRAINZ_LOOKUP_REFRESH_MS.queued : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
+    : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
   if (!force && Date.now() - musicBrainzLookups.loadedAt < interval) return Promise.resolve(false);
   musicBrainzLookups.promise = fetch('/api/musicbrainz/lookups', { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) return false;
-      musicBrainzLookups.queueAvailable = payload.queue_available !== false;
+      musicBrainzLookups.lookupsAvailable = payload.lookups_available !== false;
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
-      musicBrainzLookups.queuedCount = Array.isArray(payload.queued) ? payload.queued.length : 0;
       if (typeof applyEditsQueueWriteState === 'function') applyEditsQueueWriteState({ write_run: payload.write_run ?? null });
       if (typeof applyMatcherNotice === 'function') applyMatcherNotice(payload.matcher_notice ?? null);
       const signature = JSON.stringify(batches);
@@ -59425,21 +59432,18 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
   return musicBrainzLookups.promise;
 }
 
-async function requestMusicBrainzLookup({ targetKind, mode, albumKey = '', localArtistId = null }) {
+async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtistId = null }) {
   const target = albumKey ? { album_key: String(albumKey) } : { local_artist_id: Number(localArtistId) };
   try {
     const response = await fetch('/api/musicbrainz/lookups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ target_kind: targetKind, mode, ...target }),
+      body: JSON.stringify({ target_kind: targetKind, ...target }),
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz lookup failed. Try again shortly.');
     const subject = targetKind === 'artist' ? 'artist' : 'album';
-    showToast(mode === 'search'
-      ? `Searching MusicBrainz for the ${subject}. The result appears in notifications.`
-      : `MusicBrainz lookup for the ${subject} queued. It starts within an hour, or with the next MusicBrainz sync.`,
-    'info', 3200);
+    showToast(`Searching MusicBrainz for the ${subject}. The result appears in notifications.`, 'info', 3200);
     void refreshMusicBrainzLookupNotifications({ force: true });
     return payload;
   } catch (error) {
@@ -59448,58 +59452,45 @@ async function requestMusicBrainzLookup({ targetKind, mode, albumKey = '', local
   }
 }
 
-// Album menu (F): the queue items always; "Search …" only for what has no MBID yet, once
-// the server says so. The menu is the shared album-card menu.
+// Album menu (F): a lookup for the artist and for the album, also when it already has a match. The menu is the
+// shared album-card menu.
 function buildAlbumMenuMusicBrainzItems() {
   if (!canRequestMusicBrainzLookups()) return [];
   return [
     '<div class="account-menu-separator" role="separator"></div>',
-    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-queue-artist">Queue MusicBrainz lookup for the artist</button>',
-    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-queue-album">Queue MusicBrainz lookup for the album</button>',
+    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
+    '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
   ];
 }
 
-// Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
-async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
+// MusicBrainz Info, worded by whether the album has an ID; it verifies with its own client, so it stays while no
+// lookup can run. Asked by the album's key, as its menu actions are (never by its track paths, which name no album here).
+async function appendAlbumMenuMusicBrainzInfoItem(menu, album) {
   const albumKey = String(album?.key || '');
   if (!mayRequestMusicBrainzLookups() || !albumKey) return;
   try {
     const response = await fetch(`/api/musicbrainz/lookups/target?album_key=${encodeURIComponent(albumKey)}`,
       { headers: { Accept: 'application/json' } });
     const target = response.ok ? (await response.json())?.target : null;
-    if (!target || menu.hidden || menu.albumContext !== album) return;
-    const search = canRequestMusicBrainzLookups();
-    const items = [
-      !search || target.artist_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
-      !search || target.album_has_mbid ? '' : '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
-      // MusicBrainz Info, appended with the Search items so nothing moves under the pointer; it verifies with
-      // its own client, so it stays while lookups cannot be queued.
-      target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
-        target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
-    ].join('');
-    if (!items) return;
-    menu.insertAdjacentHTML('beforeend', items);
+    if (!target?.identity_editable || menu.hidden || menu.albumContext !== album) return;
+    menu.insertAdjacentHTML('beforeend', `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
+      target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>`);
     if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
-    // Without the status the menu keeps its queue items.
+    // Without the status the menu keeps its search items.
   }
 }
 
-const ALBUM_MENU_MUSICBRAINZ_ACTIONS = {
-  'musicbrainz-queue-artist': ['artist', 'queue'],
-  'musicbrainz-queue-album': ['album', 'queue'],
-  'musicbrainz-search-artist': ['artist', 'search'],
-  'musicbrainz-search-album': ['album', 'search'],
-};
+const ALBUM_MENU_MUSICBRAINZ_ACTIONS = { 'musicbrainz-search-artist': 'artist', 'musicbrainz-search-album': 'album' };
 
 function runAlbumMenuMusicBrainzAction(action, album) {
   if (action === 'musicbrainz-album-info') {
     if (album?.key) void openMusicBrainzAlbumInfo(album.key);
     return true;
   }
-  const request = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
-  if (!request) return false;
-  if (album?.key) void requestMusicBrainzLookup({ targetKind: request[0], mode: request[1], albumKey: album.key });
+  const targetKind = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];
+  if (!targetKind) return false;
+  if (album?.key) void requestMusicBrainzLookup({ targetKind, albumKey: album.key });
   return true;
 }
 
@@ -59653,10 +59644,7 @@ function handleMusicBrainzLookupEvent(event) {
   const albumLookup = target?.closest?.('[data-musicbrainz-lookup-album]');
   if (albumLookup && event.type === 'click') {
     event.preventDefault();
-    void requestMusicBrainzLookup({
-      targetKind: 'album', mode: albumLookup.dataset.musicbrainzLookup,
-      albumKey: albumLookup.dataset.musicbrainzLookupAlbum,
-    });
+    void requestMusicBrainzLookup({ targetKind: 'album', albumKey: albumLookup.dataset.musicbrainzLookupAlbum });
     return true;
   }
   const dismiss = target?.closest?.('[data-dismiss-musicbrainz-lookup-batch]');
@@ -59923,7 +59911,11 @@ async function openMusicBrainzAlbumInfo(albumKey) {
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => saveMusicBrainzAlbumInfo(albumKey, info.revision, readChange()),
   });
-  if (saved === 'saved') showToast('MusicBrainz Info saved.', 'success', 2400);
+  if (saved === 'saved') {
+    showToast('MusicBrainz Info saved.', 'success', 2400);
+    // An emptied field unlinks the album, which starts its lookup: show that card now.
+    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+  }
   return saved;
 }
 
@@ -59938,16 +59930,15 @@ async function openMusicBrainzAlbumInfo(albumKey) {
 // approved changes alone; Write in tags the automatic ones too.
 const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // The Edits Queue is one page: each kind is a section listing its changes waiting for approval, then those applied
-// automatically, each row showing its own state; the queued MusicBrainz look ups come last. A row keeps the server
+// automatically, each row showing its own state. A row keeps the server
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
-  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
+  selected: new Set(), selection: null, settings: null, loading: null, outdated: false, failed: false,
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
   target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
-  foundLookups: null, lookupsNext: null, lookupsTotal: 0, lookupsRead: null, lookupsEnd: null,
   query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -60177,20 +60168,6 @@ function formatEditsQueueTime(value) {
   const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   return date.toDateString() === new Date().toDateString()
     ? `today ${time}` : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
-
-// An Edits Queue entry (E1/E2): the shared wide NavigationTree item (cover, name, one line), which opens it, then
-// the entry's own actions and, below, its changes.
-function buildEditsQueueEntryHtml({ key, title, subtitle, album = null, attributes = {}, openAttributes, actionsHtml = '', bodyHtml = '' }) {
-  const label = `Artwork for ${title}`;
-  // Responses name covers by reference (cover_ref), never by path.
-  const artworkHtml = album?.cover_ref ? buildUtilityAlbumArtbox(album, { label }) : buildAlbumArtboxHtml({ state: 'missing', label });
-  const item = window.NavigationTree.renderItem({ variant: 'wide', action: true, key, label: title, subtitle, artworkHtml,
-    attributes: openAttributes });
-  return `<div class="edits-queue-entry" ${Object.entries(attributes).map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ')}>
-    <div class="edits-queue-entry-head">${item}<span class="edits-queue-entry-actions">${actionsHtml}</span></div>
-    ${bodyHtml}
-  </div>`;
 }
 
 // Data Correction: a table per kind under the track table's section headers. Each row
@@ -60584,21 +60561,6 @@ function buildEditsQueueFlatHtml() {
     + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 }
 
-// How many look ups are queued: all of them, as their first page counts them, whatever part is listed. A search
-// counts what it lists.
-const editsQueueLookupsCount = (listed) => `${editsQueue.query ? listed : Math.max(listed, editsQueue.lookupsTotal || 0)} queued`;
-
-// The look ups listed: a search's own, found by the server in the whole queue; else the pages read.
-const editsQueueShownLookups = () => (editsQueue.query && editsQueue.foundLookups
-  ? editsQueue.foundLookups : (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title])));
-
-// The queued MusicBrainz look ups: the page's last section, while something is queued.
-function editsQueueLookupsSection() {
-  const items = editsQueueShownLookups();
-  return items.length ? { title: 'MusicBrainz look ups', count: editsQueueLookupsCount(items.length), open: true,
-    bodyHtml: buildEditsQueueLookupsHtml(items), attributes: { 'data-edits-queue-lookups': '1' } } : null;
-}
-
 function buildEditsQueueCorrectionsHtml() {
   const settings = editsQueue.settings || {};
   const nextRun = settings.auto_submit_bulks ? formatEditsQueueTime(settings.next_run_at) : '';
@@ -60606,14 +60568,13 @@ function buildEditsQueueCorrectionsHtml() {
   const reviewer = canReviewMusicBrainzCorrections();
   const autoSubmit = settings.auto_submit_bulks ? `Runs every hour${nextRun ? `. Next run: ${nextRun}` : ''}.`
     : 'Off: files are written only when you click Write to files.';
-  const lookups = editsQueueLookupsSection();
   const kinds = groups.map((group) => ({
     title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
     count: `${group.albums} album${group.albums === 1 ? '' : 's'}, ${editsQueueChangeCount(group.rows)}`,
     open: editsQueueKindOpen(group.kind),
     bodyHtml: buildEditsQueueKindTableHtml(group), attributes: { 'data-edits-queue-kind-group': group.kind } }));
   const flat = editsQueue.view === 'flat' && groups.length;
-  const sections = [...(flat ? [] : kinds), ...(lookups ? [lookups] : [])];
+  const sections = flat ? [] : kinds;
   const listed = `${flat ? buildEditsQueueFlatHtml() : ''}${sections.length ? buildAlbumTrackSectionsHtml(sections) : ''}`;
   // The phone page's three lines need the small switch; the same mark its styles go by.
   const phone = Boolean(getUtilityModalElements().overlay?.classList?.contains?.('is-mobile-page'));
@@ -60689,7 +60650,7 @@ const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().
   .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
 
 // Whether the typed search finds something by these names: every word in one of them. What this device alone holds
-// (queued look ups, unsaved saves) is searched here; the stored changes are searched by the server.
+// (unsaved saves) is searched here; the stored changes are searched by the server.
 function editsQueueSearchFinds(names) {
   const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
   if (!words.length) return true;
@@ -60715,7 +60676,7 @@ function searchEditsQueue(value) {
     return editsQueue.loading;
   }
   // One read of the found changes, drawn once when it arrives.
-  return loadUtilityEditsQueue(true, { render: false, lookups: false });
+  return loadUtilityEditsQueue(true, { render: false });
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -60743,74 +60704,12 @@ function buildEditsQueueMeasuringHtml() {
     progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
-function buildEditsQueueLookupsHtml(items) {
-  const startsAt = formatEditsQueueTime(editsQueue.queueStartsAt);
-  return `<p class="utility-detail-meta">${escapeHtml('Queued look ups start together an hour after the oldest was added. '
-    + 'When you run Library → MusicBrainz sync, they go first.')}</p>
-    <div class="navigation-tree edits-queue-list">${items.map((item) => buildEditsQueueLookupEntryHtml(item, startsAt)).join('')}</div>`;
-}
-
-function buildEditsQueueLookupEntryHtml(item, startsAt = formatEditsQueueTime(editsQueue.queueStartsAt)) {
-    const album = item.target_kind === 'album';
-    const facts = album ? ['Release', item.artist_name, item.year] : ['Artist'];
-    const when = [`queued ${formatEditsQueueTime(item.requested_at)}`, startsAt ? `starts by itself at ${startsAt}` : '']
-      .filter(Boolean).join(', ');
-    const cover = album && typeof getIndexedAlbum === 'function' ? getIndexedAlbum(item.album_key) : null;
-    const title = (album ? item.album_title : item.artist_name) || 'Unknown';
-    const entry = { 'data-edits-queue-lookup': String(item.request_id) };
-    return buildEditsQueueEntryHtml({
-      key: String(item.request_id), title, album: cover, subtitle: `${facts.filter(Boolean).join(' · ')} — ${when}`,
-      attributes: entry, openAttributes: { ...entry, 'data-open-edits-queue-lookup': '1' },
-      actionsHtml: `${ButtonComponent.renderActionButton({ ariaLabel: `Open ${title}`, title: 'Open', icon: 'external',
-        presentation: 'bare', attributes: { ...entry, 'data-open-edits-queue-lookup': '1' } })}
-        ${ButtonComponent.renderActionButton({ ariaLabel: `Remove ${title} from the queue`, title: 'Remove from queue',
-        icon: 'delete', semantic: 'destructive', disabled: editsQueue.busy,
-        attributes: { ...entry, 'data-remove-edits-queue-lookup': '1' } })}`,
-    });
-}
-
-// The queued look ups after the first page: the next page is read when the end of their list comes into view, one
-// read at a time, and its entries are added below the ones listed. A page is 100 look ups, so a read never grows
-// with the queue. A search's look ups come with its answer: it reads no further page.
-function watchEditsQueueLookupsEnd(detail) {
-  editsQueue.lookupsEnd?.disconnect();
-  editsQueue.lookupsEnd = null;
-  const last = editsQueue.lookupsNext && !editsQueue.query
-    ? detail?.querySelector?.('[data-edits-queue-lookups] .edits-queue-list')?.lastElementChild : null;
-  if (!last || typeof IntersectionObserver !== 'function') return;
-  editsQueue.lookupsEnd = new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting)) void readMoreEditsQueueLookups();
-  });
-  editsQueue.lookupsEnd.observe(last);
-}
-
-function readMoreEditsQueueLookups() {
-  const next = editsQueue.lookupsNext;
-  const listed = editsQueue.lookups;
-  if (!next || editsQueue.lookupsRead) return editsQueue.lookupsRead;
-  editsQueue.lookupsEnd?.disconnect();
-  editsQueue.lookupsRead = readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`).then((page) => {
-    // Read again meanwhile: the queue on screen is no longer the one this page follows.
-    if (editsQueue.lookups !== listed) return;
-    const added = Array.isArray(page.queued) ? page.queued : [];
-    editsQueue.lookups = [...listed, ...added];
-    editsQueue.lookupsNext = page.queued_next || null;
-    const detail = getUtilityModalElements().detail;
-    const section = detail?.querySelector?.('[data-edits-queue-lookups]');
-    const list = section?.querySelector?.('.edits-queue-list');
-    if (!list) return;
-    list.insertAdjacentHTML('beforeend', added.map((item) => buildEditsQueueLookupEntryHtml(item)).join(''));
-    watchEditsQueueLookupsEnd(detail);
-  }, () => { editsQueue.lookupsNext = null; }).finally(() => { editsQueue.lookupsRead = null; });
-  return editsQueue.lookupsRead;
-}
-
 function buildEditsQueueHtml() {
   let body;
   if (editsQueue.failed) {
     body = buildOnPageAlertHtml({ severity: 'error', title: 'Edits Queue unavailable', message: 'Unable to load the Edits Queue. Try again shortly.' });
-    // The device's unsaved Edit Tags saves and the queued look ups need no corrections read: they still show.
-    if (editsQueue.kinds?.length || editsQueue.lookups?.length) body += buildEditsQueueCorrectionsHtml();
+    // The device's unsaved Edit Tags saves need no corrections read: they still show.
+    if (editsQueue.kinds?.length) body += buildEditsQueueCorrectionsHtml();
   } else if (!editsQueue.kinds) {
     body = '<div class="utility-empty-state">Loading the Edits Queue…</div>';
   } else {
@@ -60854,7 +60753,6 @@ function renderUtilityEditsQueue() {
   if (editsQueue.view === 'flat') mountEditsQueueList('flat');
   else (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
   watchEditsQueueUnreadKinds(tables);
-  watchEditsQueueLookupsEnd(tables);
   flashEditsQueueFoundRow();
 }
 
@@ -60972,7 +60870,7 @@ function renderEditsQueueKind(kind, { ahead = false } = {}) {
   const list = editsQueue.lists.get(key);
   if (list) {
     // Rows read ahead at the end of the page's last list have nothing below to push.
-    const last = key === 'flat' || (editsQueue.kinds?.at(-1)?.kind === kind && !editsQueue.lookups?.length);
+    const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
     list.render(editsQueueListRows(key), '', { ahead: ahead && !last });
     const count = key === 'flat' ? detail?.querySelector?.('[data-edits-queue-flat-count]') : null;
     if (count) count.textContent = editsQueueChangeCount(editsQueueShownListedRows().length);
@@ -61033,13 +60931,6 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
   return payload;
 });
 
-// The queued look ups' first page: one read on opening and after an action, however long the queue is. The pages
-// after it are read as the list is scrolled to its end (watchEditsQueueLookupsEnd).
-async function readEditsQueueLookups() {
-  const first = await readEditsQueueJson('/api/musicbrainz/lookups');
-  return { ...first, queued: Array.isArray(first.queued) ? first.queued : [] };
-}
-
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened. A search
 // brings everything it found, whichever kinds are closed.
 function editsQueueSectionUrl(collapsedKinds) {
@@ -61050,10 +60941,8 @@ function editsQueueSectionUrl(collapsedKinds) {
 // A read while the search box holds something asks for the changes it finds; they come whole, with no further page.
 const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
 
-// The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
-// own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
-// the rows of the last read; every render builds and measures every open kind. `lookups: false`: the look ups on
-// screen stay (a search changes none).
+// The page in one read of the corrections, with each open kind's first page. `render: false`: the caller renders the
+// page itself, with the rows of the last read; every render builds and measures every open kind.
 async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
@@ -61069,20 +60958,13 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     if (asked !== editsQueue.query) return;
     editsQueue.failed = false;
     editsQueue.partial = payload.partial === true;
-    editsQueue.foundLookups = Array.isArray(payload.lookups) ? payload.lookups : null;
     applyEditsQueueCounts(payload);
   }, () => {
     // Nothing stored is shown without its read; only the device's own unsaved saves.
-    Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0, foundLookups: null });
+    Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
     applyEditsQueueUnsavedKind();
   });
-  const lookups = options.lookups === false ? null : readEditsQueueLookups().then((payload) => {
-    editsQueue.lookups = payload.queued;
-    editsQueue.lookupsNext = payload.queued_next || null;
-    editsQueue.lookupsTotal = Number(payload.queued_count) || 0;
-    editsQueue.queueStartsAt = payload.queue_starts_at || null;
-  }, () => { Object.assign(editsQueue, { lookups: [], lookupsNext: null, lookupsTotal: 0 }); });
-  editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
+  editsQueue.loading = corrections.finally(() => {
     editsQueue.loading = null;
     if (editsQueue.outdated) {
       // A change made while this read was on its way (refreshEditsQueueAfterChange): read again, at once when the
@@ -61757,16 +61639,6 @@ async function clearEditsQueueApplied() {
   await loadUtilityEditsQueue(true);
 }
 
-async function removeEditsQueueLookup(id) {
-  const removed = await sendEditsQueueChange(`/api/musicbrainz/lookups/${encodeURIComponent(id)}`,
-    { method: 'DELETE' }, 'The entry could not be removed.');
-  if (removed && typeof refreshMusicBrainzLookupNotifications === 'function') {
-    void refreshMusicBrainzLookupNotifications({ force: true });
-  }
-  await loadUtilityEditsQueue(true);
-}
-
-// Open: an album in album details; an artist at its Problematic Files entry.
 // Edit Tags' footer note: Edits Queue opened on Data Correction.
 function openEditsQueueDataCorrection() {
   editsQueue.tab = 'data-correction';
@@ -61851,16 +61723,6 @@ function flashEditsQueueFoundRow() {
   if (!flashing) editsQueue.found = null;
 }
 
-function openEditsQueueLookup(id) {
-  const item = editsQueueShownLookups().find((entry) => String(entry.request_id) === String(id));
-  if (!item) return;
-  if (item.target_kind === 'album') {
-    openTrackModal({ key: item.album_key, name: item.album_title, album_artist: item.artist_name, year: item.year, preview_only: true, tracks: [] });
-  } else if (typeof openMusicBrainzArtistProblem === 'function') {
-    void openMusicBrainzArtistProblem(`musicbrainz-artist:${item.local_artist_id}`);
-  }
-}
-
 function handleMusicBrainzCorrectionEvent(event) {
   const target = event.target;
   if (!target?.closest?.('.edits-queue')) return false;
@@ -61882,8 +61744,6 @@ function handleMusicBrainzCorrectionEvent(event) {
       else if (action === 'approve' && row.kind === EDITS_QUEUE_CONVERT_KIND) void confirmEditsQueueConversion(row);
       else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
-    ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],
-    ['[data-open-edits-queue-lookup]', (node) => openEditsQueueLookup(node.getAttribute('data-edits-queue-lookup'))],
   ];
   for (const [selector, run] of actions) {
     const node = control(selector);
@@ -63770,6 +63630,10 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       }
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
+    }
+    // Unlinking the album started its MusicBrainz lookup: show that card now.
+    if (responseIsTerminal && musicbrainzChoice === 'unlink' && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
     }
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
@@ -82906,7 +82770,14 @@ async function returnToGalleryPlace(attempt, place) {
     if (isReturnViewLoading()) return;
     found = findReturnAlbum(place.album, place.artist);
   }
-  if (!found && place.album && canLoadReturnArtist(place.artist)) {
+  const series = resolveViewSeries(state.view || {});
+  if (!found && series && place.album?.id && state.view.gallery_page?.has_more) {
+    // A series opens with its first page: it is read once more, through the album it was left at.
+    await fetchAndRender(buildApiUrl(state.view, { seriesThroughAlbum: place.album.id }), false, { preserveScroll: false });
+    if (!await waitWhileReturning(attempt, isReturnViewLoading)) return;
+    found = findReturnAlbum(place.album, place.artist);
+  }
+  if (!found && !series && place.album && canLoadReturnArtist(place.artist)) {
     // One window around its artist, as the artist tree's own jump asks for.
     await fetchAndRender(
       buildApiUrl(state.view, { galleryAnchorArtist: place.artist, omitSidebar: true }),

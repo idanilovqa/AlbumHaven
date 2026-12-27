@@ -190,26 +190,6 @@ export class UtilityEditsQueueActions {
     await expect(body).not.toContainText('Edits Queue unavailable');
   }
 
-  // With nothing queued the page has no look ups section, and no error in its place.
-  async expectNoLookUpsWaiting() {
-    await this.expectLoaded();
-    await expect(this.utilityEditsQueueTab.lookUpsSection).toHaveCount(0);
-  }
-
-  // The queued look up is listed in the page's last section.
-  async expectLookUpWaiting(albumTitle) {
-    await this.expectLoaded();
-    const { lookUpsSection, lookups, sections } = this.utilityEditsQueueTab;
-    await expect(lookUpsSection).toContainText('MusicBrainz look ups1 queued');
-    await expect(sections.last(), 'the look ups come last').toHaveAttribute('data-edits-queue-lookups', '1');
-    await expect(lookUpsSection).toContainText('Queued look ups start together an hour after the oldest was added.');
-    await expect(lookups).toHaveCount(1);
-    await expect(lookups.first()).toBeVisible();
-    await expect(lookups.first()).toContainText(albumTitle);
-    await expect(lookups.first()).toContainText(/Release .* — queued /);
-    await expect(this.utilityEditsQueueTab.removeLookUpButton(albumTitle)).toBeEnabled();
-  }
-
   // parity-check: allow-read-only-measurement-evaluate -- the scroll area's position
   async readScroll() {
     return this.utilityEditsQueueTab.scrollArea.evaluate((node) => ({

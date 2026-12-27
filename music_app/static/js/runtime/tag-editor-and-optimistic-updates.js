@@ -1479,6 +1479,10 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       // The saved collections replace the tree's counts from the edit (owner 2026-11-18).
       if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit({ fresh: true });
     }
+    // Unlinking the album started its MusicBrainz lookup: show that card now.
+    if (responseIsTerminal && musicbrainzChoice === 'unlink' && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void refreshMusicBrainzLookupNotifications({ force: true });
+    }
     if (responseIsTerminal) {
       pendingProblematicEntry.accept();
       pendingProblematicEntry.settle();

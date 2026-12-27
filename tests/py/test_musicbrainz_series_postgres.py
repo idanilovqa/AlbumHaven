@@ -117,19 +117,19 @@ def _seed_library(monkeypatch):
 
 
 def _browse(setup_url):
+    """The library's reads, once the Series projection's one-time backfill has completed."""
+    from music_app.services import series_tree_projection
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
+    with isolatedPostgres._connect(setup_url) as connection:
+        while (step := series_tree_projection.backfill_batch(connection, observed_at=NOW)) and not step["completed"]:
+            pass
     return PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
                                            connect=lambda _url: isolatedPostgres._connect(setup_url))
 
 
 def _series_tree(browse, query_params=None):
-    """The Series mode's tree, read from its projection once the one-time backfill completed."""
-    from music_app.services import series_tree_projection
-
-    with browse._connect_to_database() as connection:
-        while (step := series_tree_projection.backfill_batch(connection, observed_at=NOW)) and not step["completed"]:
-            pass
+    """The Series mode's tree, read from its projection."""
     return browse.build_series_tree(query_params=query_params or {})["series_sidebar"]
 
 
@@ -272,25 +272,6 @@ def test_a_series_view_lists_its_albums_chronologically_with_the_number_breaking
         {"mbid": CORVA, "name": "CORVA! TWIN", "count": 1, "kind": "series", "owner_kind": None},
         {"mbid": METAL_LIST, "name": "Example Press: The 100 Greatest Albums of All Time", "count": 2,
          "kind": "featured_in", "owner_kind": None}]
-
-
-def test_a_series_view_reads_only_its_own_series_by_key(monkeypatch):
-    """One series' gallery reads that series'
-    memberships through the series indexes, never every series' albums and tracks to keep one."""
-    from music_app.services import library_browse_postgres as browse_module
-
-    setup_url, _albums = _seed_library(monkeypatch)
-    read = []
-    group = browse_module._group_series_rows
-    monkeypatch.setattr(browse_module, "_group_series_rows",
-                        lambda rows: (read.append(sorted({str(row["series_mbid"]) for row in rows})), group(rows))[1])
-    payload = _browse(setup_url).build_series_payload(query_params={"series": CORVA})
-    assert read == [[CORVA]]
-    assert [len(group["albums"]) for group in payload["artist_groups"]] == [1]
-    read.clear()
-    assert _browse(setup_url).build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})[
-        "artist_groups"] == []
-    assert read == [[]]
 
 
 def test_each_series_shows_its_albums_and_an_unknown_series_shows_nothing(monkeypatch):

@@ -305,11 +305,12 @@ def songs_text(count: int) -> str:
 def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object] | None:
     """The step's Log History line: a join, or an applied join the pass ended; None for a join never applied, one
     whose songs are gone with their files, songs put on their main album again, and the user's Undo, which writes
-    its own."""
+    its own. The files are named in the order of their songs."""
     from music_app.services import musicbrainz_history as history
     from music_app.services.musicbrainz_history_undo import ref
 
-    songs = list(record.get("bonus_songs") or [])
+    songs = sorted(record.get("bonus_songs") or [], key=lambda song: (
+        song.get("disc_number") or 0, song.get("track_number") or 0, str(song.get("path") or "")))
     if step.kind not in ("join", "end") or not songs:
         return None
     main_title = history.shown_album_title(record.get("main_title"), record.get("main_shown"))

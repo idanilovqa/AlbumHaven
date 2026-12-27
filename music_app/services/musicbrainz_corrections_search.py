@@ -166,42 +166,6 @@ _FILL_FILE_CHANGES_SQL = """
 """
 
 
-# A waiting look up is found by its artist and, for an album's, its title (0935). Written as it is queued, in the
-# writer's transaction; those queued before the search take theirs with the fill.
-def _unnamed_lookups_sql(which: str) -> str:
-    return f"""
-    select requests.id, artists.name as artist_name, albums.title as album_title
-    from ops.musicbrainz_lookup_requests requests
-    join library.local_artists artists on artists.library_id = requests.library_id and artists.id = requests.local_artist_id
-    left join library.local_albums albums
-      on albums.library_id = requests.library_id and albums.album_key = requests.album_key
-    where {which} and requests.state = 'queued' and requests.search_text is null
-    order by requests.requested_at, requests.id limit %(limit)s;
-"""
-
-
-_QUEUED_LOOKUP_SQL = _unnamed_lookups_sql("requests.id = %(request_id)s")
-_UNFILLED_LOOKUPS_SQL = _unnamed_lookups_sql("requests.library_id = %(library_id)s")
-_FILL_LOOKUPS_SQL = """
-    update ops.musicbrainz_lookup_requests requests
-    set search_text = filled.search_text
-    from jsonb_to_recordset(%(rows)s::jsonb) as filled(id bigint, search_text text)
-    where requests.id = filled.id and requests.search_text is null;
-"""
-
-
-def name_queued_lookup(connection: object, request_id: object) -> None:
-    """Store what a look up just queued is found by, in the caller's transaction."""
-    _name_lookups(connection, _QUEUED_LOOKUP_SQL, {"request_id": request_id, "limit": 1})
-
-
-def _name_lookups(connection: object, sql: str, params: dict) -> bool:
-    rows = [dict(row) for row in connection.execute(sql, params).fetchall()]
-    if rows:
-        connection.execute(_FILL_LOOKUPS_SQL, {"rows": _filled(rows)})
-    return bool(rows)
-
-
 def _stored_text(row: dict) -> str:
     return search_text((row.get("artist_name"), row.get("album_title"), row.get("song"), row.get("current_value"),
                         row.get("proposed_value")))
@@ -223,7 +187,7 @@ def fill_search_texts(connection: object, *, unopened: list[dict] | None = None)
     """One batch of the one-time fill, in the caller's transaction; whether another batch is left. ``unopened``: the
     :func:`unopened_fills` read before the caller took its lock.
 
-    A library's finished file changes and waiting look ups go first and its run completes last, so a completed run
+    A library's finished file changes go first and its run completes last, so a completed run
     means every table is filled. With every run completed a call is two reads by key."""
     for library in unopened_fills(connection) if unopened is None else unopened:
         connection.execute(_OPEN_FILL_SQL, library)
@@ -235,8 +199,6 @@ def fill_search_texts(connection: object, *, unopened: list[dict] | None = None)
         _UNFILLED_FILE_CHANGES_SQL, {"library_id": run["library_id"], "limit": FILL_FILE_CHANGES}).fetchall()]
     if changes:
         connection.execute(_FILL_FILE_CHANGES_SQL, {"rows": _filled(changes)})
-        return True
-    if _name_lookups(connection, _UNFILLED_LOOKUPS_SQL, {"library_id": run["library_id"], "limit": FILL_FILE_CHANGES}):
         return True
     # A library with nothing to fill (every new one) has no album to walk.
     keys = [] if not run["total_albums"] else [str(dict(row)["album_key"]) for row in connection.execute(

@@ -5781,7 +5781,7 @@ test('the album menu asks MusicBrainz about the album by its key, not by its loa
   const asked = [];
   context.isMobileClient = () => false;
   context.usesMobilePageLayout = () => false;
-  context.appendAlbumMenuMusicBrainzSearchItems = (menu, album) => asked.push([menu.albumContext === album, album?.key]);
+  context.appendAlbumMenuMusicBrainzInfoItem = (menu, album) => asked.push([menu.albumContext === album, album?.key]);
   const album = { key: 'band::fog signals', album: 'Fog Signals', artist: 'Harbourline',
     tracks: [{ path: 'tok-1' }, { path: 'tok-2' }] };
   context.showAlbumCardContextMenu(10, 10, album);

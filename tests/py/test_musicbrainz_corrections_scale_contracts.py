@@ -86,8 +86,6 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
-        if "from ops.musicbrainz_lookup_requests" in sql and "limit %(limit)s" in sql:
-            return params["limit"]  # a search's found look ups by the text's index (0935), each with its album by key
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
             # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
             return 2 * params["limit"]

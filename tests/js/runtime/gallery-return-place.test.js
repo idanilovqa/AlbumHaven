@@ -65,7 +65,9 @@ function page({
     getAlbumRequestKey: value => value.key || '',
     getIndexedAlbum: key => grid.flatMap(group => group.albums).find(value => value.key === key) || null,
     isPagedRootGallery: () => paged,
-    buildApiUrl: (_view, options = {}) => `/view-data?anchor=${options.galleryAnchorArtist || ''}`,
+    resolveViewSeries: view => view.selected_series || '',
+    buildApiUrl: (_view, options = {}) => (options.seriesThroughAlbum
+      ? `/view-data?through=${options.seriesThroughAlbum}` : `/view-data?anchor=${options.galleryAnchorArtist || ''}`),
     async fetchAndRender(url, push, options) {
       calls.fetch.push({ url, push, options: { ...options } });
       grid = fetched;
@@ -356,4 +358,31 @@ test('IAR-W27: without the page script of a copy kept by an earlier build, nothi
   await context.initReturnPlace();
 
   assert.deepEqual(calls.fetch, []);
+});
+
+test('deep in a series, the way back reads the series once more through the album it was left at', async () => {
+  const place = { top: 48000, offset: -82, artist: 'Long Meadow', album: { id: 1500 } };
+  const start = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow')] }];
+  const whole = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow'), album(1500, 'Long Meadow')] }];
+  const { context, calls } = page({ groups: start, place, fetched: whole });
+  context.state.view.selected_series = 'series-1';
+
+  await context.initReturnPlace();
+
+  assert.deepEqual(calls.fetch, [{ url: '/view-data?through=1500', push: false, options: { preserveScroll: false } }]);
+  assert.equal(calls.anchors.at(-1).albumKey, 'long meadow::album 1500');
+  assert.equal(calls.anchors.at(-1).offsetTop, -82);
+  assert.equal(calls.done, 1);
+});
+
+test('an album no longer in its series is asked for once, never by an artist window', async () => {
+  const place = { top: 48000, offset: -82, artist: 'Long Meadow', album: { id: 1500 } };
+  const start = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow')] }];
+  const { context, calls } = page({ groups: start, place, fetched: start, nextPages: [start, start] });
+  context.state.view.selected_series = 'series-1';
+
+  await context.initReturnPlace();
+
+  assert.deepEqual(calls.fetch.map(({ url }) => url), ['/view-data?through=1500']);
+  assert.equal(calls.done, 1);
 });

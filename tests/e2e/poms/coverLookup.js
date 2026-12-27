@@ -255,6 +255,14 @@ export class CoverLookup extends BasePage {
     return this.stagedCoverCards.filter({ has: this.page.getByText(name, { exact: true }) });
   }
 
+  // A MusicBrainz look up's card in the same drawer, by the one album or artist it looks up.
+  musicBrainzLookupCard(title) {
+    const root = this.drawer.locator(this.taskCardWithinDrawerSelector)
+      .filter({ has: this.page.locator('[data-open-musicbrainz-lookup-batch]') })
+      .filter({ has: this.page.locator(this.taskBylineWithinCardSelector, { hasText: title }) });
+    return { root, status: root.locator(this.taskStatusWithinCardSelector) };
+  }
+
   get taskElapsedWithinCardSelector() {
     return '.cover-lookup-task-elapsed';
   }

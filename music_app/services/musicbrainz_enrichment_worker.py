@@ -177,7 +177,7 @@ class MusicBrainzEnrichmentChain:
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series,
     in one enrichment queue. The library owner's manual lookups (S5)
-    go first: each step starts the due lookup queue and settles finished lookups, manual
+    go first: each step gives waiting lookups their job and settles finished lookups, manual
     album jobs run before the artist backlog, and manual artist jobs lead it by priority.
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one

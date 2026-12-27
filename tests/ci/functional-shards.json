@@ -3960,7 +3960,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-      "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+      "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -3978,6 +3978,14 @@
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
       "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
       "area": "tag-edit",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzLookup.functional.spec.js",
+      "case": "FTC-MBID-049 a MusicBrainz look up started from the album menu runs at once for a matched and an unmatched album, and its card shows the result",
+      "area": "album-details",
       "suite": "metadata-mutations"
     }
   ]

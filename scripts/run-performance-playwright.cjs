@@ -121,6 +121,7 @@ const PERFORMANCE_GROUPS = Object.freeze({
     'gallery-artwork-diversity',
     'app-open-all-artists',
     'problematic-files-focused',
+    'edits-queue-long-albums',
     'scan-cold',
     'scan-cached',
     'scan-add-album',
@@ -554,6 +555,25 @@ const PERFORMANCE_TARGETS = {
     aliasNames: ['problematic-files-focused', 'problematic-files-ui', 'library-browse-problematic-files'],
     reportId: 'problematicFilesFocusedLocal',
     casePattern: 'FTC-UTIL-PROBLEMS-010',
+    env: {
+      ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
+      ALBUM_HAVEN_E2E_FIXTURE_PROFILE: 'utility-problematic-files',
+      PLAYWRIGHT_ISOLATED_LIBRARY_APP: '1',
+    },
+  },
+  // The Edits Queue of long albums, in an isolated copy of its own: its changes never stand beside those of
+  // problematic-files-focused.
+  'edits-queue-long-albums': {
+    kind: 'synthetic',
+    fixtureProfile: 'utility-problematic-files',
+    fixtureMode: PRELOADED_RELEASE_FIXTURE_MODE,
+    coverageClass: 'real-app-library-browse-load',
+    coverageDescription: 'PostgreSQL-backed Edits Queue opening, cold and warm, with 85,000 stored changes in albums of 10 to 20 songs.',
+    specPath: 'tests/e2e/utilityProblematicFiles/editsQueueLongAlbums.spec.js',
+    grep: 'FTC-MBID-044',
+    aliasNames: ['edits-queue-long-albums'],
+    reportId: 'editsQueueLongAlbumsLocal',
+    casePattern: 'FTC-MBID-044',
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
       ALBUM_HAVEN_E2E_FIXTURE_PROFILE: 'utility-problematic-files',
@@ -3378,7 +3398,7 @@ function runSequentialPerformanceSuite(options) {
 
 function printUsage() {
   console.log('Usage: npm run test:e2e:performance -- [--group library-browse|idle-memory|playback-start|gapless-playback|real-app|scan] [--test <name-or-path>] [--repeat-count <n>] [--headed|--headless] [--browser chromium|chrome|edge] [--grep <pattern>]');
-  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, series-tree-navigation, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
+  console.log('Known names: idle-memory, playback-start, gapless-playback, all-artists, artist-family, paired-search-calibration, search-all-artists, utility-problematic-files, edits-queue-long-albums, utility-rules, selected-artist, edit-tags-post-edit, cover-lookup, album-title-search, track-title-search, search-browse, root-album-browse, artist-tree-scroll-navigation, gallery-artwork-diversity, app-open-all-artists, problematic-files-focused, scan-cold, scan-cached, scan-add-album, scan-metadata, scan-page, scan-health, scan-error, notification-history, series-tree-navigation, edit-tags-split-merge, edit-tags-api-consecutive, cold-start, loose-tracks-open, search-during-scan');
   console.log('Known groups: library-browse, idle-memory, playback-start, gapless-playback, real-app, scan');
   console.log('Coverage classes: real-app-isolated-postgres-memory, real-app-isolated-postgres-playback, real-app-library-browse-load, scanner-index-cache.');
   console.log('The performance runner defaults to headless mode; pass --headed to keep the browser visible.');

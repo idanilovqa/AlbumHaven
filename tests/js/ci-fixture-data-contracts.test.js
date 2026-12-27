@@ -256,7 +256,7 @@ function validatePerformanceTargets(contract, expectedCases, expectedNames) {
 
   const defaults = contract.targets.filter((target) => target.defaultMember === true);
   const omissions = contract.targets.filter((target) => target.defaultMember === false);
-  if (defaults.length !== 36) errors.push('default performance group must expose all 36 targets');
+  if (defaults.length !== 37) errors.push('default performance group must expose all 37 targets');
   if (omissions.length !== 0) errors.push('default performance group must not omit a reviewed target');
   return errors;
 }
@@ -391,7 +391,7 @@ test('problematic-files cases exclusively use the dedicated fixture surface whil
 
 test('problematic-files performance targets use only the dedicated profile and surface', () => {
   const targets = readJson(performanceTargetsPath).targets;
-  for (const name of ['utility-problematic-files', 'problematic-files-focused']) {
+  for (const name of ['utility-problematic-files', 'problematic-files-focused', 'edits-queue-long-albums']) {
     const target = targets.find((entry) => entry.name === name);
     assert.ok(target, name);
     assert.equal(target.fixtureProfile, 'utility-problematic-files', name);
@@ -531,6 +531,7 @@ test('performance target contract owns every performance case across the approve
     'selected-artist',
     'notification-history',
     'series-tree-navigation',
+    'edits-queue-long-albums',
     'edit-tags-post-edit',
     'cover-lookup',
     'album-title-search',

@@ -510,6 +510,12 @@ function buildSeriesTreeNavigationSummaryCards(_checkpoints, metricsPayload) {
   ]);
 }
 
+function buildEditsQueueLongAlbumsSummaryCards(_checkpoints, metricsPayload) {
+  return buildTimingSummaryCards(metricsPayload, [
+    ['Edits Queue Usable', 'editsQueueUsableMs', 'Tab click to the first changes on screen, the slower of cold and warm'],
+  ]);
+}
+
 function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
@@ -1681,6 +1687,18 @@ export const test = base.extend({
       title: 'Problematic Files UI Benchmark',
       intro: 'This local-only performance report captures the visible Settings > Problematic Files UI load path through isolated normal Postgres product tables so the benchmark stays non-empty and repeatable.',
       buildSummaryCards: buildProblematicFilesFocusedLocalSummaryCards,
+    });
+  },
+
+  editsQueueLongAlbumsLocalReport: async ({ page, performanceReport }, use) => {
+    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
+      runLabel: 'edits-queue-long-albums-local',
+      reportId: 'editsQueueLongAlbumsLocal',
+      caseId: 'FTC-MBID-044',
+      title: 'Edits Queue Of Long Albums Benchmark',
+      intro: 'This synthetic performance report records opening the Edits Queue, cold and warm, with 70,000 applied and 15,000 waiting changes in albums of 10 to 20 songs.',
+      buildSummaryCards: buildEditsQueueLongAlbumsSummaryCards,
+      expectedTimingMetricIds: ['edits-queue-long-albums.editsQueueUsableMs'],
     });
   },
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import nullcontext
+from functools import partial
 import hashlib
 
 import logging
@@ -490,6 +491,8 @@ def search_apple_candidates(
     *,
     allow_web_fallback: bool = True,
     should_cancel: Callable[[], bool] | None = None,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_apple.search_apple_candidates(
         artist,
@@ -499,8 +502,8 @@ def search_apple_candidates(
         user_agent,
         allow_web_fallback=allow_web_fallback,
         should_cancel=should_cancel,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        match_score=cover_provider_matching.match_score,
+        build_query_variants=build_query_variants,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         similarity=cover_provider_matching.similarity,
         probe_candidate_metrics=probe_candidate_metrics,
@@ -522,6 +525,9 @@ def search_deezer_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_deezer.search_deezer_cover_candidates(
         artist,
@@ -530,8 +536,8 @@ def search_deezer_candidates(
         year,
         user_agent,
         http_get_json=http_get_json,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        match_score=cover_provider_matching.match_score,
+        build_query_variants=build_query_variants,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         probe_match_candidates=probe_match_candidates,
         dedupe_candidates=cover_provider_matching.dedupe_candidates,
@@ -630,6 +636,7 @@ def spotify_collect_album_matches(
     year: int | None,
     enforce_year: bool,
     query_mode: str,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> tuple[list[tuple[float, str, dict]], list[dict]]:
     return cover_provider_spotify.spotify_collect_album_matches(
         query_text,
@@ -641,7 +648,7 @@ def spotify_collect_album_matches(
         query_mode=query_mode,
         config=Config,
         api_get=spotify_api_get,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         log_event=log_provider_event,
     )
@@ -656,6 +663,7 @@ def spotify_collect_artist_album_matches(
     year: int | None,
     enforce_year: bool,
     query_mode: str,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> tuple[list[tuple[float, str, dict]], list[dict]]:
     return cover_provider_spotify.spotify_collect_artist_album_matches(
         query_artist,
@@ -668,7 +676,7 @@ def spotify_collect_artist_album_matches(
         config=Config,
         api_get=spotify_api_get,
         similarity=cover_provider_matching.similarity,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         log_event=log_provider_event,
     )
@@ -680,6 +688,9 @@ def search_spotify_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    build_query_variants: Callable[..., list] = cover_provider_matching.build_query_variants,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_spotify.search_spotify_candidates(
         artist,
@@ -692,9 +703,9 @@ def search_spotify_candidates(
         reset_rate_limit_state=cover_provider_spotify.reset_spotify_rate_limit_state,
         rate_limited=cover_provider_spotify.spotify_rate_limited,
         search_timed_out=cover_provider_spotify.spotify_search_timed_out,
-        build_query_variants=cover_provider_matching.build_query_variants,
-        collect_album_matches=spotify_collect_album_matches,
-        collect_artist_album_matches=spotify_collect_artist_album_matches,
+        build_query_variants=build_query_variants,
+        collect_album_matches=partial(spotify_collect_album_matches, match_score=match_score),
+        collect_artist_album_matches=partial(spotify_collect_artist_album_matches, match_score=match_score),
         probe_match_candidates=probe_match_candidates,
         dedupe_cover_candidates=cover_provider_matching.dedupe_candidates,
         log_event=log_provider_event,
@@ -730,6 +741,8 @@ def search_genius_candidates(
     edition: str | None,
     year: int | None,
     user_agent: str,
+    *,
+    match_score: Callable[..., float] = cover_provider_matching.match_score,
 ) -> list[CoverCandidate]:
     return cover_provider_fallback_web.search_genius_candidates(
         artist,
@@ -738,7 +751,7 @@ def search_genius_candidates(
         year,
         user_agent,
         http_get_text=http_get_text,
-        match_score=cover_provider_matching.match_score,
+        match_score=match_score,
         parse_year=cover_provider_matching.parse_year,
         probe_match_candidates=probe_match_candidates,
         dedupe_candidates=cover_provider_matching.dedupe_candidates,

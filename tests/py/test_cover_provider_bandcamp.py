@@ -1055,3 +1055,31 @@ def test_a_page_of_the_plain_album_counts_when_no_page_has_the_tagged_edition(li
     )
     assert candidate.matched_album == found
     assert len(requested) == len(set(requested)) <= 3
+
+
+@pytest.mark.parametrize("edition, album", [(None, "Harbour Lights [Limited Digipack Edition]"), ("Digipack", "Harbour Lights")])
+def test_a_manual_lookup_takes_the_bare_title_from_the_accounts_own_list(monkeypatch, album, edition):
+    from music_app.services import cover_provider_registry, cover_provider_runtime
+
+    home = "https://examplestring.bandcamp.com"
+    pages = {
+        f"{home}/": _EIGHT_ALBUMS + _album_link("harbour-lights", "Harbour Lights"),
+        f"{home}/album/harbour-lights": _album_page("Harbour Lights", artist="Example String"),
+    }
+    requested = []
+
+    def get_text(url, *_args, **_kwargs):
+        requested.append(url)
+        return pages.get(url)
+
+    monkeypatch.setattr(cover_provider_runtime, "http_get_text", get_text)
+    monkeypatch.setattr(cover_provider_runtime, "fetch_musicbrainz_bandcamp_context", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(cover_provider_runtime, "probe_match_candidates", _probe_from_matches)
+    matches = cover_provider_registry.CoverLookupProviderRegistry().search_bandcamp_matches(
+        cover_provider_registry.CoverLookupProviderQuery(
+            artist="Example String", album=album, edition=edition, year=2010, user_agent="AlbumHavenTests/1.0",
+        ),
+    )
+    assert len(matches) == 1
+    # One page more than before: the page of the album its own list shows.
+    assert requested.count(f"{home}/") == requested.count(f"{home}/album/harbour-lights") == 1

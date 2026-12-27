@@ -355,6 +355,13 @@ def bare_title_match_score(
     )
 
 
+# What a provider's search takes to look for a bare title: that title alone, matched by the rule above.
+BARE_TITLE_SEARCH = {
+    "build_query_variants": lambda artist, album, edition, year: [(artist, album, edition, year)],
+    "match_score": bare_title_match_score,
+}
+
+
 def meaningful_title_tokens(value: str) -> set[str]:
     return {
         token for token in canonical_album_title(value).split()

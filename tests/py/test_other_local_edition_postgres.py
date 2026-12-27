@@ -719,9 +719,13 @@ def test_a_tag_save_calls_the_flags_triggers_only_where_it_changes_an_edition(
             run(body)
 
 
-def test_an_edition_saved_on_one_song_updates_the_stored_flags(watcher_repair_inventory):  # noqa: F811
-    """The song moves to an album of its own, another edition of the one it left; taking the edition off again
-    merges them, and the album that stays has no other edition."""
+@pytest.mark.parametrize(("back", "left"), [
+    ({"edition": ""}, [("Quiet Harbour", "", False)]),
+    ({"album": "Winter Quay"}, [("Quiet Harbour", "", False), ("Winter Quay", "Deluxe Edition", False)]),
+], ids=["the edition is taken off", "the other edition gets another title"])
+def test_an_edition_saved_on_one_song_updates_the_stored_flags(watcher_repair_inventory, back, left):  # noqa: F811
+    """The song moves to an album of its own, another edition of the one it left: both are flagged. Its next move,
+    back to the first album or on to one of another title, leaves neither flagged."""
     fixture = watcher_repair_inventory
     entries = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
     fixture.seed(*entries)
@@ -730,12 +734,12 @@ def test_an_edition_saved_on_one_song_updates_the_stored_flags(watcher_repair_in
     def stored():
         repository.refresh(observed_at=NOW)
         with isolatedPostgres._connect(fixture.setup_url) as connection:
-            return [(row["edition"], row["other_local_edition"]) for row in connection.execute(
-                "select coalesce(metadata ->> 'edition', '') as edition, other_local_edition"
-                " from library.local_albums where title = 'Quiet Harbour' order by 1").fetchall()]
+            return [(row["title"], row["edition"], row["other_local_edition"]) for row in connection.execute(
+                "select title, coalesce(metadata ->> 'edition', '') as edition, other_local_edition"
+                " from library.local_albums order by 1, 2").fetchall()]
 
-    assert stored() == [("", False)]
+    assert stored() == [("Quiet Harbour", "", False)]
     _save(fixture, entries[:1], edition="Deluxe Edition")
-    assert stored() == [("", True), ("Deluxe Edition", True)]
-    _save(fixture, [{**entries[0], "edition": "Deluxe Edition"}], edition="")
-    assert stored() == [("", False)]
+    assert stored() == [("Quiet Harbour", "", True), ("Quiet Harbour", "Deluxe Edition", True)]
+    _save(fixture, [{**entries[0], "edition": "Deluxe Edition"}], **back)
+    assert stored() == left

@@ -54,10 +54,11 @@ function valuesOfReport(report, metrics) {
   return { values, judged };
 }
 
-// A run's values over all its reports and attempts, each by its largest: { values, judged, reports }.
+// A run's values over all its reports and attempts, each by its largest: { values, judged, reports, failed }.
+// failed names the reports with a failed case: such a case can end before its values are written, so its log must be read.
 // onlyPassed leaves out a report whose case failed: its values must not widen what counts as usual.
 function valuesOfRun(directory, { onlyPassed = false } = {}) {
-  const run = { values: new Map(), judged: new Set(), reports: new Set() };
+  const run = { values: new Map(), judged: new Set(), reports: new Set(), failed: new Set() };
   for (const artifact of fs.readdirSync(directory).filter((name) => name.startsWith('performance-result-')).sort()) {
     const history = path.join(directory, artifact, 'history');
     if (!fs.existsSync(history)) continue;
@@ -68,7 +69,10 @@ function valuesOfRun(directory, { onlyPassed = false } = {}) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
         const metrics = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (onlyPassed && (metrics.status !== 'passed' || metrics.rawMetrics?.benchmarkValidation?.failureCategory)) continue;
+        if (metrics.status !== 'passed' || metrics.rawMetrics?.benchmarkValidation?.failureCategory) {
+          run.failed.add(report);
+          if (onlyPassed) continue;
+        }
         run.reports.add(report);
         const { values, judged } = valuesOfReport(report, metrics);
         for (const [id, value] of values) {
@@ -127,7 +131,7 @@ function unlimited(runs) {
 
 const shown = (value) => (value === undefined ? '-' : String(Math.round(value * 10) / 10));
 
-function formatComparison(runId, { outliers, unknown }, others) {
+function formatComparison(runId, { outliers, unknown }, others, failed = new Set()) {
   const table = (rows) => ['| value | this run | times the largest | before | limit |', '|---|---|---|---|---|',
     ...rows.map((row) => `| ${row.id} | ${shown(row.value)} | ${Number.isFinite(row.ratio) ? shown(row.ratio) : 'was 0'} | `
       + `${row.before.map(shown).join(', ')} | ${row.judged ? 'yes' : 'NONE'} |`)];
@@ -135,6 +139,7 @@ function formatComparison(runId, { outliers, unknown }, others) {
   const small = outliers.filter((row) => row.small);
   return `${[
     `## Reported values of run ${runId} above ${RATIO} times the largest of runs ${others.join(', ')}`, '',
+    ...(failed.size ? [`Failed cases, whose values may be missing here (read their logs): ${[...failed].join(', ')}`, ''] : []),
     ...(large.length ? table(large) : ['None.']),
     ...(small.length ? ['', `Less than ${SMALL_MS} ms above it:`, '', ...table(small)] : []),
     ...(unknown.length ? ['', `Not reported by those runs: ${unknown.map((row) => `${row.id} ${shown(row.value)}`).join('; ')}`] : []),
@@ -175,7 +180,7 @@ function main(argv) {
   }
   const run = valuesOfRun(runDirectory(root, option('--run')));
   if (!run.values.size) throw new Error(`run ${option('--run')} holds no reported value`);
-  process.stdout.write(formatComparison(option('--run'), compare(run, others), against));
+  process.stdout.write(formatComparison(option('--run'), compare(run, others), against, run.failed));
   const missing = [...new Set(others.flatMap((other) => [...other.reports]))].filter((report) => !run.reports.has(report));
   if (missing.length) process.stdout.write(`\nReports those runs hold and this one does not: ${missing.join(', ')}\n`);
   return 0;

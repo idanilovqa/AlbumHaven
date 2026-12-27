@@ -60,6 +60,13 @@ test('lists and repeated attempts count by their largest; a failed report widens
   assert.equal(valuesOfRun(directory, { onlyPassed: true }).values.get('targetLocal: samples[].ms'), 9);
 });
 
+test('a failed case is named, because it can end before its values are written', (t) => {
+  const before = valuesOfRun(runWith(t, { raw: { scrollMs: 209 } }));
+  const run = valuesOfRun(runWith(t, { status: 'failed' }));
+  assert.match(formatComparison('3', compare(run, [before]), ['1'], run.failed), /Failed cases, .*: targetLocal\n/u);
+  assert.doesNotMatch(formatComparison('3', compare(before, [before]), ['1'], before.failed), /Failed cases/u);
+});
+
 test('the entries of single albums count together, whatever the album is called in a run', (t) => {
   const run = valuesOfRun(runWith(t, { raw: { loads: { 'artist x1::album x1': { totalMs: 57 }, 'artist x1::album x2': { totalMs: 68 } } } }));
   assert.deepEqual([...run.values], [['targetLocal: loads.{album}.totalMs', 68]]);

@@ -495,6 +495,87 @@ def test_an_undo_follows_its_song_when_the_albums_songs_change_places(monkeypatc
     assert _shown_titles(setup_url) == {"rel-cedar-1": None, "rel-cedar-2": "Song 2"}
 
 
+def test_two_undone_songs_that_change_places_keep_each_its_own_undo_and_its_own_clearing(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = 'song 2' where track_key = 'rel-cedar-2'")
+    repository.refresh(observed_at=NOW)
+
+    def undo(track):
+        row = next(row for row in repository.album_rows(album_key="rel-cedar")
+                   if row["field"] == "title" and row["track_number"] == track)
+        assert service.decide_rows([{"album_key": "rel-cedar", **{field: row[field] for field in (
+            "field", "disc_number", "track_number", "current_value", "proposed_value")}}],
+            action="undo", section="applied", actor_account_id=None) == 1
+
+    def listed():
+        page = _kind_page(repository, section="applied", kind="case", after=None, limit=50)
+        return [(row["track_number"], row["proposed_value"], row["state"])
+                for album in page if album["album_key"] == "rel-cedar" for row in album["rows"]]
+
+    # The first song is undone and cleared from the queue; the second, cleared with it, is undone after that and so
+    # listed again.
+    undo(1)
+    service.clear_applied(actor_account_id=None)
+    undo(2)
+    assert listed() == [(2, "Song 2", "undone")]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set track_number = 3 - track_number"
+                           " where track_key in ('rel-cedar-1', 'rel-cedar-2')")
+        _release_titles(connection, "Song 2", "Don’t Wander")
+    repository.refresh(observed_at=NOW + timedelta(minutes=2))
+
+    assert _titles(repository) == [(1, "Song 2", "auto", "undone"), (2, "Don’t Wander", "auto", "undone")]
+    assert _shown_titles(setup_url) == {"rel-cedar-1": None, "rel-cedar-2": None}
+    assert listed() == [(1, "Song 2", "undone")], "the cleared one stays cleared at its new place"
+    with isolatedPostgres._connect(setup_url) as connection:
+        for table in ("decisions", "clears"):
+            assert connection.execute(
+                f"select track_number, current_value from library.local_album_musicbrainz_correction_{table}"
+                " where album_key = 'rel-cedar' and field = 'title' order by track_number").fetchall() == [
+                {"track_number": 1, "current_value": "song 2"}, {"track_number": 2, "current_value": "don't wander"}], table
+
+
+class _Recorded:
+    """A connection that keeps the statements it runs."""
+
+    def __init__(self, connection, statements):
+        self._connection, self._statements = connection, statements
+
+    def execute(self, sql, params=None):
+        self._statements.append(" ".join(str(sql).split()).lower())
+        return self._connection.execute(sql, params)
+
+    def __enter__(self):
+        self._connection.__enter__()
+        return self
+
+    def __exit__(self, *error):
+        return self._connection.__exit__(*error)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def test_a_comparison_of_albums_without_a_decision_reads_the_decisions_once_and_writes_none(monkeypatch):
+    setup_url, _repository, _ids = _corrections(monkeypatch)
+    statements = []
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+        connect=lambda _url: _Recorded(isolatedPostgres._connect(setup_url), statements))
+
+    assert repository.refresh(observed_at=NOW) == 2
+
+    table = "library.local_album_musicbrainz_correction_decisions"
+    # As before decisions followed their songs: one read for the batch, by the albums' keys.
+    assert len([sql for sql in statements if sql.startswith("select") and f"from {table} where" in sql]) == 1
+    assert [sql for sql in statements if any(
+        write in sql for write in (f"delete from {table}", f"insert into {table}", f"update {table}",
+                                   "jsonb_populate_recordset"))] == []
+
+
 def test_an_undo_from_log_history_sticks_through_the_next_comparison_and_write(monkeypatch):
     # A write of an automatic change, then its undo from Log History: the file holds the old value again, and the
     # next lookup and Write to files leave it, as after the Edits Queue's own Undo.

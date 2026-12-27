@@ -245,6 +245,51 @@ test('one page: every kind is a section, each row shows its own state, with no t
   assert.doesNotMatch(text(html), /look ups/, 'MusicBrainz look ups start at once: none waits here');
 });
 
+// An album on two discs whose album artist and four tracks' artists change alike, as the server joins them.
+const artistPair = (joined, state = 'pending') => {
+  const row = { ...ARTIST_ROW, state, artists_joined: joined };
+  return { ...ALBUM, track_count: 4, rows: [row, ...[[1, 1], [1, 2], [2, 1], [2, 2]].map(([disc, track]) => ({ ...row,
+    field: 'artist', label: `Track ${track} artist`, disc_number: disc, track_number: track, kind: 'track_artist_renamed' }))] };
+};
+const openedWithPair = (album, extra = {}) => queueContext({
+  'GET /api/musicbrainz/corrections/edits?section=all': { status: 200, body: { section: 'all', write_count: 0, settings: APPLIED.settings,
+    sections: { applied: { kinds: [], pages: {} }, review: { kinds: [{ kind: 'album_artist_renamed', albums: 1, rows: 5 }],
+      pages: { album_artist_renamed: { albums: [album], next_after: null } } } } } }, ...extra });
+
+test('an album artist and all its tracks\' artists changing alike are one row, across discs, and its buttons decide them all', async () => {
+  const { context, detail } = openedWithPair(artistPair(true));
+  await context.loadUtilityEditsQueue(true);
+  const shown = context.editsQueueShownRows(vm.runInContext('editsQueueListedRows()', context));
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].members.length, 5, 'Approve and Undo send every change of the row');
+  assert.match(text(detail.innerHTML), /all 4 tracks Artist and album artist Fixture Singer → Fixture Band/);
+  assert.match(text(detail.innerHTML), /Album artist: a different name.*5/, 'the heading counts the changes the server joined');
+});
+
+test('changes the server does not join stay rows of their own, and so do joined ones once the album artist is decided apart', async () => {
+  const apart = openedWithPair(artistPair(false));
+  await apart.context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(apart.detail.innerHTML), /Artist and album artist/);
+
+  const { context } = openedWithPair(artistPair(true));
+  await context.loadUtilityEditsQueue(true);
+  const rows = vm.runInContext('editsQueueListedRows()', context);
+  const parted = context.editsQueueShownRows(rows.map((row) => (row.field === 'album_artist' ? { ...row, state: 'undone' } : row)));
+  assert.equal(parted.some((row) => row.fieldLabel), false);
+  assert.equal(parted.length, 3, 'the album artist, and a row a disc');
+});
+
+test('deciding a part of a joined change reads the queue again, and deciding all of it does not', async () => {
+  const undo = { 'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1, write_count: 0 } } };
+  for (const whole of [false, true]) {
+    const { context } = openedWithPair(artistPair(true), undo);
+    await context.loadUtilityEditsQueue(true);
+    const rows = vm.runInContext('editsQueueListedRows()', context);
+    const picked = whole ? rows : rows.slice(0, 1);
+    assert.equal(context.editsQueueArtistsRegroup(picked, new Set(picked.map((row) => row.id))), !whole);
+  }
+});
+
 test('each decision is sent with its row\'s own section; a mixed selection sends one request per section', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 2 } } });

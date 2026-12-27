@@ -2483,6 +2483,47 @@ test('the queue opens with its first screen\'s kinds, then every other open kind
   for (const kind of ['small_edit', 'spacing', 'accents']) assert.match(text(detail.innerHTML), new RegExp(`Album ${kind}`));
 });
 
+test('the queue read again keeps the rows it shows of the kinds below its first screen until their own new ones arrive', async () => {
+  const kinds = ['case', 'spacing', 'accents'];
+  const routes = { [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)) };
+  const { context, detail, requests } = queueContext(routes);
+  const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
+  detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  context.installEditsQueueSelection = () => {};
+  await context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.match(text(detail.innerHTML), /Album spacing[\s\S]*Album accents/);
+
+  // Opened again: every state the page draws still lists both kinds, first with the rows shown before.
+  const drawn = [];
+  let html = detail.innerHTML;
+  Object.defineProperty(detail, 'innerHTML', { configurable: true, get: () => html, set: (value) => { html = value; drawn.push(text(value)); } });
+  const changed = kindPage('spacing');
+  changed.albums[0].album_title = 'Album spacing anew';
+  routes[`GET ${kindPageUrl('spacing')}`].body = changed;
+  requests.length = 0;
+  await context.loadUtilityEditsQueue(true, { render: false });
+  await settleEditsQueue();
+  assert.ok(drawn.length > 1);
+  drawn.forEach((shown) => {
+    assert.match(shown, /Album spacing[\s\S]*Album accents/, 'the shown rows stay');
+    assert.doesNotMatch(shown, /Loading…/);
+  });
+  assert.match(drawn.at(-1), /Album spacing anew/, 'and give way to the new ones');
+  assert.doesNotMatch(drawn.at(-1), /Album spacing(?! anew)/, 'never beside them');
+  assert.equal(JSON.stringify(requests.map(([, url]) => url).filter((url) => /\/edits\/\w+\?/.test(url))),
+    JSON.stringify(kinds.slice(1).map(kindPageUrl)), 'each kind is read again once');
+
+  // A kind the new answer no longer lists leaves at once, and a search never lists rows from before it.
+  routes[`GET ${QUEUE_URL}`].body = openedWithKinds(['case', 'spacing']);
+  await context.loadUtilityEditsQueue(true, { render: false });
+  assert.doesNotMatch(text(detail.innerHTML), /Album accents/);
+  await settleEditsQueue();
+  vm.runInContext("editsQueue.query = 'lantern'", context);
+  context.applyEditsQueueCounts(openedWithKinds(['case', 'spacing']));
+  assert.equal(vm.runInContext("Object.keys(editsQueue.pages).join()", context), 'applied:case');
+});
+
 test('the flat view fills the same way, and the chain ends when the Edits Queue is left', async () => {
   const kinds = ['case', 'spacing', 'accents', 'small_edit'];
   const flat = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: openedWithKinds(kinds) }, ...kindPageRoutes(kinds.slice(1)) });

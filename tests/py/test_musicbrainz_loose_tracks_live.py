@@ -2,8 +2,11 @@
 the same change found again keeps its decision and its time in the Edits Queue. Names invented."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_musicbrainz_loose_track_edits_live import NOW, _edits, _picked, _seed
@@ -94,10 +97,41 @@ def test_live_a_track_whose_artist_had_no_match_is_asked_once_the_artist_is_matc
 def test_live_a_track_with_no_live_file_is_not_queued_and_leaves_the_front(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     (gone,) = _seeded(fixture, "review")
-    _run(fixture, "update library.local_track_files set scan_cache_stale = true where track_id = %s", (gone,))
+    _run(fixture, "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true')"
+                  " where track_id = %s", (gone,))
     assert _jobs(fixture).queue_due(observed_at=DUE) == 0
     (stored,) = _run(fixture, "select observed_at from library.local_track_musicbrainz_matches where track_id = %s", (gone,))
     assert stored["observed_at"] == DUE
+
+
+def test_live_a_claimed_track_is_loaded_with_its_tags_and_once_stored_is_not_asked_again(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album=""))
+    jobs = _jobs(fixture)
+
+    def claimed(worker):
+        _run(fixture, "insert into ops.metadata_enrichment_jobs (library_id, local_track_file_id, target_kind, job_kind,"
+                      " reason, state, priority, next_attempt_at, created_at, updated_at)"
+                      " select tracks.library_id, files.id, 'track_file', 'musicbrainz_loose_track', 'test', 'queued', 0,"
+                      " %s, now(), now() from library.local_track_files files"
+                      " join library.local_tracks tracks on tracks.id = files.track_id"
+                      " on conflict (library_id, local_track_file_id, job_kind)"
+                      " where state in ('queued', 'leased', 'retry_wait') and local_track_file_id is not null"
+                      " do update set next_attempt_at = excluded.next_attempt_at", (NOW,))
+        job = jobs.claim_due_job(worker_id=worker, now=NOW, lease_duration=timedelta(minutes=5))
+        return job["id"], jobs.load(job_id=job["id"], worker_id=worker)
+
+    job_id, track = claimed("one")
+    shown = ("title", "artist", "album", "year", "duration_seconds", "loose", "known_copy", "set_apart", "compared")
+    assert {name: track[name] for name in shown} == {
+        "title": "Harbour Glass", "artist": "Owner", "album": "", "year": "2026", "duration_seconds": 60, "loose": True,
+        "known_copy": False, "set_apart": False, "compared": False}
+    assert jobs.load(job_id=job_id, worker_id="another") is None, "only the worker that holds the job reads it"
+
+    jobs.store(track, {"state": "none"}, [], reason="no_recording", observed_at=datetime.now(timezone.utc))
+    assert jobs.finish(job_id=job_id, worker_id="one", state="succeeded", classification="no_recording",
+                       observed_at=NOW)
+    assert claimed("two")[1]["compared"], "the same tags, asked a moment ago"
 
 
 def test_live_the_same_change_found_again_stays_cleared_or_approved_and_another_is_listed(watcher_repair_inventory):
@@ -134,6 +168,30 @@ def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(wa
     assert _kept(fixture, written) == {"title": (f"Harbour Glass {written}", None)}
 
 
+def test_live_a_track_without_an_album_is_edited_unless_it_lies_beside_an_album_with_ordered_covers(
+        watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    stray = fixture.entry("Copper Tide/Strays/Harbour Glass.flac", album="")
+    beside = fixture.entry("Copper Tide/Paper Lanterns/09 Low Water.flac", album="")
+    held = [fixture.entry(f"Copper Tide/Paper Lanterns/CD1/0{number} Lantern.flac", album="Paper Lanterns")
+            for number in (1, 2)]
+    fixture.seed(stray, beside, *held)
+    _run(fixture, "update library.local_albums set metadata = metadata"
+                  " || jsonb_build_object('selected_covers', '[]'::jsonb, 'selected_covers_revision', 1)"
+                  " where title = 'Paper Lanterns'")
+
+    def edited(track):
+        entry = fixture.adapter.load_file_entries({track["path"]})[track["path"]]
+        fixture.adapter.validate_structural_tag_edit(
+            changed_paths={track["path"]}, previous_file_entries={track["path"]: entry},
+            updated_file_entries={track["path"]: {**entry, "artist": "Copper Tides"}}, changed_field_names={"artist"},
+            allow_targeted_identity=False)
+
+    edited(stray)
+    with pytest.raises(OrderedCoverSelectionConflict):
+        edited(beside)
+
+
 def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written(watcher_repair_inventory):
     """Saved, scanned in full, then read again by the watcher from the file alone: the file has its album tag and is
     on no album; a changed tag ends it."""
@@ -150,6 +208,13 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
                                " on tracks.id = files.track_id where files.id = %s", (file["id"],))
         return row["album"], row["album_id"] is None
 
+    def saved(before, after):
+        entry = fixture.adapter.load_file_entries({loose["path"]})[loose["path"]]
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={loose["path"]}, previous_file_entries={loose["path"]: {**entry, "album": before}},
+            updated_file_entries={loose["path"]: {**entry, "album": after}}, changed_field_names={"album"})
+        return placed()
+
     def scanned(album):
         stored = fixture.adapter.load_file_entries({loose["path"]})[loose["path"]]
         fixture.adapter.save_snapshot({loose["path"]: {**stored, "album": album}}, "watcher-repair", 3.0,
@@ -161,6 +226,8 @@ def test_live_a_track_keeps_its_place_as_a_loose_track_once_its_album_is_written
             root_id="repair-main", active_file_entries={loose["path"]: {**loose, "album": album}})
         return placed()
 
+    assert saved("", "Salt Roads") == ("Salt Roads", True), "the save that writes the album"
+    assert _run(fixture, "select count(*) as n from library.local_albums")[0]["n"] == 0
     assert scanned("Salt Roads") == ("Salt Roads", True)
     assert scanned("Salt Roads") == ("Salt Roads", True), "every later scan"
     assert watched("Salt Roads") == ("Salt Roads", True), "no tag of the file says it is loose"

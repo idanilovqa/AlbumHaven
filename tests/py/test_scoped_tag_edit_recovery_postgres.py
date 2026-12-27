@@ -84,7 +84,9 @@ def test_startup_recovery_touches_only_the_journal_albums_at_any_library_size(wa
     relation owner, which recovery queues and never runs or waits on."""
     from concurrent.futures import Future
 
-    from music_app.services import cache, library_roots, metadata, postgres_connections
+    from music_app.services import (
+        cache, library_browse_postgres, library_roots, metadata, postgres_connections, problematic_index,
+    )
     from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
     from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
     from tests.e2e.support import isolatedPostgres
@@ -144,7 +146,11 @@ def test_startup_recovery_touches_only_the_journal_albums_at_any_library_size(wa
             def __exit__(self, *failure):
                 return self._lease.__exit__(*failure)
 
+        # As at startup, no "no duplicate" answer is cached. A save moves cached answers past itself with two keyed
+        # reads, and an earlier test, or the index pass the other size queued, may have left some in this process.
+        problematic_index.wait_for_background_work()
         with monkeypatch.context() as counting:
+            counting.setattr(library_browse_postgres, '_UTILITY_PROJECTION_CACHE', {})
             counting.setattr(postgres_connections, 'pooled_connection',
                              lambda *args, **kwargs: CountedLease(pooled(*args, **kwargs)))
             result = reconcile_unfinished_tag_edit_intents_on_startup(SimpleNamespace(

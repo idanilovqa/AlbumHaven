@@ -15,6 +15,8 @@ from music_app.services.musicbrainz_album_credit_match import (
     collaboration_credit, credited_artist, evidence_albums, is_generic_artist)
 from music_app.services.musicbrainz_evidence import (
     _CERTAIN_SIGNALS,
+    _LENGTHS_IN_PLACE,
+    _seconds_apart,
     has_non_latin_letters,
     name_relation,
     same_collaboration,
@@ -1169,6 +1171,20 @@ def _match_release_titles(candidate, albums, names, mirror) -> None:
             candidate["albums"][index] = {**entry, "alternatives": alternatives}
 
 
+# Lengths alone name an album only this close, in seconds: a song sung again in another language is mostly further off.
+_TRANSLATED_SECONDS = 2
+
+
+def _translated(album: dict[str, object], trial: dict[str, object]) -> bool:
+    """Whether an artist's release of the album's year, give or take one, is it titled in another language: eight
+    tracks or more, as many as the files, every length in place."""
+    local, remote = album.get("tracks") or [], trial["remote"].get("tracks") or []
+    apart = [_seconds_apart(track, listed) for track, listed in zip(local, remote)]
+    return len(remote) == len(local) >= _LENGTHS_IN_PLACE and "year" in trial["signals"] \
+        and all(seconds is not None and seconds <= _TRANSLATED_SECONDS for seconds in apart) \
+        and not _alternate(trial, album)
+
+
 def _match_tracks_alone(candidate, albums, mirror) -> None:
     """For the artist named like the tag, albums still without evidence against its
     releases of the same length, by their tracks alone (Тампль's "finrod-song")."""
@@ -1200,6 +1216,9 @@ def _match_tracks_alone(candidate, albums, mirror) -> None:
             if fetched is None:
                 return
             compared += 1
+            if not trial["level"] and _translated(album, trial):
+                # Its group alone (``_decision``): which language the files' titles belong to is not known.
+                trial.update(level="strong", signals=trial["signals"] | {"translated_titles"})
             if trial["level"] and _better_than(trial, evidence):
                 candidate["albums"][index] = trial
                 break

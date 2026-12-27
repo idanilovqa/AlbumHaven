@@ -40,9 +40,10 @@ export function measureRepairAlert(alert) {
 }
 
 // Runs in the page. Returns a live list that a read-only observer fills with the message and measurement of each
-// presentation, taken when the alert is visible on its required surface. A function sent to the page travels
-// alone, so its measurement is the body of measureRepairAlert again; a test holds the two to the same text.
-export function inspectRepairAlert(alert, options) {
+// presentation from now on: the alert becomes visible, or a visible alert takes another message (a save's running
+// notice becomes its saved one without closing). A function sent to the page travels alone, so its measurement is
+// the body of measureRepairAlert again; a test holds the two to the same text.
+export function inspectRepairAlert(alert, messageSelector) {
   const measure = () => {
     const bounds = alert.getBoundingClientRect();
     const overlaps = [];
@@ -75,31 +76,19 @@ export function inspectRepairAlert(alert, options) {
       overlaps,
     };
   };
-  const messageSelector = typeof options === 'string' ? options : options.messageSelector;
-  const requiresSurface = typeof options !== 'string' && Boolean(options.surfaceSelector);
-  const surface = !requiresSurface
-    ? null
-    : document.querySelector(options.surfaceSelector);
   const presentations = [];
-  let shown = false;
+  const readShownMessage = () => (alert.classList.contains('is-visible')
+    ? String(alert.querySelector(messageSelector)?.textContent || '').trim()
+    : null);
+  // An alert already on screen belongs to an earlier action.
+  let shownMessage = readShownMessage();
   const record = () => {
-    const surfaceStyle = surface ? getComputedStyle(surface) : null;
-    const surfaceActive = !requiresSurface || Boolean(surface && (
-      !surface.hidden
-      && surfaceStyle.display !== 'none'
-      && surfaceStyle.visibility !== 'hidden'
-    ));
-    const visible = alert.classList.contains('is-visible') && surfaceActive;
-    if (visible && !shown) {
-      const message = String(alert.querySelector(messageSelector)?.textContent || '').trim();
-      presentations.push({ message, ...measure() });
-    }
-    shown = visible;
+    const message = readShownMessage();
+    if (message !== null && message !== shownMessage) presentations.push({ message, ...measure() });
+    shownMessage = message;
   };
   const observer = new MutationObserver(record);
   observer.observe(alert, { attributes: true, attributeFilter: ['class'] });
-  if (surface) observer.observe(surface, { attributes: true, attributeFilter: ['class', 'hidden', 'style'] });
-  record();
   // The alert node outlives the delivery, so the caller stops observing once it has read the list.
   presentations.stop = () => observer.disconnect();
   return presentations;
@@ -261,22 +250,6 @@ export class TagEditor extends BasePage {
     ), { timeout });
   }
 
-  async readLibraryReturnState() {
-    // parity-check: allow-read-only-measurement-evaluate -- compare the canonical library view and real scroll before and after native Status navigation
-    return this.page.evaluate(() => {
-      const scroll = document.querySelector('#albums-scroll');
-      if (!scroll || typeof state === 'undefined' || !state.view) {
-        throw new Error('Saved notification delivery requires the canonical library view');
-      }
-      return {
-        url: location.href,
-        artist: String(state.view.selected_artist || ''),
-        query: String(state.view.query || ''),
-        scrollTop: scroll.scrollTop,
-      };
-    });
-  }
-
   async readRepairAlertOverlap() {
     // parity-check: allow-read-only-measurement-evaluate -- measure notification bounds against independently hit-tested actionable controls
     return this.repairAlert.evaluate(measureRepairAlert);
@@ -290,12 +263,9 @@ export class TagEditor extends BasePage {
 
   // A live list of each presentation from now on, measured as readRepairAlertOverlap does while it is
   // shown, so a timed toast that closes before it can be read is still proven rendered and placed.
-  async recordRepairAlertPresentations(options = {}) {
+  async recordRepairAlertPresentations() {
     // parity-check: allow-read-only-measurement-evaluate -- observe the alert's class without changing it and measure each presentation
-    return this.repairAlert.evaluateHandle(inspectRepairAlert, {
-      messageSelector: this.repairAlertMessageSelector,
-      ...options,
-    });
+    return this.repairAlert.evaluateHandle(inspectRepairAlert, this.repairAlertMessageSelector);
   }
 
   async stopRecordingRepairAlertPresentations(presentations) {

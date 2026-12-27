@@ -130,7 +130,7 @@ test('FTC-NON-ALBUM-013 keeps a strongly inferred blank-Album track in Other and
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await tagEditorActions.selectTrackByFilename(INFERRED_TRACK_FILENAME);
       await tagEditorActions.setAlbumName(INFERRED_ALBUM);
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     }
   }
 });
@@ -378,8 +378,8 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
       await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
       await tagEditorActions.setException('Interview', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       exceptionsApplied = true;
     });
@@ -449,7 +449,7 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
+        savedNotificationDelivery: 'where-shown',
         onSaveTaskCompleted: () => { fixtureRestored = true; },
       });
       await trackModalActions.closeIfOpen();
@@ -484,7 +484,7 @@ test('FTC-NON-ALBUM-012 renders exception groups as the approved compact track t
       await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     }
   }
 });
@@ -512,7 +512,7 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
     await tagEditorActions.selectAllTracks();
     // Owner rule (2026-11-29): restoring the Album asks first and removes the collection exception.
     await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     fixtureRestored = true;
   };
 
@@ -539,8 +539,8 @@ test('FTC-NON-ALBUM-016 keeps named Custom Collections out of Gallery and in lib
       await tagEditorActions.expectApplyDisabledForMissingCollectionName();
       await tagEditorActions.setCustomCollectionName(collectionName);
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       fixtureMutated = true;
     });
@@ -656,8 +656,8 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       // Owner rule (2026-11-29): the rarity asks first and clears the track's Album tag: the track is loose.
       await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       rarityConverted = true;
     });
@@ -675,9 +675,7 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('Non-album rarity');
       // A non-empty Album makes the track that album's: the rename asks first and removes the exception.
       await tagEditorActions.setAlbumName(PROBLEMATIC_FILES_RENAME_ALBUM, { exceptionRule: 'confirm' });
-      // Saved from Loose Tracks, the notice is delivered through Status like this spec's other Loose Tracks
-      // saves; that delivery also returns to the same library state.
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     });
 
     // The renamed track belongs to its new album (owner rule), so it is read from that album, not Loose Tracks.
@@ -698,8 +696,8 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       expect((await tagEditorActions.readSummary()).exceptionType).toBe('');
       await tagEditorActions.setAlbumName(RARITY_ALBUM);
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
 
       await galleryActions.goto('/?surface=albums');
@@ -727,7 +725,7 @@ test('FTC-NON-ALBUM-011 permits a nonempty Album rename from post-rarity Problem
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     }
   }
 });
@@ -790,8 +788,8 @@ test('FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files', {
       fixtureMutated = true;
       await tagEditorActions.expectBlankAlbumCanApply();
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: async () => {
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: async () => {
           await expect.poll(async () => ({
             detail: await utilityProblematicFilesActions.readSelectedDetailSummary(),
             filenames: (await utilityProblematicFilesActions.readDetectedTrackRows())
@@ -854,7 +852,7 @@ test('FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files', {
 
     await stepLogger.step('Restore the generated fixture through the same editor', async () => {
       await tagEditorActions.setAlbumName(RARITY_ALBUM);
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       fixtureRestored = true;
     });
   } finally {
@@ -871,7 +869,7 @@ test('FTC-NON-ALBUM-014 clears Album durably and refreshes Problematic Files', {
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
       await tagEditorActions.setAlbumName(RARITY_ALBUM);
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     }
   }
 });
@@ -906,8 +904,8 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       fixtureMutated = true;
       const blankTags = await readGeneratedMp3AlbumTags({ artist: RARITY_ARTIST, album: RARITY_ALBUM });
@@ -936,7 +934,7 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
 
     await stepLogger.step('Restore one Album without waiting between edits: its rarity is removed', async () => {
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       await artistPageSettingsActions.openNonAlbumTracks(1);
       await artistPageSettingsActions.openNonAlbumTracksInTagEditor();
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
@@ -974,7 +972,7 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
       await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
       await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
       await galleryActions.waitForAlbumVisibleUnderHeading(RARITY_ARTIST, RARITY_ALBUM);
@@ -1002,8 +1000,8 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
@@ -1021,7 +1019,7 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
       await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       fixtureRestored = true;
     });
   } finally {
@@ -1038,7 +1036,7 @@ test('FTC-TAGS-004 and FTC-NON-ALBUM-014 preserve rapid Album and Exception edit
       await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
       await tagEditorActions.selectAllTracks();
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
     }
   }
 });
@@ -1232,7 +1230,7 @@ test('FTC-NON-ALBUM-010 / FTC-NON-ALBUM-009 / FTC-NON-ALBUM-008 / FTC-NON-ALBUM-
     await tagEditorActions.selectTrackByFilename(RARITY_TRACK_FILENAME);
     // The rarity cleared the Album tag (owner rule): restoring it removes the rarity.
     await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+    await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
   });
 });
 
@@ -1309,8 +1307,8 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
       // The confirm already cleared the Album, so applying has no album to warn about leaving.
       await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
       await tagEditorActions.applyAndWaitForSavedFiles({
-        savedNotificationDelivery: 'status-page',
-        beforeSavedNotification: () => trackModalActions.close(),
+        savedNotificationDelivery: 'where-shown',
+        afterSavedNotification: () => trackModalActions.close(),
       });
       expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
         album: '',
@@ -1342,7 +1340,7 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
 
     await stepLogger.step('Yes removes the exception: the track belongs to its album again', async () => {
       await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+      await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       fixtureRestored = true;
       expect(await readGeneratedTrackPostgresState(stagedIntent.trackPath)).toEqual({
         album: RARITY_ALBUM,
@@ -1371,7 +1369,7 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
         await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
         await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
         await tagEditorActions.setAlbumName(RARITY_ALBUM, { exceptionRule: 'confirm' });
-        await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'status-page' });
+        await tagEditorActions.applyAndWaitForSavedFiles({ savedNotificationDelivery: 'where-shown' });
       } else if (left.album && left.album !== RARITY_ALBUM) {
         await tagEditorActions.openForAlbum({
           album: left.album, artist: RARITY_ARTIST, expectedTrackCount: 1,
@@ -1380,8 +1378,8 @@ test('FTC-TAGS-024 completes a verified Album and Exception intent during app re
         await tagEditorActions.selectTrackByFilename(SIBLING_TRACK_FILENAME);
         await tagEditorActions.setAlbumName(RARITY_ALBUM);
         await tagEditorActions.applyAndWaitForSavedFiles({
-          savedNotificationDelivery: 'status-page',
-          beforeSavedNotification: () => trackModalActions.close(),
+          savedNotificationDelivery: 'where-shown',
+          afterSavedNotification: () => trackModalActions.close(),
         });
       }
     }

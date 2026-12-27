@@ -293,6 +293,14 @@ export async function createMusicBrainzIdentityFixture() {
         where albums.library_id = ${artist.library} and albums.artist_id = ${artist.artist}
         on conflict do nothing;`);
     },
+    /** Brings the next job for the artist's albums still waiting for their search forward; it is queued to run
+     * minutes after the one before. Changes nothing while none is queued. */
+    async askWaitingAlbumsNow(name) {
+      const artist = await localArtist(name);
+      await sql(`update ops.metadata_enrichment_jobs set next_attempt_at = now()
+        where library_id = ${artist.library} and local_artist_id = ${artist.artist} and state = 'queued'
+          and reason = 'album_release_continues' and next_attempt_at > now();`);
+    },
     /** Release groups MusicBrainz Info suggests for an album without a release (0427), best first. */
     async releaseSuggestions(artist, albumKey, suggestions) {
       await sql(`begin;

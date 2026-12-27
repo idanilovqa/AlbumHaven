@@ -60276,7 +60276,7 @@ function editsQueueSelectedRows() {
 // approvals.
 function editsQueueAllApproved() {
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
-  if (!pages.every(([group, page]) => page && page.nextAfter === null && page.rows.length === group.rows)) return false;
+  if (!pages.every(([group, page]) => page && !page.outdated && page.nextAfter === null && page.rows.length === group.rows)) return false;
   // A row with a dialog of its own (a split, a conversion) is approved there, never by Approve all.
   const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOwnDialogRow(row));
   return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
@@ -60835,9 +60835,10 @@ function renderUtilityEditsQueue() {
   flashEditsQueueFoundRow();
 }
 
-// The open kinds whose first page is not here yet and was not asked for since the queue was read.
+// The open kinds whose first page is not here yet, or outdated, and was not asked for since the queue was read.
 const editsQueueUnreadKinds = () => (editsQueue.kinds || []).filter((group) => editsQueueKindOpen(group.kind)
-  && !editsQueueKindPages(group).length && !editsQueue.filled.has(group.kind));
+  && !editsQueue.filled.has(group.kind)
+  && (!editsQueueKindPages(group).length || editsQueueKindPages(group).some((page) => page.outdated)));
 
 // The queue opens with the kinds of its first screen. Every other open kind then fills in by itself: one read at a
 // time, in the order shown, a kind whose place is in view first. A read is one section's first page of one kind
@@ -60874,7 +60875,11 @@ async function fillEditsQueueUnreadKinds() {
       if (!group) return;
       // Asked once per read of the queue: a kind whose read failed is not asked again in a loop.
       editsQueue.filled.add(group.kind);
-      for (const section of group.sections || []) await loadEditsQueueKindPage(section, group.kind);
+      for (const section of group.sections || []) {
+        // A read from before the queue was read again ends first; its rows may be dropped.
+        await editsQueue.pageReads.get(`${section}:${group.kind}`);
+        await loadEditsQueueKindPage(section, group.kind);
+      }
     }
   } finally {
     editsQueue.filling = false;
@@ -61076,11 +61081,21 @@ function refreshEditsQueueAfterChange() {
 function applyEditsQueueCounts(payload) {
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
+  const shownBefore = editsQueue.query || editsQueue.pagesQuery ? {} : editsQueue.pages;
+  editsQueue.pagesQuery = editsQueue.query;
   editsQueue.pages = {};
   editsQueue.filled = new Set();
   editsQueue.inView = new Set();
   EDITS_QUEUE_SECTIONS.forEach((section) => Object.entries(payload.sections?.[section]?.pages || {}).forEach(([kind, page]) => {
     editsQueue.pages[`${section}:${kind}`] = { rows: editsQueuePageRows(page, section), nextAfter: page.next_after ?? null };
+  }));
+  // An open kind this answer lists without its rows (below the first screen) keeps the ones it showed, outdated, until
+  // its own read brings the new ones (fillEditsQueueUnreadKinds): the list never empties while it is read again.
+  EDITS_QUEUE_SECTIONS.forEach((section) => editsQueue.sections[section].forEach(({ kind }) => {
+    const key = `${section}:${kind}`;
+    const before = shownBefore[key];
+    if (!before || editsQueue.pages[key] || !editsQueueKindOpen(kind)) return;
+    editsQueue.pages[key] = before.outdated ? before : { rows: before.rows, nextAfter: null, outdated: true };
   }));
   applyEditsQueueUnsavedKind();
   applyEditsQueueWriteState(payload);
@@ -61416,7 +61431,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
   const previous = editsQueue.pages[key] || null;
   // One read at a time per kind and section; one with no page left (or, opening, one already here) asks nothing.
   if (editsQueue.pageReads.has(key)) return editsQueue.pageReads.get(key);
-  if (more ? !previous || previous.nextAfter === null : previous) return Promise.resolve();
+  if (more ? !previous || previous.nextAfter === null : previous && !previous.outdated) return Promise.resolve();
   const after = more ? `&after=${encodeURIComponent(previous.nextAfter)}` : '';
   // Read through an album (findEditsQueueTarget), the page says whether it reached it.
   const read = readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}${after}&limit=${EDITS_QUEUE_PAGE_SIZE}${
@@ -61424,7 +61439,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
     .then((payload) => {
       // A reload while it was on its way replaced the kind's rows: this page no longer follows them.
       if ((editsQueue.pages[key] || null) !== previous) return;
-      editsQueue.pages[key] = { rows: [...(previous?.rows || []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
+      editsQueue.pages[key] = { rows: [...(more ? previous.rows : []), ...editsQueuePageRows(payload, section)], nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
       renderEditsQueueKind(kind, { ahead });
     }, (error) => showToast(error?.message || 'Unable to load these changes.', 'error', 3200))
@@ -61797,7 +61812,7 @@ async function findEditsQueueTarget() {
   for (const kind of target.kinds) {
     for (const section of (editsQueueGroup(kind)?.sections || []).filter((name) => EDITS_QUEUE_SECTIONS.includes(name))) {
       // A kind below the first screen has no page yet: its first one is read through the album too.
-      if (!editsQueue.pages[`${section}:${kind}`]) await loadEditsQueueKindPage(section, kind, { through: target.album_key });
+      await loadEditsQueueKindPage(section, kind, { through: target.album_key });
       for (let page = pending(section, kind); page && editsQueue.target === target && !editsQueueTargetShown(target);
         page = pending(section, kind)) {
         await loadEditsQueueKindPage(section, kind, { more: true, through: target.album_key });
@@ -65644,6 +65659,7 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     editionDiscs.get(number).tracks.push(track);
   });
   editionDiscs.forEach((disc) => {
+    disc.isJoinedBonus = disc.tracks.every((track) => Boolean(rowOf(track).joined_bonus));
     if (!disc.tracks.every(joinedPosition)) return;
     disc.tracks = disc.tracks.sort((left, right) => joinedPosition(left) - joinedPosition(right))
       .map((track) => ({ ...track, continuedNumber: joinedPosition(track) }));
@@ -65652,6 +65668,12 @@ function placeLeftoverSets(groups, trackRowByPath, inOrder) {
     const at = placed.findIndex((group) => (group.discNumber || 0) > disc.discNumber);
     placed = at < 0 ? [...placed, disc] : [...placed.slice(0, at), disc, ...placed.slice(at)];
   });
+  // Before a joined bonus disc shown as CD 2, the album's songs without a disc number are CD 1.
+  const [first] = placed;
+  if (first && !first.discLabel && !first.discNumber && !placed.some((group) => group.discNumber === 1)
+    && placed.some((group) => group.isJoinedBonus && group.discNumber === 2)) {
+    placed = [{ ...first, discLabel: 'CD1' }, ...placed.slice(1)];
+  }
   // Release sets first, each release's songs together in its first song's place; LOCAL EXTRAS last.
   const headingRank = new Map();
   const extras = tracks.filter(isLocalExtra).map((track, index) => {
@@ -65852,6 +65874,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       discSubtitle: group.discSubtitle,
       discMatchesSearch,
       isBonus: Boolean(group.isBonus),
+      isJoinedBonus: Boolean(group.isJoinedBonus),
       lengthDisplay: discSeconds > 0 ? (formatTrackDuration(discSeconds) || formatAlbumDuration(discSeconds)) : '',
       discRating: discRatingByKey.get(getTrackDiscRatingKey(group.tracks[0])) ?? null,
       tracks: componentTracks,
@@ -65865,7 +65888,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const hasMainAndBonusDiscs = componentGroups.some((group) => group.isBonus)
     && componentGroups.some((group) => !group.isBonus);
   // A later disc with its own name (e.g. Kultivator CD 2 "Waiting Paths") gets its own length.
-  const hasNamedLaterDisc = componentGroups.some((group, index) => index > 0 && Boolean(group.discSubtitle));
+  // A joined bonus disc always has a name, and closes with the main album's, its own and the total length instead.
+  const hasNamedLaterDisc = componentGroups.some((group, index) => (
+    index > 0 && Boolean(group.discSubtitle) && !group.isJoinedBonus));
   const durationForGroups = (isBonus) => componentGroups
     .filter((group) => group.isBonus === isBonus)
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (

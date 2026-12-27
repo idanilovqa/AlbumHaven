@@ -1,5 +1,5 @@
 import { expect } from '../helpers/clockExpect.js';
-import { acknowledgeSavedNotification, deliverSavedNotificationThroughStatus } from '../helpers/savedNotificationDelivery.js';
+import { acknowledgeSavedNotification, confirmTimedSavedNotification } from '../helpers/savedNotificationDelivery.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 
 const TAG_EDIT_RUNNING_MESSAGE = /^Updating \d+ tracks? in “.+”\.$/u;
@@ -83,8 +83,8 @@ export class TagEditorActions {
     // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
     await this.setException('Non-album rarity', { albumRule: 'confirm' });
     await this.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
+      savedNotificationDelivery: 'where-shown',
+      afterSavedNotification: () => trackModalActions.close(),
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist, album, query: '' });
     return trackCount;
@@ -994,7 +994,7 @@ export class TagEditorActions {
 
   async applyAndWaitForSavedFiles(options = {}) {
     const timeout = options.timeout || 60000;
-    if (options.savedNotificationDelivery && !['current-view', 'status-page'].includes(options.savedNotificationDelivery)) {
+    if (options.savedNotificationDelivery && !['current-view', 'where-shown'].includes(options.savedNotificationDelivery)) {
       throw new Error('Unknown saved notification delivery flow');
     }
     if (options.savedNotificationDelivery && options.terminalAlertDismissalTimeout) {
@@ -1049,10 +1049,8 @@ export class TagEditorActions {
           );
         }
       }
-      if (options.savedNotificationDelivery === 'status-page') {
-        savedNotificationPresentations = await this.tagEditor.recordRepairAlertPresentations({
-          surfaceSelector: '#library-loader',
-        });
+      if (options.savedNotificationDelivery === 'where-shown') {
+        savedNotificationPresentations = await this.tagEditor.recordRepairAlertPresentations();
       }
       await (options.confirmButton || this.tagEditor.confirmButton).click();
       const response = await editResponsePromise;
@@ -1102,17 +1100,13 @@ export class TagEditorActions {
       const deliveredCompletionMessage = responseTaskCompleted
         ? String(await this.tagEditor.repairAlertMessage.textContent() || '').trim()
         : expectedCompletionMessage;
-      if (options.savedNotificationDelivery === 'status-page') {
-        const presentations = savedNotificationPresentations;
-        savedNotificationPresentations = null;
-        await deliverSavedNotificationThroughStatus(this.tagEditor,
-          deliveredCompletionMessage,
-          {
-            timeout,
-            autoDismisses: responseTaskCompleted,
-            beforeNavigation: options.beforeSavedNotification,
-            presentations,
-          });
+      if (options.savedNotificationDelivery === 'where-shown') {
+        await confirmTimedSavedNotification(this.tagEditor, savedNotificationPresentations,
+          deliveredCompletionMessage, { timeout });
+        await expect(this.tagEditor.overlay).toBeHidden({ timeout });
+        await expect(this.tagEditor.confirmOverlay).toBeHidden({ timeout });
+        await this.tagEditor.waitForPostSaveViewRequestFinished({ timeout });
+        await options.afterSavedNotification?.();
       } else if (options.savedNotificationDelivery === 'current-view') {
         await acknowledgeSavedNotification(this.tagEditor,
           deliveredCompletionMessage, { timeout });

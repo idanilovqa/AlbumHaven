@@ -38,6 +38,20 @@ def test_a_bonus_disc_of_the_edition_is_its_own_disc_named_by_the_edition_or_bon
     assert [row["edition_disc"] for row in named] == [{"number": 2, "title": "Harbour Sessions"}] * 4
 
 
+def test_a_bonus_disc_the_edition_does_not_name_bears_its_album_s_own_name_or_bonus_disc():
+    for bonus_title, shown in (("Bonus EP", "Bonus EP"), ("Glasswork Bonus Disc", "Bonus Disc"),
+                               ("GLASSWORK", "Bonus Disc"), (None, "Bonus Disc")):
+        bonus, _main = _shown(_joined(4, bonus_disc=2, bonus_title=bonus_title, main_title="Glasswork"))
+        assert [row["edition_disc"]["title"] for row in bonus] == [shown] * 4
+
+
+def test_without_an_edition_the_songs_stand_in_the_order_of_their_own_numbers():
+    joined = [{**item, "position": None, "release_mbid": None, "track_number": number}
+              for item, number in zip(_joined(4), (14, 12, 15, 13))]
+    bonus, _main = _shown(joined)
+    assert [row["joined_position"] for row in bonus] == [3, 1, 4, 2]
+
+
 def test_four_or_more_loose_bonus_songs_stand_under_a_heading_in_capitals_after_the_album_s_songs():
     # Four songs the matched edition lists after the album's eleven.
     bonus, main = _shown(_joined(4, edition="Deluxe Edition"))

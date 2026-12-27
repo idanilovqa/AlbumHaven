@@ -1977,6 +1977,27 @@ def test_the_songs_of_each_disc_image_are_read_with_the_images_disc(monkeypatch)
     assert sorted(((track["disc_number"], track["cue_disc"], track["track_number"]) for track in cedar["tracks"]), key=str) == [(None, disc, number) for disc in (1, 2, 3) for number in (1, 2)]
 
 
+def test_a_join_that_no_edition_confirms_and_an_unclear_one_are_stored(monkeypatch):
+    """0484: the bonus files' numbers or name may decide a join; 0476 asked an edition of every one."""
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    row = {"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined", "reason": None,
+           "release_mbid": None, "bonus_track_ids": [1, 2], "bonus_signature": "bonus", "main_signature": "main",
+           "bonus_places": None, "bonus_disc": 2}
+    read = "select state, reason, main_album_key, release_mbid, bonus_places, bonus_disc from library.album_bonus_joins"
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_bonus_joins(connection, [{"bonus_joins": [row]}], [albums["harbor"], albums["cedar"]], NOW)
+        assert [tuple(stored.values()) for stored in connection.execute(read)] == [
+            ("joined", None, "rel-cedar", None, None, 2)]
+        for reason in ("bonus_numbers_unclear", "main_disc"):
+            apart = {**row, "main_album_id": None, "state": "apart", "reason": reason, "main_signature": None,
+                     "bonus_disc": None}
+            _store_bonus_joins(connection, [{"bonus_joins": [apart]}], [albums["harbor"], albums["cedar"]], NOW)
+            assert [tuple(stored.values()) for stored in connection.execute(read)] == [
+                ("apart", reason, None, None, None, None)]
+
+
 def test_a_bonus_only_join_decision_is_stored_by_album_key_and_outlives_the_bonus_album(monkeypatch):
     """0476: the matcher's decision names both albums by key; an album it no longer decides loses its row."""
     setup_url, repository, ids, albums = _seed(monkeypatch)

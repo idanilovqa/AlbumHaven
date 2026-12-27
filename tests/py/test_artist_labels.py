@@ -118,7 +118,7 @@ def test_the_page_itself_carries_the_labels_of_its_first_rows(monkeypatch):
     monkeypatch.setattr(web_asgi, "_build_postgres_root_startup_view", lambda **_kwargs: (
         {"artists_sidebar": [{"artist": "星門", "count": 1}], "artist_count": 1, "album_count": 1}, None, 1.0))
     monkeypatch.setattr(artist_labels, "pooled_connection",
-                        lambda _url: Connection([matched("星門", "Seimon", "JP")]))
+                        lambda _url, **_options: Connection([matched("星門", "Seimon", "JP")]))
     payload, _elapsed, _preview = web_asgi._build_bootstrap_payload(
         query_args=web_asgi.QueryParams(""), config=CONFIG, logger=logging.getLogger(__name__), library_state={},
         query_raw="", selected_artist="", refreshed=False, request_started_epoch_ms=0)
@@ -149,7 +149,7 @@ def test_the_recent_albums_answer_carries_the_labels(monkeypatch):
     monkeypatch.setattr(client_layout_asgi, "allowed_actions_for_request",
                         lambda *_args: SimpleNamespace(as_payload=lambda: {}))
     monkeypatch.setattr(artist_labels, "pooled_connection",
-                        lambda _url: Connection([matched("星門", "Seimon", "JP")]))
+                        lambda _url, **_options: Connection([matched("星門", "Seimon", "JP")]))
     request = SimpleNamespace(state=SimpleNamespace(current_actor=actor),
                               app=SimpleNamespace(state=SimpleNamespace(recent_albums_repository=repository)))
     body = json.loads(asyncio.run(client_layout_asgi.recent_albums(request)).body)

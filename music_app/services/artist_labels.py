@@ -60,7 +60,7 @@ def attach_artist_labels(config: Mapping[str, object], payload: object, *,
         return payload
     labels: dict[str, dict[str, str]] = {}
     try:
-        with (connect or pooled_connection)(database_url) as connection:
+        with (connect(database_url) if connect else pooled_connection(database_url, workload="browse")) as connection:
             if originals:
                 labels.update(_romanized_labels(connection, originals))
             if split_labels:

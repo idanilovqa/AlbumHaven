@@ -68,11 +68,11 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
 
     # A save leases below its intent lock's session lease, so its pools one level deeper are warm too.
     assert list(postgres_connections._pools) == [
-        (url, "browse"), (url, "default"), (url, "cover-references"), (url, "cover_inventory"),
-        (url, "track-references"), (url, "session"), (url, "save"), (url, "save", 1), (url, "browse", 1),
+        (url, "cover-references"), (url, "track-references"), (url, "browse"), (url, "default"),
+        (url, "cover_inventory"), (url, "session"), (url, "save"), (url, "save", 1), (url, "browse", 1),
         (url, "playback"),
     ]
-    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4, 4]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 4, 4, 8, 4, 8, 2, 4, 4, 4]
     # Pools start cold; once one succeeded the request pools keep two connections and a save's pools one.
     assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 10
     assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
@@ -84,7 +84,7 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
         assert pool.options["kwargs"]["connect_timeout"] == 15
         assert pool.acquired == pool.released == pool.connection_calls
     # One lease each, and one more of the pool a deeper one is opened beneath.
-    assert [pool.acquired for pool in _FakePool.created] == [2, 1, 1, 1, 1, 1, 2, 1, 1, 1]
+    assert [pool.acquired for pool in _FakePool.created] == [1, 1, 2, 1, 1, 1, 2, 1, 1, 1]
 
 
 def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_unwinds(monkeypatch):
@@ -638,6 +638,18 @@ def test_startup_warm_up_runs_each_workloads_statements_on_every_warm_connection
     assert all(read_only is True for _name, _connection, read_only in executed), "warm-up never writes"
     with postgres_connections.pooled_connection(_URL, workload="browse") as first_request:
         assert first_request in [connection for name, connection, _read_only in executed if name == "browse"]
+
+
+def test_a_start_warms_what_its_first_page_needs_before_everything_else(driver):
+    """The page's own answer opened the connections that name its covers and tracks: the warm-up came to them last."""
+    order = []
+    warmers = {workload: lambda connect, name=workload: order.append(name)
+               for workload in ("default", "cover_inventory", "browse", "track-references", "cover-references")}
+
+    postgres_connections.prewarm_connection_pool(_URL, warmers=warmers)
+
+    assert list(dict.fromkeys(order)) == [
+        "cover-references", "track-references", "browse", "default", "cover_inventory"]
 
 
 def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transaction_open(driver, monkeypatch):

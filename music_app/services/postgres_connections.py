@@ -161,11 +161,11 @@ _MAX_SIZE = 4
 # paid both. Each pool starts cold and keeps its minimum only after a connection succeeded, so an
 # unreachable database never leaves a reconnect loop behind (shutdown waits on it).
 POOL_MIN_CONNECTIONS = 2
-# The warm request pools, by workload and nesting depth: gallery and search; Cover Look Up and the other
-# request repositories; every response naming covers; Cover Look Up's local images; every response naming
-# tracks.
+# The warm request pools, by workload and nesting depth, in the order a start warms them. What its first page needs
+# comes first, the quick ones ahead: every response naming covers; every response naming tracks; gallery and search.
+# Then Cover Look Up and the other request repositories; Cover Look Up's local images.
 _WARM_POOLS = (
-    ("browse", 0), ("default", 0), ("cover-references", 0), ("cover_inventory", 0), ("track-references", 0),
+    ("cover-references", 0), ("track-references", 0), ("browse", 0), ("default", 0), ("cover_inventory", 0),
 )
 # A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
 # (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one

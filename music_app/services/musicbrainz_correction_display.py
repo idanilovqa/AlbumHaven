@@ -209,14 +209,14 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
     songs with its name, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
     (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
-    One indexed read per response, on the connections requests use, so background work never delays it; a
-    failure changes nothing."""
+    One indexed read per response, on the connections the gallery itself reads through, so background work never
+    delays it; a failure changes nothing."""
     albums = list(_album_cards(payload))
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if not albums or not database_url:
         return payload
     try:
-        with (connect or pooled_connection)(database_url) as connection:
+        with (connect(database_url) if connect else pooled_connection(database_url, workload="browse")) as connection:
             rows = {str(row["album_key"]): row for row in map(_row_mapping, connection.execute(
                 _PAYLOAD_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
     except Exception:

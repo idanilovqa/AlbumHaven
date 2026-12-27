@@ -24,8 +24,8 @@ _NO_ARTIST_LABEL = "\u05d0 albumhavenwarmupnone (none)"
 def first_request_warmers(config: Mapping[str, object]) -> dict[str, Callable[[Callable[..., object]], None]]:
     """Per pool workload: the warm-up `postgres_connections.prewarm_connection_pool` runs on its connections."""
     return {
-        "browse": lambda connect: _run(_browse_reads(config, connect)),
-        "default": lambda connect: _run((*_cover_lookup_reads(config, connect), *_page_reads(config, connect))),
+        "browse": lambda connect: _run((*_page_reads(config, connect), *_browse_reads(config, connect))),
+        "default": lambda connect: _run(_cover_lookup_reads(config, connect)),
         "cover-references": lambda connect: _run(_cover_reference_reads(config, connect)),
         "cover_inventory": lambda connect: _run(_cover_inventory_reads(config, connect)),
         "track-references": lambda connect: _run(_track_reference_reads(config, connect)),

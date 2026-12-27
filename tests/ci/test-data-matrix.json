@@ -77398,7 +77398,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "4B: the series sit directly under the panel heading, Featured In under its dimmed collapsible heading, never \"All\" rows",
+    "case": "4B: the series sit under a \"Series\" heading, Featured In under its own, both dimmed and collapsible, never \"All\" rows",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -122976,6 +122976,56 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "series:owned-two-series-of-five"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "series-chosen-from-loose-tracks-shows-series-header-and-cards",
+      "loose-tracks-table-gone-after-series-choice",
+      "back-returns-to-loose-tracks-page"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:series-leaves-loose-tracks-desktop"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+    "case": "FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "series:owned-two-series-of-five"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "collapse-keeps-panel-heading-and-rows-while-visible",
+      "rail-highlight-changes-once-to-page-on-screen",
+      "series-gallery-stays-after-collapse"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:side-bar-collapse-over-browsed-tree-desktop"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
     "case": "FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series",
     "profile": "functional-core",
     "setupScope": "isolated",
@@ -124317,14 +124367,29 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
-    "case": "desktop cards keep the framed SmallAlert badge, shown on hover",
+    "case": "on the web the cover warning is its glyph alone at rest and grows its frame, fill and name under the pointer",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "desktop cards keep the framed SmallAlert badge, shown on hover"
+      "web-cover-warning-glyph-grows-its-frame-in-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/galleryCardPhoneGlyphs.spec.js",
+    "case": "on the web a press does not pin a glyph open, keyboard focus on the card opens it, and reduced motion keeps both states without animation",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-glyph-focus-press-and-reduced-motion"
     ],
     "ownerApproval": "approved"
   },

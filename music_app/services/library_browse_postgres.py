@@ -4869,14 +4869,16 @@ class PostgresLibraryBrowseRepository:
                     and self._database_url not in _SEARCH_UTF8_FALLBACK_DATABASES
                 )
             try:
-                cursor = execute_on_one_plan(
-                    active_connection,
-                    _search_preview_sql(
-                        _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
-                        use_utf8_prefilter=use_utf8_prefilter,
-                        use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
-                    ),
-                    params,
+                statement = _search_preview_sql(
+                    _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
+                    use_utf8_prefilter=use_utf8_prefilter,
+                    use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
+                )
+                # A text without trigrams to look up is planned for itself: a plan made for any text reads whole
+                # indexes for it.
+                cursor = (
+                    execute_on_one_plan(active_connection, statement, params) if file_names_indexed
+                    else active_connection.execute(statement, params)
                 )
             except Exception as exc:
                 if (
@@ -4903,16 +4905,15 @@ class PostgresLibraryBrowseRepository:
             return load_rows(owned_connection)
 
     def plan_search_statements(self) -> None:
-        """Makes this connection's plans of the two search statements (with and without the prefilter on whole
-        paths) before a user waits for them. Every pattern is null, so no index or row is read for a match."""
+        """Makes this connection's kept plan of the search statement before a user waits for it. Every pattern is
+        null, so no index or row is read for a match."""
         nothing = {
             "query_like": None, "query_latin_like": None, "query_utf8_prefilter": None, "include_missing": True,
             "search_artist_keys": [], **_root_sidebar_params({}),
         }
         with self._connect_to_database() as connection:
-            for use_path_utf8_prefilter in (False, True):
-                execute_on_one_plan(connection, _search_preview_sql(
-                    use_utf8_prefilter=True, use_path_utf8_prefilter=use_path_utf8_prefilter), nothing)
+            execute_on_one_plan(connection, _search_preview_sql(
+                use_utf8_prefilter=True, use_path_utf8_prefilter=False), nothing)
 
     def plan_album_detail_statements(self) -> None:
         """Makes this connection's plans of Album Details' two large statements before a user waits for them. No
@@ -15006,10 +15007,13 @@ def _search_preview_sql(
         -- Eligible tracks only come from visible search candidates of this library, so their
         -- albums need no second visibility check (one album lookup per track before).
         visible_album_ids as materialized (
-          select distinct
+          select
             eligible_album_tracks.library_id,
-            eligible_album_tracks.album_id
+            eligible_album_tracks.album_id,
+            count(*)::integer as track_count,
+            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
           from eligible_album_tracks
+          group by eligible_album_tracks.library_id, eligible_album_tracks.album_id
         ),
         eligible_matched_track_album_ids as materialized (
           select
@@ -15027,44 +15031,29 @@ def _search_preview_sql(
            and library.local_tracks.id = matched_track_album_ids.track_id
           group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
         ),
+        -- The visible albums that anything matched, with their track counts. Postgres expects a handful of rows from
+        -- each list here and may compare every pair of two joined ones (63 M pairs for a common word), so the lists
+        -- are one hashed subquery: "is true" keeps it from becoming a join.
         matched_album_ids as materialized (
-          select album_title_matches.album_id
-          from album_title_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = album_title_matches.library_id
-           and visible_album_ids.album_id = album_title_matches.album_id
-          union
-          select latin_title_album_matches.album_id
-          from latin_title_album_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = latin_title_album_matches.library_id
-           and visible_album_ids.album_id = latin_title_album_matches.album_id
-          union
-          select library.local_album_featured_artists.album_id
-          from display_artist_matches
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = display_artist_matches.library_id
-           and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
-          join visible_album_ids
-            on visible_album_ids.library_id = library.local_album_featured_artists.library_id
-           and visible_album_ids.album_id = library.local_album_featured_artists.album_id
-          union
-          select credited_album_artist_matches.album_id
-          from credited_album_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_album_artist_matches.library_id
-           and visible_album_ids.album_id = credited_album_artist_matches.album_id
-          union
-          select credited_raw_artist_matches.album_id
-          from credited_raw_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_raw_artist_matches.library_id
-           and visible_album_ids.album_id = credited_raw_artist_matches.album_id
-          union
-          -- Already visible: an eligible track belongs to a visible search candidate. Joining
-          -- visible_album_ids again compared every pair of the two lists ("love": 2.8 M pairs).
-          select eligible_matched_track_album_ids.album_id
-          from eligible_matched_track_album_ids
+          select visible_album_ids.album_id, visible_album_ids.track_count, visible_album_ids.total_duration_seconds
+          from visible_album_ids
+          where (visible_album_ids.album_id in (
+            select album_title_matches.album_id from album_title_matches
+            union all
+            select latin_title_album_matches.album_id from latin_title_album_matches
+            union all
+            select library.local_album_featured_artists.album_id
+            from display_artist_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+            union all
+            select credited_album_artist_matches.album_id from credited_album_artist_matches
+            union all
+            select credited_raw_artist_matches.album_id from credited_raw_artist_matches
+            union all
+            select eligible_matched_track_album_ids.album_id from eligible_matched_track_album_ids
+          )) is true
         ),
         -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
         -- always is, since the album is theirs.
@@ -15129,7 +15118,9 @@ def _search_preview_sql(
             library.local_albums.cover_path as album_cover_path,
             library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
-            featured_credits.album_featured_artists
+            featured_credits.album_featured_artists,
+            matched_album_ids.track_count,
+            matched_album_ids.total_duration_seconds
           from matched_album_ids
           join library.local_albums
             on library.local_albums.id = matched_album_ids.album_id
@@ -15203,23 +15194,6 @@ def _search_preview_sql(
               and library.local_album_featured_artists.album_id = library.local_albums.id
           ) as featured_credits on true
         ),
-        matched_album_identities as (
-          select distinct
-            matched_album_rows.library_id,
-            matched_album_rows.album_id
-          from matched_album_rows
-        ),
-        track_rollups as (
-          select
-            eligible_album_tracks.album_id,
-            count(distinct eligible_album_tracks.track_id)::integer as track_count,
-            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
-          from eligible_album_tracks
-          join matched_album_identities
-              on matched_album_identities.library_id = eligible_album_tracks.library_id
-             and matched_album_identities.album_id = eligible_album_tracks.album_id
-            group by eligible_album_tracks.album_id
-          ),
           missing_album_ids as materialized (
             select
               search_candidate_album_ids.library_id,
@@ -15318,8 +15292,8 @@ def _search_preview_sql(
               null::text as file_stale_marked_at,
               null::bigint as file_library_root_id,
               null::text as file_library_root_category,
-              coalesce(track_rollups.track_count, 0) as track_count,
-              coalesce(track_rollups.total_duration_seconds, 0) as total_duration_seconds
+              matched_album_rows.track_count,
+              matched_album_rows.total_duration_seconds
             from matched_album_rows
             {_artist_musicbrainz_projection_joins_sql(
                 library_id="matched_album_rows.library_id",
@@ -15329,8 +15303,6 @@ def _search_preview_sql(
             left join eligible_matched_track_album_ids
               on eligible_matched_track_album_ids.library_id = matched_album_rows.library_id
              and eligible_matched_track_album_ids.album_id = matched_album_rows.album_id
-            left join track_rollups
-              on track_rollups.album_id = matched_album_rows.album_id
           ),
           missing_preview_rows as (
             select

@@ -55,11 +55,13 @@ test('phone cards and rows show the source as a glyph on the cover, never in the
   );
   // A list row's cover is its first grid column: the markers take that grid area as their box.
   assert.match(mobileCss, /\.album-card\[data-gallery-display="list"\] :is\(\.gallery-card__source-overlay, \.gallery-card__source-actions\) \{[^}]*grid-area: 1 \/ 1;/);
-  // Rows 38/39: on a phone the markers are the shared SmallAlert as a glyph; no page restyles them.
+  // Rows 38/39: on a phone and on the web the markers are the shared SmallAlert as a glyph; no page restyles them.
   const phone = card({ hasDuplicateFiles: true }, { mobile: true });
   assert.match(phone, /class="small-alert small-alert--info small-alert--tone-hoard small-alert--badge small-alert--glyph gallery-source-action gallery-source-action--hoard"/);
-  assert.match(phone, /class="small-alert small-alert--warning small-alert--badge small-alert--glyph gallery-source-action gallery-source-action--duplicate"/);
-  assert.doesNotMatch(card({ hasDuplicateFiles: true }), /small-alert--glyph|small-alert--badge/);
+  assert.match(phone, /class="small-alert small-alert--warning small-alert--badge small-alert--glyph small-alert--hover-opens small-alert--opens-to-start gallery-source-action gallery-source-action--duplicate"/);
+  // The web card's warning is the same glyph. It is anchored at the cover's end, so its name opens toward the start.
+  assert.match(card({ hasDuplicateFiles: true }), /small-alert--badge small-alert--glyph small-alert--hover-opens small-alert--opens-to-start gallery-source-action gallery-source-action--duplicate"/);
+  assert.doesNotMatch(card({ hasDuplicateFiles: true }), /small-alert--glyph gallery-source-action gallery-source-action--hoard|small-alert--badge gallery-source-action/, 'the web source badges stay as they were');
   assert.doesNotMatch(mobileCss, /\.gallery-source-action(?: svg| span)? \{[^}]*(?:min-height|width|border|background|padding)/);
   assert.doesNotMatch(mobileCss, /padding-bottom: 44px/);
   assert.doesNotMatch(html, /gallery-card__duration-group/);

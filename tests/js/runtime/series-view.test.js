@@ -134,40 +134,55 @@ test('2 and 4B: the Series tree uses the artist tree items, each with its count,
   assert.equal(treeTags(html).filter((tag) => tag.includes('is-selected')).length, 1);
 });
 
-test('one heading: the series sit under the panel\'s own "Series", then Featured In under its heading; no "All" rows', () => {
+test('two subsections: the series under a "Series" heading, then Featured In under its heading; no "All" rows', () => {
   const html = treeHtml(TREE, {}, {});
-  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects', 'Featured In',
+  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In',
     'Example Press: The 100 Greatest Albums of All Time']);
   assert.doesNotMatch(html, /All series|All Featured In|data-sidebar-all-series/);
   assert.equal(treeTags(html).some((tag) => tag.includes('is-selected')), false);
 });
 
-test('4B: the Featured In heading is a collapsible button, never a link, a selection or a count', () => {
+test('a tree with series alone has the Series heading and no Featured In; one with none has no Series heading', () => {
+  const seriesOnly = treeHtml(TREE.filter((item) => item.kind === 'series'), {}, {});
+  assert.deepEqual(treeLabels(seriesOnly), ['Series', 'CORVA! TWIN', 'Cendrel Projects']);
+  assert.doesNotMatch(seriesOnly, /navigation-tree-separator/);
+  const featuredOnly = treeHtml(TREE.filter((item) => item.kind === 'featured_in'), {}, {});
+  assert.deepEqual(treeLabels(featuredOnly), ['Featured In', 'Example Press: The 100 Greatest Albums of All Time']);
+});
+
+test('4B: the Series and Featured In headings are collapsible buttons, never a link, a selection or a count', () => {
   const html = treeHtml(TREE, {}, {});
   const headings = treeTags(html).filter((tag) => tag.includes('data-series-tree-group'));
-  assert.equal(headings.length, 1);
-  assert.match(headings[0], /data-series-tree-group="featured_in"/);
+  assert.equal(headings.length, 2);
+  assert.match(headings[0], /data-series-tree-group="series"/);
+  assert.match(headings[1], /data-series-tree-group="featured_in"/);
   for (const heading of headings) {
     assert.match(heading, /^<button [^>]*type="button"/);
     assert.match(heading, /navigation-tree-group-heading/);
     assert.match(heading, /aria-expanded="true"/);
     assert.doesNotMatch(heading, /data-nav="|href=|aria-current|is-selected/);
   }
-  assert.doesNotMatch(html, /Series<\/span><span class="navigation-tree-count/);
+  assert.doesNotMatch(html, /(?:Series|Featured In)<\/span><span class="navigation-tree-count/);
 });
 
 test('4B: a collapsed Featured In keeps its heading and hides its series; the series above stay', () => {
   const html = treeHtml(TREE, { selected_series: CENDREL },
-    { series: true, featured_in: true });
-  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
+    { series: false, featured_in: true });
+  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
   assert.match(html, /aria-expanded="false"[^>]*data-series-tree-group="featured_in"|data-series-tree-group="featured_in"[^>]*aria-expanded="false"/);
+});
+
+test('a collapsed Series keeps its heading and hides its series; Featured In below stays', () => {
+  const html = treeHtml(TREE, {}, { series: true, featured_in: false });
+  assert.deepEqual(treeLabels(html), ['Series', 'Featured In', 'Example Press: The 100 Greatest Albums of All Time']);
+  assert.match(html, /aria-expanded="false"[^>]*data-series-tree-group="series"|data-series-tree-group="series"[^>]*aria-expanded="false"/);
 });
 
 test("4B: the collapsed groups come from the viewer's saved preference by default", () => {
   const helpers = viewHelpers();
   helpers.state.ui = { seriesTree: TREE, seriesTreeCollapsedGroups: { series: false, featured_in: true } };
   assert.deepEqual(treeLabels(helpers.buildSeriesSidebarHtml({ selected_artist: 'Mavra' })),
-    ['CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
+    ['Series', 'CORVA! TWIN', 'Cendrel Projects', 'Featured In']);
 });
 
 test('every gallery shows the Series mode\'s own tree, a series gallery included; nothing else is selected', () => {
@@ -187,7 +202,7 @@ test('every gallery shows the Series mode\'s own tree, a series gallery included
   assert.match(preparing, /Preparing Series: 500 of 2,000 albums[^]*data-navigation-tree-skeleton/);
 });
 
-test('the Featured In heading carries the fold arrow of the artist tree', () => {
+test('each subsection heading carries the fold arrow of the artist tree', () => {
   const helpers = viewHelpers();
   const arrow = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"></path></svg>';
   const getElementById = helpers.document.getElementById;
@@ -195,10 +210,10 @@ test('the Featured In heading carries the fold arrow of the artist tree', () => 
     ? { querySelector: (selector) => (selector === 'svg' ? { outerHTML: arrow } : null) } : getElementById(id));
   const html = treeHtml(TREE, {}, {}, helpers);
   const chevrons = [...html.matchAll(/<span class="navigation-tree-group-heading__chevron">([^]*?)<\/span>/g)];
-  assert.deepEqual(chevrons.map((match) => match[1]), [arrow]);
+  assert.deepEqual(chevrons.map((match) => match[1]), [arrow, arrow]);
   assert.match(html, /aria-expanded="true"[^>]*>[^]*?navigation-tree-group-heading__chevron/);
   // Rows never carry it.
-  assert.equal((html.match(/navigation-tree-group-heading__chevron/g) || []).length, 1);
+  assert.equal((html.match(/navigation-tree-group-heading__chevron/g) || []).length, 2);
 });
 
 test('4B: the separator comes before Featured In only where NavigationTree draws one', () => {
@@ -222,7 +237,7 @@ test('4B: the separator comes before Featured In only where NavigationTree draws
 
 test('4B: a group with no series is left out, heading and all', () => {
   const html = treeHtml(TREE.filter((item) => item.kind === 'series'), {});
-  assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects']);
+  assert.deepEqual(treeLabels(html), ['Series', 'CORVA! TWIN', 'Cendrel Projects']);
   assert.equal(treeHtml([], {}, {}), '');
 });
 

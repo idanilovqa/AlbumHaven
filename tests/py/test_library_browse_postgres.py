@@ -5191,7 +5191,7 @@ def test_non_exact_search_preview_aggregates_many_credits_at_album_grain():
         "matched_album_rows as (",
         1,
     )[1].split(
-        "), matched_album_identities as (",
+        "), missing_album_ids as materialized (",
         1,
     )[0]
     active_preview_sql = compact_sql.split(
@@ -10754,8 +10754,7 @@ def test_postgres_direct_search_matches_album_ids_before_fetching_all_track_rows
     assert "from matched_album_ids" in sql
     assert "library.local_albums.id = matched_album_ids.album_id" in sql
     assert "join album_rows" not in sql
-    assert "matched_album_identities as (" in sql
-    assert "join matched_album_identities" in sql
+    assert "track_rollups" not in sql
 
 
 def test_postgres_search_payload_preserves_aggregate_preview_rows_without_track_identity(monkeypatch):
@@ -10857,11 +10856,8 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
     ) in sql
     assert "join album_rows" not in sql
     assert sql.count("from matched_album_ids") == 1
-    assert (
-        "matched_album_identities as ( select distinct "
-        "matched_album_rows.library_id, matched_album_rows.album_id from matched_album_rows )"
-    ) in sql
-    assert "join matched_album_identities" in sql
+    # The counts come with the visible albums: joining them to the rows compared every pair (63 M for a common word).
+    assert "track_rollups" not in sql and "matched_album_rows.track_count" in sql
     assert "sum(distinct library.local_tracks.duration_seconds)" not in sql
 
 
@@ -10929,9 +10925,10 @@ def test_search_deduplicates_visible_albums_and_checks_track_match_eligibility_o
     # Eligible tracks come only from visible candidates, so their albums are the visible albums
     # without a second album lookup per track.
     assert (
-        "visible_album_ids as materialized ( select distinct "
-        "eligible_album_tracks.library_id, eligible_album_tracks.album_id from eligible_album_tracks )"
+        "from eligible_album_tracks group by eligible_album_tracks.library_id, eligible_album_tracks.album_id )"
     ) in sql
+    # Every list of matches is looked up in one hashed subquery, never joined to the visible albums.
+    assert sql.count("visible_album_ids.album_id in ( select") == 1 and "join visible_album_ids" not in sql
     assert "matched_track_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
     assert sql.count("join eligible_album_tracks") == 1
@@ -10939,7 +10936,7 @@ def test_search_deduplicates_visible_albums_and_checks_track_match_eligibility_o
     # every pair of the two lists (2.8 M pairs); they are visible already.
     assert (
         "select eligible_matched_track_album_ids.album_id "
-        "from eligible_matched_track_album_ids )"
+        "from eligible_matched_track_album_ids )) is true"
     ) in sql
 
 

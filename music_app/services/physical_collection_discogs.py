@@ -99,7 +99,21 @@ class DiscogsEditions:
         if _BARCODE.fullmatch(digits):
             steps.append({"barcode": digits})
             steps.append({"barcode": digits[1:] if digits.startswith("0") else f"0{digits}"})
-        steps += [{"catno": query}, {"q": query}]
+        return self._first_found(steps + [{"catno": query}, {"q": query}], filters)
+
+    def search_printed(self, facts: dict[str, str]) -> list[dict[str, object]]:
+        """The editions that carry what was read from a record: its barcode, then its catalogue number with the label,
+        with the artist, then artist and title."""
+        artist, title, label, number, barcode = (_text(facts.get(name), 120) for name in ("artist", "title", "label", "catalog_number", "barcode"))
+        steps: list[dict[str, object]] = [{"barcode": barcode}] if barcode else []
+        steps += [{"catno": number, name: value} for name, value in (("label", label), ("artist", artist)) if number and value]
+        if number and not (label or artist):
+            steps.append({"catno": number})
+        if title:
+            steps.append({"release_title": title, **({"artist": artist} if artist else {})})
+        return self._first_found(steps, {"type": "release", "per_page": _PAGE_SIZE})
+
+    def _first_found(self, steps: list[dict[str, object]], filters: dict[str, object]) -> list[dict[str, object]]:
         for step in steps:
             results = self._get("/database/search", {**filters, **step}).get("results")
             rows = [row for row in (self._search_row(item) for item in results or []) if row]

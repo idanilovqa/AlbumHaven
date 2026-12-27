@@ -2,6 +2,7 @@ import pytest
 
 from music_app.services.physical_collection_discogs import DiscogsUnavailable
 from music_app.services.physical_collection_postgres import AlreadyOwned
+from music_app.services.record_photo import PhotoReadingUnavailable, PhotoUnreadable
 from tests.py.asgi_testing import create_test_asgi_app, decode_json, run_asgi_request
 
 EDITION = {"release_id": 21, "artist": "Sample Band", "title": "First Record"}
@@ -56,6 +57,22 @@ class Repository:
     def remove_want(self, **kwargs):
         self.calls.append(("remove_want", kwargs))
 
+    def replace_edition(self, **kwargs):
+        self.calls.append(("replace_edition", kwargs))
+        return 10 if kwargs["copy_id"] == 9 else None
+
+    def scans(self, **kwargs):
+        self.calls.append(("scans", kwargs))
+        return [{"id": 5}]
+
+    def save_scan(self, **kwargs):
+        self.calls.append(("save_scan", kwargs))
+        return {"id": 5, "searched": kwargs["editions"] is not None, "query": kwargs["query"]}
+
+    def remove_scan(self, **kwargs):
+        self.calls.append(("remove_scan", kwargs))
+        return kwargs["scan_id"] == 5
+
     def owned_match_keys(self, **kwargs):
         self.calls.append(("owned_match_keys", kwargs))
         return {kwargs["match_keys"][0]}
@@ -72,6 +89,10 @@ class Discogs:
     def search(self, text, **filters):
         self._check()
         return [dict(EDITION)] if text else []
+
+    def search_printed(self, facts):
+        self._check()
+        return [dict(EDITION, release_id=23)]
 
     def album_editions(self, artist, title, **filters):
         self._check()
@@ -203,3 +224,62 @@ def test_folders_come_with_a_first_page_and_filter_add_and_move_by_id(client):
     for bad in ("x", -1, True, None):
         assert call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": bad}) == (400, {"error": "invalid_request"})
         assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "folder": bad}) == (400, {"error": "invalid_request"})
+
+
+def test_a_scan_is_kept_for_the_session_account_even_when_discogs_is_down(client):
+    repository, discogs, call = client
+    status, body = call("POST", "/api/physical-collection/scans", json_body={"text": " 4006381333931 "})
+    assert status == 201 and body["scan"]["searched"] is True
+    name, saved = repository.calls[-1]
+    assert name == "save_scan" and saved["kind"] == "barcode" and saved["query"] == "4006381333931" and saved["editions"][0]["release_id"] == 21
+    account = saved["account_id"]
+    discogs.down = True
+    status, body = call("POST", "/api/physical-collection/scans", json_body={"text": "4006381333931"})
+    assert status == 201 and body["scan"]["searched"] is False and repository.calls[-1][1]["editions"] is None
+    for bad in ({}, {"text": ""}, {"text": 5}, {"text": "x" * 201}, {"text": "a", "account_id": 77}):
+        assert call("POST", "/api/physical-collection/scans", json_body=bad)[0] == 400
+    status, body = call("GET", "/api/physical-collection/scans")
+    assert status == 200 and body["scans"] == [{"id": 5}] and repository.calls[-1] == ("scans", {"account_id": account})
+    assert call("DELETE", "/api/physical-collection/scans/5")[0] == 200 and repository.calls[-1][1] == {"account_id": account, "scan_id": 5}
+    assert call("DELETE", "/api/physical-collection/scans/6")[0] == 404
+    assert call("DELETE", "/api/physical-collection/scans/x")[0] == 400
+
+
+class Reader:
+    def __init__(self):
+        self.photos, self.answer = [], {"artist": "Sample Band", "title": "First Record", "label": "", "catalog_number": "SL 001", "barcode": ""}
+
+    def available(self):
+        return True
+
+    def read(self, photo):
+        self.photos.append(photo)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_a_photo_is_read_searched_and_only_its_text_is_kept(client):
+    repository, _discogs, call = client
+    reader = call.__closure__[0].cell_contents.state.record_photo_reader = Reader()
+    headers = {"Content-Type": "image/jpeg"}
+    assert call("GET", "/api/physical-collection/scans")[1]["reads_photos"] is True
+    status, _body = call("POST", "/api/physical-collection/scans/photo", body=b"jpeg", headers=headers)
+    saved = repository.calls[-1][1]
+    assert status == 201 and reader.photos == [b"jpeg"]
+    assert saved["kind"] == "photo" and saved["query"] == "Sample Band First Record SL 001" and saved["editions"][0]["release_id"] == 23
+    assert b"jpeg" not in repr(saved).encode()
+    assert call("POST", "/api/physical-collection/scans/photo", body=b"x", headers={"Content-Type": "text/html"})[0] == 400
+    assert call("POST", "/api/physical-collection/scans/photo", body=b"", headers=headers)[0] == 400
+    reader.answer = PhotoUnreadable("nothing_printed")
+    assert call("POST", "/api/physical-collection/scans/photo", body=b"jpeg", headers=headers) == (422, {"error": "photo_unreadable"})
+    reader.answer = PhotoReadingUnavailable("no_key")
+    assert call("POST", "/api/physical-collection/scans/photo", body=b"jpeg", headers=headers) == (503, {"error": "photo_reading_unavailable"})
+
+
+def test_another_edition_takes_the_place_of_an_owned_copy_only(client):
+    repository, _discogs, call = client
+    status, body = call("PUT", "/api/physical-collection/copies/9/edition", json_body={"release_id": 33})
+    assert (status, body) == (200, {"copy_id": 10, "release_id": 33}) and repository.calls[-1][1]["edition"]["release_id"] == 33
+    assert call("PUT", "/api/physical-collection/copies/8/edition", json_body={"release_id": 33})[0] == 404
+    assert call("PUT", "/api/physical-collection/copies/9/edition", json_body={"release_id": "x"})[0] == 400

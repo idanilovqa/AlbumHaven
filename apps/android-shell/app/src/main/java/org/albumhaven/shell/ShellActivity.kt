@@ -1,5 +1,6 @@
 package org.albumhaven.shell
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.DownloadManager
@@ -7,6 +8,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Uri
@@ -25,6 +27,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -207,6 +210,13 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     /** Without "Appear on top", the updated app's notification needs this permission. */
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         downloadAfterAsking?.also { downloadAfterAsking = null }?.invoke()
+    }
+
+    /** The page's camera request, waiting while Android asks the user. */
+    private var cameraRequest: PermissionRequest? = null
+
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraRequest?.also { cameraRequest = null }?.let { if (granted) it.grant(CAMERA_ONLY) else it.deny() }
     }
 
     private val fileChooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1135,6 +1145,23 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             return true
         }
 
+        /** The library's own page may use the camera, once the user allows it. Nothing else is ever granted. */
+        override fun onPermissionRequest(request: PermissionRequest) {
+            if (!originPolicy.grantsCamera(request.origin.toString(), siteOrigin, request.resources)) {
+                request.deny()
+            } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(CAMERA_ONLY)
+            } else {
+                cameraRequest?.deny()
+                cameraRequest = request
+                cameraPermission.launch(Manifest.permission.CAMERA)
+            }
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (cameraRequest == request) cameraRequest = null
+        }
+
         override fun onShowFileChooser(
             webView: WebView,
             filePathCallback: ValueCallback<Array<Uri>>,
@@ -1159,6 +1186,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private companion object {
         const val TAG = "AlbumHavenShell"
+        val CAMERA_ONLY = arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
         const val UPDATES_TRACE = "AlbumHavenUpdates"
         const val PLAYBACK_TRACE = "[playback-stop]"
         const val BRIDGE_OBJECT = "AlbumHavenBridge"

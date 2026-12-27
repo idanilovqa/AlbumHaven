@@ -1,5 +1,6 @@
 package org.albumhaven.shell
 
+import android.webkit.PermissionRequest
 import org.albumhaven.shell.net.originOf
 import org.albumhaven.shell.net.parseUri
 
@@ -51,6 +52,10 @@ class OriginPolicy(val channel: ShellChannel, private val devOrigin: String = ""
 
     fun isSameOrigin(url: String, selectedOrigin: String): Boolean =
         classify(url, selectedOrigin) == NavigationDecision.LOAD
+
+    /** Whether a page's request is for the camera's picture alone, from the library's own origin. */
+    fun grantsCamera(requestOrigin: String, selectedOrigin: String, resources: Array<String>): Boolean =
+        isSameOrigin(requestOrigin, selectedOrigin) && resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
 
     companion object {
         /** This build's channel and development origin. */

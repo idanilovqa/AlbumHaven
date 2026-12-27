@@ -1,75 +1,62 @@
-// Reads a product barcode with the device camera. Decoding runs in the browser with the vendored
-// zxing-wasm build, loaded on first use; no picture leaves the device.
-const BARCODE_READER_BASE_URL = '/static/vendor/zxing-wasm/';
+// Reads product barcodes with the device camera, and draws QR codes. Both run in the browser with the vendored
+// zxing-wasm build, loaded on first use; no picture leaves the device here.
+const BARCODE_LIBRARY_BASE_URL = '/static/vendor/zxing-wasm/';
 const BARCODE_SCAN_INTERVAL_MS = 200;
-let barcodeReaderLoading = null;
+// A barcode that stays in view is read once; it counts again after it was out of view this long.
+const BARCODE_OUT_OF_VIEW_MS = 1500;
+const barcodeLibraries = new Map();
 
-function loadBarcodeReader() {
-  barcodeReaderLoading ||= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = `${BARCODE_READER_BASE_URL}reader.js`;
-    script.onload = () => {
-      // The build's default fetches its wasm from a public CDN; ours is served by this app.
-      window.ZXingWASM.prepareZXingModule({ overrides: { locateFile: (file) => `${BARCODE_READER_BASE_URL}${file}` } });
-      resolve(window.ZXingWASM);
-    };
-    script.onerror = () => { barcodeReaderLoading = null; reject(new Error('The barcode reader could not be loaded.')); };
-    document.head.append(script);
-  });
-  return barcodeReaderLoading;
+// `name` is reader or writer. Both builds answer to the same global, so each is taken as soon as its script has run.
+function loadBarcodeLibrary(name) {
+  if (!barcodeLibraries.has(name)) {
+    barcodeLibraries.set(name, new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = `${BARCODE_LIBRARY_BASE_URL}${name}.js`;
+      script.onload = () => {
+        const library = window.ZXingWASM;
+        // The build's default fetches its wasm from a public CDN; ours is served by this app.
+        library.prepareZXingModule({ overrides: { locateFile: (file) => `${BARCODE_LIBRARY_BASE_URL}${file}` } });
+        resolve(library);
+      };
+      script.onerror = () => { barcodeLibraries.delete(name); reject(new Error('The barcode reader could not be loaded.')); };
+      document.head.append(script);
+    }));
+  }
+  return barcodeLibraries.get(name);
 }
 
 // The digits of the first EAN or UPC barcode in a camera frame (ImageData) or a photo (Blob); '' when none.
 async function readBarcodeDigits(source) {
-  const reader = await loadBarcodeReader();
+  const reader = await loadBarcodeLibrary('reader');
   const found = await reader.readBarcodes(source, { formats: ['EANUPC'], tryHarder: true, maxNumberOfSymbols: 1 });
   return String(found.find((result) => result.isValid)?.text || '').replace(/\D/g, '');
 }
 
-// Shows the camera inside `panel` until a barcode is read (`onDigits`) or the user cancels.
-// Without a usable camera it asks for a photo instead. Returns the function that stops it.
-function startBarcodeScan(panel, onDigits) {
+// A QR code of `text` as SVG markup.
+async function buildQrCodeSvg(text) {
+  const writer = await loadBarcodeLibrary('writer');
+  const { svg, error } = await writer.writeBarcode(text, { format: 'QRCode', scale: 4 });
+  if (!svg) throw new Error(error || 'The QR code could not be drawn.');
+  return svg.slice(svg.indexOf('<svg'));
+}
+
+// Shows the back camera in `video` and calls `onDigits` for every barcode that comes into view, until stopped.
+// `onState` hears 'starting', 'ready', 'none' (no camera, or not allowed) or 'failed'. Returns the function that stops it.
+function startBarcodeCamera(video, { onDigits, onState }) {
   let stream = null;
   let timer = null;
   let stopped = false;
-  const status = (text) => { const line = panel.querySelector('[data-barcode-status]'); if (line) line.textContent = text; };
+  let last = { digits: '', seenAt: 0 };
   const stop = () => {
-    if (stopped) return;
     stopped = true;
     clearTimeout(timer);
     stream?.getTracks().forEach((track) => track.stop());
-    panel.hidden = true;
-    panel.innerHTML = '';
+    video.srcObject = null;
   };
-  const finish = (digits) => { stop(); onDigits(digits); };
-  panel.innerHTML = '<video class="barcode-scan__video" playsinline muted hidden></video>'
-    + '<input type="file" accept="image/*" capture="environment" data-barcode-photo hidden>'
-    + '<p class="barcode-scan__status" data-barcode-status role="status"></p>'
-    + `<div class="barcode-scan__actions">${ButtonComponent.renderButton({ label: 'Use a photo', attributes: { 'data-barcode-use-photo': '1' } })}`
-    + `${ButtonComponent.renderButton({ label: 'Cancel', attributes: { 'data-barcode-cancel': '1' } })}</div>`;
-  panel.hidden = false;
-  const video = panel.querySelector('video');
-  const photo = panel.querySelector('[data-barcode-photo]');
-  panel.querySelector('[data-barcode-cancel]').addEventListener('click', stop);
-  panel.querySelector('[data-barcode-use-photo]').addEventListener('click', () => photo.click());
-  photo.addEventListener('change', async () => {
-    const file = photo.files?.[0];
-    if (!file) return;
-    status('Reading the photo…');
-    try {
-      const digits = await readBarcodeDigits(file);
-      if (stopped) return;
-      if (digits) finish(digits);
-      else status('No barcode found in that photo. Try a closer, sharper one.');
-    } catch (error) {
-      if (!stopped) status(error.message);
-    }
-    photo.value = '';
-  });
   const frame = document.createElement('canvas');
   const look = async () => {
     if (stopped) return;
-    if (!panel.isConnected) { stop(); return; }
+    if (!video.isConnected) { stop(); return; }
     if (video.videoWidth) {
       frame.width = video.videoWidth;
       frame.height = video.videoHeight;
@@ -78,28 +65,32 @@ function startBarcodeScan(panel, onDigits) {
       try {
         const digits = await readBarcodeDigits(context.getImageData(0, 0, frame.width, frame.height));
         if (stopped) return;
-        if (digits) { finish(digits); return; }
-      } catch (error) {
-        if (!stopped) status(error.message);
+        const now = Date.now();
+        if (digits) {
+          const again = digits === last.digits && now - last.seenAt < BARCODE_OUT_OF_VIEW_MS;
+          last = { digits, seenAt: now };
+          if (!again) onDigits(digits);
+        }
+      } catch {
+        if (!stopped) onState('failed');
         return;
       }
     }
     timer = setTimeout(look, BARCODE_SCAN_INTERVAL_MS);
   };
   (async () => {
-    if (!navigator.mediaDevices?.getUserMedia) { status('This device gives the app no live camera. Take or choose a photo of the barcode.'); return; }
-    status('Starting the camera…');
+    onState('starting');
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } }, audio: false });
     } catch {
-      if (!stopped) status('The camera is not available or not allowed. Take or choose a photo of the barcode.');
+      if (!stopped) onState('none');
       return;
     }
     if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
     video.srcObject = stream;
-    video.hidden = false;
     await video.play().catch(() => {});
-    status('Point the camera at the barcode.');
+    if (stopped) return;
+    onState('ready');
     look();
   })();
   return stop;

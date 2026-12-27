@@ -27,6 +27,18 @@ class OriginPolicyTest {
         assertEquals(null, sandbox.initialOrigin(selectedSlot = null))
     }
 
+    @Test
+    fun theCameraIsGrantedToTheSelectedLibraryAloneAndWithoutSound() {
+        val camera = "android.webkit.resource.VIDEO_CAPTURE"
+        val library = "https://sandbox1.albumhaven.org"
+        assertTrue(sandbox.grantsCamera("$library/", library, arrayOf(camera)))
+        assertFalse(sandbox.grantsCamera("https://sandbox2.albumhaven.org/", library, arrayOf(camera)))
+        assertFalse(sandbox.grantsCamera("https://example.com/", library, arrayOf(camera)))
+        assertFalse(sandbox.grantsCamera("$library/", library, arrayOf(camera, "android.webkit.resource.AUDIO_CAPTURE")))
+        assertFalse(sandbox.grantsCamera("$library/", library, arrayOf("android.webkit.resource.AUDIO_CAPTURE")))
+        assertFalse(sandbox.grantsCamera("$library/", library, emptyArray()))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun sandboxOriginRejectsUnknownSlot() {
         OriginPolicy.sandboxOrigin(0)

@@ -269,6 +269,11 @@ class Config:
     MUSICBRAINZ_ENRICHMENT_CONCURRENCY = max(1, min(8, int(
         os.environ.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY", "1").strip() or "1"
     )))
+    # Reading a record from the user's own photo asks these keys, each up to its monthly cap. No key, no photo reading.
+    ALBUM_HAVEN_CLAUDE_API_KEY_1 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_1", "").strip()
+    ALBUM_HAVEN_CLAUDE_API_KEY_2 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_2", "").strip()
+    # The key order, model and effort of a task (album_research_keys names them): one setting per task.
+    vars().update({name: value.strip() for name, value in os.environ.items() if name.startswith("ALBUM_HAVEN_RESEARCH_")})
     MUSICBRAINZ_CONTACT_EMAIL = os.environ.get("MUSICBRAINZ_CONTACT_EMAIL", "albumhaven@example.com").strip()
     MUSICBRAINZ_USER_AGENT = os.environ.get(
         "MUSICBRAINZ_USER_AGENT",

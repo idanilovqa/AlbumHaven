@@ -500,6 +500,15 @@ def test_status_and_every_nonpublic_path_require_authentication():
     assert resolver.calls == [None, None]
 
 
+@pytest.mark.parametrize(("path", "location"), [("/?scan=1", b"/login?return_to=%2F%3Fscan%3D1"), ("/?scan=1&next=x", b"/login"), ("/albums?scan=1", b"/login")])
+def test_only_the_scanner_address_survives_signing_in(path, location):
+    app, _resolver = _app(CurrentActor.anonymous())
+
+    status, _body, headers = _request(app, path, include_headers=True)
+
+    assert status == 303 and dict(headers)[b"location"] == location
+
+
 @pytest.mark.parametrize("path", ["/", "/albums", "/loose-tracks"])
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
 def test_anonymous_app_shell_redirects_to_login(method, path):

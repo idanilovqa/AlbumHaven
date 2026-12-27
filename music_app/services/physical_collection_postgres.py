@@ -15,6 +15,8 @@ from music_app.services.postgres_connections import pooled_connection as _connec
 
 PAGE_SIZE = 60
 MOST_ALBUM_KEYS = 100
+MOST_SCANS, MOST_SCAN_EDITIONS = 200, 50
+_SCAN_FIELDS = ("release_id", "master_id", "artist", "title", "year", "country", "format", "label", "catalog_number", "thumbnail_url")
 MEDIA_CONDITIONS = ("", "M", "NM", "VG+", "VG", "G+", "G", "F", "P")
 SLEEVE_CONDITIONS = MEDIA_CONDITIONS + ("generic", "not_graded", "no_cover")
 _EDITION_COLUMNS = """e.discogs_release_id as release_id, e.artist, e.title, e.release_year as year, e.country, e.format,
@@ -264,15 +266,87 @@ class PostgresPhysicalCollection:
 
     def remove_copy(self, *, account_id: int, copy_id: int) -> bool:
         with self._connection() as connection, connection.transaction():
+            return self._remove(connection, _id(account_id), copy_id)
+
+    def _remove(self, connection, owner: int, copy_id: int) -> bool:
+        row = connection.execute(
+            """delete from app.physical_copies where id = %s and account_id = %s
+               returning discogs_release_id as release_id, discogs_instance_id as instance_id, discogs_folder_id as folder_id""",
+            (_id(copy_id), owner)).fetchone()
+        # A copy Discogs never received leaves nothing to remove there; its own waiting add finds the copy gone.
+        if row and row["instance_id"] is not None:
+            self._queue(connection, owner, "remove_copy", row["release_id"], None,
+                        {"instance_id": row["instance_id"], "folder_id": row["folder_id"] or 1})
+        return row is not None
+
+    def replace_edition(self, *, account_id: int, copy_id: int, release_id: int, edition: Mapping[str, object] | None) -> int | None:
+        """Another edition in the place of one copy, with its grades, notes and folder. To Discogs it is one record
+        added and one removed, so it is a new copy here too. The new copy's id, or None when the copy is not the account's."""
+        owner, release = _id(account_id), _id(release_id)
+        with self._connection() as connection, connection.transaction():
+            self._save_edition(connection, edition)
             row = connection.execute(
-                """delete from app.physical_copies where id = %s and account_id = %s
-                   returning discogs_release_id as release_id, discogs_instance_id as instance_id, discogs_folder_id as folder_id""",
-                (_id(copy_id), _id(account_id))).fetchone()
-            # A copy Discogs never received leaves nothing to remove there; its own waiting add finds the copy gone.
-            if row and row["instance_id"] is not None:
-                self._queue(connection, account_id, "remove_copy", row["release_id"], None,
-                            {"instance_id": row["instance_id"], "folder_id": row["folder_id"] or 1})
-            return row is not None
+                """insert into app.physical_copies(account_id, discogs_release_id, media_condition, sleeve_condition, notes, folder_id)
+                   select account_id, %s, media_condition, sleeve_condition, notes, folder_id from app.physical_copies where id = %s and account_id = %s
+                   returning id""", (release, _id(copy_id), owner)).fetchone()
+            if row is None:
+                return None
+            self._queue(connection, owner, "add_copy", release, row["id"])
+            self._remove(connection, owner, copy_id)
+        return row["id"]
+
+    def scans(self, *, account_id: int) -> list[dict[str, object]]:
+        """The scanned list, newest first, each entry with what the account already owns of it."""
+        owner = _id(account_id)
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select id, kind, query, searched, editions from app.physical_scans where account_id = %s order by scanned_at desc, id desc limit %s",
+                (owner, MOST_SCANS)).fetchall()
+            return self._with_owned(connection, owner, rows)
+
+    def save_scan(self, *, account_id: int, kind: str, query: str, editions: list[dict[str, object]] | None) -> dict[str, object]:
+        """Puts a scan on top of the list. `editions`: what Discogs found, or None when it did not answer; an entry
+        scanned again keeps what an earlier answer found."""
+        owner = _id(account_id)
+        found = [{**{name: row.get(name) for name in _SCAN_FIELDS}, "album_match_key": album_match_key(row.get("artist"), row.get("title"))}
+                 for row in (editions or [])[:MOST_SCAN_EDITIONS]]
+        with self._connection() as connection:
+            row = connection.execute(
+                """insert into app.physical_scans as scans (account_id, kind, query, searched, editions) values (%(owner)s, %(kind)s, %(query)s, %(searched)s, %(found)s)
+                   on conflict (account_id, lower(query)) do update set scanned_at = now(), kind = excluded.kind,
+                     searched = scans.searched or excluded.searched, editions = case when excluded.searched then excluded.editions else scans.editions end
+                   returning id, kind, query, searched, editions""",
+                {"owner": owner, "kind": kind, "query": query, "searched": editions is not None, "found": Jsonb(found)}).fetchone()
+            return self._with_owned(connection, owner, [row])[0]
+
+    def remove_scan(self, *, account_id: int, scan_id: int) -> bool:
+        with self._connection() as connection:
+            return connection.execute(
+                "delete from app.physical_scans where id = %s and account_id = %s returning id", (_id(scan_id), _id(account_id))).fetchone() is not None
+
+    @staticmethod
+    def _with_owned(connection, owner: int, rows) -> list[dict[str, object]]:
+        """Each scan with a mark on the editions owned and wanted, and `yours`: the owned editions of the same album."""
+        editions = [edition for row in rows for edition in row["editions"]]
+        releases = sorted({edition["release_id"] for edition in editions})
+        owned = connection.execute(
+            f"""select c.id as copy_id, {_EDITION_COLUMNS} from app.physical_copies c join app.physical_editions e on e.discogs_release_id = c.discogs_release_id
+                where c.account_id = %s and (c.discogs_release_id = any(%s::bigint[]) or e.album_match_key = any(%s::text[])) order by c.added_at desc, c.id desc""",
+            (owner, releases, sorted({edition["album_match_key"] for edition in editions}))).fetchall() if editions else []
+        wanted = {row["discogs_release_id"] for row in connection.execute(
+            "select discogs_release_id from app.physical_wants where account_id = %s and discogs_release_id = any(%s::bigint[])",
+            (owner, releases)).fetchall()} if editions else set()
+        held = {row["release_id"] for row in owned}
+        scans = []
+        for row in rows:
+            albums = {edition["album_match_key"] for edition in row["editions"]}
+            scans.append({
+                "id": row["id"], "kind": row["kind"], "query": row["query"], "searched": row["searched"],
+                "editions": [{**{name: edition[name] for name in _SCAN_FIELDS}, "owned": edition["release_id"] in held, "wanted": edition["release_id"] in wanted}
+                             for edition in row["editions"]],
+                "yours": [{name: copy[name] for name in ("copy_id", *(field for field in _SCAN_FIELDS if field != "master_id"))}
+                          for copy in owned if copy["album_match_key"] in albums]})
+        return scans
 
     def add_want(self, *, account_id: int, release_id: int, edition: Mapping[str, object] | None) -> None:
         with self._connection() as connection, connection.transaction():

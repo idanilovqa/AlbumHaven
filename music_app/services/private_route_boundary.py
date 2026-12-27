@@ -66,6 +66,11 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("DELETE", "/api/physical-collection/copies/{copy_id}"): "account.self.physical_collection.edit",
     ("PUT", "/api/physical-collection/wants/{release_id}"): "account.self.physical_collection.edit",
     ("DELETE", "/api/physical-collection/wants/{release_id}"): "account.self.physical_collection.edit",
+    ("PUT", "/api/physical-collection/copies/{copy_id}/edition"): "account.self.physical_collection.edit",
+    ("GET", "/api/physical-collection/scans"): "account.self.physical_collection.edit",
+    ("POST", "/api/physical-collection/scans"): "account.self.physical_collection.edit",
+    ("POST", "/api/physical-collection/scans/photo"): "account.self.physical_collection.edit",
+    ("DELETE", "/api/physical-collection/scans/{scan_id}"): "account.self.physical_collection.edit",
     ("GET", "/api/discogs-account"): "account.self.physical_collection.read",
     ("POST", "/api/discogs-account/connect"): "account.self.physical_collection.edit",
     ("GET", "/api/discogs-account/callback"): "account.self.physical_collection.edit",
@@ -390,7 +395,9 @@ def install_private_route_boundary(app: FastAPI) -> None:
                 and request.method.upper() in _READ_METHODS
                 and request.url.path in _APP_SHELL_PATHS
             ):
-                return RedirectResponse("/login", status_code=303)
+                # The QR code a computer shows opens this address on a phone that may not be signed in yet.
+                scans = request.url.path == "/" and request.url.query == "scan=1"
+                return RedirectResponse("/login?return_to=%2F%3Fscan%3D1" if scans else "/login", status_code=303)
             if (
                 exc.status_code == 403
                 and request.method == "GET"

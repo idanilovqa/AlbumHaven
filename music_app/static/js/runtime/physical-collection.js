@@ -269,6 +269,8 @@ function hidePhysicalCollectionPage() {
 
 // The page follows the address: Back closes it, Forward or a reload at its address opens it.
 function syncPhysicalCollectionPageWithAddress() {
+  if (window.location.hash === PHYSICAL_SCANNER_HASH) { openPhysicalScanner(); return; }
+  endPhysicalScanner();
   if (window.location.hash === PHYSICAL_COLLECTION_HASH) showPhysicalCollectionPage();
   else hidePhysicalCollectionPage();
 }
@@ -305,8 +307,8 @@ function buildPhysicalEditionRowHtml(edition, mode) {
     + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title" data-hover-label>${escapeHtml(title)}</span>`
     + `<span class="utility-list-item-meta" data-hover-label>${escapeHtml(detail)}</span></span>`
     + physicalDiscogsLinkHtml('release', edition.release_id, 'this edition')
-    + mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
-    + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list') + '</div>';
+    + (mode === 'compare' ? '' : mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
+    + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list')) + '</div>';
 }
 
 function renderPhysicalWindowEditions(message = '') {
@@ -357,21 +359,42 @@ function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
   return opened;
 }
 
-function openPhysicalAddWindow(anchor) {
+// `scan`: an entry of the scanned list to search for. With nothing typed the window shows that list.
+function openPhysicalAddWindow(anchor, scan = null) {
   const opened = openPhysicalWindow({
     title: 'Add record', anchor, mode: 'search',
     bodyHtml: '<form class="physical-window-fields" data-physical-search-form><div class="physical-window-search"><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
-      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan barcode', attributes: { 'data-physical-scan': '1' } })}</div>`
-      + `<div class="barcode-scan" data-barcode-scan hidden></div><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
-      + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
+      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan', attributes: { 'data-physical-scan': '1' } })}</div>`
+      + `<div class="physical-scan-choices" data-physical-scan-choices hidden></div><p class="physical-scan-message" data-physical-scan-message role="status"></p><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
+      + '<div class="physical-edition-list" data-physical-editions role="list" hidden></div><div class="physical-edition-list" data-physical-scans role="list" hidden></div>',
   });
+  const own = physicalCollection.window;
   const field = opened.body.querySelector('input[name="q"]');
   const chosen = { format: '', country: '', year: '' };
   let timer = null;
   let searched = '';
+  // Either the editions of what was typed, or the scanned list.
+  const showSearch = (searching) => {
+    own.list.hidden = !searching;
+    opened.body.querySelector('[data-physical-filters]').hidden = !searching;
+    const scans = opened.body.querySelector('.physical-edition-list:not([data-physical-editions])');
+    scans.toggleAttribute('data-physical-scans', !searching);
+    scans.hidden = searching || !physicalScans.items.length;
+    if (!searching) { renderPhysicalScans(); followPhysicalScans(); }
+  };
+  own.showScan = (entry) => {
+    clearTimeout(timer);
+    field.value = entry.query;
+    own.scan = entry;
+    own.editions = entry.editions;
+    showSearch(true);
+    renderPhysicalWindowEditions(entry.searched ? '' : 'Discogs did not answer. Try again in a minute.');
+  };
   const search = async () => {
     clearTimeout(timer);
     const text = field.value.trim();
+    if (own.scan && text !== own.scan.query) own.scan = null;
+    showSearch(Boolean(text));
     if (!text) return;
     if (text !== searched) Object.assign(chosen, { format: '', country: '', year: '' });
     const unfiltered = !chosen.format && !chosen.country && !chosen.year;
@@ -392,15 +415,19 @@ function openPhysicalAddWindow(anchor) {
     search();
   });
   opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
-  let stopScan = null;
   opened.body.querySelector('[data-physical-scan]').addEventListener('click', () => {
-    stopScan?.();
-    stopScan = startBarcodeScan(opened.body.querySelector('[data-barcode-scan]'), (digits) => { field.value = digits; search(); });
+    if (usesMobilePageLayout()) openPhysicalScanner();
+    else showPhysicalScanChoices(opened.body.querySelector('[data-physical-scan-choices]'));
   });
   field.addEventListener('input', () => {
     clearTimeout(timer);
     if (field.value.trim().length >= 3) timer = setTimeout(search, PHYSICAL_SEARCH_DELAY_MS);
+    else if (!field.value.trim()) search();
   });
+  physicalScanMessage('');
+  showSearch(false);
+  if (scan) own.showScan(scan);
+  showPhysicalScans();
 }
 
 function openPhysicalAlbumWindow(album, anchor) {
@@ -632,7 +659,12 @@ function handlePhysicalCollectionClick(event) {
     const card = element.closest('.physical-card');
     const item = physicalCollection.items[number(card, 'data-physical-card')];
     if (item) openPhysicalRecordWindow(item, card);
-  } else if ((element = pick('data-physical-own'))) addPhysicalCopy(number(element, 'data-physical-own'));
+  } else if ((element = pick('data-physical-scan-action'))) handlePhysicalScanAction(element);
+  else if ((element = pick('data-physical-own'))) {
+    const scan = physicalCollection.window?.scan;
+    if (scan) choosePhysicalScanEdition(scan, number(element, 'data-physical-own'));
+    else addPhysicalCopy(number(element, 'data-physical-own'));
+  }
   else if ((element = pick('data-physical-want'))) togglePhysicalWant(number(element, 'data-physical-want'));
   else if ((element = pick('data-physical-remove'))) removePhysicalCopy(number(element, 'data-physical-remove'));
   else if ((element = pick('data-physical-move'))) {
@@ -648,5 +680,9 @@ function handlePhysicalCollectionClick(event) {
 // On the window, ahead of the gallery's own card menu.
 window.addEventListener('contextmenu', showPhysicalCardMenu, true);
 window.addEventListener('popstate', syncPhysicalCollectionPageWithAddress);
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncPhysicalCollectionPageWithAddress, { once: true });
-else syncPhysicalCollectionPageWithAddress();
+function startPhysicalCollectionFromAddress() {
+  openPhysicalScannerFromAddress();
+  syncPhysicalCollectionPageWithAddress();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startPhysicalCollectionFromAddress, { once: true });
+else startPhysicalCollectionFromAddress();

@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
-from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_json_object
+from music_app.routes.bounded_json import JSONBodyTooLarge, read_bounded_body, read_bounded_json_object
 from music_app.routes.discogs_account_asgi import send_waiting_later
 from music_app.services.physical_collection_discogs import DiscogsUnavailable, album_match_key, shared_discogs_editions
 from music_app.services.physical_collection_postgres import (
     MEDIA_CONDITIONS, MOST_ALBUM_KEYS, SLEEVE_CONDITIONS, AlreadyOwned, PostgresPhysicalCollection,
 )
+from music_app.services.record_photo import MOST_PHOTO_BYTES, PhotoReadingUnavailable, PhotoUnreadable, RecordPhotoReader
 
 router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store, max-age=0"}
@@ -218,6 +220,107 @@ async def remove_physical_copy(request: Request, copy_id: str) -> JSONResponse:
     except Exception:
         return _error("physical_collection_unavailable", 503)
     return _answer({"copy_id": number}, background=send_waiting_later(request)) if found else _error("copy_not_found", 404)
+
+
+@router.put("/api/physical-collection/copies/{copy_id}/edition")
+async def replace_physical_edition(request: Request, copy_id: str) -> JSONResponse:
+    """Another edition takes the place of a copy, which keeps its grades, notes and folder."""
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    number, release_id = _number(copy_id), _number(payload.get("release_id"))
+    if number is None or release_id is None or set(payload) != {"release_id"}:
+        return _error("invalid_request", 400)
+    try:
+        edition = await _edition_to_store(request, release_id)
+        new_id = await run_in_threadpool(
+            _repository(request).replace_edition, account_id=request.state.current_actor.account_id, copy_id=number, release_id=release_id, edition=edition)
+    except DiscogsUnavailable as error:
+        return _error(f"discogs_{error}", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"copy_id": new_id, "release_id": release_id}, background=send_waiting_later(request)) if new_id else _error("copy_not_found", 404)
+
+
+def _photo_reader(request: Request):
+    return getattr(request.app.state, "record_photo_reader", None) or RecordPhotoReader(_policy_config(request))
+
+
+def _photo_reading_available(request: Request) -> bool:
+    try:
+        return _photo_reader(request).available()
+    except Exception:
+        return False  # Typing and barcodes work without it.
+
+
+@router.get("/api/physical-collection/scans")
+async def physical_scans(request: Request) -> JSONResponse:
+    try:
+        scans = await run_in_threadpool(_repository(request).scans, account_id=request.state.current_actor.account_id)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"scans": scans, "reads_photos": await run_in_threadpool(_photo_reading_available, request)})
+
+
+async def _save_scan(request: Request, kind: str, query: str, search) -> JSONResponse:
+    """The scan is kept even when Discogs does not answer; it can be searched again from the list."""
+    try:
+        editions = await run_in_threadpool(search)
+    except DiscogsUnavailable:
+        editions = None
+    scan = await run_in_threadpool(
+        _repository(request).save_scan, account_id=request.state.current_actor.account_id, kind=kind, query=query, editions=editions)
+    return _answer({"scan": scan}, 201)
+
+
+@router.post("/api/physical-collection/scans")
+async def add_physical_scan(request: Request) -> JSONResponse:
+    """A scanned barcode, or the text of an entry Discogs did not answer for."""
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    text = " ".join(payload["text"].split()) if set(payload) == {"text"} and isinstance(payload["text"], str) else ""
+    if not text or len(text) > 200:
+        return _error("invalid_request", 400)
+    try:
+        return await _save_scan(request, "barcode" if re.fullmatch(r"\d{8,14}", text) else "photo", text, lambda: _discogs(request).search(text))
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+
+
+@router.post("/api/physical-collection/scans/photo")
+async def read_physical_photo(request: Request) -> JSONResponse:
+    """The user's own photo of a record without a readable barcode. It is read and dropped, never stored."""
+    if request.headers.get("content-type", "").partition(";")[0].strip() != "image/jpeg":
+        return _error("invalid_request", 400)
+    try:
+        photo = await read_bounded_body(request, max_bytes=MOST_PHOTO_BYTES)
+    except JSONBodyTooLarge:
+        return _error("payload_too_large", 413)
+    if not photo:
+        return _error("invalid_request", 400)
+    try:
+        facts = await run_in_threadpool(_photo_reader(request).read, photo)
+        text = facts["barcode"] or " ".join(facts[name] for name in ("artist", "title", "label", "catalog_number") if facts[name])[:200].strip()
+        return await _save_scan(request, "photo", text, lambda: _discogs(request).search_printed(facts))
+    except PhotoUnreadable:
+        return _error("photo_unreadable", 422)
+    except PhotoReadingUnavailable:
+        return _error("photo_reading_unavailable", 503)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+
+
+@router.delete("/api/physical-collection/scans/{scan_id}")
+async def remove_physical_scan(request: Request, scan_id: str) -> JSONResponse:
+    number = _number(scan_id)
+    if number is None:
+        return _error("invalid_request", 400)
+    try:
+        found = await run_in_threadpool(_repository(request).remove_scan, account_id=request.state.current_actor.account_id, scan_id=number)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"scan_id": number}) if found else _error("scan_not_found", 404)
 
 
 @router.put("/api/physical-collection/wants/{release_id}")

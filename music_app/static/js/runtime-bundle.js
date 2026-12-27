@@ -77254,78 +77254,65 @@ function handleChoiceSelectKeyDown(event) {
 
 // BEGIN js/runtime/barcode-scanner.js
 
-// Reads a product barcode with the device camera. Decoding runs in the browser with the vendored
-// zxing-wasm build, loaded on first use; no picture leaves the device.
-const BARCODE_READER_BASE_URL = '/static/vendor/zxing-wasm/';
+// Reads product barcodes with the device camera, and draws QR codes. Both run in the browser with the vendored
+// zxing-wasm build, loaded on first use; no picture leaves the device here.
+const BARCODE_LIBRARY_BASE_URL = '/static/vendor/zxing-wasm/';
 const BARCODE_SCAN_INTERVAL_MS = 200;
-let barcodeReaderLoading = null;
+// A barcode that stays in view is read once; it counts again after it was out of view this long.
+const BARCODE_OUT_OF_VIEW_MS = 1500;
+const barcodeLibraries = new Map();
 
-function loadBarcodeReader() {
-  barcodeReaderLoading ||= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = `${BARCODE_READER_BASE_URL}reader.js`;
-    script.onload = () => {
-      // The build's default fetches its wasm from a public CDN; ours is served by this app.
-      window.ZXingWASM.prepareZXingModule({ overrides: { locateFile: (file) => `${BARCODE_READER_BASE_URL}${file}` } });
-      resolve(window.ZXingWASM);
-    };
-    script.onerror = () => { barcodeReaderLoading = null; reject(new Error('The barcode reader could not be loaded.')); };
-    document.head.append(script);
-  });
-  return barcodeReaderLoading;
+// `name` is reader or writer. Both builds answer to the same global, so each is taken as soon as its script has run.
+function loadBarcodeLibrary(name) {
+  if (!barcodeLibraries.has(name)) {
+    barcodeLibraries.set(name, new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = `${BARCODE_LIBRARY_BASE_URL}${name}.js`;
+      script.onload = () => {
+        const library = window.ZXingWASM;
+        // The build's default fetches its wasm from a public CDN; ours is served by this app.
+        library.prepareZXingModule({ overrides: { locateFile: (file) => `${BARCODE_LIBRARY_BASE_URL}${file}` } });
+        resolve(library);
+      };
+      script.onerror = () => { barcodeLibraries.delete(name); reject(new Error('The barcode reader could not be loaded.')); };
+      document.head.append(script);
+    }));
+  }
+  return barcodeLibraries.get(name);
 }
 
 // The digits of the first EAN or UPC barcode in a camera frame (ImageData) or a photo (Blob); '' when none.
 async function readBarcodeDigits(source) {
-  const reader = await loadBarcodeReader();
+  const reader = await loadBarcodeLibrary('reader');
   const found = await reader.readBarcodes(source, { formats: ['EANUPC'], tryHarder: true, maxNumberOfSymbols: 1 });
   return String(found.find((result) => result.isValid)?.text || '').replace(/\D/g, '');
 }
 
-// Shows the camera inside `panel` until a barcode is read (`onDigits`) or the user cancels.
-// Without a usable camera it asks for a photo instead. Returns the function that stops it.
-function startBarcodeScan(panel, onDigits) {
+// A QR code of `text` as SVG markup.
+async function buildQrCodeSvg(text) {
+  const writer = await loadBarcodeLibrary('writer');
+  const { svg, error } = await writer.writeBarcode(text, { format: 'QRCode', scale: 4 });
+  if (!svg) throw new Error(error || 'The QR code could not be drawn.');
+  return svg.slice(svg.indexOf('<svg'));
+}
+
+// Shows the back camera in `video` and calls `onDigits` for every barcode that comes into view, until stopped.
+// `onState` hears 'starting', 'ready', 'none' (no camera, or not allowed) or 'failed'. Returns the function that stops it.
+function startBarcodeCamera(video, { onDigits, onState }) {
   let stream = null;
   let timer = null;
   let stopped = false;
-  const status = (text) => { const line = panel.querySelector('[data-barcode-status]'); if (line) line.textContent = text; };
+  let last = { digits: '', seenAt: 0 };
   const stop = () => {
-    if (stopped) return;
     stopped = true;
     clearTimeout(timer);
     stream?.getTracks().forEach((track) => track.stop());
-    panel.hidden = true;
-    panel.innerHTML = '';
+    video.srcObject = null;
   };
-  const finish = (digits) => { stop(); onDigits(digits); };
-  panel.innerHTML = '<video class="barcode-scan__video" playsinline muted hidden></video>'
-    + '<input type="file" accept="image/*" capture="environment" data-barcode-photo hidden>'
-    + '<p class="barcode-scan__status" data-barcode-status role="status"></p>'
-    + `<div class="barcode-scan__actions">${ButtonComponent.renderButton({ label: 'Use a photo', attributes: { 'data-barcode-use-photo': '1' } })}`
-    + `${ButtonComponent.renderButton({ label: 'Cancel', attributes: { 'data-barcode-cancel': '1' } })}</div>`;
-  panel.hidden = false;
-  const video = panel.querySelector('video');
-  const photo = panel.querySelector('[data-barcode-photo]');
-  panel.querySelector('[data-barcode-cancel]').addEventListener('click', stop);
-  panel.querySelector('[data-barcode-use-photo]').addEventListener('click', () => photo.click());
-  photo.addEventListener('change', async () => {
-    const file = photo.files?.[0];
-    if (!file) return;
-    status('Reading the photo…');
-    try {
-      const digits = await readBarcodeDigits(file);
-      if (stopped) return;
-      if (digits) finish(digits);
-      else status('No barcode found in that photo. Try a closer, sharper one.');
-    } catch (error) {
-      if (!stopped) status(error.message);
-    }
-    photo.value = '';
-  });
   const frame = document.createElement('canvas');
   const look = async () => {
     if (stopped) return;
-    if (!panel.isConnected) { stop(); return; }
+    if (!video.isConnected) { stop(); return; }
     if (video.videoWidth) {
       frame.width = video.videoWidth;
       frame.height = video.videoHeight;
@@ -77334,34 +77321,386 @@ function startBarcodeScan(panel, onDigits) {
       try {
         const digits = await readBarcodeDigits(context.getImageData(0, 0, frame.width, frame.height));
         if (stopped) return;
-        if (digits) { finish(digits); return; }
-      } catch (error) {
-        if (!stopped) status(error.message);
+        const now = Date.now();
+        if (digits) {
+          const again = digits === last.digits && now - last.seenAt < BARCODE_OUT_OF_VIEW_MS;
+          last = { digits, seenAt: now };
+          if (!again) onDigits(digits);
+        }
+      } catch {
+        if (!stopped) onState('failed');
         return;
       }
     }
     timer = setTimeout(look, BARCODE_SCAN_INTERVAL_MS);
   };
   (async () => {
-    if (!navigator.mediaDevices?.getUserMedia) { status('This device gives the app no live camera. Take or choose a photo of the barcode.'); return; }
-    status('Starting the camera…');
+    onState('starting');
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } }, audio: false });
     } catch {
-      if (!stopped) status('The camera is not available or not allowed. Take or choose a photo of the barcode.');
+      if (!stopped) onState('none');
       return;
     }
     if (stopped) { stream.getTracks().forEach((track) => track.stop()); return; }
     video.srcObject = stream;
-    video.hidden = false;
     await video.play().catch(() => {});
-    status('Point the camera at the barcode.');
+    if (stopped) return;
+    onState('ready');
     look();
   })();
   return stop;
 }
 
 // END js/runtime/barcode-scanner.js
+
+// BEGIN js/runtime/physical-scans.js
+
+/* Scanning records: the full-screen scanner, the scanned list, and the QR code that opens the scanner on a phone.
+   Every scan goes to the user's scanned list on the server, the same on every device; nothing enters the collection
+   until the user adds it. */
+const PHYSICAL_SCANNER_HASH = '#physical-scan';
+const PHYSICAL_SCANNER_ADDRESS = '/?scan=1';
+const PHYSICAL_SCANS_POLL_MS = 3000;
+const PHYSICAL_PHOTO_LONGEST_SIDE = 1568;
+const physicalScans = { items: [], readsPhotos: false, timer: null, scanner: null };
+
+/* ---- The list ---- */
+
+// What a scan still needs from the user: { text, tone, action, label }.
+function physicalScanState(scan) {
+  const editions = scan.editions;
+  if (!scan.searched) return { text: 'Discogs did not answer', tone: 'warning', action: 'retry', label: 'Try again' };
+  if (!editions.length) return { text: 'No edition found', tone: 'warning', action: 'search', label: 'Search' };
+  if (editions.length > 1) {
+    const owned = editions.some((edition) => edition.owned) ? ' · one is yours' : '';
+    return { text: `${editions.length} editions match${owned}`, tone: '', action: 'choose', label: 'Choose' };
+  }
+  if (editions[0].owned) return { text: 'Already in your collection', tone: 'success', action: 'add', label: 'Add copy' };
+  if (scan.yours.length) return { text: 'You have another edition', tone: 'warning', action: 'compare', label: 'Compare' };
+  return { text: physicalEditionLine(editions[0]), tone: '', action: 'add', label: 'Add' };
+}
+
+function buildPhysicalScanRowHtml(scan) {
+  const edition = scan.editions[0];
+  const state = physicalScanState(scan);
+  const title = edition ? [edition.artist, edition.title].filter(Boolean).join(' – ') : scan.query;
+  const art = edition?.thumbnail_url ? `<img src="${escapeHtml(edition.thumbnail_url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : '';
+  const attributes = (action) => ({ 'data-physical-scan-action': action, 'data-physical-scan-id': String(scan.id) });
+  return `<div class="navigation-tree-item physical-edition-row physical-scan-row" role="listitem"><span class="navigation-tree-artwork physical-edition-row__art">${art}</span>`
+    + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title" data-hover-label>${escapeHtml(title)}</span>`
+    + `<span class="utility-list-item-meta${state.tone ? ` is-${state.tone}` : ''}" data-hover-label>${escapeHtml(state.text)}</span></span>`
+    + ButtonComponent.renderButton({ label: state.label, attributes: { ...attributes(state.action), 'aria-label': `${state.label}: ${title}` } })
+    + ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: `Remove ${title} from the scanned list`, title: 'Remove', icon: 'close', attributes: attributes('remove') })
+    + '</div>';
+}
+
+// Redraws every shown copy of the list; one that did not change keeps its elements, and so its focus.
+function renderPhysicalScans() {
+  const draw = (element, scans) => {
+    const html = scans.map(buildPhysicalScanRowHtml).join('');
+    if (element.physicalScansHtml === html) return;
+    element.physicalScansHtml = html;
+    element.innerHTML = html;
+  };
+  document.querySelectorAll('[data-physical-scans]').forEach((element) => {
+    draw(element, physicalScans.items);
+    element.hidden = !physicalScans.items.length;
+  });
+  const scanner = physicalScans.scanner?.element;
+  if (!scanner) return;
+  draw(scanner.querySelector('[data-physical-last-scan]'), physicalScans.items.slice(0, 1));
+  const count = scanner.querySelector('[data-physical-scan-action="list"]');
+  count.textContent = `Scanned: ${physicalScans.items.length}`;
+  count.hidden = !physicalScans.items.length;
+  scanner.querySelector('[data-physical-scan-action="photograph"]').hidden = !physicalScans.readsPhotos || !physicalScans.scanner.live;
+}
+
+async function loadPhysicalScans() {
+  const payload = await physicalCollectionFetch('/api/physical-collection/scans');
+  physicalScans.items = payload.scans;
+  physicalScans.readsPhotos = payload.reads_photos;
+  renderPhysicalScans();
+}
+
+// Keeps a shown list the same as on the user's other devices while it is on screen.
+function followPhysicalScans() {
+  clearTimeout(physicalScans.timer);
+  physicalScans.timer = setTimeout(async () => {
+    if (!physicalScans.scanner && !document.querySelector('[data-physical-scans]')) return;
+    if (!document.hidden) await loadPhysicalScans().catch(() => {});
+    followPhysicalScans();
+  }, PHYSICAL_SCANS_POLL_MS);
+}
+
+function showPhysicalScans() {
+  renderPhysicalScans();
+  loadPhysicalScans().catch((error) => showToast(physicalCollectionErrorText(error), 'error'));
+  followPhysicalScans();
+}
+
+function physicalScanMessage(text) {
+  document.querySelectorAll('[data-physical-scan-message]').forEach((element) => { element.textContent = text; });
+}
+
+// Sends one scan to the list and puts it on top. Null when that failed; the reason is shown.
+async function sendPhysicalScan(request, waiting = 'Searching Discogs…') {
+  physicalScanMessage(waiting);
+  try {
+    const { scan } = await request();
+    physicalScans.items = [scan, ...physicalScans.items.filter((item) => item.id !== scan.id)];
+    renderPhysicalScans();
+    physicalScanMessage('');
+    return scan;
+  } catch (error) {
+    physicalScanMessage({
+      photo_unreadable: 'Nothing could be read in that photo. Try a closer, sharper one.',
+      photo_reading_unavailable: 'Photos cannot be read right now. Scan the barcode or type the catalogue number.',
+    }[error.code] || physicalCollectionErrorText(error));
+    return null;
+  }
+}
+
+const sendPhysicalBarcode = (text) => sendPhysicalScan(() => physicalCollectionFetch('/api/physical-collection/scans', { method: 'POST', body: { text } }));
+
+// The user's own photo, made smaller. Drawing it anew leaves its place and time behind.
+async function shrinkPhysicalPhoto(source) {
+  const picture = source instanceof Blob ? await createImageBitmap(source) : source;
+  const [width, height] = [picture.videoWidth || picture.width, picture.videoHeight || picture.height];
+  const scale = Math.min(1, PHYSICAL_PHOTO_LONGEST_SIDE / Math.max(width, height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => { canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('empty'))), 'image/jpeg', 0.85); });
+}
+
+// A photo file, or the camera's picture (a video element): its barcode when it has a readable one, and only then the
+// text on the record, read by Claude.
+async function scanPhysicalPhoto(source) {
+  physicalScanMessage('Reading the photo…');
+  let photo;
+  let digits = '';
+  try {
+    photo = await shrinkPhysicalPhoto(source);
+    digits = await readBarcodeDigits(source instanceof Blob ? source : photo);
+  } catch {
+    physicalScanMessage('That file could not be read as a photo.');
+    return null;
+  }
+  if (digits) return sendPhysicalBarcode(digits);
+  if (!physicalScans.readsPhotos) {
+    physicalScanMessage('No barcode found in that photo. Try a closer, sharper one.');
+    return null;
+  }
+  return sendPhysicalScan(async () => {
+    const response = await fetch('/api/physical-collection/scans/photo', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'image/jpeg' }, body: photo });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error('photo'), { code: String(payload?.error || '') });
+    return payload;
+  }, 'Reading what is printed on the record. This can take half a minute…');
+}
+
+function pickPhysicalPhoto(onPhoto) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.addEventListener('change', () => { if (input.files?.[0]) onPhoto(input.files[0]); });
+  input.click();
+}
+
+/* ---- Windows ---- */
+
+function openPhysicalScansWindow(anchor) {
+  openPhysicalWindow({
+    title: 'Scanned', anchor, mode: 'search',
+    bodyHtml: '<div class="physical-edition-list" data-physical-scans role="list" hidden></div>'
+      + (physicalScans.scanner ? `<div class="physical-window-actions">${ButtonComponent.renderButton({ label: 'Continue scanning', variant: 'primary', attributes: { 'data-close-floating-window': '1' } })}</div>` : ''),
+  });
+  showPhysicalScans();
+}
+
+// After a step in its own window, the user is back where the list was: the scanner, or the Add record window.
+function returnToPhysicalScans() {
+  closeFloatingWindow({ restoreFocus: false });
+  const add = document.querySelector('#physical-collection-page [data-physical-add]');
+  if (!physicalScans.scanner && add) openPhysicalAddWindow(add);
+}
+
+async function dropPhysicalScan(scan) {
+  physicalScans.items = physicalScans.items.filter((item) => item.id !== scan.id);
+  renderPhysicalScans();
+  await physicalCollectionFetch(`/api/physical-collection/scans/${scan.id}`, { method: 'DELETE' }).catch((error) => {
+    if (error.code !== 'scan_not_found') loadPhysicalScans().catch(() => {});
+  });
+}
+
+async function addScannedEdition(scan, releaseId) {
+  if (await addPhysicalCopy(releaseId)) {
+    await dropPhysicalScan(scan);
+    return true;
+  }
+  return false;
+}
+
+// Add on an edition of a scan: another edition of the same album owned already is shown beside it first.
+async function choosePhysicalScanEdition(scan, releaseId) {
+  const edition = scan.editions.find((item) => item.release_id === releaseId);
+  if (edition && !edition.owned && scan.yours.length) comparePhysicalScan(scan, edition);
+  else if (await addScannedEdition(scan, releaseId)) returnToPhysicalScans();
+}
+
+function comparePhysicalScan(scan, edition) {
+  const mine = scan.yours[0];
+  const row = (label, item) => `<div class="physical-compare__side"><span class="utility-list-item-meta">${label}</span>${buildPhysicalEditionRowHtml(item, 'compare')}</div>`;
+  const opened = openFloatingWindow({
+    title: 'You have another edition',
+    bodyHtml: `<div class="physical-compare" role="list">${row('Scanned', edition)}${row('Yours', mine)}</div><div class="physical-window-actions">`
+      + `${ButtonComponent.renderButton({ label: 'Replace mine', attributes: { 'data-physical-compare': 'replace' } })}`
+      + `${ButtonComponent.renderButton({ label: 'Keep both', variant: 'primary', attributes: { 'data-physical-compare': 'keep' } })}</div>`,
+  });
+  opened.body.addEventListener('click', async (event) => {
+    const choice = event.target.closest('[data-physical-compare]')?.dataset.physicalCompare;
+    if (!choice) return;
+    if (choice === 'keep') {
+      if (await addScannedEdition(scan, edition.release_id)) returnToPhysicalScans();
+      return;
+    }
+    try {
+      await physicalCollectionFetch(`/api/physical-collection/copies/${mine.copy_id}/edition`, { method: 'PUT', body: { release_id: edition.release_id } });
+    } catch (error) {
+      showToast(physicalCollectionErrorText(error), 'error');
+      return;
+    }
+    physicalCollectionChanged();
+    await dropPhysicalScan(scan);
+    returnToPhysicalScans();
+  });
+}
+
+function choosePhysicalScan(scan) {
+  openPhysicalWindow({ title: `${scan.editions.length} editions match`, mode: 'search', bodyHtml: '<div class="physical-edition-list physical-choose" data-physical-editions role="list"></div>' });
+  Object.assign(physicalCollection.window, { editions: scan.editions, scan });
+  renderPhysicalWindowEditions();
+}
+
+/* ---- The scanner ---- */
+
+// On a computer: a code that opens the scanner on the user's phone. It holds only this app's address.
+async function showPhysicalScanChoices(panel) {
+  panel.hidden = !panel.hidden;
+  if (panel.hidden || panel.childElementCount) return;
+  panel.innerHTML = '<div class="physical-scan-code" data-physical-scan-code role="img" aria-label="QR code that opens the scanner on your phone"></div>'
+    + `<div class="physical-scan-choices__side"><p>Scan with your phone. Results appear here.</p>${ButtonComponent.renderButton({ label: 'Choose a photo', attributes: { 'data-physical-scan-action': 'file' } })}`
+    + `${ButtonComponent.renderButton({ label: 'Use this camera', attributes: { 'data-physical-scan-action': 'scanner' } })}</div>`;
+  try {
+    panel.querySelector('[data-physical-scan-code]').innerHTML = await buildQrCodeSvg(`${window.location.origin}${PHYSICAL_SCANNER_ADDRESS}`);
+  } catch (error) {
+    panel.querySelector('[data-physical-scan-code]').textContent = error.message;
+  }
+}
+
+function openPhysicalScanner() {
+  if (physicalScans.scanner) return;
+  closeFloatingWindow({ restoreFocus: false });
+  if (window.location.hash !== PHYSICAL_SCANNER_HASH) {
+    const url = new URL(window.location.href);
+    url.hash = PHYSICAL_SCANNER_HASH;
+    window.history.pushState(window.history.state, '', url);
+  }
+  const element = document.createElement('section');
+  element.className = 'physical-scanner';
+  element.setAttribute('role', 'dialog');
+  element.setAttribute('aria-modal', 'true');
+  element.setAttribute('aria-label', 'Scan');
+  element.tabIndex = -1;
+  element.innerHTML = '<header class="physical-scanner__bar">'
+    + ButtonComponent.renderActionButton({ presentation: 'bare', ariaLabel: 'Back', title: 'Back', icon: 'back', attributes: { 'data-physical-scan-action': 'close' } })
+    + `<h2>Scan</h2>${ButtonComponent.renderButton({ label: 'Scanned', attributes: { 'data-physical-scan-action': 'list', hidden: 'hidden' } })}</header>`
+    + '<div class="physical-scanner__view"><video playsinline muted></video><p class="physical-scanner__hint" data-physical-scanner-hint role="status"></p></div>'
+    + '<div class="physical-scanner__result"><p class="physical-scanner__message" data-physical-scan-message role="status"></p><div data-physical-last-scan role="list"></div>'
+    + `<div class="physical-scanner__actions">${ButtonComponent.renderButton({ label: 'Read the sleeve', attributes: { 'data-physical-scan-action': 'photograph', hidden: 'hidden' } })}`
+    + `${ButtonComponent.renderButton({ label: 'Choose a photo', attributes: { 'data-physical-scan-action': 'file' } })}</div></div>`;
+  document.body.append(element);
+  const video = element.querySelector('video');
+  const scanner = { element, video, live: false, stop: null, returnFocus: document.activeElement };
+  physicalScans.scanner = scanner;
+  element.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePhysicalScanner();
+  });
+  scanner.stop = startBarcodeCamera(video, {
+    onDigits: (digits) => { navigator.vibrate?.(40); sendPhysicalBarcode(digits); },
+    onState: (state) => {
+      scanner.live = state === 'ready';
+      element.querySelector('[data-physical-scanner-hint]').textContent = {
+        starting: 'Starting the camera…', ready: 'Point the camera at the barcode',
+        none: 'The camera is not available or not allowed. Choose a photo of the barcode instead.', failed: 'The barcode reader could not be loaded.',
+      }[state];
+      renderPhysicalScans();
+    },
+  });
+  physicalScanMessage('');
+  element.focus({ preventScroll: true });
+  showPhysicalScans();
+}
+
+function endPhysicalScanner() {
+  const scanner = physicalScans.scanner;
+  if (!scanner) return;
+  physicalScans.scanner = null;
+  scanner.stop();
+  closeFloatingWindow({ restoreFocus: false });
+  scanner.element.remove();
+  if (scanner.returnFocus?.isConnected) scanner.returnFocus.focus({ preventScroll: true });
+}
+
+function closePhysicalScanner() {
+  // The entry the scanner pushed is left by going back, which ends it.
+  if (window.location.hash === PHYSICAL_SCANNER_HASH) window.history.back();
+  else endPhysicalScanner();
+}
+
+// The scanner follows the address. The QR code's address, and a reload in the scanner, open it over the collection.
+function openPhysicalScannerFromAddress() {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('scan') !== '1' && url.hash !== PHYSICAL_SCANNER_HASH) return;
+  url.searchParams.delete('scan');
+  url.hash = PHYSICAL_COLLECTION_HASH;
+  window.history.replaceState(window.history.state, '', url);
+  showPhysicalCollectionPage();
+  openPhysicalScanner();
+}
+
+/* ---- Clicks ---- */
+
+async function handlePhysicalScanAction(button) {
+  const action = button.getAttribute('data-physical-scan-action');
+  const scan = physicalScans.items.find((item) => item.id === Number(button.getAttribute('data-physical-scan-id')));
+  if (action === 'scanner') openPhysicalScanner();
+  else if (action === 'close') closePhysicalScanner();
+  else if (action === 'list') openPhysicalScansWindow(button);
+  else if (action === 'photograph') scanPhysicalPhoto(physicalScans.scanner.video);
+  else if (action === 'file') pickPhysicalPhoto(async (file) => {
+    const found = await scanPhysicalPhoto(file);
+    // In the Add record window the read text goes into its search field, with its editions beneath.
+    if (found && !physicalScans.scanner) physicalCollection.window?.showScan?.(found);
+  });
+  else if (!scan) return;
+  else if (action === 'remove') dropPhysicalScan(scan);
+  else if (action === 'retry') sendPhysicalBarcode(scan.query);
+  else if (action === 'choose') choosePhysicalScan(scan);
+  else if (action === 'compare') comparePhysicalScan(scan, scan.editions[0]);
+  else if (action === 'add') addScannedEdition(scan, scan.editions[0].release_id);
+  else if (action === 'search') {
+    if (physicalCollection.window?.showScan) physicalCollection.window.showScan(scan);
+    else openPhysicalAddWindow(button, scan);
+  }
+}
+
+// END js/runtime/physical-scans.js
 
 // BEGIN js/runtime/physical-collection.js
 
@@ -77636,6 +77975,8 @@ function hidePhysicalCollectionPage() {
 
 // The page follows the address: Back closes it, Forward or a reload at its address opens it.
 function syncPhysicalCollectionPageWithAddress() {
+  if (window.location.hash === PHYSICAL_SCANNER_HASH) { openPhysicalScanner(); return; }
+  endPhysicalScanner();
   if (window.location.hash === PHYSICAL_COLLECTION_HASH) showPhysicalCollectionPage();
   else hidePhysicalCollectionPage();
 }
@@ -77672,8 +78013,8 @@ function buildPhysicalEditionRowHtml(edition, mode) {
     + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title" data-hover-label>${escapeHtml(title)}</span>`
     + `<span class="utility-list-item-meta" data-hover-label>${escapeHtml(detail)}</span></span>`
     + physicalDiscogsLinkHtml('release', edition.release_id, 'this edition')
-    + mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
-    + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list') + '</div>';
+    + (mode === 'compare' ? '' : mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
+    + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list')) + '</div>';
 }
 
 function renderPhysicalWindowEditions(message = '') {
@@ -77724,21 +78065,42 @@ function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
   return opened;
 }
 
-function openPhysicalAddWindow(anchor) {
+// `scan`: an entry of the scanned list to search for. With nothing typed the window shows that list.
+function openPhysicalAddWindow(anchor, scan = null) {
   const opened = openPhysicalWindow({
     title: 'Add record', anchor, mode: 'search',
     bodyHtml: '<form class="physical-window-fields" data-physical-search-form><div class="physical-window-search"><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
-      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan barcode', attributes: { 'data-physical-scan': '1' } })}</div>`
-      + `<div class="barcode-scan" data-barcode-scan hidden></div><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
-      + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
+      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off">${ButtonComponent.renderButton({ label: 'Scan', attributes: { 'data-physical-scan': '1' } })}</div>`
+      + `<div class="physical-scan-choices" data-physical-scan-choices hidden></div><p class="physical-scan-message" data-physical-scan-message role="status"></p><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
+      + '<div class="physical-edition-list" data-physical-editions role="list" hidden></div><div class="physical-edition-list" data-physical-scans role="list" hidden></div>',
   });
+  const own = physicalCollection.window;
   const field = opened.body.querySelector('input[name="q"]');
   const chosen = { format: '', country: '', year: '' };
   let timer = null;
   let searched = '';
+  // Either the editions of what was typed, or the scanned list.
+  const showSearch = (searching) => {
+    own.list.hidden = !searching;
+    opened.body.querySelector('[data-physical-filters]').hidden = !searching;
+    const scans = opened.body.querySelector('.physical-edition-list:not([data-physical-editions])');
+    scans.toggleAttribute('data-physical-scans', !searching);
+    scans.hidden = searching || !physicalScans.items.length;
+    if (!searching) { renderPhysicalScans(); followPhysicalScans(); }
+  };
+  own.showScan = (entry) => {
+    clearTimeout(timer);
+    field.value = entry.query;
+    own.scan = entry;
+    own.editions = entry.editions;
+    showSearch(true);
+    renderPhysicalWindowEditions(entry.searched ? '' : 'Discogs did not answer. Try again in a minute.');
+  };
   const search = async () => {
     clearTimeout(timer);
     const text = field.value.trim();
+    if (own.scan && text !== own.scan.query) own.scan = null;
+    showSearch(Boolean(text));
     if (!text) return;
     if (text !== searched) Object.assign(chosen, { format: '', country: '', year: '' });
     const unfiltered = !chosen.format && !chosen.country && !chosen.year;
@@ -77759,15 +78121,19 @@ function openPhysicalAddWindow(anchor) {
     search();
   });
   opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
-  let stopScan = null;
   opened.body.querySelector('[data-physical-scan]').addEventListener('click', () => {
-    stopScan?.();
-    stopScan = startBarcodeScan(opened.body.querySelector('[data-barcode-scan]'), (digits) => { field.value = digits; search(); });
+    if (usesMobilePageLayout()) openPhysicalScanner();
+    else showPhysicalScanChoices(opened.body.querySelector('[data-physical-scan-choices]'));
   });
   field.addEventListener('input', () => {
     clearTimeout(timer);
     if (field.value.trim().length >= 3) timer = setTimeout(search, PHYSICAL_SEARCH_DELAY_MS);
+    else if (!field.value.trim()) search();
   });
+  physicalScanMessage('');
+  showSearch(false);
+  if (scan) own.showScan(scan);
+  showPhysicalScans();
 }
 
 function openPhysicalAlbumWindow(album, anchor) {
@@ -77999,7 +78365,12 @@ function handlePhysicalCollectionClick(event) {
     const card = element.closest('.physical-card');
     const item = physicalCollection.items[number(card, 'data-physical-card')];
     if (item) openPhysicalRecordWindow(item, card);
-  } else if ((element = pick('data-physical-own'))) addPhysicalCopy(number(element, 'data-physical-own'));
+  } else if ((element = pick('data-physical-scan-action'))) handlePhysicalScanAction(element);
+  else if ((element = pick('data-physical-own'))) {
+    const scan = physicalCollection.window?.scan;
+    if (scan) choosePhysicalScanEdition(scan, number(element, 'data-physical-own'));
+    else addPhysicalCopy(number(element, 'data-physical-own'));
+  }
   else if ((element = pick('data-physical-want'))) togglePhysicalWant(number(element, 'data-physical-want'));
   else if ((element = pick('data-physical-remove'))) removePhysicalCopy(number(element, 'data-physical-remove'));
   else if ((element = pick('data-physical-move'))) {
@@ -78015,8 +78386,12 @@ function handlePhysicalCollectionClick(event) {
 // On the window, ahead of the gallery's own card menu.
 window.addEventListener('contextmenu', showPhysicalCardMenu, true);
 window.addEventListener('popstate', syncPhysicalCollectionPageWithAddress);
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncPhysicalCollectionPageWithAddress, { once: true });
-else syncPhysicalCollectionPageWithAddress();
+function startPhysicalCollectionFromAddress() {
+  openPhysicalScannerFromAddress();
+  syncPhysicalCollectionPageWithAddress();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startPhysicalCollectionFromAddress, { once: true });
+else startPhysicalCollectionFromAddress();
 
 // END js/runtime/physical-collection.js
 

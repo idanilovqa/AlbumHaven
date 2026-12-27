@@ -98,15 +98,35 @@
 /* On a phone the header is not shown, so the album action joins the cover's buttons; elsewhere it stays out of them. */
 :root .physical-album-action--phone { display: none; }
 @media (max-width: 900px) { :root .physical-album-action--phone { display: inline-flex; } }
-/* Add record: the search field with its Scan barcode button, and the camera view while scanning. */
+/* Add record: the search field with its Scan button, and on a computer the ways to scan. */
 .physical-window-search { display: flex; gap: 8px; align-items: center; }
 .physical-window-search .physical-window-input { flex: 1 1 auto; min-width: 0; width: auto; }
 .physical-window-search .ui-button { flex: 0 0 auto; }
-.barcode-scan { display: flex; flex-direction: column; gap: 8px; }
-.barcode-scan[hidden] { display: none; }
-.barcode-scan__video { width: 100%; max-height: 40vh; border-radius: 8px; background: #000; object-fit: cover; }
-.barcode-scan__status { margin: 0; color: var(--muted); font-size: 0.85rem; }
-.barcode-scan__actions { display: flex; gap: 8px; justify-content: flex-end; }
+.physical-window-filters[hidden], .physical-edition-list[hidden], .physical-scan-choices[hidden], .physical-scanner [hidden] { display: none; }
+.physical-scan-choices { display: flex; gap: 14px; align-items: center; }
+.physical-scan-code { flex: 0 0 auto; width: 132px; height: 132px; border-radius: 8px; background: #fff; color: #000; font-size: 0.8rem; overflow: hidden; }
+.physical-scan-code svg { display: block; width: 100%; height: 100%; }
+.physical-scan-choices__side { display: flex; flex: 1 1 auto; flex-direction: column; gap: 8px; align-items: flex-start; min-width: 0; }
+.physical-scan-choices__side p, .physical-scan-message, .physical-scanner__message { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.physical-scan-message:empty, .physical-scanner__message:empty { display: none; }
+/* The scanned list: an edition row with what the entry still needs. */
+.physical-scan-row .ui-button { flex: 0 0 auto; }
+.physical-scan-row .is-success { color: var(--success); }
+.physical-scan-row .is-warning { color: var(--appearance-warning, #e0aa50); }
+:root[data-appearance-mode='light'] .physical-scan-row .is-warning { color: #946200; }
+.physical-compare { display: flex; flex-direction: column; gap: 10px; }
+.physical-compare__side > .utility-list-item-meta { padding: 0 6px; }
+/* What tells two editions apart is at the end of the line, so it is shown whole where one is picked. */
+:is(.physical-compare, .physical-choose) .physical-edition-row__text .utility-list-item-meta { white-space: normal; }
+/* The scanner covers the app down to the player; its lists open over it as bottom sheets. */
+.physical-scanner { position: fixed; inset: 0 0 var(--player-height); z-index: 118; display: flex; flex-direction: column; background: var(--panel-2); color: var(--text); outline: none; }
+.physical-scanner__bar { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 52px; padding: env(safe-area-inset-top) 10px 0 6px; }
+.physical-scanner__bar h2 { flex: 1 1 auto; margin: 0; font-size: 1.05rem; }
+.physical-scanner__view { position: relative; flex: 1 1 auto; min-height: 0; background: #000; }
+.physical-scanner__view video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.physical-scanner__hint { position: absolute; right: 16px; bottom: 14px; left: 16px; margin: 0; color: #fff; text-align: center; text-shadow: 0 1px 3px #000; }
+.physical-scanner__result { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
+.physical-scanner__actions { display: flex; justify-content: flex-end; gap: 8px; }
 /* The folder filter of the collection list. */
 .physical-collection-folder { width: 170px; }
 .physical-collection-folder[hidden] { display: none; }

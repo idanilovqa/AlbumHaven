@@ -519,6 +519,11 @@ export class TagEditorActions {
     await expect(this.tagEditor.yearInput).toHaveValue(expectedYear);
   }
 
+  async setAlbumRating(rating) {
+    await this.tagEditor.albumRatingInput.fill(String(rating));
+    await expect(this.tagEditor.albumRatingInput).toHaveValue(String(rating));
+  }
+
   async setAlbumType(albumType) {
     await this.tagEditor.albumTypeInput.fill(albumType);
     await expect(this.tagEditor.albumTypeInput).toHaveValue(albumType);

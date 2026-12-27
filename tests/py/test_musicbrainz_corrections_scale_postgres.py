@@ -10,7 +10,7 @@ import contextlib
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _kind_page, _touched_albums, library_writes_tags
-from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, _seed
+from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
 
 SMALL, PRODUCTION = 10, 15000
 # A few albums' rows, their indexes' neighbours and a page; never a table of the library.
@@ -26,10 +26,11 @@ _READS_SQL = """
 
 
 def _add_albums(setup_url, first, last):
-    """Albums ``first``..``last``, each with a track and its own release: albums 1-3 differ by an
-    edition suffix (waiting), every other by case (applied automatically)."""
+    """Albums ``first``..``last``, each with a track and its own release in a group of its own, as a library's albums
+    are (albums of one group are editions of each other): albums 1-3 differ by an edition suffix (waiting), every
+    other by case (applied automatically)."""
     with isolatedPostgres._connect(setup_url) as connection:
-        params = {"first": first, "last": last, "group": GROUP, "now": NOW}
+        params = {"first": first, "last": last, "now": NOW}
         connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)"
             " select artists.library_id, artists.id, 'scale::' || n, 'album ' || n, 1990, '{}'::jsonb"
@@ -43,15 +44,20 @@ def _add_albums(setup_url, first, last):
             " from generate_series(%(first)s::int, %(last)s::int) n"
             " join library.local_albums albums on albums.album_key = 'scale::' || n", params)
         connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+            " select md5('scale group' || n)::uuid, 'Album ' || n, %(now)s"
+            " from generate_series(%(first)s::int, %(last)s::int) n", params)
+        connection.execute(
             "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
-            " select md5('scale' || n)::uuid, %(group)s,"
+            " select md5('scale' || n)::uuid, md5('scale group' || n)::uuid,"
             "        case when n <= 3 then 'album ' || n || ' (Deluxe)' else 'Album ' || n end,"
             "        '[{\"name\": \"Amberline\", \"join_phrase\": \"\"}]'::jsonb, %(now)s"
             " from generate_series(%(first)s::int, %(last)s::int) n", params)
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
             " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
-            " select albums.library_id, albums.album_key, 'release', %(group)s, md5('scale' || n)::uuid, 4, %(now)s,"
+            " select albums.library_id, albums.album_key, 'release', md5('scale group' || n)::uuid, md5('scale' || n)::uuid,"
+            " 4, %(now)s,"
             # The matcher holds back on the first three albums' releases: their album title waits for approval.
             "        'order_exact', case when n <= 3 then 'cautious' end,"
             "        case when n <= 3 then array['bonus_extras'] end"
@@ -144,9 +150,6 @@ INTERACTIONS = (_refresh_after_one_edit, _totals, _first_page, _first_pages_of_e
 
 def test_corrections_read_only_changed_albums_and_one_page_at_production_album_count(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
-    with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-                           " values (%s, 'Scale', %s)", (GROUP, NOW))
 
     _add_albums(setup_url, 1, SMALL)
     small = {step.__name__: _rows_read(setup_url, step) for step in INTERACTIONS}
@@ -158,9 +161,6 @@ def test_corrections_read_only_changed_albums_and_one_page_at_production_album_c
 
 def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch):
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
-    with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-                           " values (%s, 'Scale', %s)", (GROUP, NOW))
     _add_albums(setup_url, 1, SMALL)
     repository = MusicBrainzCorrectionsPostgresRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))

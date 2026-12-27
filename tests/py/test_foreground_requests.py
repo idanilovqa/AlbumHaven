@@ -367,15 +367,52 @@ def test_long_sleeps_on_a_busy_computer_cost_a_scan_a_tenth_of_its_time_at_most(
     assert 0.05 < asleep[0] / (now[0] - 100.0) <= 0.1
 
 
-def test_giving_way_waits_for_no_request(monkeypatch):
-    """Inside a transaction: a request in flight could be waiting for that transaction's locks."""
-    slept = []
+def _scan_clock(monkeypatch, *, request_ends):
+    """A clock only waits and sleeps move; a request is in flight, and a wait for it ends after 10 ms or never."""
+    clock = {"now": 100.0, "waits": [], "sleeps": 0}
+
+    def wait(limit, stop=None):
+        clock["waits"].append(limit)
+        clock["now"] += 0.01 if request_ends else limit
+        return request_ends
+
+    def sleep(seconds):
+        clock["sleeps"] += 1
+        clock["now"] += seconds
+
     monkeypatch.setattr(foreground_requests, "_yielded", threading.local())
-    monkeypatch.setattr(foreground_requests, "sleep", slept.append)
-    monkeypatch.setattr(foreground_requests, "busy", lambda: pytest.fail("no look at the requests"))
+    monkeypatch.setattr(foreground_requests, "perf_counter", lambda: clock["now"])
+    monkeypatch.setattr(foreground_requests, "wait_until_idle", wait)
+    monkeypatch.setattr(foreground_requests, "sleep", sleep)
+    monkeypatch.setattr(foreground_requests, "busy", lambda: True)
+    return clock
+
+
+@pytest.mark.parametrize(("request_ends", "longest_share"), [(False, 0.11), (True, 0.52)])
+def test_giving_way_costs_a_scan_that_holds_locks_little(monkeypatch, request_ends, longest_share):
+    """A request in flight can be waiting for those locks: the scan must not wait for it at every step."""
+    clock = _scan_clock(monkeypatch, request_ends=request_ends)
     foreground_requests.give_way()
-    assert slept == [], "outside a scan nothing sleeps"
+    assert clock["waits"] == [], "outside a scan nothing waits"
+    worked = 0.0
     with foreground_requests.giving_the_interpreter_up():
-        foreground_requests.give_way()
-        foreground_requests.give_way()
-    assert slept == [foreground_requests.YIELD_SECONDS]
+        for _ in range(20000):
+            foreground_requests.give_way()
+            clock["now"] += 0.0005
+            worked += 0.0005
+    assert set(clock["waits"]) == {foreground_requests.GIVE_WAY_MAX_SECONDS}
+    passed = clock["now"] - 100.0
+    assert (passed - worked) / passed <= longest_share + 0.05
+    assert bool(clock["sleeps"]) is not request_ends
+
+
+def test_only_a_scans_loops_give_way(monkeypatch):
+    calls = []
+    monkeypatch.setattr(foreground_requests, "give_way", lambda: calls.append(True))
+    items = [1, 2, 3]
+    assert foreground_requests.giving_way(items) is items
+    with foreground_requests.giving_the_interpreter_up():
+        assert list(foreground_requests.giving_way(items)) == items
+        assert len(calls) == 3
+        with foreground_requests.foreground_request():
+            assert foreground_requests.giving_way(items) is items

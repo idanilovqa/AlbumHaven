@@ -158,18 +158,20 @@ _REQUEST_SQL = _active_library_cte() + """
     limit 1;
 """
 
-# Which requests are taken is one predicate or the other, never a nullable bind: its generic plan would read
-# every open request to start one.
-_ONE = "requests.id = %(request_id)s and "
+# Which requests are taken: how the statement opens, and their predicate. It is one or the other, never a nullable
+# bind: its generic plan would read every open request to start one. One request is named by the id that the same
+# transaction just read in the active library, so that library is not read again.
+_ONE = ("with picked as (", "where requests.id = %(request_id)s")
+_ALL = (_active_library_cte() + ", picked as (",
+        "join active_library on active_library.library_id = requests.library_id where true")
 
 
-def _start_sql(which: str) -> str:
+def _start_sql(which: tuple[str, str]) -> str:
     """Puts requests in one batch (one notification card)."""
-    return _active_library_cte() + """
-    , picked as (
+    opening, chosen = which
+    return opening + """
       select requests.id, requests.library_id from ops.musicbrainz_lookup_requests requests
-      join active_library on active_library.library_id = requests.library_id
-      where """ + which + """requests.state = 'queued'
+      """ + chosen + """ and requests.state = 'queued'
       for update of requests skip locked
     ), batch as (
       insert into ops.musicbrainz_lookup_batches (library_id, started_at)
@@ -187,18 +189,17 @@ def _start_sql(which: str) -> str:
 """
 
 
-def _give_jobs_sql(which: str) -> str:
+def _give_jobs_sql(which: tuple[str, str]) -> str:
     """Each distinct artist job of the started requests without one is queued at manual priority, or an active
     one is raised to it and, if still waiting, moved forward. A job already retrying keeps its backoff. A job
     already running read the artist and its albums before the request: the request waits for it to end and
     then gets a job of its own."""
-    return _active_library_cte() + """
-    , picked as (
+    opening, chosen = which
+    return opening + """
       select requests.id, requests.library_id, requests.local_artist_id,
              """ + _JOB_KIND_SQL % "requests.target_kind" + """ as job_kind
       from ops.musicbrainz_lookup_requests requests
-      join active_library on active_library.library_id = requests.library_id
-      where """ + which + """requests.state = 'running' and requests.job_id is null
+      """ + chosen + """ and requests.state = 'running' and requests.job_id is null
       for update of requests skip locked
     ), jobs as (
       insert into ops.metadata_enrichment_jobs (
@@ -230,7 +231,7 @@ def _give_jobs_sql(which: str) -> str:
 _START_ONE_SQL, _GIVE_ONE_JOB_SQL = _start_sql(_ONE), _give_jobs_sql(_ONE)
 # A lookup is started in the transaction that asks for it, so one still waiting is from the version that
 # started them an hour later: all of those run once, as one batch.
-_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL = _start_sql(""), _give_jobs_sql("")
+_START_LEFT_WAITING_SQL, _GIVE_JOBS_SQL = _start_sql(_ALL), _give_jobs_sql(_ALL)
 # Takes a running request from its job: the next one it is given is that job again only while it has not begun.
 _LOOK_AGAIN_SQL = """
     update ops.musicbrainz_lookup_requests set job_id = null, started_at = %(now)s

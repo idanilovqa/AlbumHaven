@@ -98,13 +98,12 @@ _ALBUM_ARTIST_SQL = _active_library_cte() + """
 """
 
 # The actor may review this album's library's metadata matches (``albums`` is the album row).
+# ``active_library`` is ``_active_library_cte(owner=True)``: its owner is the bootstrap owner, read once.
 ALBUM_REVIEWER_SQL = """
     join app.accounts actor
       on actor.id = %(actor_account_id)s and actor.is_active is true and actor.disabled_at is null
     where (
-      exists (
-        select 1 from app.bootstrap_owners bootstrap
-        where bootstrap.account_id = actor.id and bootstrap.owner_key = 'local-bootstrap-owner')
+      actor.id = active_library.owner_account_id
       or exists (
         select 1 from app.capabilities capability
         where capability.account_id = actor.id
@@ -113,7 +112,7 @@ ALBUM_REVIEWER_SQL = """
     )
 """
 
-_TARGET_SQL = _active_library_cte() + """
+_TARGET_SQL = _active_library_cte(owner=True) + """
     select albums.library_id, albums.album_key, albums.artist_id as local_artist_id,
            artists.name as local_artist_name, matches.state as match_state,
            exists (

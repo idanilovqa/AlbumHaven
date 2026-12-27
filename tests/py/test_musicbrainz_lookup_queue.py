@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
-from music_app.services.musicbrainz_lookup_queue_postgres import MANUAL_LOOKUP_PRIORITY
+from music_app.services.musicbrainz_lookup_queue_postgres import MANUAL_LOOKUP_PRIORITY, start_album_lookup
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc)
@@ -97,3 +97,36 @@ def test_a_manual_only_album_claim_never_sweeps_the_library():
 
     processor.process_next(worker_id="w")
     assert (repository.claims[-1], repository.enqueued) == (None, 1)
+
+
+class Rows:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class Connection:
+    """Answers the request with a new row, as the database does, and keeps every statement."""
+
+    def __init__(self, state):
+        self.state, self.statements = state, []
+
+    def execute(self, sql, params):
+        assert sql % {name: "null" for name in params}, "each statement binds what it names"
+        self.statements.append(sql)
+        return Rows({"id": 7, "state": self.state, "batch_id": 3})
+
+
+def test_a_lookup_reads_the_active_library_once():
+    """The statements after the first name the request by its id: they read neither the owner nor the library again."""
+    for state in ("queued", "running"):
+        connection = Connection(state)
+
+        start_album_lookup(connection, album_key="album", actor_account_id=None, observed_at=NOW)
+
+        assert len(connection.statements) == 3
+        assert ["app.bootstrap_owners" in sql for sql in connection.statements] == [True, False, False]
+        assert all("requests.id = %(request_id)s" in sql or "where id = %(request_id)s" in sql
+                   for sql in connection.statements[1:])

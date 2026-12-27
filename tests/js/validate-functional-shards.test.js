@@ -38,7 +38,7 @@ function withPlanLanes(contract) {
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 168],
   ['cover-providers', 75],
-  ['metadata-mutations', 90],
+  ['metadata-mutations', 92],
   ['playback-utilities', 133],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 466 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 468 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 466 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 466);
+  assert.equal(cases.length, 468);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -643,8 +643,8 @@ validatorTest('shard runner reuses one prepared fixture across three metadata wa
   const checkpointCalls = calls.filter((call) => call.args[0].endsWith('functional-golden-image.py'));
     const playwrightCalls = calls.filter(isTestInvocation);
     const mediaCalls = calls.filter((call) => call.args[0].endsWith('restore-functional-media.cjs'));
-  const invocationCount = 88;
-  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 90);
+  const invocationCount = 90;
+  assert.equal(shard.invocations.flatMap((invocation) => invocation.cases).length, 92);
     // The build, the started image's playback caches and freeze, a restore before every invocation, the started
     // image's restore and its cache check, the final restore, and the verify.
     assert.equal(checkpointCalls.length, invocationCount + 7);
@@ -883,7 +883,7 @@ validatorTest('metadata shard uses one fixture setup with three effect-compatibl
     assert.ok(globalMutations.length <= 1);
     for (const ownedCase of cases) waveByCase.set(ownedCase.case, wave.wave);
   }
-  assert.equal(waveByCase.size, 90);
+  assert.equal(waveByCase.size, 92);
   for (const caseName of [
     'FTC-TAGS-009 restores tracks from distinct temporary albums without duplicate cards',
     'FTC-TAGS-010 keeps an album-only edit sparse and retains its optimistic split',
@@ -1281,13 +1281,22 @@ validatorTest('read-only shard cases reuse one prepared fixture and restore once
   const validator = loadValidator();
   const matrix = readJson(path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json'));
   const matrixByCase = new Map(matrix.map((row) => [row.case, row]));
-  const sourceShard = planLanes()[0];
-  const readOnlyCases = sourceShard.invocations
+  // The readers of the started image, by the runner's own rule (startsSettled): a first-start case and a case
+  // with a fixture of its own read another image, whichever lane a plan puts first.
+  const firstStartCases = validator.loadFirstStartCases();
+  const startsOnStartedImage = (lane, invocation, ownedCase) => validator.executionWavesForShard(
+    { ...lane, invocations: [{ config: invocation.config, project: invocation.project, workers: 1, cases: [ownedCase] }] },
+    matrix, new Set(),
+  ).flatMap((wave) => wave.invocations).every((planned) => validator.startsSettled(planned, firstStartCases));
+  const startedReaders = (lane) => lane.invocations
     .flatMap((invocation) => invocation.cases.map((ownedCase) => ({ invocation, ownedCase })))
-    .filter(({ ownedCase }) => {
+    .filter(({ invocation, ownedCase }) => {
       const row = matrixByCase.get(ownedCase.case);
-      return row.setupScope === 'suite' && row.stateMode === 'read-only';
-    })
+      return row.setupScope === 'suite' && row.stateMode === 'read-only'
+        && startsOnStartedImage(lane, invocation, ownedCase);
+    });
+  const sourceShard = planLanes().find((lane) => startedReaders(lane).length);
+  const readOnlyCases = startedReaders(sourceShard)
     // Two readers that share one invocation: the same config, project and app environment.
     .filter(({ invocation, ownedCase }, _, readers) => (
       invocation === readers[0].invocation

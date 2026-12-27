@@ -31,6 +31,18 @@ def test_album_details_read_the_release_decision_and_the_loose_tracks_rule_once(
     assert statement.count("decision.decision_source = 'automatic'") == 1
 
 
+def test_an_album_of_loose_tracks_alone_shows_no_release_no_pages_and_none_of_its_series():
+    """Each column that comes from the album's decision reads its scope from the statement's one decision read."""
+    scoped = {
+        "_ALBUM_RELEASE_COLUMN": "where decision.state <> 'unresolved' and not decision.out_of_scope)",
+        "_ALBUM_PAGES_COLUMN": "left join album_decision decision on not decision.out_of_scope",
+        "_ALBUM_SERIES_COLUMN": "and not exists (select 1 from album_decision decision where decision.out_of_scope))",
+    }
+    for column, condition in scoped.items():
+        assert condition in " ".join(getattr(browse, column).split()), column
+    assert "from library.local_album_musicbrainz_series membership" in browse._ALBUM_SERIES_COLUMN
+
+
 def test_one_setting_keeps_the_plans_of_both_large_statements(monkeypatch):
     """Postgres plans them longer than it runs them. The setting ends with the page's transaction: no second one, and
     none to take it back."""

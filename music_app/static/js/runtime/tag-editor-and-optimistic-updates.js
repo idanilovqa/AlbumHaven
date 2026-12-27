@@ -3328,7 +3328,9 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
   list.albumTrackSearchHighlightRender = render;
   if (!query) return;
   const rows = Array.isArray(album?.track_rows) ? album.track_rows : [];
-  const texts = [...(tracks || []), ...rows].flatMap((track) => [track?.title, track?.secondary_artist]);
+  // Every text a row can show: the tag title and credit line, and a correction shown in their place.
+  const texts = [...(tracks || []), ...rows].flatMap((track) => [
+    track?.title, track?.secondary_artist, track?.display_title, track?.display_artist]);
   void requestSearchHighlights(texts).then((answered) => {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
@@ -3518,7 +3520,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
         : fallbackTrackSecondaryArtist(track, album);
-      const secondaryArtist = taggedSecondary && track.display_artist ? String(track.display_artist) : taggedSecondary;
+      // The server's row already holds a corrected artist's line and its names; only a track without that row
+      // shows the corrected artist itself.
+      const secondaryArtist = !trackRow && taggedSecondary && track.display_artist
+        ? String(track.display_artist) : taggedSecondary;
       return {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),

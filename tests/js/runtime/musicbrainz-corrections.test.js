@@ -2152,3 +2152,122 @@ test('no stylesheet reaches every element after a sibling', () => {
   });
   assert.deepEqual(broad, []);
 });
+
+test('the queue opens with its first screen\'s kinds: a kind below it reads its first page once, when its place comes into view', async () => {
+  const spacing = { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [{ ...CASE_ROW, kind: 'spacing' }] }], next_after: null };
+  const opened = { section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: [{ kind: 'case', albums: 1, rows: 1 }, { kind: 'spacing', albums: 1, rows: 1 }], pages: FIRST_PAGES.applied } } };
+  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
+    'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200, body: spacing } });
+  const watched = [];
+  context.IntersectionObserver = class {
+    constructor(seen) { this.seen = seen; watched.push(this); this.places = []; }
+    observe(place) { this.places.push(place); }
+    unobserve(place) { this.places = this.places.filter((entry) => entry !== place); }
+    disconnect() { this.places = []; }
+  };
+  const place = (kind) => ({ getAttribute: () => kind });
+  const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: (selector) => {
+    const kind = selector.match(/^\[data-edits-queue-kind-body="(\w+)"\]$/)?.[1];
+    return kind ? place(kind) : null;
+  } };
+  detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  context.installEditsQueueSelection = () => {};
+
+  await context.loadUtilityEditsQueue(true);
+
+  assert.equal(JSON.stringify(requests.map(([, url]) => url)), JSON.stringify([QUEUE_URL, '/api/musicbrainz/lookups']), 'nothing is read for a kind below the screen');
+  assert.match(text(detail.innerHTML), /Spacing only 1 album, 1 change/, 'its heading and counts show at once');
+  const watch = watched.at(-1);
+  assert.deepEqual(watch.places.map((entry) => entry.getAttribute()), ['spacing'], 'only the unread open kind is watched');
+
+  const [entry] = watch.places;
+  watch.seen([{ isIntersecting: false, target: entry }], watch);
+  assert.equal(requests.length, 2, 'not yet in view');
+  watch.seen([{ isIntersecting: true, target: entry }], watch);
+  watch.seen([{ isIntersecting: true, target: entry }], watch);
+  await vm.runInContext("editsQueue.pageReads.get('applied:spacing')", context);
+  assert.equal(JSON.stringify(requests.slice(2).map(([, url]) => url)),
+    JSON.stringify(['/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50']), 'read once');
+  assert.match(text(detail.innerHTML), /The Sample/);
+  assert.equal(watched.at(-1).places.length, 0, 'nothing is left to watch');
+});
+
+test('the flat view lists every kind: the kinds the opening left out are read in turn, one at a time', async () => {
+  const page = (key) => ({ albums: [{ ...ALBUM, album_key: key, album_title: `Album ${key}`, rows: [{ ...CASE_ROW, kind: key }] }], next_after: null });
+  const opened = { section: 'all', write_count: 7, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
+    applied: { kinds: ['case', 'spacing', 'accents'].map((kind) => ({ kind, albums: 1, rows: 1 })), pages: FIRST_PAGES.applied } } };
+  const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
+    'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200, body: page('spacing') },
+    'GET /api/musicbrainz/corrections/edits/accents?section=applied&limit=50': { status: 200, body: page('accents') } });
+  const tables = { querySelectorAll: () => [], addEventListener() {}, querySelector: () => null };
+  detail.querySelector = (selector) => (selector === '.edits-queue-tables' ? tables : null);
+  context.installEditsQueueSelection = () => {};
+  vm.runInContext("editsQueue.view = 'flat'", context);
+
+  await context.loadUtilityEditsQueue(true);
+  for (let turn = 0; turn < 30; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(JSON.stringify(requests.slice(2).map(([, url]) => url)), JSON.stringify([
+    '/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50',
+    '/api/musicbrainz/corrections/edits/accents?section=applied&limit=50']));
+  assert.match(text(detail.innerHTML), /Album spacing/);
+  assert.match(text(detail.innerHTML), /Album accents/);
+});
+
+test('bounded interaction: a kind coming into view reads its first page once and draws only its own place, however many rows the queue lists', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const intoView = async (listedRows) => {
+    const counter = createInteractionCounter();
+    const rows = Array.from({ length: listedRows }, (_unused, index) => ({ ...CASE_ROW, track_number: index + 1,
+      current_value: `song ${index}`, proposed_value: `Song ${index}` }));
+    const opened = { section: 'all', write_count: listedRows, settings: APPLIED.settings, sections: { review: { kinds: [], pages: {} },
+      applied: { kinds: [{ kind: 'case', albums: 1, rows: listedRows }, { kind: 'spacing', albums: 1, rows: 1 }],
+        pages: { case: { albums: [{ ...ALBUM, rows }], next_after: null } } } } };
+    const { context, detail, requests } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: opened },
+      'GET /api/musicbrainz/corrections/edits/spacing?section=applied&limit=50': { status: 200,
+        body: { albums: [{ ...ALBUM, album_key: 'sample', album_title: 'The Sample', rows: [{ ...CASE_ROW, kind: 'spacing' }] }], next_after: null } } });
+    // The shared virtualized list mounts the rows; here it only keeps the place and takes the rows it is given.
+    const lists = [];
+    context.window.ProblematicFilesVirtualList = { visibleBottom: () => 900, keepRoomBelow() {},
+      keepPlaceBelow: (_node, change) => change(),
+      create: () => { const list = { render: (items) => { list.items = items; }, dispose() {}, reveal() {} }; lists.push(list); return list; } };
+    const watched = [];
+    context.IntersectionObserver = class {
+      constructor(seen) { this.seen = seen; this.places = []; watched.push(this); }
+      observe(place) { this.places.push(place); counter.count('observers'); }
+      unobserve() {}
+      disconnect() {}
+    };
+    const slot = { closest: () => ({}), set outerHTML(markup) { counter.count('domMutations'); counter.count('markupBytes', markup.length); } };
+    const place = { getAttribute: () => 'spacing' };
+    const tables = { querySelectorAll: () => [], addEventListener() {},
+      querySelector: (selector) => { counter.count('domQueries'); return selector.includes('kind-body="spacing"') ? place : null; } };
+    let drawn = '';
+    Object.defineProperty(detail, 'innerHTML', { get: () => drawn,
+      set: (markup) => { drawn = markup; counter.count('renderCommits'); counter.count('markupBytes', markup.length); } });
+    detail.querySelector = (selector) => {
+      counter.count('domQueries');
+      if (selector === '.edits-queue-tables') return tables;
+      return selector.includes('kind-body="spacing"') ? slot : null;
+    };
+    context.installEditsQueueSelection = () => {};
+    await context.loadUtilityEditsQueue(true);
+    const sent = requests.length;
+    const measured = await counter.measure(async () => {
+      watched.at(-1).seen([{ isIntersecting: true, target: place }], watched.at(-1));
+      await vm.runInContext("editsQueue.pageReads.get('applied:spacing')", context);
+      counter.count('requests', requests.length - sent);
+    });
+    assert.equal(requests.at(-1)[1], '/api/musicbrainz/corrections/edits/spacing?section=applied&limit=50');
+    return measured;
+  };
+  await measureScalePair({
+    id: 'js:runtime/musicbrainz-corrections.js#watchEditsQueueUnreadKinds',
+    small: 1,
+    large: 500,
+    run: intoView,
+    budgets: { requests: 1, renderCommits: 0, domMutations: 1, domQueries: 3, markupBytes: 1700 },
+    growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
+  });
+});

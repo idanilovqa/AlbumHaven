@@ -442,7 +442,8 @@ def _search_highlight_chars(text: str) -> list[tuple[str, tuple[int, int]]]:
             clusters.append((char, index, index + 1))
     chars: list[tuple[str, tuple[int, int]]] = []
     for cluster, start, end in clusters:
-        composed = unicodedata.normalize("NFC", cluster).casefold()
+        # Latin accents fold as search folds them (search_term_matches_field): "reconfort" marks "Réconfort".
+        composed = _fold_search_accents(unicodedata.normalize("NFC", cluster)) if cluster.strip() else cluster
         chars.extend((char, (start, end)) for char in composed if not _SEARCH_PUNCT_RE.fullmatch(char))
     return chars
 
@@ -468,7 +469,7 @@ def search_match_ranges(query: str, text: str) -> list[list[int]]:
     compact_text = "".join(char for char, _ in chars)
     ranges: list[tuple[int, int]] = []
     for term in split_search_terms(str(query or "")):
-        compact_term = compact_search_key(term)
+        compact_term = compact_search_key(fold_search_accents(term))
         found = compact_text.find(compact_term) if compact_term else -1
         while found >= 0:
             ranges.append((chars[found][1][0], chars[found + len(compact_term) - 1][1][1]))

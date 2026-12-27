@@ -3006,12 +3006,12 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.track_transliteration import apply_track_transliterations
 
         detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
-            _attach_album_detail_track_rows(
+            _apply_corrected_track_credits(_attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            ))), musicbrainz.get("credit_galleries")), track_sections),
+            ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
@@ -11679,8 +11679,10 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
-# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
-# the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
+# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
+# matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
+# tracks, by its key; whole between guest markers, "/" and ";", and split at "&" and "," as well), keyed as
+# local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
       select jsonb_object_agg(artists.artist_key, artists.name)
       from (select array(
@@ -11691,6 +11693,14 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
               where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+              union
+              select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
+              from library.local_tracks corrected
+              -- Each name, whole and at "&" and ",": a release joins two guests with them, and a band may hold one.
+              cross join lateral unnest(array['\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*',
+                                             '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
+              cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
+              where corrected.album_id = album.id and corrected.corrected_artist is not null
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -11795,7 +11805,9 @@ _ALBUM_SERIES_COLUMN = """(
                'ordering_number', membership.ordering_number)
              order by lower(membership.series_name), membership.series_mbid)
       from library.local_album_musicbrainz_series membership
-      where membership.library_id = album.library_id and membership.album_key = album.album_key)"""
+      where membership.library_id = album.library_id and membership.album_key = album.album_key
+        -- An album of loose tracks alone shows no release, so none of its release's series either.
+        and not exists (select 1 from album_decision decision where decision.out_of_scope))"""
 
 
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
@@ -12192,6 +12204,56 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
         if band and band.casefold() not in {str(name or "").strip().casefold()
                                             for name in (row.get("artist"), album.get("artist"))}:
             row["cover_of_artist"] = band
+    return album
+
+
+_GUEST_JOIN = re.compile(r"\b(?:feat|featuring|ft|with)\b", re.IGNORECASE)
+
+
+def _release_credit_parts(credit: list[dict[str, object]], album: Mapping[str, object]) -> list[dict[str, str]]:
+    """A release track's artist credit as the parts of a credit line: each credited name a part of its own, joined
+    as the release joins them ("&", ","). The album's own artist leading the credit is not repeated: what follows a
+    guest marker after it reads "feat. …"."""
+    from music_app.services.musicbrainz_release_identity import collapsed_credit
+
+    owner = local_inventory_identity_key(album.get("album_artist") or album.get("artist") or "")
+    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""))
+             for part in collapsed_credit(credit)]
+    names = [(name, join) for name, join in names if name]
+    lead = ""
+    while len(names) > 1 and owner and local_inventory_identity_key(names[0][0]) == owner:
+        lead = "feat. " if _GUEST_JOIN.search(names.pop(0)[1]) else ""
+    return [{**({"lead": lead} if index == 0 and lead else {}), "name": name,
+             "join": join if index + 1 < len(names) else ""} for index, (name, join) in enumerate(names)]
+
+
+def _apply_corrected_track_credits(album: dict[str, object] | None,
+                                   media: object = None) -> dict[str, object] | None:
+    """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist: a
+    guest the correction adds shows as "feat. …" under the title though the tag names the album artist alone, and
+    each name is a part of its own to link. The names are the matched release's own list for that credit (``media``,
+    read with the album's detail), so two guests joined by "&" or "," are two names; a corrected artist no release
+    track credits is split as a tag of the same text would be. Track rows only; the tags stay."""
+    from music_app.services.musicbrainz_release_identity import credit_text
+    from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
+
+    corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
+                 if isinstance(track, Mapping) and track.get("display_artist")}
+    if not corrected:
+        return album
+    credits = {credit_text(track["artist_credit"]): track["artist_credit"]
+               for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
+               for track in medium.get("tracks") or []
+               if isinstance(track, Mapping) and isinstance(track.get("artist_credit"), list)}
+    for row in album.get("track_rows") or []:
+        track = corrected.get(str(row.get("path") or ""))
+        if track is None:
+            continue
+        credit = credits.get(str(track["display_artist"]))
+        parts = _release_credit_parts(credit, album) if credit else _track_row_display_values(
+            {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
+        row["secondary_artist"] = secondary_credit_text(parts)
+        row["secondary_credit"] = parts or None
     return album
 
 

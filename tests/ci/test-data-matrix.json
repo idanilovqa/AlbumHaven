@@ -77654,6 +77654,159 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 1440 px every label in the Album Details header has the \"Album\" label's size, \"…\" included",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-labels-one-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 1440 px the rest opens under \"…\", as wide as its labels, inside its dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-rest-anchored-at-more"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px every label in the Album Details header has the \"Album\" label's size, \"…\" included",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-labels-one-size"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px the rest opens under \"…\", as wide as its labels, inside its dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-rest-anchored-at-more"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a list near the dialog's right edge opens its rest leftwards, right edges together",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-rest-stays-inside-dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "hover and keyboard focus reveal the rest; leaving closes it; a press keeps it open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-rest-hover-focus-press"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a press outside and Escape close the open rest at once, and Escape leaves the dialog open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-rest-closes-at-once",
+      "escape-closes-rest-before-dialog"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 1440 px the year and the type, edition, genre and \"…\" labels share one centre and one height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-labels-one-centre",
+      "edition-label-secondary-look"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "at 390 px the year and the type, edition, genre and \"…\" labels share one centre and one height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-labels-one-centre",
+      "edition-label-secondary-look"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "labels that wrap to a second line keep one height, and one centre on each line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-labels-one-centre"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/musicbrainzLookups.spec.js",
     "case": "F1: the album menu ends after its longest item, every item on its own row, in full MusicBrainz wording",
     "profile": null,
@@ -87469,6 +87622,51 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a second artbox with three covers shows its own stack beside the album cover stack"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "the Discogs mark under the cover is turned white with no appearance mode set",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "discogs-mark-visible-on-dark"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "the Discogs mark under the cover is turned white with dark appearance mode set",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "discogs-mark-visible-on-dark"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "the Discogs mark under the cover is left dark with light appearance mode set",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "discogs-mark-dark-on-light"
     ],
     "ownerApproval": "approved"
   },
@@ -123824,6 +124022,280 @@
             "ops": [
               "insert",
               "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+    "case": "FTC-MBID-037 a search marks the Album Details row that shows a corrected title, typed with and without its accents",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "corrected-title-search-match",
+    "databaseScenarios": [
+      "album-details:owned-release-and-track-corrections-one-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "corrected-title-row-marked-by-search",
+      "corrected-artist-guest-line-names-linked"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:corrected-title-search-match"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group corrected-title-search-match): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeCorrectedTrackValuesFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/correctedTrackValuesFixture.js removeCorrectedTrackValuesFixture"
+      },
+      "integrity": "Album Details shows the seeded corrected title and credit lines; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
+      },
+      "evidence": [
+        "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+        "tests/e2e/helpers/correctedTrackValuesFixture.js",
+        "music_app/services/musicbrainz_correction_display.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the shown rows are traced to shown_rows_column_sql only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_album_musicbrainz_correction_rows",
+            "key": {
+              "current_value": "corrected-values-fixture:<n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "album_id": "<the seeded album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+    "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "corrected-artist-guest-line",
+    "databaseScenarios": [
+      "album-details:owned-release-and-track-corrections-one-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "corrected-title-row-marked-by-search",
+      "corrected-artist-guest-line-names-linked"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:corrected-artist-guest-line"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-26",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group corrected-artist-guest-line): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 release group, 1 release and 1 album decision, 3 correction rows of that album, and sets its tracks' corrected_title and corrected_artist (tests/e2e/helpers/correctedTrackValuesFixture.js seedCorrectedTrackValuesFixture), removed in the case's finally"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the Corrected Values Fixture release group, release and decision, three correction rows of that album (current_value corrected-values-fixture:<n>) and that album's tracks' corrected_title and corrected_artist"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeCorrectedTrackValuesFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/correctedTrackValuesFixture.js removeCorrectedTrackValuesFixture"
+      },
+      "integrity": "Album Details shows the seeded corrected title and credit lines; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds a MusicBrainz release decision and applied corrections of three tracks, which Album Details and its search highlight read"
+      },
+      "evidence": [
+        "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+        "tests/e2e/helpers/correctedTrackValuesFixture.js",
+        "music_app/services/musicbrainz_correction_display.py"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the shown rows are traced to shown_rows_column_sql only; the in-process Album Details caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_album_musicbrainz_correction_rows",
+            "key": {
+              "current_value": "corrected-values-fixture:<n>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_tracks",
+            "key": {
+              "album_id": "<the seeded album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "title": "Corrected Values Fixture <album>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_group_mbid": "<seeded release group>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/correctedTrackValuesFixture.js",
+            "ops": [
+              "insert",
               "delete"
             ],
             "shared": false,

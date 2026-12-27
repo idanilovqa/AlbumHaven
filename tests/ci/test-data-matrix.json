@@ -124766,7 +124766,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
-    "case": "FTC-GENRE-PILLS-001 on a desktop cards show only the whole genre pills their line holds, and Album Details shows four, then \"…\" opening the rest over the page",
+    "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows four, then \"…\" opening the rest over the page",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -124779,7 +124779,7 @@
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "genre-pills-compact-four-then-more",
+      "genre-pills-card-count-details-four-then-more",
       "genre-pills-overlay-moves-nothing",
       "genre-row-keeps-card-height",
       "classed-tags-only-as-genres"

@@ -554,6 +554,8 @@ test.describe(`${SEARCH_CASE_ID} synthetic-large responsiveness`, () => {
       await navigationPanelActions.waitForSidebarSelection(SEARCH_EXPECTED.primary, { timeout: 60000 });
       await artistFamilyActions.waitForViewReady(SEARCH_EXPECTED.primary, { timeout: 60000 });
       await artistFamilyActions.expand();
+      // The document brings the view's data with it; its labels are drawn while the start screen still shows.
+      await artistFamilyActions.waitForVisible({ timeout: 60000 });
     });
 
     await stepLogger.step('Keep every Ария family label while applying only the requested family filter', async () => {

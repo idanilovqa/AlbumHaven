@@ -1127,6 +1127,8 @@ def _filesystem_operation(node: ast.Call) -> str | None:
         _path_valued(node.func.value) or any(keyword.arg == "strict" for keyword in node.keywords)
     ):
         return "Path.resolve"
+    if attribute and name == "open" and any(keyword.arg == "timeout" for keyword in node.keywords):
+        return None  # A network opener: `Path.open` takes no timeout.
     if attribute and name in PROBE_METHODS and base != "os":
         return PROBE_METHODS[name]
     if isinstance(node.func, ast.Name) and name == "open":

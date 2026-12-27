@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.230 - 2026-12-26
+
+- Server: FastAPI 0.168.5 and Starlette 1.11.2, the current versions of the web framework.
+- Server: a request whose Host header is not one plain name or address is refused, and access is always decided from the page that answers.
+- Server: very long lists of byte ranges are ignored, and the size of a JSON request is limited: 64 KB before sign-in, 48 MB after.
+- Covers: images from the web are fetched from public addresses only and shown only when they are real pictures (JPEG, PNG, GIF, WebP, AVIF and similar). SVG files are no longer accepted.
+- Covers: a proxy set only in the Windows settings is no longer used for these images; one set in the environment still is. A proxy or image server on your own network must be named in `ALBUM_HAVEN_OUTBOUND_PRIVATE_HOSTS` (see `.env.example`).
+
 ## 0.12.227 - 2026-12-26
 
 - Edit Tags: a save now waits about three seconds for a file that another program holds, such as a virus scanner. Before, it failed at once.

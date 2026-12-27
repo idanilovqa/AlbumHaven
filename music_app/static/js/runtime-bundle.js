@@ -5479,7 +5479,7 @@ function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}
 }
 
 // The Series tree (one "Series" heading): the artist tree's own items,
-// the series directly under the panel's heading, then a separator (where NavigationTree draws one) and Featured In
+// the series under their "Series" subsection heading, then a separator (where NavigationTree draws one) and Featured In
 // under a collapsible heading made from the same item and never selected.
 // The tree is the Series mode's own read for every gallery, a series gallery included (null until it is read).
 function resolveSeriesTreeItems() {
@@ -5503,19 +5503,23 @@ function buildSeriesSidebarHtml(view = {}, collapsedGroups = state.ui?.seriesTre
     count: item.count, selected: item.mbid === selected,
     attributes: { 'data-nav': '1', 'data-sidebar-series': item.mbid },
   })).join('');
-  const series = rows(items.filter((item) => item.kind !== 'featured_in'));
-  const featured = items.filter((item) => item.kind === 'featured_in');
-  if (!featured.length) return series;
-  const collapsed = collapsedGroups.featured_in === true;
   // The artist tree's own fold arrow, turned to show whether the group is open.
   const chevron = document.getElementById('artist-tree-fold-button')?.querySelector?.('svg')?.outerHTML || '';
-  const label = 'Featured In';
-  return series + (series && typeof tree.renderSeparator === 'function' ? tree.renderSeparator({ label }) : '')
-    + tree.renderItem({
-      label, key: 'series-group:featured_in', action: true, variant: 'panel', expanded: !collapsed,
-      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': 'featured_in' },
+  // One subsection: its heading (a fold button, with no count) and, while open, its rows; nothing for no members.
+  const group = (kind, label, members) => {
+    if (!members.length) return '';
+    const collapsed = collapsedGroups[kind] === true;
+    return tree.renderItem({
+      label, key: `series-group:${kind}`, action: true, variant: 'panel', expanded: !collapsed,
+      className: 'navigation-tree-group-heading', attributes: { 'data-series-tree-group': kind },
       trailingHtml: chevron && `<span class="navigation-tree-group-heading__chevron">${chevron}</span>`,
-    }) + (collapsed ? '' : rows(featured));
+    }) + (collapsed ? '' : rows(members));
+  };
+  const series = group('series', 'Series', items.filter((item) => item.kind !== 'featured_in'));
+  const featured = group('featured_in', 'Featured In', items.filter((item) => item.kind === 'featured_in'));
+  const separator = series && featured && typeof tree.renderSeparator === 'function'
+    ? tree.renderSeparator({ label: 'Featured In' }) : '';
+  return series + separator + featured;
 }
 
 // Sidebar artist lists are replaced, never edited in place, so each list's

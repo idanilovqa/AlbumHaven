@@ -77398,7 +77398,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/seriesView.spec.js",
-    "case": "4B: the series sit directly under the panel heading, Featured In under its dimmed collapsible heading, never \"All\" rows",
+    "case": "4B: the series sit under a \"Series\" heading, Featured In under its own, both dimmed and collapsible, never \"All\" rows",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

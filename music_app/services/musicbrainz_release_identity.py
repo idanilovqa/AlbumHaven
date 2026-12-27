@@ -23,6 +23,7 @@ import logging
 
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -521,7 +522,8 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
 
     links: dict[int, dict[str, object]] = {}
     _discogs_linked_unresolved(albums, results, releases, links, mirror, credited=artists_own)
-    _sample_unresolved(albums, results, releases, mirror, credited=artists_own)
+    _sample_unresolved(albums, results, releases, mirror, credited=artists_own,
+                       unasked=unresolved[_MAX_CREDIT_SEARCH_ALBUMS:])
     for index, (album, result) in enumerate(zip(albums, results)):
         if result.get("disc_position") and result.get("release_group_mbid"):
             standalone = _standalone_release(album, result, names, candidate["mbid"], mirror)
@@ -1668,6 +1670,9 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
     searched_title = _search_title(album, local_name)
     # A display name ("Various Artists") is printed on every compilation: it names no artist.
     display_name = " ".join(local_name.casefold().split()) in VA_NAMES
+    if display_name and is_placeholder("album", album.get("title")):
+        # Neither tag names anything: a release really titled "Unknown Album" is somebody else's. Its songs may tell.
+        return _unresolved(album, "no_title_match"), None
     # A compilation is any artist's: its track count finds it soonest. Another artist's release decides an album
     # only with the same track count, so that search stands for the plain one.
     searches = sorted(_CREDIT_SEARCHES, key=lambda search: search[0] != "count") if display_name \
@@ -1999,11 +2004,14 @@ def _group_holds_more(album: dict[str, object], result: dict[str, object], relea
 
 
 def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, object]],
-                       releases: dict[str, dict[str, object]], mirror: _Mirror, *, credited) -> None:
+                       releases: dict[str, dict[str, object]], mirror: _Mirror, *, credited,
+                       unasked: Iterable[int] = ()) -> None:
     """The recording-sample search for the first few albums still unresolved, then the first few decided only to
     a release group (no edition of it is the album's), which give way only to a release listing the whole album.
     A release whose credit ``credited`` does not accept as the album's is decided all the same, flagged
-    ``artist_differs``; not on its titles or as a longer release when it is not titled like the album either."""
+    ``artist_differs``; not on its titles or as a longer release when it is not titled like the album either.
+    An album past those few, or one the credit searches did not reach (``unasked``), waits for the artist's next
+    job, which asks it first: "no such title" would be a guess."""
     unresolved = [index for index, result in enumerate(results)
                   if result["state"] == "unresolved" and result.get("diagnostic") in _SAMPLED_DIAGNOSTICS]
     grouped = [index for index, result in enumerate(results)
@@ -2026,6 +2034,9 @@ def _sample_unresolved(albums: list[dict[str, object]], results: list[dict[str, 
             found["signals"] = sorted(set(found["signals"]) | {"artist_differs"})
         results[index] = found
         releases[release["id"]] = release
+    for index in {*unresolved[_MAX_SAMPLED_ALBUMS:], *unasked}:
+        if results[index]["state"] == "unresolved":
+            results[index] = _unresolved(albums[index], "budget_exhausted")
 
 
 # Releases an artist and title search lists that are compared with a Discogs release, by their track counts.

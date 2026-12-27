@@ -200,3 +200,42 @@ def test_the_first_sweep_after_a_start_leaves_out_the_weekly_look_ups(monkeypatc
         processor.process_next(worker_id="worker")
 
     assert [options["weekly"] for options in repository.enqueued] == [False, True, True]
+
+
+def test_forty_albums_past_the_searches_a_job_makes_are_all_asked_within_two_hours(monkeypatch):
+    # An album past the few a job searches by their songs was called missing without ever being asked.
+    from music_app.services.musicbrainz_enrichment import _Mirror
+
+    class Client:
+        get_json = None
+
+        def search_recording_releases(self, title):
+            del title
+            return {"classification": "complete", "releases": []}
+
+    def resolve(context, client):
+        albums = [{**album, "tracks": [{"title": f"{song} Harbour Song {album['id']}", "duration_seconds": 100}
+                                       for song in ("Amber", "Cedar")]} for album in context["albums"]]
+        results = [matcher._unresolved(album, "no_title_match") for album in albums]
+        matcher._sample_unresolved(albums, results, {}, _Mirror(Client(), 440), credited=lambda _release: True)
+        library.asked.append([result["local_album_id"] for result in results
+                              if result["diagnostic"] == "no_title_match"])
+        return {"classification": "complete", "albums": results}
+
+    library = _Library(dict.fromkeys(range(1, 41)))
+    monkeypatch.setattr(matcher, "resolve_album_releases", resolve)
+    processor = matcher.MusicBrainzAlbumReleaseProcessor(repository=library, client=None, now=lambda: NOW)
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    jobs = 0
+    while jobs == 0 or library.enqueued:
+        library.reason = library.enqueued[0]["reason"] if library.enqueued else library.reason
+        library.enqueued = []
+        processor.process_next(worker_id="worker")
+        jobs += 1
+        assert jobs <= 14
+        waiting = {key for key, result in library.stored.items() if result["diagnostic"] == "budget_exhausted"}
+        assert waiting == set(range(1 + matcher._MAX_SAMPLED_ALBUMS * jobs, 41)), \
+            "an album not asked yet is waiting, never missing from MusicBrainz"
+
+    assert {album for asked in library.asked for album in asked} == set(range(1, 41))
+    assert jobs == 14 and (jobs - 1) * matcher.ASK_WAITING_AGAIN_IN <= timedelta(hours=2)

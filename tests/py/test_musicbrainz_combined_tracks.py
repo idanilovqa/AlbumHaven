@@ -137,3 +137,46 @@ def test_negative_a_track_of_quite_another_length_or_lengths_off_throughout_do_n
     names = [(title, seconds + (9 if number % 2 else -9)) for number, (title, seconds) in enumerate(LONGER)]
     album = {"title": "Low Mantras", "tracks": _tracks(names, "duration_seconds")}
     assert "durations" not in album_signals(album, {"track_count": 10, "tracks": _tracks(LONGER, "length")})
+
+
+# A first volume at its own lengths, a song only that volume has, and one file of the tracks 13-20
+# of a set joining both volumes, whose first twelve songs are cut to other lengths.
+FIRST_VOLUME = [("Amber Road", 246), ("Quarry Bell", 136), ("Distant Father", 248), ("The Long River", 162),
+                ("The Old Wall", 126), ("Paper Nymphs", 289), ("Amber Road Fantasy", 266), ("Pale Light", 202),
+                ("Westering", 181), ("Hours", 211), ("Pilgrim", 119), ("Unending Lane", 351)]
+BOTH_VOLUMES = [(title, seconds + apart) for (title, seconds), apart in
+                zip(FIRST_VOLUME, [7, 9, -12, 4, -9, -18, 11, -7, 1, -3, 4, -5])] \
+    + [("Stillness", 228), ("Dry Sea", 198), ("Late Spring", 315), ("Tin Moon", 311), ("Sand Reel", 329),
+       ("Year of Salt", 269), ("Slow Passage", 157), ("Return", 256), ("First Grey", 194), ("High Range", 282)]
+
+
+def test_a_set_with_songs_no_file_holds_is_not_the_album_by_a_matching_count():
+    files = _tracks([*FIRST_VOLUME, ("Theme From Amber Road", 374), ("Amber Road Track 13-20", 2063)], "duration_seconds")
+    album = {"title": "Amber Road", "year": 1980, "tracks": files}
+    volume = album_signals(album, {"first_release_date": "1980", "tracks": _tracks(
+        [*FIRST_VOLUME, ("Theme From Amber Road", 374)], "length")})
+    both = album_signals(album, {"first_release_date": "1981", "tracks": _tracks(BOTH_VOLUMES, "length")})
+    assert {"track_list", "track_count", "durations"} <= volume
+    assert "track_count" not in both
+    # Every song in a file: the set itself.
+    whole = _tracks([*BOTH_VOLUMES[:12], ("Amber Road Track 13-22", 2539)], "duration_seconds")
+    assert {"track_list", "track_count", "durations"} <= album_signals(
+        {**album, "tracks": whole}, {"first_release_date": "1981", "tracks": _tracks(BOTH_VOLUMES, "length")})
+
+
+# Remixes numbered in another order than the release's, one of them another cut by 4 s.
+REMIXES = [("Low Tide (Harbour Mix)", 218), ("Low Tide (Night Remix)", 480), ("Low Tide (Tin Remix)", 291),
+           ("Until Dawn (Slate Remix)", 364), ("Far Lane (Ember Remix)", 332)]
+
+
+def _remixes_in_another_order(one_off_by, others_off_by=0):
+    files = [("Low Tide (Tin Remix)", 291 - one_off_by),
+             *((title, seconds + others_off_by) for title, seconds in [*REMIXES[:2], *REMIXES[3:]])]
+    return album_signals({"title": "Tides Remixed", "year": 2012, "tracks": _tracks(files, "duration_seconds")},
+                         {"first_release_date": "2012", "track_count": 5, "tracks": _tracks(REMIXES, "length")})
+
+
+def test_songs_in_another_order_may_hold_one_a_few_seconds_off():
+    assert {"track_list", "track_count", "durations"} <= _remixes_in_another_order(4)
+    assert "durations" not in _remixes_in_another_order(30)
+    assert "durations" not in _remixes_in_another_order(4, others_off_by=6), "every song off is another recording"

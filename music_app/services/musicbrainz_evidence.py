@@ -1183,13 +1183,34 @@ def _closest_named(track: dict[str, object], forms: Iterable[str], places: Mappi
 
 def _same_songs_reordered(local_tracks: list[dict[str, object]], forms_of_each: list[set[str]],
                           places: Mapping[str, list[int]], remote_tracks: list[dict[str, object]]) -> bool:
-    """Whether three files or more, as many as the release's tracks, are each another of its songs by title and by
-    length within 3 s, in whatever order."""
-    songs = {_closest_named(track, forms, places, remote_tracks) for track, forms in zip(local_tracks, forms_of_each)}
-    if len(local_tracks) < 3 or None in songs or len(songs) != len(remote_tracks):
+    """Whether three files or more, as many as the release's tracks, are each another of its songs by title, in
+    whatever order, nearly all as long within 3 s or 1 % and none further off than a titled pair (3 %)."""
+    songs = [_closest_named(track, forms, places, remote_tracks) for track, forms in zip(local_tracks, forms_of_each)]
+    if len(local_tracks) < 3 or None in songs or len(set(songs)) != len(remote_tracks):
         return False
-    return all((apart := _seconds_apart(track, remote_tracks[_closest_named(track, forms, places, remote_tracks)]))
-               is not None and apart <= 3 for track, forms in zip(local_tracks, forms_of_each))
+    listed = [remote_tracks[place] for place in songs]
+    apart, lengths = list(map(_seconds_apart, local_tracks, listed)), [_seconds(track, "length") for track in listed]
+    return all(gap is not None and gap <= max(3.0, _TITLED_SHARE * length) for gap, length in zip(apart, lengths)) \
+        and sum(gap <= max(3.0, 0.01 * length) for gap, length in zip(apart, lengths)) >= 0.8 * len(apart)
+
+
+def _songs_no_file_holds(local_tracks: list[dict[str, object]], forms_of_each: list[set[str]],
+                         split: list[tuple[int, range]], remote_tracks: list[dict[str, object]],
+                         places: Mapping[str, list[int]]) -> int:
+    """How many of the release's tracks neither a file's title names, nor a file of several tracks (``split``)
+    holds, nor an otherwise titled file is as long as, within 3 s or 3 %."""
+    whole = {index for index, _run in split}
+    held = {place for _index, run in split for place in run}
+    others = []
+    for index, (track, forms) in enumerate(zip(local_tracks, forms_of_each)):
+        named = {place for form in forms for place in places.get(form, ())}
+        held |= named
+        if not named and index not in whole:
+            others.append(track)
+    return sum(place not in held and not any(
+        (apart := _seconds_apart(track, remote)) is not None
+        and apart <= max(3.0, _TITLED_SHARE * _seconds(remote, "length")) for track in others)
+        for place, remote in enumerate(remote_tracks))
 
 
 def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> float | None:
@@ -1361,6 +1382,10 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         if local_titles and (len(shared) >= max(1, 0.6 * len(local_titles))
                              or (shorter >= 4 and len(shared) >= 0.9 * shorter)):
             signals.add("track_list")
+        if split and "track_count" in signals \
+                and _songs_no_file_holds(local_tracks, local_forms, split, remote_tracks, remote_by_title) > 1:
+            # As many tracks only by chance: files the release lacks stand in for songs of it no file holds.
+            signals.discard("track_count")
         local_lengths = [float(track.get("duration_seconds") or 0) for track in local_tracks]
         remote_lengths = [float(track.get("length") or 0) / 1000 for track in remote_tracks]
         if all(local_lengths) and not all(remote_lengths):

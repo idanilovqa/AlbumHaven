@@ -28,7 +28,7 @@ class _Connection:
         self.sent.append((statement, dict(params or {})))
         page = []
         if statement.startswith("select"):
-            limit = params["limit"]
+            limit = params["page_rows"]
             page, self.stored = self.stored[:limit], self.stored[limit:]
         return type("Cursor", (), {"fetchall": lambda _self: page, "fetchone": lambda _self: {"changed": 0}})()
 

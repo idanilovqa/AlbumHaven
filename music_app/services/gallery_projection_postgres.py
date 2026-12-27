@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 
 from music_app.services import foreground_requests
 from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
+from music_app.services.keyset_pages import pages_by_key
 from music_app.services.library_roots import library_category_slugs
 
 # v7 (0374): a full seed builds the counted artist tree and the track rollups; every scope re-seeds once.
@@ -310,10 +311,31 @@ def patch_membership_per_header_in_transaction(
     return lagging + publish_all([(header, header["source_generation"]) for header in covered])
 
 
+_MEMBERSHIP_KEY = (("artist_id", "text"), ("album_key", "text"))
+_MEMBERSHIP_COLUMNS = ("artist_sort", "artist_display", "album_year", "album_sort", "payload")
+_MEMBERSHIP_PAGE_ROWS = 1000
+
+
+def _album_keys_that_differ(connection, library_id, scope_key, desired):
+    """The albums whose stored memberships in the scope are not the ``desired`` ones. Handing every album to
+    patch_gallery_membership rewrote the whole scope for one changed row: 12 to 21 s with 38,842 memberships."""
+    wanted = {(row["artist_id"], row["album_key"]): row for row in foreground_requests.giving_way(desired)}
+    differing = set()
+    for page in pages_by_key(connection, "library.gallery_membership_entries",
+                             {"library_id": library_id, "scope_key": scope_key}, _MEMBERSHIP_KEY,
+                             _MEMBERSHIP_PAGE_ROWS, _MEMBERSHIP_COLUMNS):
+        for stored in foreground_requests.giving_way(page):
+            row = wanted.pop((stored["artist_id"], stored["album_key"]), None)
+            if row is None or any(stored[name] != row[name] for name in _MEMBERSHIP_COLUMNS):
+                differing.add(stored["album_key"])
+    differing.update(album_key for _artist_id, album_key in wanted)
+    return differing
+
+
 def _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps, conflict_message):
-    """Republish each header from a complete snapshot of the current sources in this transaction: its new
-    memberships and the ones it removes, compare-and-swapped from the header's own source generation so a
-    concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
+    """Republish each header from a complete snapshot of the current sources in this transaction: the memberships of
+    the albums that differ from the stored ones, the removed ones included, compare-and-swapped from the header's own
+    source generation so a concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.relation_projection_postgres import json_by_item
 
@@ -325,16 +347,15 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
         missing = browse._missing_album_projection_payloads(missing_rows, view_state=state)
         browse._include_missing_album_artists(alias_maps, missing)
         snapshot = browse._prepare_root_gallery_snapshot(rows, missing, browse._root_alias_view(alias_maps), state)
-        keys = {row["album_key"] for row in snapshot["ordered"]}
-        keys.update(row["album_key"] for row in connection.execute("""select distinct album_key
-            from library.gallery_membership_entries where library_id = %s and scope_key = %s""",
-            (context["library_id"], header["scope_key"])).fetchall())
+        desired = membership_rows(snapshot)
+        keys = _album_keys_that_differ(connection, context["library_id"], header["scope_key"], desired)
         published = _first(connection.execute("""select library.patch_gallery_membership(
             %(library_id)s,%(scope_key)s,%(expected)s,%(generation)s,%(builder)s,
             %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
             **context, "scope_key": header["scope_key"], "expected": header["source_generation"],
             "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
-            "keys": sorted(keys), "rows": Jsonb(membership_rows(snapshot), dumps=json_by_item),
+            "keys": sorted(keys),
+            "rows": Jsonb([row for row in desired if row["album_key"] in keys], dumps=json_by_item),
         }))
         if not published or not published.get("published"):
             raise RuntimeError(conflict_message)

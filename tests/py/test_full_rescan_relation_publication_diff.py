@@ -263,6 +263,7 @@ def isolated_library(tmp_path):
     patches.setattr(gallery_projection_postgres, "_queue", lambda *_a, **_k: None)
     # A few rows a page, so that 200 albums cross many pages.
     patches.setattr(scoped_relation_projection, "_PAGE_ROWS", 7)
+    patches.setattr(gallery_projection_postgres, "_MEMBERSHIP_PAGE_ROWS", 7)
 
     def build(seed: int) -> RelationLibrary:
         library = RelationLibrary(runtime_url, tmp_path / f"music-{seed}", seed)
@@ -341,3 +342,85 @@ def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
     after = _row_versions(setup_url)
     rewritten = {table: len(before[table] ^ after[table]) for table in _ROW_KEYS if before[table] != after[table]}
     assert not rewritten, f"an unchanged Full Rescan wrote or deleted published rows: {rewritten}"
+
+
+# What a gallery scope holds. A tree block is a position, not content: a patched scope may cut its blocks elsewhere.
+_GALLERY_TABLES = {
+    "library.gallery_membership_entries":
+        "scope_key, artist_id, album_key, artist_sort, artist_display, album_year, album_sort, payload",
+    "library.gallery_membership_artists":
+        "scope_key, artist_id, artist_sort, artist_name, artist_display, occurrence_count",
+    "library.gallery_membership_headers":
+        "scope_key, album_count, occurrence_count, artist_count",
+}
+
+
+def _gallery_rows(setup_url: str) -> dict[str, list]:
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {
+            table: sorted(json.dumps(dict(row), sort_keys=True, default=str)
+                          for row in connection.execute(f"select {columns} from {table}").fetchall())
+            for table, columns in _GALLERY_TABLES.items()
+        }
+
+
+def _build_missing_gallery_scopes(library) -> None:
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
+
+
+def _membership_versions(setup_url: str) -> dict[tuple[str, str, str], str]:
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {
+            (row["scope_key"], row["artist_id"], row["album_key"]): row["xmin"]
+            for row in connection.execute("""select scope_key, artist_id, album_key, xmin::text as xmin
+                from library.gallery_membership_entries""").fetchall()
+        }
+
+
+def test_a_full_rescan_rewrites_only_the_changed_albums_gallery_rows(isolated_library):
+    """One changed album made every scope that shows it rewrite all of its rows, under the inventory lock."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    before = _membership_versions(setup_url)
+    assert len({album_key for _scope, _artist, album_key in before}) > 100, "the gallery scopes hold too few albums"
+
+    library.full_rescan()
+    assert _membership_versions(setup_url) == before, "a rescan that changed nothing rewrote gallery rows"
+
+    album = library.albums[0]
+    album["album_artist"] = next(name for name in _ARTISTS if name != album["album_artist"])
+    album["track_artists"] = [album["album_artist"] for _ in album["track_artists"]]
+    library.edits += 1
+    library.full_rescan()
+    after = _membership_versions(setup_url)
+    rewritten = {key[2] for key, _version in set(before.items()) ^ set(after.items())}
+    assert rewritten, "the changed album did not reach the gallery"
+    assert len(rewritten) <= 2, f"one changed album rewrote the gallery rows of {len(rewritten)} albums"
+
+
+@pytest.mark.parametrize("seed", _SEEDS[:3])
+def test_gallery_scopes_after_rescans_equal_a_rebuild_over_random_edits(isolated_library, seed):
+    setup_url, build = isolated_library
+    library = build(seed)
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    for _ in range(_STEPS // 2):
+        library.edit()
+        library.full_rescan()
+    patched = _gallery_rows(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers")
+        connection.commit()
+    _build_missing_gallery_scopes(library)
+    rebuilt = _gallery_rows(setup_url)
+    assert all(rebuilt.values()), "every gallery table needs rows for this case to prove anything"
+    mismatched = [table for table in _GALLERY_TABLES if patched[table] != rebuilt[table]]
+    assert not mismatched, f"seed {seed}: the rescans' gallery differs from a rebuild in {mismatched}"

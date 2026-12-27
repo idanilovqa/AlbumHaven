@@ -16,6 +16,7 @@ from music_app.services.relation_projection_builder import (
     _normalize_key, build_component_relation_views, build_postgres_relation_views, serialized_family_key,
 )
 from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.keyset_pages import pages_by_key
 from music_app.services.relation_projection_postgres import _first_row
 
 _LIST_KEYS = {'artists': None, 'artists_sidebar': 'artist', 'sidebar_families': 'family'}
@@ -194,22 +195,12 @@ def _json_pages(records):
 def _delete_undesired_rows(connection, table, key, library_id, desired):
     """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order."""
     names = ','.join(name for name, _type in key)
-    first_page = f"""select {names} from {table} where library_id=%(library_id)s
-        order by {names} limit %(limit)s"""
-    next_page = f"""select {names} from {table} where library_id=%(library_id)s
-        and ({names}) > ({','.join(f'%({name})s::{kind}' for name, kind in key)})
-        order by {names} limit %(limit)s"""
     wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
-    params, undesired = {'library_id': library_id, 'limit': _PAGE_ROWS}, []
-    page = connection.execute(first_page, params).fetchall()
-    while page:
+    undesired = []
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS):
         foreground_requests.give_way()
-        stored = [tuple(row[name] for name, _type in key) for row in page]
+        stored = (tuple(row[name] for name, _type in key) for row in page)
         undesired += [row_key for row_key in stored if row_key not in wanted]
-        if len(page) < _PAGE_ROWS:
-            break
-        page = connection.execute(
-            next_page, {**params, **{name: value for (name, _type), value in zip(key, stored[-1])}}).fetchall()
     for start in range(0, len(undesired), _PAGE_ROWS):
         columns = zip(*undesired[start:start + _PAGE_ROWS])
         connection.execute(f"""delete from {table} stored

@@ -143,7 +143,7 @@ class FakeResetLifecycle:
     def validate_transaction(self, raw):
         return self.valid and raw == RESET_TRANSACTION
 
-    def complete_reset(self, raw, *, new_password, request_ref):
+    def complete_reset(self, raw, *, new_password, request_ref, user_agent):
         self.completions.append((raw, new_password, request_ref))
         if getattr(self, "screening_unavailable", False):
             raise PasswordScreeningUnavailable("private screening detail", reason="screening-timeout")
@@ -2126,3 +2126,17 @@ def test_reset_screening_unavailable_says_so_and_keeps_the_form(auth_asgi):
     assert SCREENING_UNAVAILABLE in rendered and "Choose a different password" not in rendered
     assert 'data-on-page-alert="warning"' in rendered
     assert 'action="/reset-password"' in rendered
+
+
+def test_a_sign_in_shows_the_browsers_device_mark_and_leaves_a_new_one(auth_asgi):
+    from music_app.services.sign_in_devices import KNOWN_DEVICE_COOKIE, known_device_mark
+
+    app, _, login = _app(auth_asgi, outcome=LoginOutcome.SUCCESS)
+
+    _status, headers, _body = _request(app, "POST", form=_valid_form(), headers=_valid_headers(
+        cookie=f"{CSRF_COOKIE}={CSRF}; {KNOWN_DEVICE_COOKIE}=earlier"))
+
+    assert login.calls[0]["known_device"] == "earlier"
+    cookie = next(value for value in _set_cookies(headers) if value.startswith(KNOWN_DEVICE_COOKIE + "="))
+    assert known_device_mark(41, app.state.auth_policy_config) in cookie
+    assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=31536000"))

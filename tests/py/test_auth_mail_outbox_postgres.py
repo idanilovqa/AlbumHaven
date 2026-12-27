@@ -209,6 +209,7 @@ def test_mail_delivery_keeps_event_loop_responsive_during_database_work(
         username=invitation.username,
         recipient=invitation.recipient,
         expires_at=invitation.expires_at,
+        notice=None,
     )
     sent = outbox.DeliveryResult(True, "delivered")
     calls = []
@@ -282,7 +283,26 @@ def test_mail_delivery_keeps_event_loop_responsive_during_database_work(
     assert calls == ["claim", "compose", "send", "finalize"]
 
 
-def test_claim_is_short_locked_eligible_welcome_only_and_secret_free(outbox):
+def test_a_security_notice_is_sent_with_its_own_text_and_never_a_day_late(outbox):
+    connection = Connection(claim_rows=(_claim_row(
+        notice_kind="new_device", notice_detail="Android", created_at=NOW),), finalize_rows=({"id": 91},))
+    service = _service(outbox, connection)
+    messages = []
+
+    async def sender(message, *, config):
+        messages.append(message)
+        return outbox.DeliveryResult(True, "delivered")
+
+    asyncio.run(outbox.deliver_welcome(91, config={"sender_address": "album-haven@example.test", "sender_name": "Album Haven"}, repository=service, sender=sender))
+    service.list_due_welcome_ids(limit=5)
+
+    assert messages[0]["Subject"] == "New sign-in to Album Haven"
+    due, params = connection.operations[-1]
+    assert "message_category = 'security_notice' and created_at > %s" in due
+    assert params[0] == NOW - timedelta(days=1)
+
+
+def test_claim_is_short_locked_eligible_and_secret_free(outbox):
     connection = Connection(claim_rows=(_claim_row(),))
 
     claim = _service(outbox, connection).claim_welcome(91)
@@ -294,7 +314,7 @@ def test_claim_is_short_locked_eligible_welcome_only_and_secret_free(outbox):
     assert claim.attempt_count == 1
     assert connection.events == ["transaction:enter", "transaction:commit"]
     select = next(sql for sql, _ in connection.operations if "join app.accounts" in sql)
-    assert "message_category = 'welcome'" in select
+    assert "message_category in ('welcome', 'security_notice')" in select
     assert "delivery_status in ('pending', 'failed')" in select
     assert "attempt_count <" in select
     assert "from app.mail_outbox outbox" in select

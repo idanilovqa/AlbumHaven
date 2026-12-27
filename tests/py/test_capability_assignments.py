@@ -358,3 +358,17 @@ def test_new_user_editor_defaults_to_listener_without_hidden_explicit_grants():
     assert editor["capability_keys"] == []
     assert editor["unlisted_keys"] == []
     assert set(editor["inherited_keys"]) == {"capability.view", "capability.play"}
+
+
+@pytest.mark.parametrize(("before", "roles", "told"), [
+    (("capability.view",), ("admin",), 1),
+    (("capability.view", "capability.admin"), ("listener",), 1),
+    (("capability.view",), ("listener",), 0),
+])
+def test_only_a_change_of_administrator_permissions_sends_an_email(before, roles, told):
+    connection = Connection(keys=before)
+
+    update(connection, roles=roles)
+
+    notices = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+    assert notices == [("administrator_changed", NOW, 41)] * told

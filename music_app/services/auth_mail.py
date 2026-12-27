@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 from html import escape
@@ -20,6 +21,7 @@ from music_app.services.auth_invitation_models import (
     InvitationDelivery,
 )
 from music_app.services.mail_config import build_public_url
+from music_app.services.security_notices import SecurityNotice, SecurityNoticeKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,43 @@ def compose_invitation_email(
             "Accept invitation</a></p>"
             f"<p>This link expires at {escape(expires_at)}.</p>"
         ),
+        config=config,
+    )
+
+
+_SECURITY_NOTICES = {
+    SecurityNoticeKind.NEW_DEVICE: (
+        "New sign-in to Album Haven", "Your account was used to sign in on a new device: {detail}.",
+        "change your password and sign out that device in My account.",
+    ),
+    SecurityNoticeKind.PASSWORD_CHANGED: (
+        "Your Album Haven password was changed", "The password of your account was changed on this device: {detail}.",
+        "reset your password from the sign-in page now.",
+    ),
+    SecurityNoticeKind.ADMINISTRATOR_CHANGED: (
+        "Administrator permissions changed in Album Haven", "The administrator permissions of {detail} were changed.",
+        "change your password and check Users & access.",
+    ),
+}
+
+
+def compose_security_notice(
+    *, username: str, recipient: str, notice: SecurityNotice, config: Mapping[str, Any]
+) -> EmailMessage:
+    """Says what happened, when and what to do. It never holds a code, a sign-in link or an address."""
+
+    subject, sentence, advice = _SECURITY_NOTICES[notice.kind]
+    happened = sentence.format(detail=notice.detail)
+    moment = notice.happened_at.astimezone(timezone.utc)
+    when = f"{moment:%B} {moment.day}, {moment:%Y at %H:%M} UTC"
+    lines = [f"Hello {username},", happened, f"Time: {when}.",
+             "If you expected this, there is nothing to do.", f"If you did not, {advice}"]
+    return _multipart_message(
+        subject=subject,
+        username=username,
+        recipient=recipient,
+        text="\n\n".join(lines) + "\n",
+        html="".join(f"<p>{escape(line)}</p>" for line in lines),
         config=config,
     )
 

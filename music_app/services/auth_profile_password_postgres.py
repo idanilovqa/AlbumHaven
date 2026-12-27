@@ -24,6 +24,8 @@ from music_app.services.auth_passwords import (
     verify_password,
 )
 from music_app.services.auth_sessions_postgres import IS_ADMINISTRATOR_SQL, SessionRevocationReason, session_ends
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import device_label
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
 
 
@@ -174,7 +176,7 @@ class PostgresProfilePasswordService:
                         _row(item, ("id", "user_agent", "last_seen_at")).get("id"),
                         "session id",
                     ),
-                    device_label=_session_device_label(
+                    device_label=device_label(
                         _row(item, ("id", "user_agent", "last_seen_at")).get(
                             "user_agent"
                         )
@@ -207,6 +209,7 @@ class PostgresProfilePasswordService:
         current_password: object,
         new_password: object,
         request_ref: object,
+        user_agent: object = None,
     ) -> ProfilePasswordOutcome:
         account_id = _positive_integer(account_id, "account id")
         current_session_id = _positive_integer(current_session_id, "session id")
@@ -330,6 +333,10 @@ class PostgresProfilePasswordService:
                     account_id=account_id,
                     request_ref=request_ref,
                     now=now,
+                )
+                queue_security_notice(
+                    connection, SecurityNoticeKind.PASSWORD_CHANGED, account_ids=[account_id],
+                    detail=device_label(user_agent), now=now,
                 )
             return ProfilePasswordOutcome.SUCCESS
         except (TypeError, ValueError):
@@ -557,32 +564,6 @@ def _required_text(value: object, field: str) -> str:
     if not isinstance(value, str) or not value or "\r" in value or "\n" in value:
         raise RuntimeError(f"Profile password {field} is invalid.")
     return value
-
-
-def _optional_text(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or "\r" in value or "\n" in value:
-        raise RuntimeError("Profile session user agent is invalid.")
-    return value[:1024]
-
-
-def _session_device_label(value: object) -> str:
-    user_agent = _optional_text(value)
-    if user_agent is None:
-        return "Unknown browser"
-    normalized = user_agent.casefold()
-    for marker, label in (
-        ("ipad", "iPad"),
-        ("iphone", "iPhone"),
-        ("android", "Android"),
-        ("windows", "Windows"),
-        ("macintosh", "Mac"),
-        ("linux", "Linux"),
-    ):
-        if marker in normalized:
-            return label
-    return "Unknown browser"
 
 
 def _request_ref(value: object) -> str:

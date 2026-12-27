@@ -166,6 +166,7 @@ async def post_account_password(request: Request) -> Response:
             current_password=payload["current_password"],
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
+            user_agent=request.headers.get("user-agent"),
         )
     except PasswordScreeningUnavailable:
         # Screening that could not finish judged nothing: the same password may be submitted again.

@@ -449,7 +449,7 @@ def _database_state(setup_database_url: str) -> dict[str, object]:
         outbox = connection.execute(
             """
             select account_id, reset_token_id, invitation_token_id,
-                   message_category, delivery_status, attempt_count
+                   message_category, notice_kind, delivery_status, attempt_count
             from app.mail_outbox order by id
             """
         ).fetchall()

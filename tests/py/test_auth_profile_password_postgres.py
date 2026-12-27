@@ -218,11 +218,9 @@ def test_profile_view_exposes_only_display_identity_suggestion_and_active_sessio
 def test_profile_session_labels_are_bounded_and_do_not_echo_raw_user_agents(
     user_agent, expected
 ):
-    from music_app.services.auth_profile_password_postgres import (
-        _session_device_label,
-    )
+    from music_app.services.sign_in_devices import device_label
 
-    assert _session_device_label(user_agent) == expected
+    assert device_label(user_agent) == expected
 
 
 def test_wrong_current_password_changes_nothing_and_records_protected_invalid_reason():
@@ -342,3 +340,14 @@ def test_signing_out_one_device_ends_only_that_session_of_this_account(still_sig
     assert "where id = %s and account_id = %s and id <> %s and revoked_at is null" in writes[0][0]
     assert writes[0][1] == (NOW, "signed_out_remotely", 12, 41, 11)
     assert [call["reason"].value for call in audit.calls] == (["session_ended"] if still_signed_in else [])
+
+
+def test_a_changed_password_tells_the_person_on_which_device():
+    connection = Connection()
+
+    _service(connection, Audit()).change_password(
+        account_id=41, current_session_id=11, current_password="current secret",
+        new_password="new private passphrase", request_ref="told", user_agent="Mozilla/5.0 (Linux; Android 15)")
+
+    told = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+    assert told == [("password_changed", "Android", NOW, [41])]

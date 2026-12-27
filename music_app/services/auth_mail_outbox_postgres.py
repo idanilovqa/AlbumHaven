@@ -1,4 +1,4 @@
-"""Durable, non-gating welcome-mail delivery through the auth outbox."""
+"""Durable, non-gating delivery of welcome emails and security notices through the auth outbox."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from music_app.services.auth_mail import (
     DeliveryResult,
     compose_invitation_email,
     compose_password_reset_email,
+    compose_security_notice,
     compose_welcome_email,
     send_auth_email,
 )
@@ -23,6 +24,7 @@ from music_app.services.auth_invitation_models import (
 )
 from music_app.services.auth_tokens import hash_opaque_token, matches_opaque_token
 from music_app.services.postgres_connections import tcp_keepalives
+from music_app.services.security_notices import SecurityNotice, SecurityNoticeKind
 
 try:  # pragma: no cover - exercised when the optional runtime driver is present.
     import psycopg
@@ -37,6 +39,8 @@ _MAX_ATTEMPTS = 5
 _RETRY_DELAYS_SECONDS = (60, 300, 1_800, 7_200)
 _RETRYABLE_REASONS = frozenset({"timeout", "failed"})
 _CLAIM_LEASE = timedelta(hours=1)
+# A security notice sent days late, such as after email was off, would only alarm.
+_NOTICE_STAYS_USEFUL = timedelta(days=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +51,7 @@ class WelcomeClaim:
     recipient: str
     attempt_count: int
     claimed_at: datetime
+    notice: SecurityNotice | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +116,7 @@ class AmbiguousInvitationClaim:
 
 
 class PostgresWelcomeOutboxService:
-    """Claim and finalize one welcome message with SMTP outside transactions."""
+    """Claim and finalize one welcome email or security notice with SMTP outside transactions."""
 
     def __init__(
         self,
@@ -133,7 +138,8 @@ class PostgresWelcomeOutboxService:
             rows = connection.execute(
                 """
                 select id from app.mail_outbox
-                where message_category = 'welcome'
+                where (message_category = 'welcome'
+                       or (message_category = 'security_notice' and created_at > %s))
                   and (
                     (attempt_count < %s and (
                         delivery_status = 'pending'
@@ -144,7 +150,7 @@ class PostgresWelcomeOutboxService:
                 order by coalesce(next_attempt_at, claimed_at, created_at), id
                 limit %s
                 """,
-                (_MAX_ATTEMPTS, now, now - _CLAIM_LEASE, limit),
+                (now - _NOTICE_STAYS_USEFUL, _MAX_ATTEMPTS, now, now - _CLAIM_LEASE, limit),
             ).fetchall()
         return [_positive_integer(_row_mapping(row, ("id",)).get("id"), "outbox id") for row in rows]
 
@@ -165,7 +171,7 @@ class PostgresWelcomeOutboxService:
                     set delivery_status = 'unknown',
                         next_attempt_at = null
                     where app.mail_outbox.id = %s
-                      and app.mail_outbox.message_category = 'welcome'
+                      and app.mail_outbox.message_category in ('welcome', 'security_notice')
                       and app.mail_outbox.delivery_status = 'sending'
                       and app.mail_outbox.claimed_at is not null
                       and app.mail_outbox.claimed_at <= %s
@@ -183,12 +189,15 @@ class PostgresWelcomeOutboxService:
                            outbox.account_id,
                            account.username_display,
                            account.contact_email,
-                           outbox.attempt_count
+                           outbox.attempt_count,
+                           outbox.notice_kind,
+                           outbox.notice_detail,
+                           outbox.created_at
                     from app.mail_outbox outbox
                     join app.accounts account
                       on account.id = outbox.account_id
                     where outbox.id = %s
-                      and outbox.message_category = 'welcome'
+                      and outbox.message_category in ('welcome', 'security_notice')
                       and outbox.delivery_status in ('pending', 'failed')
                       and (
                         outbox.delivery_status = 'pending'
@@ -214,6 +223,9 @@ class PostgresWelcomeOutboxService:
                         "username_display",
                         "contact_email",
                         "attempt_count",
+                        "notice_kind",
+                        "notice_detail",
+                        "created_at",
                     ),
                 )
                 attempt_count = _nonnegative_integer(
@@ -239,6 +251,11 @@ class PostgresWelcomeOutboxService:
             recipient=recipient,
             attempt_count=attempt_count,
             claimed_at=now,
+            notice=None if payload.get("notice_kind") is None else SecurityNotice(
+                kind=SecurityNoticeKind(payload["notice_kind"]),
+                detail=_required_text(payload.get("notice_detail"), "notice detail"),
+                happened_at=_aware_utc(payload["created_at"]),
+            ),
         )
 
     def finalize_welcome(
@@ -825,7 +842,7 @@ async def deliver_welcome(
     sender: Callable[..., Awaitable[DeliveryResult]] = send_auth_email,
     run_repository: Callable[..., Awaitable[Any]] = run_in_threadpool,
 ) -> DeliveryResult:
-    """Attempt one claimed welcome without changing account readiness."""
+    """Attempt one claimed welcome or security notice without changing account readiness."""
 
     claim = await run_repository(repository.claim_welcome, outbox_id)
     if claim is None:
@@ -834,9 +851,9 @@ async def deliver_welcome(
         return DeliveryResult(delivered=False, reason="unknown")
     try:
         message = composer(
-            username=claim.username,
-            recipient=claim.recipient,
-            config=config,
+            username=claim.username, recipient=claim.recipient, config=config,
+        ) if claim.notice is None else compose_security_notice(
+            username=claim.username, recipient=claim.recipient, notice=claim.notice, config=config,
         )
         result = await sender(message, config=config)
         if not isinstance(result, DeliveryResult):

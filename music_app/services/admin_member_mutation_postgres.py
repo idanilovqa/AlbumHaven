@@ -19,6 +19,7 @@ from music_app.services.capability_assignments import (
     store_assignment,
 )
 from music_app.services.identity_confirmation import IdentityConfirmationRequired, confirmation_is_recent
+from music_app.services.security_notices import queue_administrator_notice
 
 
 
@@ -270,6 +271,9 @@ class PostgresAdminMemberMutationService:
                         len(capabilities) if access else 0,
                     ),
                 )
+                administers = access and "capability.admin" in capabilities
+                if administers != ("capability.admin" in current_keys):
+                    queue_administrator_notice(connection, account_id=target_id, now=now)
                 persisted_keys = tuple(sorted(set(capabilities) | (set(current_keys) - ASSIGNABLE_CAPABILITY_KEYS))) if access else ()
                 persisted_assignment = assignment if assignment is not None and access else read_assignment(None, persisted_keys)
                 return {"access_revision": assignment_revision(persisted_assignment, persisted_keys, active=active, access=access)}

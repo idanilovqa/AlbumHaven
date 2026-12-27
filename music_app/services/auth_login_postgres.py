@@ -39,6 +39,8 @@ from music_app.services.auth_tokens import (
     normalize_login_identifier,
 )
 from music_app.services.postgres_connections import pooled_connection as _connect
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import device_label, is_known_device
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -128,6 +130,7 @@ class PostgresLoginAuthService:
                 "ALBUM_HAVEN_APP_DATABASE_URL is required for login authentication."
             )
         hmac_config = _mapping(payload.get("hmac"), "HMAC configuration")
+        self._device_policy = {"hmac": hmac_config}
         secret = hmac_config.get("secret")
         if not isinstance(secret, str):
             raise ValueError("Login authentication configuration is invalid.")
@@ -200,6 +203,7 @@ class PostgresLoginAuthService:
         password: object,
         source_key: object,
         user_agent: str | None = None,
+        known_device: object = None,
         request_ref: str | None = None,
         source_class: str | None = None,
     ) -> LoginResult:
@@ -356,6 +360,7 @@ class PostgresLoginAuthService:
                 now,
                 replacement=replacement,
                 prepared=prepared,
+                known_device=known_device,
                 request_ref=request_ref,
                 source_class=source_class,
             )
@@ -617,6 +622,7 @@ class PostgresLoginAuthService:
         *,
         replacement: PasswordCredential | None,
         prepared: PreparedBrowserSession,
+        known_device: object,
         request_ref: str | None,
         source_class: str | None,
     ) -> tuple[IssuedBrowserSession | None, bool]:
@@ -710,6 +716,11 @@ class PostgresLoginAuthService:
                 session=issued,
                 credential_rehashed=replacement is not None,
             )
+            if not is_known_device(known_device, account_id, self._device_policy):
+                queue_security_notice(
+                    connection, SecurityNoticeKind.NEW_DEVICE, account_ids=[account_id],
+                    detail=device_label(prepared.user_agent), now=now,
+                )
         return issued, True
 
     def _finalize_failure_in_transaction(

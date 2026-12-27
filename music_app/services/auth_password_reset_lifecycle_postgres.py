@@ -24,6 +24,8 @@ from music_app.services.auth_tokens import (
     issue_opaque_token,
 )
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import device_label
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -228,6 +230,7 @@ class PostgresPasswordResetLifecycleService:
         *,
         new_password: object,
         request_ref: object,
+        user_agent: object = None,
     ) -> ResetCompletionOutcome:
         request_ref = _request_ref(request_ref)
         digest = _digest(raw_transaction)
@@ -337,6 +340,10 @@ class PostgresPasswordResetLifecycleService:
                     target_account_id=account_id,
                     request_ref=request_ref,
                     now=now,
+                )
+                queue_security_notice(
+                    connection, SecurityNoticeKind.PASSWORD_CHANGED, account_ids=[account_id],
+                    detail=device_label(user_agent), now=now,
                 )
             return ResetCompletionOutcome.SUCCESS
         except (TypeError, ValueError):

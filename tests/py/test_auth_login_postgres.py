@@ -1539,3 +1539,20 @@ def test_identity_load_failure_finalizes_and_audits_genericly(login):
     assert "secret" not in str(caught.value)
     assert audit_repository.calls[-1]["reason"] is LoginAuditReason.CREDENTIAL_RACE
     assert "tx:commit" in connection.events
+
+
+def test_only_a_sign_in_without_this_accounts_device_mark_sends_an_email(login):
+    from music_app.services.sign_in_devices import known_device_mark
+
+    marks = {"own": known_device_mark(41, _config()), "another account's": known_device_mark(42, _config()),
+             "missing": None, "not ascii": "\u00e9"}
+    told = {}
+    for name, mark in marks.items():
+        connection = RecordingConnection()
+        service, _observed = _service(login, connection)
+        service.authenticate(entered_username="Rendref", password="secret", source_key="198.51.100.8", known_device=mark)
+        told[name] = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+
+    assert told["own"] == []
+    notice = [("new_device", "Unknown browser", NOW, [41])]
+    assert told["another account's"] == told["missing"] == told["not ascii"] == notice

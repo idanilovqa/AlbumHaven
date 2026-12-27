@@ -17,6 +17,7 @@ from music_app.services.capabilities import CAPABILITY_KEYS
 from music_app.services.admin_member_mutation_postgres import lock_current_actor_session
 from music_app.services.auth_invitation_models import InvitationDelivery
 from music_app.services.auth_tokens import IssuedOpaqueToken
+from music_app.services.security_notices import queue_administrator_notice
 
 
 
@@ -197,6 +198,8 @@ class PostgresAdminAccountRepository:
                         """,
                         (actor_account_id, account_id, request_ref, created_at),
                     )
+                    if "capability.admin" in capability_keys:
+                        queue_administrator_notice(connection, account_id=account_id, now=created_at)
         except Exception as exc:
             constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
             if constraint in _IDENTITY_CONSTRAINTS:

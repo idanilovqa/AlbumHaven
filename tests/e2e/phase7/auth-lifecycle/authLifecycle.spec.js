@@ -176,12 +176,13 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   await recovery.request('rendref@example.test');
   const recoveryState = await databaseState();
   expect(recoveryState.reset_tokens).toHaveLength(1);
-  expect(recoveryState.outbox).toHaveLength(1);
-  await expect.poll(async () => (await databaseState()).outbox[0]).toMatchObject({
+  const resetEmails = (state) => state.outbox.filter((row) => row.message_category === 'password_reset');
+  expect(resetEmails(recoveryState)).toHaveLength(1);
+  await expect.poll(async () => resetEmails(await databaseState())[0]).toMatchObject({
     delivery_status: 'sent',
     attempt_count: 1,
   });
-  const message = await waitForMessage('rendref@example.test');
+  const message = await waitForMessage('rendref@example.test', ({ subject }) => /reset/i.test(subject));
   const resetPath = resetLinkFrom(message);
   await page.goto(resetPath);
   await expect(page).toHaveURL(/\/reset-password$/);
@@ -203,6 +204,9 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   expect((await loginResponse(page, OWNER.username, OWNER.password)).status()).toBe(401);
   expect((await loginResponse(page, OWNER.username, newPassword)).status()).toBe(200);
   await expect(page).toHaveURL(/\/account$/);
+  // One email for each of the two browsers and one for the password; this browser is known by now.
+  expect((await databaseState()).outbox.map((row) => row.notice_kind).filter(Boolean))
+    .toEqual(['new_device', 'new_device', 'password_changed']);
 
   const replay = await page.goto(resetPath);
   expect(replay.status()).toBe(400);

@@ -23,6 +23,7 @@ from music_app.services.app_copy import app_copy_enabled
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_login_postgres import LoginOutcome, PostgresLoginAuthService
+from music_app.services.sign_in_devices import KNOWN_DEVICE_COOKIE, KNOWN_DEVICE_SECONDS, known_device_mark
 from music_app.services.auth_password_reset_request_postgres import (
     PostgresPasswordResetRequestService,
 )
@@ -481,6 +482,7 @@ async def post_login(request: Request) -> Response:
             password=payload["password"],
             source_key=source_key,
             user_agent=request.headers.get("user-agent"),
+            known_device=request.cookies.get(KNOWN_DEVICE_COOKIE),
             request_ref=uuid4().hex,
             source_class=source_class,
         )
@@ -523,6 +525,15 @@ async def post_login(request: Request) -> Response:
         issue_session_csrf(result.session.raw_token, config),
         max_age=session_lifetime_seconds,
         httponly=False,
+        secure=secure,
+        samesite="lax",
+        path="/",
+    )
+    response.set_cookie(
+        KNOWN_DEVICE_COOKIE,
+        known_device_mark(result.account_id, config),
+        max_age=KNOWN_DEVICE_SECONDS,
+        httponly=True,
         secure=secure,
         samesite="lax",
         path="/",
@@ -800,6 +811,7 @@ async def post_reset_password(request: Request) -> Response:
             raw_transaction,
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
+            user_agent=request.headers.get("user-agent"),
         )
     except PasswordPolicyError as exc:
         # Screening that could not finish judged nothing: the same password may be submitted again.

@@ -806,6 +806,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0777_place_and_join_editions_known_only_from_discogs.sql",
         "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql",
         "0779_look_for_other_editions_once_per_album_of_new_files.sql",
+        "0932_index_albums_filed_by_choice.sql",
     ]
 
 

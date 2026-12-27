@@ -30,6 +30,7 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
     searchToolbarActions,
     stepLogger,
   }) => {
+    test.setTimeout(600000);
     requirePostgresRuntimeEnv('the search during scan benchmark');
     const steps = searchDuringScanSteps({ appBarActions, galleryActions, page, searchToolbarActions, stepLogger });
     const { measurements, timedSearch } = steps;

@@ -2713,7 +2713,8 @@ function buildSyntheticFixtureIsolationEnv(target) {
 }
 
 function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
-  if (target.kind !== 'scan') return {};
+  // Measurement: the case waits for lines of the app's log.
+  if (target.kind !== 'scan' && target.aliasNames?.[0] !== 'search-during-scan') return {};
   const targetLabel = String(target.aliasNames?.[0] || 'scan')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')

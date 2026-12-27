@@ -59,6 +59,11 @@
  },
  "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
  "absentMeasures": {},
+ "renamedMeasuresReason": "A measure that got a truer name, by its old id: the old runs count for the new name, with the same clock and the same limit. The first open of Problematic Files was called cold, but the start-up warm-up has already read the first album's detail on the server by then; only the page is new to it. How it opens while the app is still starting is a measure of its own (duringStartupProblematicApiMs).",
+ "renamedMeasures": {
+  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs",
+  "utility-problematic-files-isolated-postgres.coldFirstVisibleMs": "utility-problematic-files-isolated-postgres.firstOpenVisibleMs"
+ },
  "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (its measure-method-changed checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
  "methodChanges": {
   "all-artists-local-managed-chrome.startupFullSidebarMs": {
@@ -84,7 +89,7 @@
   "cover-lookup.reopenAllCardsShownMs": "199 ms in run 51309807004, 148 ms allowed by the other nine; its first attempt there took 341 ms",
   "edit-tags-split-merge.splitSaveMs": "1567.6 ms in run 51228042432",
   "selected-artist.galleryReturnMs": "473 ms in run 51074597324",
-  "utility-problematic-files-isolated-postgres.coldProblematicApiMs": "270.7 ms in run 51051191244",
+  "utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs": "270.7 ms in run 51051191244",
   "utility-problematic-files-isolated-postgres.problematicCachedReenterMs": "122 ms in run 51228042432"
  },
  "exceptions": {
@@ -254,7 +259,7 @@
    "all-artists-local-managed-chrome.albumDetailsShellMs": 88.8,
    "all-artists-local-managed-chrome.albumDetailsCoverMs": 267.8,
    "artist-family-local-managed-chrome.numericArtistFamilyGalleryReadyMs": 388,
-   "utility-problematic-files-isolated-postgres.coldFirstVisibleMs": 320,
+   "utility-problematic-files-isolated-postgres.firstOpenVisibleMs": 320,
    "problematic-files-focused.boundedResponseMs": 143.9,
    "cold-start.htmlResponseMs": 162,
    "cold-start.galleryPopulatedMs": 1866.4,

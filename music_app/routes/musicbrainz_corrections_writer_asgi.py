@@ -278,10 +278,8 @@ class MusicBrainzCorrectionsWriter:
             while self._scan_in_progress():
                 await asyncio.sleep(_SCAN_WAIT_SECONDS)
             rows = await run_in_threadpool(self._sheet_rows, album_key)
-            if rows and await self._write_album(album_key, rows, None):
-                # Written: only a try that wrote nothing is not repeated, so a sheet undone can be asked for again.
-                for row in rows:
-                    self._sheet_tried.pop((album_key, int(row.get("track_number") or 0)), None)
+            if rows:
+                await self._write_album(album_key, rows, None)
         except asyncio.CancelledError:
             raise
         except Exception as error:

@@ -101,20 +101,14 @@ DECISIONS = frozenset({"undone", "approved"})
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
 COMPARE_RULES_VERSION = 17
 
-# A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. A clear
-# covers what had finished by then: a change undone later, from Log History, is listed again.
+# A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
+# from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again.
 _CLEARED_SQL = """exists (
       select 1 from library.local_album_musicbrainz_correction_clears cleared
       where cleared.library_id = correction.library_id and cleared.album_key = correction.album_key
         and cleared.field = correction.field and cleared.disc_number = correction.disc_number
         and cleared.track_number = correction.track_number and cleared.current_value = correction.current_value
-        and cleared.proposed_value = correction.proposed_value
-        and cleared.cleared_at >= coalesce((
-          select later.decided_at from library.local_album_musicbrainz_correction_decisions later
-          where later.library_id = correction.library_id and later.album_key = correction.album_key
-            and later.field = correction.field and later.disc_number = correction.disc_number
-            and later.track_number = correction.track_number and later.current_value = correction.current_value
-            and later.proposed_value = correction.proposed_value), '-infinity'))"""
+        and cleared.proposed_value = correction.proposed_value and cleared.cleared_at > '-infinity')"""
 # A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
 # hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
 # length follows the session's time zone.
@@ -180,10 +174,11 @@ _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
       when 'pending' then correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
-        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or correction.pair_proven or exists (
-          select 1 from library.local_album_musicbrainz_releases certain
-          where certain.library_id = correction.library_id and certain.album_key = correction.album_key
-            and certain.state = 'release' and certain.certainty_tier is null))
+        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or correction.pair_proven
+          -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
+          or coalesce((select true from library.local_album_musicbrainz_releases certain
+                       where certain.library_id = correction.library_id and certain.album_key = correction.album_key
+                         and certain.state = 'release' and certain.certainty_tier is null), false))
       else false
     end
 """
@@ -957,7 +952,11 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
              left(lower(coalesce(local.title, '')), 256), stored.correction_count, 'infinity', 1::smallint
       from library.local_album_musicbrainz_corrections stored
       join active_library on active_library.library_id = stored.library_id
-      join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
+      -- Each album by its key: joined as a table, every album of the library is read for a few hundred.
+      cross join lateral (
+        select title from library.local_albums
+        where library_id = stored.library_id and album_key = stored.album_key offset 0
+      ) local
       where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
     ), held as materialized (
       -- Only this statement's writer, holding _LOCK_SQL's lock, changes this table: the rows read here are the
@@ -1472,14 +1471,24 @@ _RECORD_DECISION_SQL = """
 # Undo from Log History: the rows a write wrote, recorded undone by their change, whether or not the album's comparison
 # lists them again yet (the put-back file is indexed after the save).
 _UNDO_WRITTEN_SQL = """
-    with decided as (
+    with written as (
+      select * from jsonb_to_recordset(%(rows)s::jsonb) as written(
+        album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text)
+    ), listed_again as (
+      update library.local_album_musicbrainz_correction_clears cleared
+      set cleared_at = '-infinity', cleared_by_account_id = null
+      from written
+      where cleared.library_id = %(library_id)s and cleared.album_key = written.album_key
+        and cleared.field = written.field and cleared.disc_number = written.disc_number
+        and cleared.track_number = written.track_number and cleared.current_value = written.current_value
+        and cleared.proposed_value = written.proposed_value
+    ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
         decided_by_account_id, decided_at)
       select %(library_id)s, written.album_key, written.field, written.disc_number, written.track_number,
              written.current_value, written.proposed_value, 'undone', %(account_id)s, %(now)s
-      from jsonb_to_recordset(%(rows)s::jsonb) as written(
-        album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text)
+      from written
       on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
       do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
                     decided_at = excluded.decided_at

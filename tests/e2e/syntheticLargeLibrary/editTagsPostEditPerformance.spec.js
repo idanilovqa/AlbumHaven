@@ -224,6 +224,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           await managedAppLifecycle.restart();
         }
         await galleryActions.goto('/');
+        await galleryActions.switchToAllArtistsFromHome();
         await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
         await galleryActions.goto(
           `/?surface=albums&artist=${encodeURIComponent(TYPO_ARTIST)}`,

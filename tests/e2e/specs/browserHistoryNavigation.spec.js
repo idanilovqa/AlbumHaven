@@ -277,8 +277,7 @@ test('FTC-GALLERY-EMPTY-001 Back to the root address, All artists and the logo e
 }, async ({ galleryActions, navigationPanelActions, page, stepLogger }) => {
   const actions = { galleryActions, navigationPanelActions };
   await stepLogger.step('Load the root address, then open an artist from the tree', async () => {
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await expectGalleryLevelCards(page, actions);
     await navigationPanelActions.selectSidebarArtistByName(FIRST_ARTIST);
     await expectArtistPage(page, FIRST_ARTIST, actions);

@@ -275,8 +275,7 @@ test('FTC-TAGS-047 opens Edit Tags from the context menu of an album a save just
 
   try {
     await stepLogger.step('Search ДДТ and split three Ремиксы tracks into Ремиксы2 from the card menu', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(ARTIST);
       await galleryActions.waitForSelectedArtistGallery(ARTIST, { queryValue: ARTIST });
@@ -384,8 +383,7 @@ test('FTC-TAGS-048 keeps every other search match on screen through a merge and 
 
     let baseline = [];
     await stepLogger.step('Search ремиксы and record every match', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await searchToolbarActions.search(QUERY, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(QUERY);
       await galleryActions.waitForAlbumVisible(THIRD);

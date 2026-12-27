@@ -164,6 +164,7 @@ export async function measureAllArtistsAppOpenVisibleReadiness(galleryActions, n
     async () => {
       const gotoStartedAt = Date.now();
       await galleryActions.goto('/');
+      await galleryActions.switchToAllArtistsFromHome();
       gotoMs = Date.now() - gotoStartedAt;
     },
     async () => {

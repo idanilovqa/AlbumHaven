@@ -183,6 +183,7 @@ test('FTC-IAR-W09 after the first visit, a new tab opened offline shows the save
   const tabGallery = new GalleryActions(new GalleryPage(tab, testInfo));
   const started = Date.now();
   await tab.goto('/');
+  await tabGallery.switchToAllArtistsFromHome();
   await tabGallery.waitForGalleryReady();
   expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, 'saved library in a new offline tab');
 

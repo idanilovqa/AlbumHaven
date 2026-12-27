@@ -119,8 +119,7 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
       evidence: { reason },
     });
     await trackModalActions.closeIfOpen();
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
     await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
     await searchToolbarActions.waitForQuery(ARTIST);
     await galleryActions.waitForSelectedArtistGallery(ARTIST, { queryValue: ARTIST });
@@ -372,8 +371,7 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
 
   try {
     await stepLogger.step('Open the 16-track Studio Records fixture after Publication', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(ARTIST);
       await galleryActions.waitForSelectedArtistGallery(ARTIST, { queryValue: ARTIST });
@@ -703,8 +701,7 @@ test('FTC-TAGS-020 keeps the 60-album DDT gallery stable through Studio Records 
         }
       }
       const fresh = await freshBrowserSession.create();
-      await fresh.galleryActions.goto('/');
-      await fresh.galleryActions.waitForGalleryReady();
+      await fresh.galleryActions.gotoAllArtistsFromHome();
       await fresh.searchToolbarActions.search(ARTIST, { submitWithEnter: true });
       await fresh.searchToolbarActions.waitForQuery(ARTIST);
       await fresh.galleryActions.waitForSelectedArtistGallery(ARTIST, { queryValue: ARTIST });

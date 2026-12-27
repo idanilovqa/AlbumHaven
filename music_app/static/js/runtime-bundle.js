@@ -77814,7 +77814,11 @@ function syncHomeReleases(host, show) {
    Owner (2026-12-26): Home is the root page on every layout, phone and web. */
 let mobileHomeBarPosition = null;
 function shouldShowMobileHome() {
-  return new URL(window.location.href).searchParams.get('all_artists') !== '1'
+  const address = new URL(window.location.href);
+  // On web the Library has its own address (/albums, or the older ?surface=albums); only the root is Home.
+  const libraryAddress = address.pathname === '/albums' || address.searchParams.get('surface') === 'albums';
+  if (libraryAddress && !usesMobilePageLayout()) return false;
+  return address.searchParams.get('all_artists') !== '1'
     && !state.ui?.pendingViewTransition
     && !state.view.all_artists_active && !String(state.view.query || '').trim() && !String(state.view.selected_artist || '').trim()
     && state.view?.shell_layout?.slots?.main_content?.content_kind !== 'discovery_center_page'

@@ -19,6 +19,7 @@ async function expectControl(control, allowed) {
 // A phone browses from its Home page through the Artists drawer, and an album is a page it leaves with Back.
 export async function openBoundaryAlbum(page, galleryActions, profile) {
   if (profile.phone) await new MobileLayoutPage(page).browseArtist('Settings Navigation Fixture');
+  else await galleryActions.switchToAllArtistsFromHome();
   await openCapabilityFixtureAlbum(galleryActions);
 }
 

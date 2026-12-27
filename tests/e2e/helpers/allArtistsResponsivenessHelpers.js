@@ -178,6 +178,7 @@ export async function waitForRootStartupSignal(galleryActions, navigationPanelAc
 
 export async function measureStartupSidebarHydration(galleryActions, navigationPanelActions) {
   await galleryActions.goto('/');
+  await galleryActions.switchToAllArtistsFromHome();
   const previewSidebarStart = Date.now();
   // The full tree and its badge are timed from the start-up entry to their own arrival, on the page's clock: the
   // look that sees the entry reads both ends too, and each end has a wait of its own already in the page, which

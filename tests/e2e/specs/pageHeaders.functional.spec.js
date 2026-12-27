@@ -15,8 +15,7 @@ test('FTC-PAGE-HEADERS-001 desktop account and admin page headers are the Galler
   tag: '@area:settings',
 }, async ({ page, galleryActions, stepLogger }) => {
   const headers = new PageHeaders(page);
-  await galleryActions.goto('/');
-  await galleryActions.waitForGalleryReady();
+  await galleryActions.gotoAllArtistsFromHome();
   await expect(headers.galleryName).toBeVisible();
   const gallery = await headers.readHeader();
   await stepLogger.step('Gallery header subtitle and navigation-tree header', async () => {

@@ -26,8 +26,7 @@ test('FTC-TAGS-025 preserves selection and reorder semantics through cancel and 
 
   try {
     await stepLogger.step('Open the production editor and exercise pointer, Ctrl, and Shift selection', async () => {
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await openEditor();
       expect((await tagEditorActions.readSummary()).trackFilenames).toEqual(tracks);
 
@@ -92,8 +91,7 @@ test('FTC-TAGS-025 preserves selection and reorder semantics through cancel and 
     if (saveAttempted) {
       await tagEditorActions.closeIfOpen();
       await trackModalActions.closeIfOpen();
-      await galleryActions.goto('/');
-      await galleryActions.waitForGalleryReady();
+      await galleryActions.gotoAllArtistsFromHome();
       await openEditor();
       const restoredOrder = (await tagEditorActions.readSummary()).trackFilenames;
       let changed = false;

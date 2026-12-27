@@ -220,6 +220,14 @@ test('personal Home is distinct from the explicit All Artists route', () => {
   // Owner (2026-12-26): Home is the root page on web too.
   mobile = false;
   assert.equal(context.shouldShowMobileHome(), true);
+  // On web the Library keeps its own address; on a phone that address still opens Home.
+  for (const library of ['https://example.test/albums', 'https://example.test/?surface=albums']) {
+    context.window.location.href = library;
+    assert.equal(context.shouldShowMobileHome(), false);
+    mobile = true;
+    assert.equal(context.shouldShowMobileHome(), true);
+    mobile = false;
+  }
   mobile = true;
   context.window.location.href = 'https://example.test/?all_artists=1';
   assert.equal(context.shouldShowMobileHome(), false);

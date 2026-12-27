@@ -47,6 +47,7 @@ test.describe(`${CASE_ID} synthetic-large root album browse UI`, () => {
         timingMs = await measureActionTime(
           async () => {
             await galleryActions.goto('/');
+            await galleryActions.switchToAllArtistsFromHome();
           },
           async () => {
             startupEntryState = await waitForLibraryStartupEntryVisible(

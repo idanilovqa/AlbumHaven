@@ -13,8 +13,7 @@ test(
   { tag: '@area:gallery-search' },
   async ({ appBarActions, galleryActions, navigationPanelActions, page, searchToolbarActions, stepLogger }) => {
     test.setTimeout(180000);
-    await galleryActions.goto('/');
-    await galleryActions.waitForGalleryReady();
+    await galleryActions.gotoAllArtistsFromHome();
 
     await stepLogger.step('Open a q-only search URL as a new document while the rescan is still running', async () => {
       let servedDuringScan = false;

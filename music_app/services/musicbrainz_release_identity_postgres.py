@@ -1471,9 +1471,11 @@ def older_matcher_sql(albums: str, decision: str, *, all_before: str, uncertain_
              and {decision}.main_disc_source is distinct from 'single_disc' and {decision}.main_disc_source is not null)
          or ({decision}.matcher_version < {version} and case when {decision}.state <> 'release'
              then concat_ws(' ', {albums}.title, {albums}.metadata ->> 'edition') ~ '{PART_IN_TITLE}'
-             else exists (select 1 from integration.musicbrainz_releases noted
-                          where noted.release_group_mbid = {decision}.release_group_mbid
-                            and concat_ws(' ', noted.title, noted.disambiguation) ~* '{INSTRUMENTAL_IN_TITLE}') end))"""
+             -- As a value: the planner may answer an exists() by reading every release.
+             else (select true from integration.musicbrainz_releases noted
+                   where noted.release_group_mbid = {decision}.release_group_mbid
+                     and concat_ws(' ', noted.title, noted.disambiguation) ~* '{INSTRUMENTAL_IN_TITLE}'
+                   limit 1) is not null end))"""
 
 
 def last_scoped(scope: str) -> int:
@@ -1975,18 +1977,27 @@ _REPLACE_YEAR_PROPOSALS = """
 """
 
 
-_UPSERT_GROUP = """
+def _upsert_group_sql(*, with_credit: bool = False) -> str:
+    """``with_credit`` also stores ``artist_credit``; without it a stored credit stays."""
+    column, value, update = ("artist_credit, ", "%(artist_credit)s::jsonb, ", "artist_credit = excluded.artist_credit, ") \
+        if with_credit else ("", "", "")
+    return f"""
     insert into integration.musicbrainz_release_groups (
       mbid, title, primary_type, secondary_types, first_release_date, disambiguation, genres, tags,
-      refreshed_at, created_at, updated_at)
+      {column}refreshed_at, created_at, updated_at)
     values (%(mbid)s::uuid, %(title)s, %(primary_type)s, %(secondary_types)s::text[], %(first_release_date)s,
-            %(disambiguation)s, %(genres)s::jsonb, %(tags)s::jsonb, %(observed_at)s, %(observed_at)s, %(observed_at)s)
+            %(disambiguation)s, %(genres)s::jsonb, %(tags)s::jsonb,
+            {value}%(observed_at)s, %(observed_at)s, %(observed_at)s)
     on conflict (mbid) do update
     set title = excluded.title, primary_type = excluded.primary_type, secondary_types = excluded.secondary_types,
         first_release_date = excluded.first_release_date, disambiguation = excluded.disambiguation,
         genres = excluded.genres, tags = coalesce(excluded.tags, integration.musicbrainz_release_groups.tags),
-        refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
+        {update}refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
+
+
+_UPSERT_GROUP = _upsert_group_sql()
+_UPSERT_GROUP_WITH_CREDIT = _upsert_group_sql(with_credit=True)
 
 _UPSERT_SERIES = """
     insert into integration.musicbrainz_series (mbid, name, series_type, disambiguation, refreshed_at, created_at,

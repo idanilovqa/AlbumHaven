@@ -791,7 +791,7 @@ def _record_published_cover_hashes(connection, candidates):
 def discover_local_cover_inventory(root, config, *, cancel_requested=None):
     from music_app.services.cover_state import _file_sha256, iter_local_cover_candidates, local_cover_candidate_order
     from music_app.services.cover_workflow import is_disc_like_folder, shared_disc_parent_folder
-    from music_app.services.covers import image_dimensions
+    from music_app.services.covers import image_dimensions, is_squareish_cover
     from music_app.services.library_roots import get_library_roots
     from music_app.services.picture_signature import picture_signature
 
@@ -804,7 +804,7 @@ def discover_local_cover_inventory(root, config, *, cancel_requested=None):
         return iter_local_cover_candidates(
             folder, image_extensions=set(config["IMAGE_EXTENSIONS"]),
             image_dimensions=image_dimensions,
-            is_squareish_cover=lambda width, height: width > 0 and height > 0 and abs(width - height) / max(width, height) <= 0.18,
+            is_squareish_cover=is_squareish_cover,
             active_cover_path=None,
             cancel_requested=cancel_requested,
             **options,

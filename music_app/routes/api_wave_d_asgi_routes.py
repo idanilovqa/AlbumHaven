@@ -130,7 +130,7 @@ from music_app.services.cover_provider_candidates import (
 from music_app.services.custom_collection_artwork_postgres import (
     CustomCollectionArtworkRepository,
 )
-from music_app.services.covers import image_dimensions, score_image
+from music_app.services.covers import image_dimensions, is_squareish_cover, score_image
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.ordered_cover_selection import InvalidOrderedCoverSelection, current_cover_token, validate_save_request
 from music_app.services.policy import ResourceScope
@@ -738,12 +738,6 @@ def _clean_string_list(value: object) -> list[str]:
     return [str(item or "").strip() for item in value if str(item or "").strip()]
 
 
-def _is_squareish_cover(width: int, height: int) -> bool:
-    if width <= 0 or height <= 0:
-        return False
-    return abs(width - height) / max(width, height) <= 0.18
-
-
 # Owner (2026-11-18): a folder the index had never listed answered "not listed yet", and the page asked again a
 # second later. The request waits briefly for the worker's foreground listing instead; it never reads the folder.
 # A folder being re-indexed still answers at once with its previous listing. The worker wakes the request when it
@@ -855,7 +849,7 @@ async def _serialize_cover_gallery_from_asgi(
         file_cache=file_cache,
         image_extensions=set(config["IMAGE_EXTENSIONS"]),
         image_dimensions=image_dimensions,
-        is_squareish_cover=_is_squareish_cover,
+        is_squareish_cover=is_squareish_cover,
         task_payload=serialized_task_payload,
         candidate_snapshot=candidate_snapshot,
         include_local=include_local,
@@ -2325,7 +2319,7 @@ def _delete_local_cover_and_repoint(config, logger, library_state, album, album_
     try:
         candidates = ranked_local_cover_candidates(
             album_context.album_root, image_extensions=set(config["IMAGE_EXTENSIONS"]),
-            image_dimensions=prepare_candidate, is_squareish_cover=_is_squareish_cover,
+            image_dimensions=prepare_candidate, is_squareish_cover=is_squareish_cover,
             score_image=score_image,
         )
     except OrderedCoverSelectionConflict as exc:
@@ -2443,7 +2437,7 @@ def _delete_selected_image_and_its_copy(
             chosen_next=chosen_next,
             image_extensions=set(config["IMAGE_EXTENSIONS"]),
             image_dimensions=image_dimensions,
-            is_squareish_cover=_is_squareish_cover,
+            is_squareish_cover=is_squareish_cover,
             score_image=score_image,
         )
         if deleted.next_cover is not None:

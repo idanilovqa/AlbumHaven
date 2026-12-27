@@ -4,6 +4,7 @@ import {
   GalleryRegressions,
   nativeScrollDisplacementMatchesCommand,
   nativeScrollStepsMatchCommand,
+  nativeScrollMisestimatedRowsMet,
   nativeScrollTallerRowsMet,
 } from '../poms/galleryRegressions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -217,14 +218,16 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stabili
 });
 
 // Deep in the gallery, the rows above the view have never been drawn. Scrolling up draws them, some taller than the
-// height the gallery estimated (tallerCardsFixture.js: a two-line title with its edition below); the card in view must follow the wheel or the finger alone. Each stretch ends at rest,
-// where the gallery measures what it drew. A failure prints the evidence: the displacement against the commanded
-// distance is the size of the jump.
+// height the gallery estimated (tallerCardsFixture.js: a two-line title with its edition below); the card in view must
+// follow the wheel or the finger alone. Each stretch ends at rest. A failure prints the evidence: the displacement
+// against the commanded distance is the size of the jump.
+//
+// A phone estimates each row with room for three title lines, so its rows are never taller: they come out shorter,
+// which would pull the view up in the same way.
 
-function expectATallerRowWasMet(stretches, testInfo) {
-  const taller = nativeScrollTallerRowsMet(stretches);
-  testInfo.annotations.push({ type: 'taller rows met', description: JSON.stringify(taller.slice(0, 12)) });
-  expect(taller.length, 'no taller row was met: every row drawn above the view had the height the gallery estimated')
+function expectRowsMet(rows, kind, testInfo) {
+  testInfo.annotations.push({ type: `${kind} rows met`, description: JSON.stringify(rows.slice(0, 12)) });
+  expect(rows.length, `no ${kind} row was met: the rows drawn above the view had the height the gallery estimated`)
     .toBeGreaterThan(0);
 }
 
@@ -249,7 +252,7 @@ test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not 
         }
       }));
     }
-    expectATallerRowWasMet(observed, testInfo);
+    expectRowsMet(nativeScrollTallerRowsMet(observed), 'taller', testInfo);
   });
 });
 
@@ -286,6 +289,9 @@ test.describe('FTC-MBID-039 synthetic-large gallery dragged up through rows not 
     } finally {
       await cdp.detach();
     }
-    expectATallerRowWasMet(observed, testInfo);
+    const misestimated = nativeScrollMisestimatedRowsMet(observed);
+    expectRowsMet(misestimated, 'misestimated', testInfo);
+    // The seeded cards were among them: rows of two different heights.
+    expect(new Set(misestimated.map(row => row.measured)).size).toBeGreaterThan(1);
   });
 });

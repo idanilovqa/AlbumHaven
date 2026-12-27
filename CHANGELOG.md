@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.231 - 2026-12-27
+
+- Galleries: when nothing in the library has changed for a day, an open page no longer loads its whole view again on opening and every 25 seconds after that.
+- Start of the app: the browser loads about 160 KB less, because the script it gets no longer carries comments.
+- Cover previews: moving them to another folder can no longer delete them when the old and new folder are really the same place, or when one lies inside the other.
+- Android: music goes on when the network changes just as the app sends a request, and a seek or the next song pressed at that moment is no longer lost.
+
 ## 0.12.230 - 2026-12-27
 
 - Full rescan: at its end only the albums that changed are written into the gallery. Before, one change wrote every album again, so the app answers sooner while a rescan finishes.

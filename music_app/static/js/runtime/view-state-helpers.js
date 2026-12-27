@@ -200,7 +200,7 @@ function buildApiUrl(view, options = {}) {
   (requestedSources || view.visible_library_categories || []).forEach((category) => {
     if (category) params.append('category', category);
   });
-  // An Album Top is one whole view: never paged, tiered, anchored or filtered like artists.
+  // An Album Top is never tiered, anchored or filtered like artists; its pages follow their own cursor.
   if (resolvedSurface === 'albums' && resolveViewAlbumTop(view)) {
     params.set('album_top', resolveViewAlbumTop(view));
     return `/view-data?${params}`;

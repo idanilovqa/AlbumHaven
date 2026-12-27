@@ -164,7 +164,7 @@ async def playlist_songs(request: Request, playlist_ref: str, after: int = 0) ->
         # The key names the row type: the reader's own plays, ratings and loves are laid over these rows.
         return _project_album_payload_for_request(request, {
             "list": _shown(saved), "library_non_album_tracks": rows, "after": following,
-            **({} if after else {"duration_seconds": saved_lists.playing_seconds(connection, saved)})})
+            **({} if after else {"duration_seconds": saved["playing_seconds"]})})
 
     return await _answer(request, work)
 

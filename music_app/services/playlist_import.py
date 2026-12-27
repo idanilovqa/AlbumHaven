@@ -1,18 +1,18 @@
 """Finds a playlist file's songs in the library and says whether the file reads as an Album Top.
 
-A file's paths may be of another drive, folder or computer. A song is found by its exact path, else by its folder and
+A file's paths may be of another drive, folder or computer. A song is found by its path, else by its folder and
 file name, else by its names. The library's own rows are read by key, never as a whole.
 """
 from __future__ import annotations
 
 import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import Any
 
-from music_app.services import foobar_store, lastfm_history_store, saved_lists
+from music_app.services import lastfm_history_store, saved_lists
 from music_app.services.lastfm_play_matching import Play, PlayMatcher, name_key
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.playlist_files import PlaylistEntry, PlaylistFileError, read_playlist
@@ -55,18 +55,12 @@ def preview(connection: Any, account_id: int, library_id: int, filename: str, da
 def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry]) -> list[int | None]:
     """Each entry's library song, or None."""
     found: list[int | None] = [None] * len(entries)
-    paths = {index: _spelled(entry.path) for index, entry in enumerate(entries) if entry.path and not entry.subsong}
-    by_path = foobar_store.tracks_by_path(connection, library_id, sorted(
-        {written for path in paths.values() for written in (path, path.replace("\\", "/"), path.replace("/", "\\"))}))
-    working = _with_files(connection, list(by_path.values()))
-    by_path = {_parts(_spelled(path)): track_id for path, track_id in by_path.items() if track_id in working}
-    for index, path in paths.items():
-        found[index] = by_path.get(_parts(path))
-    moved = {index: _parts(path) for index, path in paths.items() if found[index] is None}
-    if moved:
-        files = _files_by_name(connection, library_id, sorted({parts[-1] for parts in moved.values() if parts}))
-        for index, parts in moved.items():
-            found[index] = _same_file(entries[index], parts, files.get(parts[-1], ()) if parts else ())
+    paths = {index: _parts(entry.path) for index, entry in enumerate(entries) if entry.path and not entry.subsong}
+    files = _files_by_name(connection, library_id, sorted({parts[-1] for parts in paths.values() if parts}))
+    exact = {file.parts: file.track_id for named in files.values() for file in named}
+    for index, parts in paths.items():
+        if parts:
+            found[index] = exact.get(parts) or _same_file(entries[index], parts, files.get(parts[-1], ()))
     _find_by_names(connection, library_id, entries, found)
     return found
 
@@ -82,12 +76,9 @@ def relink(connection: Any, list_id: int, library_id: int) -> None:
         item["id"]: track_id for item, track_id in zip(lost, found) if track_id is not None})
 
 
-def _spelled(path: str) -> str:
-    return unicodedata.normalize("NFC", path)
-
-
 def _parts(path: str) -> tuple[str, ...]:
-    return tuple(part.lower() for part in PureWindowsPath(path.replace("/", "\\")).parts)
+    spelled = unicodedata.normalize("NFC", path).replace("/", "\\").lower()
+    return tuple(part for part in spelled.split("\\") if part)
 
 
 def _files_by_name(connection: Any, library_id: int, names: Sequence[str]) -> dict[str, list[_File]]:
@@ -100,7 +91,7 @@ def _files_by_name(connection: Any, library_id: int, names: Sequence[str]) -> di
                join library.local_tracks tracks on tracks.id = files.track_id
                left join library.local_albums albums on albums.id = tracks.album_id
                where tracks.library_id = %s and files.scan_cache_stale is false""", (list(names), library_id)):
-        parts = _parts(_spelled(row["private_path"]))
+        parts = _parts(row["private_path"])
         files[parts[-1]].append(_File(parts, row["track_id"], row["title"], row["album"]))
     return files
 
@@ -159,17 +150,17 @@ def _with_files(connection: Any, track_ids: Sequence[int]) -> set[int]:
 
 def _albums(connection: Any, track_ids: Sequence[int]) -> tuple[int, int, int]:
     """How many albums these songs are on, how many of them they fill, and how many of them have several songs."""
-    listed = Counter({row["album_id"]: row["songs"] for row in connection.execute(
-        """select album_id, count(*) as songs from library.local_tracks
-           where id = any(%s) and album_id is not null group by album_id""", (list(track_ids),))})
-    sizes = {row["album_id"]: row["songs"] for row in connection.execute(
-        """select tracks.album_id, count(*) as songs from library.local_tracks tracks
-           where tracks.album_id = any(%s)
-             and exists (select 1 from library.local_track_files files
-                         where files.track_id = tracks.id and files.scan_cache_stale is false)
-           group by tracks.album_id""", (list(listed),))}
-    several = [album_id for album_id in listed if sizes.get(album_id, 0) > 1]
-    return len(listed), sum(listed[album_id] >= sizes[album_id] for album_id in several), len(several)
+    albums = connection.execute(
+        """select count(sent.track_id) as listed, count(*) as songs
+           from library.local_tracks tracks
+           left join unnest(%(songs)s::bigint[]) as sent(track_id) on sent.track_id = tracks.id
+           where tracks.album_id in (select album_id from library.local_tracks where id = any(%(songs)s))
+             -- Deleted files are few and have their own index; working ones are the whole library.
+             and not exists (select 1 from library.local_track_files files
+                             where files.track_id = tracks.id and files.scan_cache_stale is true)
+           group by tracks.album_id""", {"songs": list(track_ids)}).fetchall()
+    several = [album for album in albums if album["songs"] > 1]
+    return len(albums), sum(album["listed"] >= album["songs"] for album in several), len(several)
 
 
 def _shown(entry: PlaylistEntry) -> str:

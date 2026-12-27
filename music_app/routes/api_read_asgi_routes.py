@@ -1119,10 +1119,13 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
     )
     if "album_top" in request.query_params:
         actor = request.state.current_actor
-        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_album_top_payload(
-            account_id=actor.account_id, library_id=actor.current_library_id,
-            ref=request.query_params["album_top"], query_params=request.query_params,
-        )
+        try:
+            payload = PostgresLibraryBrowseRepository(_app_config(request)).build_album_top_payload(
+                account_id=actor.account_id, library_id=actor.current_library_id,
+                ref=request.query_params["album_top"], query_params=request.query_params,
+            )
+        except GalleryProjectionPending:
+            return _gallery_pending_response()
         if payload is None:
             return JSONResponse({"ok": False, "error": "This Album Top no longer exists."}, status_code=404)
         payload["inventory_mutation_revision"] = request_inventory_mutation_revision
@@ -1155,11 +1158,7 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
             payload = PostgresLibraryBrowseRepository(_app_config(request)).build_root_startup_preview_payload(
                 query_params=page_params, library_state=library_state)
         except GalleryProjectionPending:
-            return JSONResponse(
-                {"ok": False, "code": "gallery_projection_pending",
-                 "error": "Gallery is being prepared."},
-                status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
-            )
+            return _gallery_pending_response()
         except ValueError as error:
             restart = "restart required" in str(error)
             return JSONResponse({"ok": False, "error": str(error), "restart_required": restart},
@@ -1281,6 +1280,13 @@ def _build_view_data_payload(request: Request) -> dict[str, object] | JSONRespon
 
 # The root view's own parameters: they choose which root sidebar a selected page sits in.
 _ROOT_SIDEBAR_VIEW_PARAMS = ("gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent", "category")
+
+
+def _gallery_pending_response() -> JSONResponse:
+    return JSONResponse(
+        {"ok": False, "code": "gallery_projection_pending", "error": "Gallery is being prepared."},
+        status_code=503, headers={"Retry-After": "1", "Cache-Control": "no-store"},
+    )
 
 
 def _root_tree_pending_response(pending: GalleryProjectionPending) -> JSONResponse:

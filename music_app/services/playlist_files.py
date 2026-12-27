@@ -9,8 +9,9 @@ import html
 import re
 import struct
 from collections.abc import Callable
-from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePath
+from typing import NamedTuple
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
@@ -28,8 +29,7 @@ class PlaylistFileError(ValueError):
     """The file cannot be read as a playlist; the message is for the page."""
 
 
-@dataclass(frozen=True)
-class PlaylistEntry:
+class PlaylistEntry(NamedTuple):
     path: str
     artist: str = ""
     album_artist: str = ""
@@ -65,7 +65,7 @@ def _read_fpl(data: bytes) -> list[PlaylistEntry]:
     [size] = struct.unpack_from("<I", data, 16)
     texts = data[20:20 + size]
     known: dict[int, str] = {}
-    fields: dict[int, str | None] = {}
+    layouts: dict[tuple[int, ...], list[tuple[str, int]]] = {}
 
     def text(offset: int) -> str:
         if offset not in known:
@@ -86,25 +86,27 @@ def _read_fpl(data: bytes) -> list[PlaylistEntry]:
             position += 44
             words = struct.unpack_from(f"<{words_count}I", data, position)
             position += 4 * words_count
-            names = _fpl_names(words, text, fields)
+            names = _fpl_names(words, text, layouts)
         entries.append(_entry(_local_path(text(name)), subsong=subsong, **names))
     return entries
 
 
-def _fpl_names(words: tuple[int, ...], text: Callable[[int], str], fields: dict[int, str | None]) -> dict[str, str]:
+def _fpl_names(words: tuple[int, ...], text: Callable[[int], str],
+               layouts: dict[tuple[int, ...], list[tuple[str, int]]]) -> dict[str, str]:
     """A record's tags: the key count, two words about the technical fields, a pair (value index, name) per
-    key, the number of values, then the values. `fields` keeps what each name's offset means, as every record points to the same few names."""
+    key, the number of values, then the values. `layouts` keeps where the names' values are, as most records have
+    the same few sets of keys."""
     if not words:
         return {}
     pairs_end = 3 + 2 * words[0]
-    names: dict[str, str] = {}
-    for index, name in zip(words[3:pairs_end:2], words[4:pairs_end:2]):
-        if name not in fields:
-            fields[name] = _FPL_NAMES.get(text(name).lower())
-        field = fields[name]
-        if field and field not in names:
-            names[field] = text(words[pairs_end + 1 + index])
-    return names
+    pairs = words[3:pairs_end]
+    if pairs not in layouts:
+        places: dict[str, int] = {}
+        for index, name in zip(pairs[::2], pairs[1::2]):
+            if field := _FPL_NAMES.get(text(name).lower()):
+                places.setdefault(field, pairs_end + 1 + index)
+        layouts[pairs] = list(places.items())
+    return {field: text(words[place]) for field, place in layouts[pairs]}
 
 
 def _read_fplite(data: bytes) -> list[PlaylistEntry]:
@@ -179,6 +181,7 @@ def _entry(path: str, *, number: object = None, disc: object = None, subsong: in
                          **{name: value.replace("\0", "").strip() for name, value in names.items()})
 
 
+@lru_cache(maxsize=4096)
 def _number(value: object) -> int | None:
     found = _LEADING_NUMBER.match(str(value)) if value else None
     return int(found[1]) if found else None

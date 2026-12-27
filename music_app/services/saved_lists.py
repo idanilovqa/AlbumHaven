@@ -56,7 +56,8 @@ def find_list(connection: Any, account_id: int, library_id: int, kind: str, ref:
     except ValueError:
         return None
     return connection.execute(
-        f"""select id, ref::text, title, entry_count as count, account_id, library_id, kind from app.saved_lists
+        f"""select id, ref::text, title, entry_count as count,
+                   playing_seconds::float8 as playing_seconds, account_id, library_id, kind from app.saved_lists
             where ref = %s and account_id = %s and library_id = %s and kind = %s {"for update" if lock else ""}""",
         (key, account_id, library_id, kind)).fetchone()
 
@@ -85,8 +86,7 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
     """Adds songs at the end in the order given, each once; an Album Top takes the albums they are on. Says how many
     entries were added. The caller holds the list's row lock."""
     if saved["kind"] == ALBUM_TOP:
-        added = connection.execute(
-            """insert into app.saved_list_items (list_id, position, track_id, artist, album)
+        added = """insert into app.saved_list_items as items (list_id, position, track_id, artist, album)
                select %(list)s, last.position + row_number() over (order by listed.first), listed.track_id,
                       coalesce(artists.name, ''), albums.title
                from (select distinct on (tracks.album_id) tracks.album_id, tracks.id as track_id, sent.number as first
@@ -101,11 +101,9 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
                where not exists (select 1 from app.saved_list_items items
                                  join library.local_tracks held on held.id = items.track_id
                                  where items.list_id = %(list)s and held.album_id = listed.album_id)
-               on conflict (list_id, track_id) do nothing""",
-            {"list": saved["id"], "library": saved["library_id"], "songs": list(track_ids)}).rowcount
+               on conflict (list_id, track_id) do nothing"""
     else:
-        added = connection.execute(
-            """insert into app.saved_list_items (list_id, position, track_id, artist, album, title)
+        added = """insert into app.saved_list_items as items (list_id, position, track_id, artist, album, title)
                select %(list)s, last.position + row_number() over (order by listed.first), tracks.id,
                       coalesce(tracks.metadata ->> 'artist', artists.name, ''), coalesce(albums.title, ''), tracks.title
                from (select track_id, min(number) as first
@@ -116,22 +114,18 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
                left join library.local_artists artists on artists.id = tracks.artist_id
                cross join (select coalesce(max(position), 0) as position
                            from app.saved_list_items where list_id = %(list)s) last
-               on conflict (list_id, track_id) do nothing""",
-            {"list": saved["id"], "library": saved["library_id"], "songs": list(track_ids)}).rowcount
-    _changed(connection, saved)
-    return added
+               on conflict (list_id, track_id) do nothing"""
+    return _change_items(connection, saved, added, "+", track_ids)
 
 
 def remove_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int]) -> int:
     """Removes songs, or from an Album Top the albums they are on."""
-    removed = connection.execute(
-        """delete from app.saved_list_items items using library.local_tracks tracks
-           where items.list_id = %s and tracks.id = items.track_id and tracks.album_id in (
-             select album_id from library.local_tracks where id = any(%s))""" if saved["kind"] == ALBUM_TOP else
-        "delete from app.saved_list_items where list_id = %s and track_id = any(%s)",
-        (saved["id"], list(track_ids))).rowcount
-    _changed(connection, saved)
-    return removed
+    removed = "delete from app.saved_list_items items where list_id = %(list)s and track_id = any(%(songs)s)"
+    if saved["kind"] == ALBUM_TOP:
+        removed = """delete from app.saved_list_items items using library.local_tracks tracks
+            where items.list_id = %(list)s and tracks.id = items.track_id and tracks.album_id in (
+              select album_id from library.local_tracks where id = any(%(songs)s))"""
+    return _change_items(connection, saved, removed, "-", track_ids)
 
 
 def songs_of_albums(connection: Any, library_id: int, album_ids: Sequence[int]) -> list[int]:
@@ -167,22 +161,6 @@ def read_songs(connection: Any, saved: Mapping[str, Any], *, after: int = 0,
     return page, rows[-1]["position"] if more else None
 
 
-def playing_seconds(connection: Any, saved: Mapping[str, Any]) -> float:
-    """How long the whole playlist plays, whichever page of it is shown."""
-    return connection.execute(
-        f"""select coalesce(sum(tracks.duration_seconds), 0)::float8 as seconds from app.saved_list_items items
-            join library.local_tracks tracks on tracks.id = items.track_id {_WORKING_FILE}
-            where items.list_id = %s""", (saved["id"],)).fetchone()["seconds"]
-
-
-def album_ids(connection: Any, saved: Mapping[str, Any]) -> list[int]:
-    """An Album Top's albums in its order; two entries whose albums became one are that album once."""
-    return list(dict.fromkeys(row["album_id"] for row in connection.execute(
-        """select tracks.album_id from app.saved_list_items items
-           join library.local_tracks tracks on tracks.id = items.track_id
-           where items.list_id = %s and tracks.album_id is not null order by items.position""", (saved["id"],))))
-
-
 def lost_items(connection: Any, list_id: int) -> list[dict[str, Any]]:
     return connection.execute(
         "select id, artist, album, title from app.saved_list_items where list_id = %s and track_id is null",
@@ -209,14 +187,10 @@ def keep_import(connection: Any, account_id: int, library_id: int, title: str, c
     connection.execute(
         "delete from app.playlist_imports where account_id = %s and created_at < now() - %s::interval",
         (account_id, _IMPORT_KEPT))
-    row = connection.execute(
-        """insert into app.playlist_imports (account_id, library_id, title, counts) values (%s, %s, %s, %s)
-           returning id, ref::text""", (account_id, library_id, title, Jsonb(dict(counts)))).fetchone()
-    connection.execute(
-        """insert into app.playlist_import_items (import_id, position, track_id)
-           select %s, number, track_id from unnest(%s::bigint[]) with ordinality as sent(track_id, number)""",
-        (row["id"], list(track_ids)))
-    return row["ref"]
+    return connection.execute(
+        """insert into app.playlist_imports (account_id, library_id, title, counts, track_ids)
+           values (%s, %s, %s, %s, %s) returning ref::text""",
+        (account_id, library_id, title, Jsonb(dict(counts)), list(track_ids))).fetchone()["ref"]
 
 
 def finish_import(connection: Any, account_id: int, library_id: int, ref: object, kind: str,
@@ -227,14 +201,13 @@ def finish_import(connection: Any, account_id: int, library_id: int, ref: object
     except ValueError:
         key = None
     waiting = connection.execute(
-        """select id, title from app.playlist_imports
-           where ref = %s and account_id = %s and library_id = %s for update""", (key, account_id, library_id)).fetchone()
+        """select id, title, track_ids from app.playlist_imports
+           where ref = %s and account_id = %s and library_id = %s for update""",
+        (key, account_id, library_id)).fetchone()
     if waiting is None:
         raise SavedListError("This import is no longer waiting. Choose the file again.")
-    songs = [row["track_id"] for row in connection.execute(
-        "select track_id from app.playlist_import_items where import_id = %s order by position", (waiting["id"],))]
     saved = create_list(connection, account_id, library_id, kind, title or waiting["title"])
-    added = add_songs(connection, saved, songs)
+    added = add_songs(connection, saved, waiting["track_ids"])
     if not added:
         raise SavedListError("None of these songs is on an album.")
     connection.execute("delete from app.playlist_imports where id = %s", (waiting["id"],))
@@ -289,12 +262,18 @@ def search_library(connection: Any, library_id: int, query: object, kind: str) -
     return [dict(row) for row in rows]
 
 
-def _changed(connection: Any, saved: Mapping[str, Any]) -> None:
-    connection.execute(
-        """update app.saved_lists set updated_at = now(),
-             entry_count = (select count(*) from app.saved_list_items where list_id = %(list)s)
-           where id = %(list)s""", {"list": saved["id"]})
+def _change_items(connection: Any, saved: Mapping[str, Any], change: str, sign: str, track_ids: Sequence[int]) -> int:
+    """Adds or removes entries, and with them the list's own count and length: neither is ever counted anew."""
+    changed = connection.execute(
+        f"""with changed as ({change} returning items.track_id),
+                 total as (select count(*) as entries, coalesce(sum(tracks.duration_seconds), 0) as seconds
+                           from changed join library.local_tracks tracks on tracks.id = changed.track_id)
+            update app.saved_lists lists set updated_at = now(), entry_count = entry_count {sign} total.entries,
+              playing_seconds = greatest(playing_seconds {sign} total.seconds, 0)
+            from total where lists.id = %(list)s returning total.entries""",
+        {"list": saved["id"], "library": saved["library_id"], "songs": list(track_ids)}).fetchone()["entries"]
     _note(connection, saved, "updated")
+    return changed
 
 
 def _note(connection: Any, saved: Mapping[str, Any], what: str) -> None:

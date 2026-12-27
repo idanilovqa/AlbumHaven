@@ -56,6 +56,18 @@ def songs(db, saved) -> list[int]:
     return [row["track_id"] for row in saved_lists.read_songs(db, saved)[0]]
 
 
+def albums_of(db, saved) -> list[int]:
+    return [row["album_id"] for row in db.execute(
+        """select tracks.album_id from app.saved_list_items items join library.local_tracks tracks on tracks.id = items.track_id
+           where items.list_id = %s order by items.position""", (saved["id"],))]
+
+
+def stored(db, music, saved):
+    """The list as it is kept: how many entries, how long it plays."""
+    row = saved_lists.find_list(db, music.account, music.id, saved["kind"], saved["ref"])
+    return row["count"], row["playing_seconds"]
+
+
 def imported(db, music, preview, kind):
     return saved_lists.finish_import(db, music.account, music.id, preview["ref"], kind, None)
 
@@ -100,7 +112,7 @@ def test_whole_albums_are_suggested_and_saved_as_an_album_top_in_order(db, music
     saved = imported(db, music, preview, ALBUM_TOP)
     assert saved["count"] == 2
     titles = [db.execute("select title from library.local_albums where id = %s", (album,)).fetchone()["title"]
-              for album in saved_lists.album_ids(db, saved)]
+              for album in albums_of(db, saved)]
     assert titles == ["Letters Home", "Dawn"]
     with pytest.raises(SavedListError):
         imported(db, music, preview, ALBUM_TOP)
@@ -123,7 +135,9 @@ def test_a_playlist_is_read_in_pages(db, music):
     saved_lists.add_songs(db, saved, everything + everything)
     first, after = saved_lists.read_songs(db, saved, limit=5)
     rest, end = saved_lists.read_songs(db, saved, after=after, limit=5)
-    assert saved_lists.playing_seconds(db, saved) == sum(row["duration_seconds"] for row in first + rest)
+    assert stored(db, music, saved) == (9, sum(row["duration_seconds"] for row in first + rest))
+    assert saved_lists.remove_songs(db, saved, everything[:4] + everything[:1]) == 4
+    assert stored(db, music, saved) == (5, sum(row["duration_seconds"] for row in (first + rest)[4:]))
     assert [row["track_id"] for row in first + rest] == everything and end is None
 
 
@@ -151,19 +165,45 @@ def test_the_library_search_finds_albums_and_songs_by_title_and_artist(db, music
     assert saved_lists.search_library(db, music.id, "100%", PLAYLIST) == []
 
 
-def test_the_file_name_lookup_uses_its_index(db, music):
+def test_the_file_name_lookup_reads_its_index_alone(db, music):
     db.execute("set local enable_seqscan = off")
+    db.execute("set local enable_bitmapscan = off")
     plan = "\n".join(row["QUERY PLAN"] for row in db.execute(
-        r"""explain select track_id from library.local_track_files
-            where lower(btrim(regexp_replace(coalesce(private_path, ''), '^.*[\\/]', ''))) = any(%s)""", (["a", "b"],)))
-    assert "local_track_files_basename_idx" in plan
+        r"""explain select track_id, private_path from library.local_track_files
+            where lower(btrim(regexp_replace(coalesce(private_path, ''), '^.*[\\/]', ''))) = any(%s)
+              and scan_cache_stale is false""", (["a", "b"],)))
+    assert "Index Only Scan using local_track_files_playlist_idx" in plan
 
 
-def test_an_album_top_opens_as_a_gallery_in_its_order(db, music):
-    from music_app.services.library_browse_postgres import _listed_album_rows_sql, _root_sidebar_params
-    from music_app.services.library_browse_postgres import _root_sidebar_view_state
+def test_an_album_top_is_read_in_pages_of_the_gallerys_stored_albums_in_its_order(db, music, monkeypatch):
+    from psycopg.types.json import Jsonb
 
-    # The bootstrap library is another one here: the statement must run and show none of this library's albums.
-    rows = db.execute(_listed_album_rows_sql(), {
-        **_root_sidebar_params(_root_sidebar_view_state({})), "album_ids": [1, 2]}).fetchall()
-    assert all(row["album_id"] in (1, 2) for row in rows)
+    from music_app.services import gallery_projection_postgres as gallery
+
+    view_state = {"gallery_scope": "all", "visible_library_categories": ["main_library"]}
+    scope = gallery.gallery_projection_scope_key(view_state)
+    context = {"library_id": music.id, "generation": 1, "incremental_membership": True}
+    everything = [track for album in reversed(music.albums.values()) for track in album]
+    saved = saved_lists.create_list(db, music.account, music.id, ALBUM_TOP, "Best")
+    assert saved_lists.add_songs(db, saved, everything) == 3
+    assert gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=0) is None
+    with music.library.owner_connect() as owner:
+        owner.execute("insert into library.gallery_projection_state (library_id, generation) values (%s, 1) on conflict do nothing",
+                      (music.id,))
+        owner.execute("""insert into library.gallery_membership_headers (library_id, scope_key, source_generation,
+                           builder_version, revision, view_state, album_count, occurrence_count)
+                         values (%s, %s, 1, %s, %s, %s, 3, 4)""",
+                      (music.id, scope, gallery.BUILDER_VERSION, "a" * 64, Jsonb(view_state)))
+        # A jointly credited album has one stored row per artist.
+        for album in owner.execute("select id, album_key, title from library.local_albums where library_id = %s", (music.id,)).fetchall():
+            for artist in ("one", "two") if album["title"] == "Dawn" else ("one",):
+                owner.execute("""insert into library.gallery_membership_entries (library_id, scope_key, artist_id, album_key,
+                                   artist_sort, artist_display, album_year, album_sort, payload)
+                                 values (%s, %s, %s, %s, '{}', '', 2000, '', %s)""",
+                              (music.id, scope, artist, album["album_key"], Jsonb({"album_id": album["id"], "track_count": 2})))
+        owner.commit()
+    monkeypatch.setattr(gallery, "SAVED_LIST_PAGE", 2)
+    first, after = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=0)
+    rest, end = gallery.load_saved_list_occurrences(db, context, view_state, saved["id"], after=after)
+    assert [row["album_id"] for row in first + rest] == albums_of(db, saved) and len(first) == 2 and end is None
+    assert gallery.count_saved_list_albums(db, context, view_state, saved["id"]) == 3

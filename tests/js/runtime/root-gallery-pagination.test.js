@@ -46,6 +46,21 @@ test('a cleared search showing the root gallery on the home surface pages it as 
   assert.equal(await request, true);
 });
 
+test('an Album Top reads its next albums into its one group, once each, and keeps its whole count', async () => {
+  const f = fixture();
+  const viewState = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/js/runtime/view-state-helpers.js'), 'utf8');
+  f.context.buildApiUrl = view => `/view-data?album_top=${vm.runInContext('resolveViewAlbumTop', f.context)(view)}`;
+  vm.runInContext(viewState.match(/function resolveViewAlbumTop[\s\S]*?\n}/)[0], f.context);
+  Object.assign(f.state.view, { selected_album_top: 't1', album_count: 250, artist_groups: [{ artist: 'Best', albums: [{ key: 'b9' }, { key: 'b2' }] }],
+    gallery_page: { next_cursor: '100', revision: 't1', has_more: true } });
+  const request = f.context.loadNextRootGalleryPage();
+  assert.match(f.pending[0].url, /album_top=t1/); assert.match(f.pending[0].url, /gallery_cursor=100/);
+  f.pending[0].resolve(page([{ artist: 'Best', albums: [{ key: 'b2' }, { key: 'b1' }] }], { gallery_page: { next_cursor: null, revision: 't1', has_more: false } }));
+  assert.equal(await request, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.view.artist_groups)), [{ artist: 'Best', albums: [{ key: 'b9' }, { key: 'b2' }, { key: 'b1' }] }]);
+  assert.equal(f.state.view.album_count, 250); assert.equal(f.state.view.gallery_page.has_more, false);
+});
+
 test('forward continuation preserves anchored backward-page ownership', async () => {
   const f = fixture();
   f.state.view.gallery_page = {

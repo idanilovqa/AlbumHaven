@@ -510,15 +510,12 @@ def refresh_library_state(
         ):
             relations_refreshed_from_disk = True
         else:
-            relations_started_at = time.perf_counter()
             try:
                 repair_stale_relations(
                     expected_scan_generation=scan_generation,
                 )
             except ScanCancelled:
                 return
-            logger.info("Library relations saved elapsed_ms=%.1f",
-                        (time.perf_counter() - relations_started_at) * 1000)
             relations_refreshed_from_disk = True
         existing_cache = file_cache
         last_scan = disk_last_scan
@@ -747,9 +744,12 @@ def refresh_library_state(
                 relation_refresh_options["expected_inventory_mutation_revision"] = (
                     expected_inventory_mutation_revision
                 )
+            publication_started_at = time.perf_counter()
             for republish_attempt in range(_SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS + 1):
                 try:
                     refresh_relation_views(**relation_refresh_options)
+                    logger.info("Library scan published elapsed_ms=%.1f",
+                                (time.perf_counter() - publication_started_at) * 1000)
                     break
                 except ScanCacheInventorySuperseded:
                     if republish_attempt == _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS:

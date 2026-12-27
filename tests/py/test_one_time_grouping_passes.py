@@ -43,7 +43,64 @@ def test_all_ready_at_their_versions_is_nothing_pending_and_queues_nothing(monke
     runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x", passes.ENABLED_KEY: "1"},
                                    connect=lambda _url: Connection(_current()))
     runner.start()
-    assert runner._thread is None
+    runner._thread.join(5)
+    assert not runner._thread.is_alive()
+
+
+def _held_requests(monkeypatch):
+    """A request in flight until the returned event is set; the wait is on record."""
+    import threading
+
+    from music_app.services import foreground_requests
+
+    answered, waiting = threading.Event(), threading.Event()
+
+    def wait_between_requests(stop=None):
+        waiting.set()
+        assert answered.wait(5)
+
+    monkeypatch.setattr(foreground_requests, "wait_between_requests", wait_between_requests)
+    return answered, waiting
+
+
+def test_the_start_reads_nothing_itself_and_pending_passes_run_on_their_thread_once_no_request_is_in_flight(monkeypatch):
+    """The start read the passes' state on its caller, an app start's event loop, and ran them beside the first pages."""
+    import threading
+
+    answered, waiting = _held_requests(monkeypatch)
+    opened, ran = [], threading.Event()
+
+    def connect(_url):
+        opened.append(threading.current_thread().name)
+        return Connection([])
+
+    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x", passes.ENABLED_KEY: "1"}, connect=connect)
+    monkeypatch.setattr(runner, "run", ran.set)
+    runner.start()
+    assert waiting.wait(5)
+    assert opened == [] and not ran.is_set(), "nothing is read or run while a request is in flight"
+    answered.set()
+    assert ran.wait(5), "the pending passes still run"
+    assert opened == ["albumhaven-grouping-passes"]
+
+
+def test_a_stop_during_the_wait_ends_the_start_and_reads_nothing(monkeypatch):
+    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x", passes.ENABLED_KEY: "1"},
+                                   connect=lambda _url: pytest.fail("stopped: no connection"))
+    runner.start(after_seconds=30)
+    runner.stop()
+    assert not runner._thread.is_alive()
+
+
+def test_every_batch_of_a_pass_steps_aside_for_a_request_in_flight(monkeypatch):
+    from music_app.services import foreground_requests
+
+    asides = []
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: asides.append(1) or 0.0)
+    monkeypatch.setattr(passes, "run_passes", lambda _config, _connection, *, stopped, **_rest: [stopped(), stopped()] == [False, False])
+    runner = passes.GroupingPasses({"ALBUM_HAVEN_APP_DATABASE_URL": "x"}, connect=lambda _url: Connection([]))
+    assert runner.run() is True
+    assert len(asides) == 2
 
 
 def test_a_pass_of_an_older_version_or_not_yet_run_is_pending_in_order():

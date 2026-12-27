@@ -202,6 +202,57 @@ def test_live_equal_ratings_or_one_rated_album_ask_nothing_and_write_nothing(joi
     assert _ratings(joined) == before
 
 
+def _asked_by_the_route(joined, monkeypatch):
+    """(what the save's rating check answers after the save's own validation, how often the whole question was
+    worked out)."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import stray_fold_decision
+
+    previous, updated = _entries(joined.edited, joined.changes)
+    options = {"prevalidate_structural_tag_edit": joined.fixture.adapter.validate_structural_tag_edit}
+    destinations = routes._keep_validated_destinations(options)
+    options["prevalidate_structural_tag_edit"](
+        changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
+        changed_field_names=set(joined.changes))
+    assert destinations(set(updated)), "the validation worked out no destination"
+    whole, read, failed = [], stray_fold_decision.joined_albums, []
+    monkeypatch.setattr(stray_fold_decision, "joined_albums",
+                        lambda *args, **kwargs: whole.append(1) or read(*args, **kwargs))
+    logger = SimpleNamespace(warning=lambda *args, **_kwargs: failed.append(args))
+    check = routes._edit_tags_rating_check(joined.fixture.config, SECRET, joined.account_id, None, logger,
+                                           destinations)
+    try:
+        answer = check({path: dict(joined.changes) for path in updated})
+    except RatingChoiceRequired as asked:
+        answer = sorted(copy["rating"] for copy in asked.payload["copies"])
+    assert failed == [], "the question could not be read"
+    return answer, len(whole)
+
+
+@pytest.mark.parametrize("ratings", [(None, 8), (6, 6), (6, None), (None, None)],
+                         ids=["one rated album", "two equal ratings", "only the destination", "none"])
+def test_live_a_save_no_second_rating_can_meet_pays_one_keyed_read_and_never_the_whole_question(
+        joined, monkeypatch, ratings):
+    _rate(joined, {key: rating for key, rating in zip((joined.kept, joined.joining), ratings) if rating})
+
+    assert _asked_by_the_route(joined, monkeypatch) == (None, 0)
+
+
+@pytest.mark.parametrize("stored", ["as saved", "other title", "other key"])
+def test_live_a_second_rating_is_found_by_the_destinations_key_and_by_its_title(joined, monkeypatch, stored):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        if stored == "other title":
+            connection.execute("update library.local_albums set title = 'Another Name' where album_key = %s",
+                               (joined.kept,))
+        elif stored == "other key":
+            joined.kept = connection.execute(
+                "update library.local_albums set album_key = album_key || '::kept' where album_key = %s"
+                " returning album_key", (joined.kept,)).fetchone()["album_key"]
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+
+    assert _asked_by_the_route(joined, monkeypatch) == ([6, 8], 1)
+
+
 def test_live_the_chosen_rating_commits_with_the_join_and_this_account_keeps_one_entry(joined):
     listener = _account(joined.fixture)
     _rate(joined, {joined.kept: 6, joined.joining: 8})

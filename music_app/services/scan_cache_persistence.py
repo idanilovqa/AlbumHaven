@@ -562,7 +562,7 @@ class ScanCacheAdapter(Protocol):
         updated_file_entries: dict[str, dict[str, object]],
         changed_field_names: set[str],
         allow_targeted_identity: bool = True,
-    ) -> None:
+    ) -> list[tuple[str, str]] | None:
         ...
 
 
@@ -3455,6 +3455,9 @@ class PostgresScanCacheAdapter:
 
     def validate_structural_tag_edit(self, *, changed_paths, previous_file_entries,
             updated_file_entries, changed_field_names, allow_targeted_identity=True):
+        """Raises when the save would refuse the edit. Returns each destination album it worked out, as
+        (album key, title), or None when it did not work out one for every edited track as the whole edit asks."""
+        destinations: list[tuple[str, str] | None] = []
         previous_file_entries = {path: dict(previous_file_entries[path]) for path in changed_paths
                                  if isinstance(previous_file_entries.get(path), dict)}
         updated_file_entries = {path: dict(updated_file_entries[path]) for path in changed_paths
@@ -3474,11 +3477,13 @@ class PostgresScanCacheAdapter:
                 group_fields = (set(changed_field_names) & set().union(*(delta_fields[path] for path in paths))
                                 if len(groups) > 1 else changed_field_names)
                 # Every group validates on this one connection, never a lease of its own.
-                self._validate_structural_tag_edit_group(connection, changed_paths=set(paths),
+                destination = self._validate_structural_tag_edit_group(connection, changed_paths=set(paths),
                     previous_file_entries={path: previous_file_entries[path] for path in paths if path in previous_file_entries},
                     updated_file_entries={path: updated_file_entries[path] for path in paths if path in updated_file_entries},
                     changed_field_names=group_fields, unchanged_group=len(groups) > 1 and not group_fields,
                     allow_targeted_identity=allow_targeted_identity)
+                destinations.append(destination if set(group_fields) == set(changed_field_names) else None)
+        return destinations if destinations and None not in destinations else None
 
     def _validate_structural_tag_edit_group(
         self,
@@ -3490,7 +3495,7 @@ class PostgresScanCacheAdapter:
         changed_field_names: set[str],
         allow_targeted_identity: bool = True,
         unchanged_group: bool = False,
-    ) -> None:
+    ) -> tuple[str, str] | None:
         normalized_paths = sorted(
             {str(path or "").strip() for path in changed_paths if str(path or "").strip()}
         )
@@ -3708,6 +3713,9 @@ class PostgresScanCacheAdapter:
             raise StructuralTagEditDestinationConflict(
                 "Structural tag persistence rejected the edit because the destination album already exists."
             )
+        # An album made anew from detached tracks is worked out by another rule than a join's destination.
+        return None if restores_detached_album else (
+            destination_album_key, str(getattr(destination_album, "name", "") or ""))
 
     def save_snapshot(
         self,

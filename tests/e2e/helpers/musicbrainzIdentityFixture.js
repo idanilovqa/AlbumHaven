@@ -462,7 +462,14 @@ export async function createMusicBrainzIdentityFixture() {
   };
 }
 
+// These cases match their album themselves, once their own files are scanned: nothing is seeded before the app
+// starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
+const seedsItself = async () => {};
+
 const CASES = {
+  'FTC-MB-SPLIT-001': seedsItself,
+  'FTC-MB-SPLIT-002': seedsItself,
+  'FTC-MBID-031': seedsItself,
   // Delivery 2 tag warnings: each case's album matched to its release.
   ...TAG_WARNING_CASES,
   'FTC-MBID-001': async (fixture) => {
@@ -673,7 +680,7 @@ export const SHOWN_ALBUMS = {
   // Albums as their files name them: two editions that both say which, a pair where one says none, a long title.
   editions: [
     { title: 'Amber Cedar', edition: 'Northern Version' }, { title: 'Amber Cedar', edition: 'Coastal Version' },
-    { title: 'Paper Lamps', edition: 'Deluxe Edition' }, { title: 'Paper Lamps', edition: '' },
+    { title: 'Paper Lamps', edition: 'Mono' }, { title: 'Paper Lamps', edition: '' },
     { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Deluxe Edition' },
     { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Anniversary Edition' },
   ],

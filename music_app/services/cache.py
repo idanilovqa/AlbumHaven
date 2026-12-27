@@ -801,8 +801,8 @@ def validate_structural_tag_edit_for_config(
     updated_file_entries: dict[str, dict[str, object]],
     changed_field_names: set[str],
     allow_targeted_identity: bool = True,
-) -> None:
-    _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
+) -> list[tuple[str, str]] | None:
+    return _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
         changed_paths=set(changed_paths),
         previous_file_entries=previous_file_entries,
         updated_file_entries=updated_file_entries,

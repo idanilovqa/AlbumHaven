@@ -7784,9 +7784,35 @@ const CLAMPED_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .album
 function syncClampedTitles(titles) {
   if (!titles.length) return;
   titles.forEach((title) => title.classList.remove('gallery-card__title--clamped'));
-  const clamped = titles.map((title) => title.scrollHeight > title.clientHeight + 1);
+  // A title whose edition stands below it (fitGalleryCardEditions) is cut inside its name, not at the button.
+  const clamped = titles.map((title) => {
+    const box = title.dataset?.galleryEditionLine === 'below' ? title.querySelector('.gallery-card__title-name') : title;
+    return box.scrollHeight > box.clientHeight + 1;
+  });
   titles.forEach((title, index) => title.classList.toggle('gallery-card__title--clamped', clamped[index]));
 }
+// A card's edition follows its title within the title's two lines. Where it would fall on a third line, and be cut
+// off, the title keeps its two lines and the edition takes that third line (the card's stylesheet draws it). Decided
+// as the cards are rendered, before the gallery measures its rows, and again only for a title whose width changed:
+// every width is read, then every placement, then every mark is written.
+const GALLERY_CARD_EDITION_TITLE_SELECTOR = '.album-card[data-gallery-display="cards"] .gallery-card-info--edition .album-title-button';
+function fitGalleryCardEditions(root) {
+  if (!root?.querySelectorAll) return;
+  const stale = Array.from(root.querySelectorAll(GALLERY_CARD_EDITION_TITLE_SELECTOR))
+    .map((title) => ({ title, width: title.clientWidth }))
+    .filter(({ title, width }) => width && title.dataset.galleryEditionWidth !== String(width));
+  if (!stale.length) return;
+  stale.forEach(({ title }) => title.removeAttribute('data-gallery-edition-line'));
+  const lines = stale.map(({ title }) => {
+    const edition = title.querySelector('.gallery-card__edition');
+    return edition && edition.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1 ? 'below' : 'after';
+  });
+  stale.forEach(({ title, width }, index) => {
+    title.dataset.galleryEditionLine = lines[index];
+    title.dataset.galleryEditionWidth = String(width);
+  });
+}
+
 function syncGalleryCardMetadataMotion(root) {
   const mobile = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout();
   if (!mobile) { galleryCardMetadataMotion?.dispose(); galleryCardMetadataMotion = null; return; }
@@ -72354,6 +72380,11 @@ class VirtualArtistGrid {
     }
     this.lastKey = rangeKey;
 
+    // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
+    // taller than its estimate would push the view down. The card in view is held across such a draw.
+    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureScrollAnchor()
+      : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
       ? Math.max(0, Math.max(this.totalHeight, this._heldContentBottom) - visible[visible.length - 1].bottom)
@@ -72378,6 +72409,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
+    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -72455,6 +72487,7 @@ class VirtualArtistGrid {
   }
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
+    if (typeof fitGalleryCardEditions === 'function') fitGalleryCardEditions(rootEl);
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
     if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
@@ -73082,6 +73115,22 @@ class VirtualArtistGrid {
     } else {
       this.stabilizeScrollAfterMeasurement(preservedAnchor);
     }
+  }
+
+  // Whether the window to draw holds a row above the view that has not been measured: only the window's own rows
+  // above the view are looked at.
+  drawsUnmeasuredRowAboveView(visible, start, end, viewportTop) {
+    return visible.some((section) => {
+      const range = this.getVisibleBlockRange(section, start, end);
+      if (!range) return false;
+      const contentTop = section.top + this.sectionHeaderHeight;
+      for (let index = range.firstIndex; index <= range.lastIndex; index += 1) {
+        if (contentTop + (section.blockOffsets[index] || 0) >= viewportTop) return false;
+        const measureKey = String(section.blockMeasureKeys?.[index] || '');
+        if (!measureKey || section.measuredBlockKeys?.[index] !== measureKey) return true;
+      }
+      return false;
+    });
   }
 
   getVisibleBlockRange(section, start, end) {

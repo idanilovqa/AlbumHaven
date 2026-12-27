@@ -69,6 +69,23 @@ def test_family_preview_rows_select_the_shared_projection_columns():
     assert "artist_match.local_artist_id = matched_album_rows.artist_id" in sql
 
 
+def test_the_artist_statements_read_the_split_groups_of_their_own_artists_only():
+    """Each read every split artist's albums of the library on every request, whoever was asked for."""
+    statements = (browse._selected_artist_sql(), browse._selected_artist_preview_sql(),
+                  browse._artist_preview_rows_sql(), browse._artist_preview_rows_sql(family_only=True))
+    for sql in statements:
+        block, after = sql.split("split_album_groups as materialized", 1)[1].split("qualified as", 1)
+        assert "split_match.local_artist_id in (select target_artists.id from target_artists)" in block
+        # The filter loses nothing: the statement joins the groups once, on an artist of its own.
+        joins = [" ".join(after[at:at + 400].split()) for at in range(len(after)) if after.startswith("left join split_album_groups", at)]
+        assert len(joins) == 1 and "artist_group.artist_id = " in joins[0]
+        row_artist = joins[0].split("artist_group.artist_id = ")[1].split()[0]
+        source = row_artist.split(".")[0]
+        assert f"target_artists.id as artist_id" in sql and source in ("matched_album_rows", "selected_artist_albums")
+    # The gallery page keeps its own narrowing, by the page's albums.
+    assert "keyed.id = any(%(gallery_album_ids)s::bigint[])" in browse._root_gallery_page_rows_sql()
+
+
 def test_a_release_credit_match_carries_the_credited_name():
     row = {**_row("3 Crows", "3ef2dc4b-b3a9-4453-85db-3054d3ec0e5d", "Chris Buck"), "artist_credit_name": "3 Crows"}
 

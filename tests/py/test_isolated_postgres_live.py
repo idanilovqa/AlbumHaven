@@ -10034,6 +10034,33 @@ def test_live_selecting_a_split_row_shows_only_that_artist_and_the_plain_name_ke
     assert "identities" in plain["primary_artist_groups"][0]["artist_musicbrainz"]
 
 
+def test_live_the_artist_statements_return_the_same_rows_reading_only_their_own_split_groups(
+    watcher_repair_inventory, monkeypatch,
+):
+    """A split artist, a matched one and both together: each artist statement returns what it returned while it
+    read every split artist's groups of the library."""
+    from music_app.services import library_browse_postgres as browse
+
+    fixture = watcher_repair_inventory
+    _seed_same_name_split(fixture)
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    state = {"visible_library_categories": ["main_library", "new_arrivals", "hoard"]}
+
+    def read():
+        return {(loader, tuple(options), tuple(artists)): [dict(row) for row in getattr(repository, loader)(list(artists), state, **options)]
+                for artists in (["Owner"], ["Avlen"], ["Owner", "Avlen"])
+                for loader, options in (("_load_selected_artist_rows", {}), ("_load_selected_artist_preview_rows", {}),
+                                        ("_load_selected_artist_preview_rows", {"keep_split_groups": True}),
+                                        ("_load_artist_preview_rows", {}), ("_load_artist_preview_rows", {"family_only": True}))}
+
+    narrowed = read()
+    monkeypatch.setattr(browse, "_TARGET_ARTISTS_SPLIT_FILTER", "")
+    assert "target_artists.id from target_artists" not in browse._selected_artist_preview_sql()
+    assert read() == narrowed
+    labels = {row["artist_name"] for row in narrowed[("_load_selected_artist_preview_rows", ("keep_split_groups",), ("Owner", "Avlen"))]}
+    assert {"Owner (Poland)", "Owner (Spain)", "Avlen"} <= labels, "the split rows are among those compared"
+
+
 def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inventory):
     from music_app.services.artist_labels import attach_artist_labels
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository, _root_sidebar_view_state

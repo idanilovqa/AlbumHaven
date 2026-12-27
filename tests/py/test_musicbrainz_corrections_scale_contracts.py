@@ -60,6 +60,7 @@ class _Library:
     def __init__(self, albums: int, counts: OperationCounts, *, changed: int = CHANGED):
         self.albums, self.counts, self.pending, self.in_kind = albums, counts, changed, changed
         self.loose_track_id = None  # where a run stands in the loose tracks; None while it decides albums
+        self.rests = None  # the kinds a selection's run covers past their last page read; None for all of the queue
 
     def connect(self, _url):
         self.counts.pool_leases += 1
@@ -90,6 +91,9 @@ class _Library:
             if re.search(rf"%\({name}\)s(::\w+(\[\])?)? is null", sql):
                 continue
             return 1 if isinstance(value, str) else len(value)
+        if (_LIBRARY_SIZED.findall(sql) == ["library.local_album_musicbrainz_correction_rows"]
+                and "correction_rows newest order by newest.id desc limit 1" in sql):
+            return 1  # the settings' newest change, by the end of the rows' primary key (0198)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
@@ -129,7 +133,7 @@ class _Library:
         if "for update of run" in sql:
             return _Result([{"id": 1, "library_id": 1, "action": "approve", "sections": ["review"], "account_id": None,
                              "last_row_id": 9, "cursor_album_key": "", "loose_track_id": self.loose_track_id,
-                             "started_at": None}])
+                             "rests": self.rests, "started_at": None}])
         if "changes.track_id > %(after)s" in sql:
             limit = params["limit"]
             return _Result([{"tracks": limit, "changes": limit * 4, "decided": limit * 4, "last_track_id": limit}])
@@ -173,7 +177,7 @@ def _route(method: str, path: str, body=None, *, changed: int = CHANGED):
             {"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
         owner = actor_with("library.problems.read", "library.metadata_matches.review")
         status, _payload = request(app(owner, MusicBrainzCorrectionService(repository)), method, path, json_body=body)
-        assert status == (202 if (body or {}).get("all") else 200)
+        assert status == (202 if {"all", "rests"} & set(body or {}) else 200)
         return counts
 
     return run
@@ -245,6 +249,10 @@ def test_decide_rows_contract_touches_only_the_picked_rows_or_records_a_run_at_p
                                   {"section": "review", "rows": [PICKED]}), **contract)
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
                                   {"section": "review", "all": True}), **contract)
+    # A selection's unread changes: one run recorded, whatever the kind holds.
+    measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve", {
+        "rests": [{"section": "review", "kind": "case", "after": '["album 1", "album-1"]', "before": 2, "changes": 84998}],
+        "seen": '[9, "2026-12-27T10:00:00+00:00"]'}), **contract)
 
 
 def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_production_album_count():
@@ -254,10 +262,10 @@ def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_productio
             assert more, "a full batch has more after it"
             return False, decided, undone_by
 
-    def run(album_count: int, loose_track_id: int | None = None) -> OperationCounts:
+    def run(album_count: int, loose_track_id: int | None = None, rests: list | None = None) -> OperationCounts:
         counts = OperationCounts()
         library = _Library(album_count, counts)
-        library.loose_track_id = loose_track_id
+        library.loose_track_id, library.rests = loose_track_id, rests
         runs = OneBatch({"ALBUM_HAVEN_APP_DATABASE_URL": URL}, connect=library.connect, on_change=lambda _keys: None)
         asyncio.run(EditsQueueDecisionRunner(runs).decide_open_run())
         return counts
@@ -266,6 +274,10 @@ def test_edits_queue_decisions_contract_reaches_one_batch_of_albums_at_productio
     assert contract["small"] == RUN_ALBUMS
     measure_scale_pair(run=run, **contract)
     measure_scale_pair(run=lambda count: run(count, loose_track_id=0), **contract)
+    # A selection's unread changes go by the same batches.
+    measure_scale_pair(run=lambda count: run(count, rests=[{
+        "section": "review", "kind": "case", "after_title": "album 1", "after_key": "album-1", "after_track": 0,
+        "before": 2, "changes": 84998, "seen_at": "2026-12-27T10:00:00+00:00"}]), **contract)
 
 
 def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():

@@ -66,7 +66,7 @@ class Repository:
         self.decisions = []
 
     def settings(self):
-        return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30)}
+        return {"auto_submit_bulks": True, "changed_at": NOW - timedelta(minutes=30), "newest_row_id": 31}
 
     def kinds(self, *, section):
         return [{"kind": "case", "albums": 1, "rows": 2}], 4
@@ -127,6 +127,19 @@ def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
     assert all(run["actor_account_id"] == 7 and run["observed_at"] == NOW for run in repository.runs)
     assert repository.decisions == [], "nothing is decided by the request itself"
 
+    service.start_decision_run(action="undo", section=None, actor_account_id=7, seen=(31, NOW), rests=[
+        {"section": "review", "kind": "case", "after": ("a title", "album 1"), "before": 2, "changes": 80},
+        {"section": "applied", "kind": "loose_track", "after": ("an artist", "loose-track:12"), "before": 1, "changes": 6},
+        {"section": "applied", "kind": "spacing", "after": None, "before": 0, "changes": 4}])
+    assert {key: repository.runs[-1][key] for key in ("sections", "seen", "rests")} == {
+        "sections": ["applied", "review"], "seen": (31, NOW), "rests": [
+            {"section": "review", "kind": "case", "after_title": "a title", "after_key": "album 1", "after_track": 0,
+             "before": 2, "changes": 80},
+            {"section": "applied", "kind": "loose_track", "after_title": "an artist", "after_key": "loose-track:12",
+             "after_track": 12, "before": 1, "changes": 6},
+            {"section": "applied", "kind": "spacing", "after_title": "", "after_key": "", "after_track": 0,
+             "before": 0, "changes": 4}]}
+
 
 @pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"), ("redo", "review"),
                                             ("undo", "elsewhere"), ("skip", "review")])
@@ -146,7 +159,7 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     assert service.edits_queue(section="applied") == {"section": "applied", "kinds": [
         {"kind": "case", "albums": 1, "rows": 2}], "write_count": 4,
         "settings": {"auto_submit_bulks": True, "next_run_at": NOW + timedelta(minutes=30)}, "refreshing": None,
-        "measuring": None, "deciding": None,
+        "measuring": None, "deciding": None, "seen": (31, NOW),
         "pages": {"case": {"albums": [{"album_key": "lumor", "rows": []}], "more": False}}}
     assert repository.pages == {"section": "applied", "kinds": ["case"], "after": None, "limit": 50, "rows": 50}, \
         "a first page ends at about 50 rows"
@@ -154,6 +167,21 @@ def test_the_edits_queue_names_its_next_run_and_what_write_to_files_writes():
     with pytest.raises(ValueError):
         service.edits_queue(section="everything")
     assert service.submit_due_bulk_corrections() == 0
+
+
+def test_a_page_marks_the_changes_stored_since_the_queue_was_read():
+    repository = Repository()
+    change = lambda **stored: {"field": "title", "disc_number": 1, "track_number": 1, "kind": "case", **stored}
+    repository.kind_pages = lambda **_asked: {"case": {"more": False, "albums": [{"album_key": "lumor", "rows": [
+        change(row_id=31), change(row_id=32), change(row_id=None), change(asked_at=NOW),
+        change(asked_at=NOW + timedelta(seconds=1))]}]}}
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+
+    read = lambda **seen: [row.get("late") for row in service.edits_queue_page(
+        section="review", kind="case", after=None, limit=50, **seen)["albums"][0]["rows"]]
+
+    assert read(seen=(31, NOW)) == [False, True, False, False, True]
+    assert read() == [None] * 5
 
 
 def test_the_one_page_edits_queue_reads_both_sections_waiting_first_and_the_settings_once():

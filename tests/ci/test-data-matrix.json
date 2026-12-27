@@ -78294,6 +78294,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Shift-click across kinds selects the unread changes between its rows, counts them, and Undo hands them over",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-shift-click-unread"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on a phone (390 px)",
     "profile": null,
     "setupScope": "suite",

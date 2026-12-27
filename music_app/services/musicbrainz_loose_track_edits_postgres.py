@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 
 from music_app.services.musicbrainz_corrections_postgres import _WRITES_AUTOMATIC_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
-from music_app.services.musicbrainz_loose_track_edits import album_written
+from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
 from music_app.services.postgres_connections import leased_connection
 
 _CHANGES = "library.local_track_musicbrainz_corrections"
@@ -47,7 +47,7 @@ _PAGE_SQL = _active_library_cte() + f"""
       limit %(limit)s
     )
     select page.library_id, page.track_id, page.sort_title, matches.compared_title, matches.compared_artist,
-           matches.compared_album, listed.changes
+           matches.compared_album, matches.observed_at as asked_at, listed.changes
     from page
     join library.local_track_musicbrainz_matches matches
       on matches.library_id = page.library_id and matches.track_id = page.track_id
@@ -106,16 +106,27 @@ _REDO_PICKED_SQL = _active_library_cte() + f""",
 """
 # For Approve all and Undo all (musicbrainz_correction_decision_runs): how many changes the sections list, a query of
 # its own inside one that has the active library.
-LISTED_CHANGES_SQL = f"""select count(*) from {_CHANGES} listed
+def listed_changes_sql(section: str) -> str:
+    return f"""select count(*) from {_CHANGES} listed
       where listed.library_id = (select library_id from active_library)
-        and listed.queue_section = any(%(sections)s::text[]) and listed.leaves_at > %(now)s"""
+        and {section} and listed.leaves_at > %(now)s"""
+
+
+LISTED_CHANGES_SQL = listed_changes_sql("listed.queue_section = any(%(sections)s::text[])")
+# Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
+_IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
+          select 1 from jsonb_to_recordset(%(rests)s::jsonb)
+            as rest(section text, kind text, after_title text, after_track bigint)
+          where rest.kind = '{KIND}' and rest.section = changes.queue_section
+            and (changes.sort_title, changes.track_id) > (rest.after_title, rest.after_track)))"""
 # Their next tracks after ``after``, by the table's key: what they list is counted, and decided where its state allows
-# and the track was not asked again after ``started_at``.
+# and the track was not asked again after ``started_at``, nor, of a selection's rest, decided after it.
 DECIDE_NEXT_TRACKS_SQL = f"""
     with page as materialized (
       select changes.track_id from {_CHANGES} changes
       where changes.library_id = %(library_id)s and changes.track_id > %(after)s
         and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+        and {_IN_RESTS_SQL}
       group by changes.track_id
       order by changes.track_id
       limit %(limit)s
@@ -125,10 +136,13 @@ DECIDE_NEXT_TRACKS_SQL = f"""
       cross join lateral (
         select changes.track_id, changes.field, {_STATE_SQL} as state, coalesce((
                  select matches.observed_at <= %(started_at)s from library.local_track_musicbrainz_matches matches
-                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false) as on_page
+                 where matches.library_id = changes.library_id and matches.track_id = changes.track_id), false)
+                 and (%(rests)s::jsonb is null or changes.decided_at is null
+                      or changes.decided_at <= %(started_at)s) as on_page
         from {_CHANGES} changes
         where changes.library_id = %(library_id)s and changes.track_id = page.track_id
-          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s offset 0
+          and changes.queue_section = any(%(sections)s::text[]) and changes.leaves_at > %(now)s
+          and {_IN_RESTS_SQL} offset 0
       ) own
     ), decided as (
       {_DECIDE}

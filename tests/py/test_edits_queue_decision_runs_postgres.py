@@ -2,6 +2,8 @@
 after a stop, and what it says of itself."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from music_app.services import musicbrainz_correction_decision_runs as decision_runs_module
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
@@ -78,6 +80,97 @@ def test_a_change_compared_after_the_request_was_not_on_the_page_and_waits(monke
     assert {key: state for key, state in after.items() if key[0] == "rel-cedar"} == \
         {key: state for key, state in before.items() if key[0] == "rel-cedar"}
     assert "pending" not in {state for key, state in after.items() if key[0] != "rel-cedar"}
+
+
+def test_a_run_over_a_kinds_rest_decides_what_follows_its_place_and_nothing_else(monkeypatch):
+    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    queue = service.edits_queue_sections()
+    pages = {(section, kind): page["albums"] for section, part in queue["sections"].items()
+             for kind, page in part["pages"].items()}
+    before = _states(service)
+    # The kind with the most albums, read up to its first.
+    (section, kind), albums = max(pages.items(), key=lambda entry: len(entry[1]))
+    assert len(albums) > 1
+    rest = [(album["album_key"], row) for album in albums[1:] for row in album["rows"]]
+
+    started = service.start_decision_run(action="undo", section=None, actor_account_id=None, seen=queue["seen"], rests=[
+        {"section": section, "kind": kind, "after": (albums[0]["sort_title"], albums[0]["album_key"]),
+         "before": len(albums[0]["rows"]), "changes": len(rest)}])
+
+    assert started["total"] == len(rest)
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+    after = _states(service)
+    changed = {key for key, state in before.items() if after.get(key) != state}
+    asked = {(key, row["field"], row["disc_number"], row["track_number"], row["proposed_value"]) for key, row in rest
+             if row["state"] != "undone"}
+    assert asked and asked <= changed
+    # Beyond them only what is undone together with them: an album's title with its edition, its own fields, its order.
+    assert {key[0] for key in changed} == {key[0] for key in asked}, "no other album"
+    assert all(key[1] in ("album", "edition", "year", "album_artist") for key in changed - asked)
+    assert runs.latest()["checked_changes"] == len(rest)
+
+
+def _unread_rest(service):
+    """The kind with the most albums waiting, read up to its first: its rest, its other albums, and the read's end."""
+    queue = service.edits_queue_sections()
+    kind, albums = max(((kind, page["albums"]) for kind, page in queue["sections"]["review"]["pages"].items()),
+                       key=lambda entry: len(entry[1]))
+    assert len(albums) > 2
+    return {"section": "review", "kind": kind, "after": (albums[0]["sort_title"], albums[0]["album_key"]),
+            "before": len(albums[0]["rows"]), "changes": sum(len(album["rows"]) for album in albums[1:])}, albums[1:], queue["seen"]
+
+
+def test_a_change_that_came_after_the_page_was_read_is_not_decided_with_the_selection(monkeypatch):
+    setup_url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    rest, unread, seen = _unread_rest(service)
+    late = unread[0]["album_key"]
+    # Between the click and Approve the album is compared again: its changes are stored anew.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'recompute'"
+                           " where album_key = %s", (late,))
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key = %s", (late,)).fetchall()]
+    before = _states(service)
+    assert service._repository.refresh(album_ids=ids, observed_at=NOW) == 1
+    page = service.edits_queue_page(section="review", kind=rest["kind"], after=rest["after"], limit=50, seen=seen)
+    assert {album["album_key"]: {row["late"] for row in album["rows"]} for album in page["albums"]} == {
+        album["album_key"]: {album["album_key"] == late} for album in unread}
+
+    assert service.start_decision_run(action="approve", section=None, actor_account_id=None, seen=seen, rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    after = _states(service)
+    assert {state for key, state in after.items() if key[0] == late} == \
+        {state for key, state in before.items() if key[0] == late}
+    approved = {key[0] for key, state in after.items() if state == "approved" and before[key] != "approved"}
+    assert approved == {album["album_key"] for album in unread[1:]}
+
+
+def test_what_another_tab_decided_after_the_page_was_read_stays_and_the_run_counts_what_is_left(monkeypatch):
+    _url, service, runs, _before, _started = _begun(monkeypatch, "undo", ["review"])
+    runs.fail(observed_at=NOW)
+    rest, unread, (row_id, _read_at) = _unread_rest(service)
+    picked = lambda album: [{"album_key": album["album_key"], **{field: row[field] for field in (
+        "field", "disc_number", "track_number", "current_value", "proposed_value")}} for row in album["rows"]]
+    seen = (row_id, NOW - timedelta(minutes=1))
+    undone, approved = unread[0], unread[1]
+    assert service.decide_rows(action="undo", section="review", rows=picked(undone), actor_account_id=None)
+    assert service.decide_rows(action="approve", section="review", rows=picked(approved), actor_account_id=None)
+    before = _states(service)
+
+    started = service.start_decision_run(action="undo", section=None, actor_account_id=None, seen=seen, rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    assert started["total"] == rest["changes"] - len(undone["rows"]), "what left the queue is not counted"
+    after = _states(service)
+    for album in (undone, approved):
+        assert {key: state for key, state in after.items() if key[0] == album["album_key"]} == \
+            {key: state for key, state in before.items() if key[0] == album["album_key"]}
 
 
 def test_a_run_that_cannot_go_on_ends_where_it_stands_and_another_can_start(monkeypatch):

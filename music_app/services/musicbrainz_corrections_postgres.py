@@ -1245,6 +1245,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
                                       'state', listed.state, 'made', listed.made,
+                                      -- A finished change is a row of another table.
+                                      'row_id', case when listed.state <> 'finished' then listed.id end,
                                       'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
                                       'artists_joined', listed.artists_joined,
@@ -1859,6 +1861,9 @@ _SETTINGS_SQL = _active_library_cte() + """
            measuring.checked as measuring_checked, measuring.total as measuring_total,
            deciding.action as deciding_action, deciding.checked_changes as deciding_checked,
            deciding.total_changes as deciding_total,
+           -- The newest change stored, by the primary key's end.
+           (select newest.id from library.local_album_musicbrainz_correction_rows newest
+            order by newest.id desc limit 1) as newest_row_id,
            -- The library's "Convert rare lossless formats to", as a conversion's row names it.
            (select chosen.settings_payload ->> 'rare_lossless_format' from library.library_root_settings chosen
             where chosen.library_id = active_library.library_id) as rare_lossless_format

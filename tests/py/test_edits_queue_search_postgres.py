@@ -220,13 +220,13 @@ def test_a_search_finds_waiting_look_ups_in_the_whole_queue_also_those_queued_be
     assert found("amberline") == ["rel-cedar", "rel-harbor"], "by the artist, oldest first"
     assert found("amberline cedar") == ["rel-cedar"], "every word"
     assert "lookups" not in service.edits_queue_sections(), "the whole queue's look ups are read by their own page"
-    monkeypatch.setattr("music_app.services.musicbrainz_corrections.SEARCH_ROW_LIMIT", 1)
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres.SEARCH_LOOKUPS", 1)
     monkeypatch.setattr(queue, "QUEUED_PAGE", 1)
     part = service.edits_queue_sections(query="amberline")
     assert part["partial"] is True and len(part["lookups"]) == 1
     first = lookups.list_lookups()
     assert (len(first["queued"]), first["queued_count"]) == (1, 2), "the first page counts the whole queue"
-    monkeypatch.setattr("music_app.services.musicbrainz_corrections.SEARCH_ROW_LIMIT", 200)
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres.SEARCH_LOOKUPS", 100)
 
     with isolatedPostgres._connect(setup_url) as connection:
         # As look ups queued before the search stood.

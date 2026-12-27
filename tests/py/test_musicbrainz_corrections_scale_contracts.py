@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 
-from music_app.services import musicbrainz_corrections_postgres as corrections
+from music_app.services import musicbrainz_corrections_postgres as corrections, musicbrainz_corrections_search as corrections_search
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
 from tests.py.in_process_route_proofs import in_process_proof
@@ -31,6 +31,10 @@ _LIBRARY_SIZED = re.compile(
     r"|library\.local_album_musicbrainz_corrections\b|library\.local_album_musicbrainz_correction_rows\b"
     r"|library\.local_album_musicbrainz_correction_decisions\b|library\.local_album_musicbrainz_correction_groups\b"
 )
+
+# What a refresh asks of the one-time fill: a library without its run, and a run still open.
+_FILL_RUN_READS = {" ".join(statement.split()).lower()
+                   for statement in (corrections_search._COUNT_FILLS_SQL, corrections_search._OPEN_RUN_SQL)}
 
 
 class _Result:
@@ -82,6 +86,8 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
+        if "from ops.musicbrainz_lookup_requests" in sql and "limit %(limit)s" in sql:
+            return params["limit"]  # a search's found look ups by the text's index (0935), each with its album by key
         if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
             # A search's found changes, of the queue and of the finished file changes, by the text's index (0774).
             return 2 * params["limit"]
@@ -101,6 +107,8 @@ class _Library:
     def execute(self, sql, params=None):
         sql, params = " ".join(str(sql).split()).lower(), params or {}
         self.counts.sql_statements += 1
+        if sql in _FILL_RUN_READS:
+            return _Result([])  # the library's one-time fill is complete (0774): its run's row by key, no other
         self.counts.candidate_rows += self._reached(sql, params)
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):
@@ -111,6 +119,8 @@ class _Library:
             # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
             return _Result([{"section": section, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
                             for section in ("applied", "write") for number in range(KINDS)])
+        if sql.startswith("select exception.album_key, exception.field"):
+            return _Result([])  # the albums keep no change of their own
         # One row that answers every read of this repository for one album.
         return _Result([{
             "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",

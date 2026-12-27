@@ -849,6 +849,28 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         return {"checked": int(progress["checked_groups"]), "total": int(progress["total_groups"]),
                 "completed": progress["completed_at"] is not None}
 
+    def stale_release_groups(self, *, limit: int, now: datetime) -> list[dict[str, object]]:
+        """The release groups looked up longest ago, more than 30 days, in that order (0938), each with whether an
+        album is matched to it."""
+        with self._connect(self._database_url) as connection:
+            return [_row_mapping(row) for row in connection.execute(
+                _STALE_GROUPS, {"limit": max(1, min(int(limit), 100)), "now": _aware_utc(now)}).fetchall()]
+
+    def store_refreshed_groups(self, *, groups: list[dict[str, object]], asked: list[str],
+                               observed_at: datetime) -> None:
+        """Store the looked-up groups as a resolve stores them (with their series); every group asked for takes the
+        new time, one transaction."""
+        observed = _aware_utc(observed_at)
+        with self._connect(self._database_url) as connection:
+            with _transaction(connection):
+                for group in groups:
+                    connection.execute(_UPSERT_GROUP, _group_params(group, observed))
+                _replace_series(connection, groups, [], observed)
+                connection.execute(
+                    "update integration.musicbrainz_release_groups set refreshed_at = %(observed_at)s"
+                    " where mbid = any(%(asked)s::uuid[]) and refreshed_at < %(observed_at)s",
+                    {"asked": asked, "observed_at": observed})
+
     def due_editions(self, *, limit: int) -> list[dict[str, object]]:
         """Up to ``limit`` release groups with an album whose edition waits to be placed (0765), each with its stored
         releases (0408) and those albums."""
@@ -1235,6 +1257,23 @@ _ADVANCE_GROUP_TAGS_BACKFILL = """
     returning total_groups, checked_groups, completed_at
 """
 
+
+# The groups looked up longest ago, by the index of that time (0938); whether an album uses one, by the decisions'
+# own (library, group) index.
+_STALE_GROUPS = _active_library_cte() + """
+    , oldest as materialized (
+      select groups.mbid, groups.refreshed_at from integration.musicbrainz_release_groups groups
+      where groups.refreshed_at < %(now)s - interval '""" + _STALE_AFTER + """'
+      order by groups.refreshed_at, groups.mbid
+      limit %(limit)s
+    )
+    select oldest.mbid::text as mbid,
+           exists (select 1 from library.local_album_musicbrainz_releases decision
+                   where decision.library_id = (select active_library.library_id from active_library)
+                     and decision.release_group_mbid = oldest.mbid) as decided
+    from oldest
+    order by oldest.refreshed_at, oldest.mbid
+"""
 
 # The albums whose edition waits to be placed (0765), by its partial index.
 _DUE = """decision.library_id = active_library.library_id and decision.edition_read_due

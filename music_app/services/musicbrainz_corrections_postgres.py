@@ -52,6 +52,8 @@ from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TR
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
 from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 
+# The most waiting look ups a search lists, each with one read of its album.
+SEARCH_LOOKUPS = 100
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
 # The stored groups of each album's rows Write to files writes, whose totals are the button's count (0392): with
@@ -97,7 +99,7 @@ DECISIONS = frozenset({"undone", "approved"})
 # albums with such a row). 14: an edition leaves the album title for the edition tag (0760 marks the albums). 15: an
 # album titled as its release, or by a name of its disc's own, keeps that title, a disc's label ("bonus disc") is never
 # an album title (disc_album_title.py), and edition words only the release adds go to the edition tag (0771 marks them).
-COMPARE_RULES_VERSION = 15
+COMPARE_RULES_VERSION = 17
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (
@@ -165,13 +167,13 @@ _STATE_SQL = f"""
 _SONG_VALUE_FIELDS_SQL = "'title', 'artist', 'track_number', 'disc_number'"
 # Whether a row's value is shown in place of the tag, the one rule of every reader: an applied row is; a waiting one
 # of the album's own fields never, nor the artist's new name on its songs; a song's value only on a certain match (a release the matcher does not hold back
-# on; an album with a release group, a Discogs release or no match has none), any other at once. The decision is
-# read by its key, for a waiting song value alone.
+# on; an album with a release group, a Discogs release or no match has none) or where its own pair proves the song
+# on a partial one (``pair_proven``), any other at once. The decision is read by its key, for a waiting song value alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
       when 'pending' then correction.field not in ({_ALBUM_OWN_FIELDS_SQL}) and correction.kind <> '{ARTIST_RENAME_KIND}'
-        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or exists (
+        and (correction.field not in ({_SONG_VALUE_FIELDS_SQL}) or correction.pair_proven or exists (
           select 1 from library.local_album_musicbrainz_releases certain
           where certain.library_id = correction.library_id and certain.album_key = correction.album_key
             and certain.state = 'release' and certain.certainty_tier is null))
@@ -479,6 +481,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
              -- Null for a certain match, so its signature holds.
              'tier:' || decision.certainty_tier,
+             -- Null unless the release is only the closest edition, so other signatures hold.
+             case when 'closest_edition' = any(decision.uncertain_evidence) then 'closest-edition' end,
              -- Null without an edition tag, so other signatures hold.
              'edition:' || nullif(btrim(albums.metadata ->> 'edition'), ''),
              -- Null without a Discogs match paired to the files, so the signatures stored before it hold.
@@ -563,7 +567,7 @@ _COMPARE_SQL = f"""
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
-           decision.certainty_tier,
+           decision.certainty_tier, 'closest_edition' = any(decision.uncertain_evidence) as closest_edition,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
@@ -725,17 +729,17 @@ _STORE_ROWS_SQL = """
     )
     insert into library.local_album_musicbrainz_correction_rows (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      shown_only, local_track_id, search_text, applied_at)
+      shown_only, pair_proven, local_track_id, search_text, applied_at)
     select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
            rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
-           rows.local_track_id, rows.search_text,
+           coalesce(rows.pair_proven, false), rows.local_track_id, rows.search_text,
            case when rows.mode <> 'auto' then null
                 when applied.album_key is not null then applied.applied_at
                 else %(now)s end
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
       current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
-      local_track_id bigint, search_text text)
+      pair_proven boolean, local_track_id bigint, search_text text)
     left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value);
 """
 
@@ -1866,6 +1870,9 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                  "pairing": parse_track_pairing(row),
                  # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
                  "certain_match": row.get("state") == "release" and row.get("certainty_tier") is None,
+                 # Held back for another artist ("owner_check"), it proves no song.
+                 "partial_match": ("closest" if row.get("closest_edition") else "partial")
+                 if row.get("state") == "release" and row.get("certainty_tier") == "cautious" else None,
                  "pairing_entries": _json(row.get("track_pairing")) or [],
                  "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
                                                   _json(row.get("richer_discogs_pairing")) or []),
@@ -2076,20 +2083,20 @@ class MusicBrainzCorrectionsPostgresRepository:
     def search(self, *, sections: Iterable[str], patterns: list[str],
                limit: int) -> tuple[list[dict[str, object]], bool, list[dict[str, object]]]:
         """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or look ups
-        hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
+        those rows (each with the ``sort_title`` its page sorts by); whether more than ``limit`` changes or
+        ``SEARCH_LOOKUPS`` look ups hold them, so that this is only a part; and the waiting look ups found. Three statements, each by index."""
         with self._connect(self._database_url) as connection:
-            words = {**{f"word{number}": pattern for number, pattern in enumerate(patterns)}, "limit": int(limit) + 1}
+            words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns)), words).fetchall()]
+                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
             lookups = [_row_mapping(row) for row in connection.execute(
-                search_lookups_sql(len(patterns)), words).fetchall()]
+                search_lookups_sql(len(patterns)), {**words, "limit": SEARCH_LOOKUPS + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))
-        return albums, partial or len(lookups) > int(limit), lookups[:int(limit)]
+        return albums, partial or len(lookups) > SEARCH_LOOKUPS, lookups[:SEARCH_LOOKUPS]
 
     def _pages_of(self, connection: Any, listed: list[Mapping[str, object]], *, section: str, kinds: list[str],
                   limit: int, now: datetime) -> dict[str, dict[str, object]]:

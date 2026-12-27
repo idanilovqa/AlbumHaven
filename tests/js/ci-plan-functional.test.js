@@ -51,14 +51,10 @@ test('a new case with no time is planned with its file\'s estimate, once, on its
   const row = registry.matrixRows.find((candidate) => candidate.case === template.case && candidate.test === template.test);
   const withNew = { ...registry, cases: [...registry.cases, added], matrixRows: [...registry.matrixRows, { ...row, case: added.case }] };
   const store = fallback();
-  const previous = planFunctional({ cases: registry.cases, store, registry });
-  // The fallback's lanes may be full to the limit. One lane has room here: its slowest case has since become quick.
-  const lane = previous.jobs.find((job) => job.lanes.length === 2).lanes[0];
-  const seconds = (unit) => Math.max(...store.units[unit]);
-  const slowest = lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit))
-    .reduce((slower, unit) => (seconds(unit) > seconds(slower) ? unit : slower));
-  const roomy = { ...store, units: { ...store.units, [slowest]: [1] } };
-  const plan = planFunctional({ cases: withNew.cases, store: roomy, registry: withNew, previousPlan: previous });
+  // The whole registry may fill every lane to the limit; one suite's last lane has room for the new case.
+  const cases = registry.cases.filter((ownedCase) => ownedCase.suite === template.suite);
+  const previous = planFunctional({ cases, store, registry });
+  const plan = planFunctional({ cases: [...cases, added], store, registry: withNew, previousPlan: previous });
   assert.deepEqual(plan.estimated, [{ unit: functionalUnit(added), source: 'sibling estimate' }]);
   assert.equal(plan.jobs.flatMap((job) => job.units).filter((unit) => unit === functionalUnit(added)).length, 1);
   assert.deepEqual(plan.moves, [], 'the other cases keep their lanes');
@@ -296,7 +292,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
   // The plan agrees with itself, so the exactly-once check alone stays green.
   assert.deepEqual(planCi.verifyRan(lacking, reportsOf(lacking)), []);
   assert.deepEqual(planCi.functionalCoverageErrors({ plan: lacking, reports: reportsOf(lacking), mode: 'full', registry }), [
-    `functional reports ran 469 cases, but the tested commit's registry holds 470`,
+    `functional reports ran 470 cases, but the tested commit's registry holds 471`,
     `functional case ${functionalUnit(dropped)} of the tested commit's registry did not run`,
   ]);
   const full = planFor(all);

@@ -11276,7 +11276,8 @@ def _selected_artist_album_payloads(
                 "open_directory_ref": [],
                 "preview_only": False,
                 "artist_relationship": _album_artist_relationship([row_payload]),
-                **_album_genre_payload(row_payload),
+                # Loose tracks alone: no genre is shown for single tracks (such an album has no card).
+                **({} if all_rows_rejected else _album_genre_payload(row_payload)),
             }
             albums[album_identity] = album
             track_ids_by_album[album_identity] = set()

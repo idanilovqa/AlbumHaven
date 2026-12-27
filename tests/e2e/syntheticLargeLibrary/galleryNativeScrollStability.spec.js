@@ -8,6 +8,7 @@ import {
 } from '../poms/galleryRegressions.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { waitForLibraryStartupEntryVisible } from '../helpers/realAppBenchmarkHelpers.js';
+import { removeTallerCards, seedTallerCards } from '../helpers/tallerCardsFixture.js';
 
 const TOUCH_ACTIVATION_DISTANCE = 15;
 const TOUCH_MOVE_STEPS = 24;
@@ -48,7 +49,7 @@ async function dispatchNativeTouchSwipe(ui, cdp, point, startY, endY) {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
-async function openDeepGallery(page, galleryActions, navigationPanelActions, mobile, view) {
+async function openDeepGallery(page, galleryActions, navigationPanelActions, mobile, view, beforeJump = null) {
   const ui = new GalleryRegressions(page);
   await galleryActions.goto('/?surface=albums&all_artists=1');
   await waitForLibraryStartupEntryVisible(page, galleryActions, navigationPanelActions, {
@@ -60,6 +61,8 @@ async function openDeepGallery(page, galleryActions, navigationPanelActions, mob
   const artists = await navigationPanelActions.readRuntimeSidebarArtistNames();
   expect(artists.length).toBeGreaterThan(250);
   const requestedArtist = artists[200];
+  // The page holds only the gallery's first rows here; the ones around the artist are read by the jump.
+  await beforeJump?.(artists.slice(180, 201));
   const row = await ui.revealArtistWithWheel(requestedArtist);
   if (mobile) await ui.longPressArtist(row);
   else await row.click({ button: 'right' });
@@ -214,7 +217,7 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native gallery scroll stabili
 });
 
 // Deep in the gallery, the rows above the view have never been drawn. Scrolling up draws them, some taller than the
-// height the gallery estimated; the card in view must follow the wheel or the finger alone. Each stretch ends at rest,
+// height the gallery estimated (tallerCardsFixture.js: a two-line title with its edition below); the card in view must follow the wheel or the finger alone. Each stretch ends at rest,
 // where the gallery measures what it drew. A failure prints the evidence: the displacement against the commanded
 // distance is the size of the jump.
 
@@ -227,11 +230,12 @@ function expectATallerRowWasMet(stretches, testInfo) {
 
 test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before', () => {
   test.use({ viewport: { width: 1280, height: 844 }, isMobile: false, hasTouch: false });
+  test.afterEach(removeTallerCards);
 
   test('desktop Cards follow the wheel alone while rows first drawn above the view take their real height', async ({
     galleryActions, navigationPanelActions, page,
   }, testInfo) => {
-    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, false, 'cards');
+    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, false, 'cards', seedTallerCards);
     const box = await ui.galleryScroll.boundingBox();
     if (!box) throw new Error('Gallery scroll surface is not visible.');
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -253,11 +257,12 @@ test.describe('FTC-MBID-039 synthetic-large gallery wheeled up through rows not 
 // the card in view changes the scroll position under the finger, which must not shorten or stop the drag.
 test.describe('FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test.afterEach(removeTallerCards);
 
   test('phone Cards follow the finger alone while rows first drawn above the view take their real height', async ({
     galleryActions, navigationPanelActions, page,
   }, testInfo) => {
-    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, true, 'cards');
+    const ui = await openDeepGallery(page, galleryActions, navigationPanelActions, true, 'cards', seedTallerCards);
     const box = await ui.galleryScroll.boundingBox();
     if (!box) throw new Error('Gallery scroll surface is not visible.');
     const cdp = await page.context().newCDPSession(page);

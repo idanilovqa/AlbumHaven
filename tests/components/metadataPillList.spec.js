@@ -270,9 +270,12 @@ for (const width of [1440, 390]) {
     const genreLook = await labelLook(genre);
     const moreLook = await labelLook(page.locator('.album-details-header__genres > [data-metadata-pill-more]'));
     expect(type.height).toBeGreaterThanOrEqual(24);
+    // A window narrower than 720 px gives the genres the next line of the header, one 8 px gap below; a wider one keeps
+    // every label on the type label's line.
+    const line = type.middle + (width < 720 ? type.height + 8 : 0);
     for (const [name, look] of [['a genre label', genreLook], ['the "…" label', moreLook]]) {
       expect(look.height, `${name}: height`).toBe(type.height);
-      expect(Math.abs(look.middle - type.middle), `${name}: on the labels' line`).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(look.middle - line), `${name}: on the labels' line`).toBeLessThanOrEqual(0.5);
       expect(look.radius, `${name}: radius`).toBe(type.radius);
     }
     expect({ fontSize: genreLook.fontSize, fontWeight: genreLook.fontWeight, padding: genreLook.padding })
@@ -329,6 +332,14 @@ test('a list near the dialog\'s right edge opens its rest leftwards, right edges
   expect(popBox.x).toBeGreaterThanOrEqual(hostBox.x);
 });
 
+// The open rest lies over the middle of the line under the header, as a popup does: the pointer goes to that line's
+// free start.
+async function lineStartClearOfTheRest(page) {
+  const [below, rest] = [await box(page.locator('#below')), await box(page.locator('.ui-metadata-pill-popover'))];
+  expect(rest.x, 'the line starts left of the open rest').toBeGreaterThan(below.x + 20);
+  return { x: 10, y: below.h / 2 };
+}
+
 test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps it open', async ({ page }) => {
   await mountHeader(page, { width: 1440, genres: GENRES.slice(0, 7) });
   const more = page.locator('[data-metadata-pill-more]');
@@ -339,7 +350,7 @@ test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps
   // The pointer crosses to the rest without closing it, then leaves.
   await popover.locator('.ui-metadata-pill').first().hover();
   await expect(popover).toBeVisible();
-  await page.locator('#below').hover();
+  await page.locator('#below').hover({ position: await lineStartClearOfTheRest(page) });
   await expect(popover).toHaveCount(0);
   // Keyboard focus reveals it; moving on closes it.
   for (let presses = 0; presses < 8 && !(await more.evaluate((node) => node === document.activeElement)); presses += 1) {
@@ -351,7 +362,7 @@ test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps
   await expect(popover).toHaveCount(0);
   // A press on "…" keeps open what hover revealed, though the pointer leaves.
   await more.click();
-  await page.locator('#below').hover();
+  await page.locator('#below').hover({ position: await lineStartClearOfTheRest(page) });
   await expect(popover).toBeVisible();
   await more.click();
   await expect(popover).toHaveCount(0);
@@ -379,7 +390,7 @@ test('a press outside and Escape close the open rest at once, and Escape leaves 
   expect(afterPress, 'gone within the press itself').toBe(false);
   await more.click();
   expect(await open()).toBe(true);
-  await page.locator('#below').click();
+  await page.locator('#below').click({ position: await lineStartClearOfTheRest(page) });
   expect(await open(), 'gone right after a real click outside, with no wait').toBe(false);
   expect(await page.evaluate(() => window.pressed), 'the press still acts where it landed').toBe(1);
 
@@ -443,8 +454,8 @@ for (const width of [1440, 390]) {
       expect(kinds.at(-1)).toBe('more');
     }
     expect(expectOneCentrePerLine(items)).toHaveLength(1);
-    // The edition is a secondary label: grey where the type label is blue and a genre gold, with an outline and text
-    // strong enough to read at a glance.
+    // The edition is a secondary label: grey where the type label is blue and a genre gold, its text the full muted grey
+    // and its outline three quarters of it.
     const look = (selector) => page.locator(selector).first().evaluate((node) => {
       const style = getComputedStyle(node); return { color: style.color, border: style.borderTopColor }; });
     const [type, edition, genre] = [await look('.album-details-header__release-type'), await look('.album-details-header__tag'), await look('.album-details-header__genres .ui-metadata-pill--genre')];
@@ -459,7 +470,13 @@ for (const width of [1440, 390]) {
     expect(spread(edition.color), 'grey text: its channels lie close together').toBeLessThan(60);
     expect(spread(edition.border), 'a grey outline').toBeLessThan(60);
     expect(spread(type.color), 'the type label stays coloured').toBeGreaterThan(100);
-    expect(channels(edition.border).alpha, 'an outline that shows').toBeGreaterThanOrEqual(0.45);
+    const muted = await page.evaluate(() => {
+      const probe = document.querySelector('.album-details-header').appendChild(document.createElement('i'));
+      probe.style.color = 'var(--appearance-muted, #9aa7b6)';
+      const { color } = getComputedStyle(probe); probe.remove(); return color; });
+    expect(channels(edition.color).rgb.map(Math.round), 'text of the full muted grey').toEqual(channels(muted).rgb.map(Math.round));
+    expect(channels(edition.color).alpha).toBe(1);
+    expect(channels(edition.border).alpha, 'an outline of three quarters').toBeCloseTo(0.75, 2);
     expect(light(edition.color), 'text that reads on the dark panel').toBeGreaterThan(125);
     await page.evaluate(() => document.querySelector('.album-details-header__tag').insertAdjacentHTML('afterend', '<span class="album-details-header__tag album-details-header__tag--missing">Missing</span>'));
     expect((await look('.album-details-header__tag--missing')).color, 'Missing keeps its warning colour').not.toBe(edition.color);

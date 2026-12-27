@@ -1134,6 +1134,17 @@ def _closest_named(track: dict[str, object], forms: Iterable[str], places: Mappi
         abs(seconds - float(remote_tracks[index].get("length") or 0) / 1000), index))
 
 
+def _same_songs_reordered(local_tracks: list[dict[str, object]], forms_of_each: list[set[str]],
+                          places: Mapping[str, list[int]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Whether three files or more, as many as the release's tracks, are each another of its songs by title and by
+    length within 3 s, in whatever order."""
+    songs = {_closest_named(track, forms, places, remote_tracks) for track, forms in zip(local_tracks, forms_of_each)}
+    if len(local_tracks) < 3 or None in songs or len(songs) != len(remote_tracks):
+        return False
+    return all((apart := _seconds_apart(track, remote_tracks[_closest_named(track, forms, places, remote_tracks)]))
+               is not None and apart <= 3 for track, forms in zip(local_tracks, forms_of_each))
+
+
 def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> float | None:
     """The one ratio of local to release lengths of the album's same-titled tracks (each release track
     once), or None when the ratios disagree, fall outside the range or show no shift."""
@@ -1332,6 +1343,10 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                 if sum(gap <= max(3, 0.01 * length) for gap, length in zip(gaps, remote_lengths)) >= 0.8 * len(gaps) \
                         and max(kept or [0]) <= 15:
                     signals.add("durations")
+                elif len(shared) == len(local_tracks) and _same_songs_reordered(
+                        local_tracks, local_forms, remote_by_title, remote_tracks):
+                    # The release's own songs, each with its length, in another order (matcher 18).
+                    signals.add("durations")
                 elif len(shared) == len(local_tracks):
                     # Every title agrees. Every length off one way (each track longer, or each shorter) by up
                     # to 15 s is a rip's own offset, gaps kept or trimmed: the lengths agree (matcher 12; 16:
@@ -1414,12 +1429,13 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         if "track_list" not in signals and _loosely_in_place(local_tracks, remote_tracks):
             # A badly tagged copy: the titles are then ordinary title corrections (matcher 12).
             signals |= {"track_list", "loose_titles"}
-        if "track_list" not in signals and _every_position_fits(local_tracks, remote_tracks):
-            if len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _titles_unusable(local_tracks, remote_tracks):
+        if "track_list" not in signals and lengths_prove(local_tracks, remote_tracks):
+            if len(local_tracks) >= _LENGTHS_ONLY_TRACKS and _every_position_fits(local_tracks, remote_tracks) \
+                    and _titles_unusable(local_tracks, remote_tracks):
                 # Names that cannot be compared (placeholders, another script) leave the
                 # lengths to decide: every one in place, from four tracks.
                 signals |= {"track_list", "lengths_only"}
-            elif len(local_tracks) >= _LENGTH_PROVEN_TRACKS:
+            else:
                 # Every length in place, the titles otherwise: the release once the album's title
                 # agrees; its titles are then ordinary title corrections. Not evidence here.
                 signals.add("lengths_proven")
@@ -1683,6 +1699,30 @@ def _every_position_fits(local_tracks: list[dict[str, object]], remote_tracks: l
     shift = sorted(differences)[len(differences) // 2] if offset else 0
     return all(abs(difference - shift) <= max(3, share * length)
                for difference, length in zip(differences, remote_lengths))
+
+
+# This many lengths in place, and this share of the album's, prove a release by themselves (matcher 18): the others
+# may be off by a track's own gap.
+_LENGTHS_IN_PLACE = 8
+_LENGTHS_IN_PLACE_SHARE = 0.8
+
+
+def _most_positions_fit(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Of as many tracks as the release's, eight lengths or more and four in five agree in place within 3 s, and
+    the others within 15 s."""
+    if len(local_tracks) != len(remote_tracks):
+        return False
+    apart = [_seconds_apart(local, remote) for local, remote in zip(local_tracks, remote_tracks)]
+    if None in apart:
+        return False
+    fitting = sum(seconds <= 3 for seconds in apart)
+    return fitting >= max(_LENGTHS_IN_PLACE, _LENGTHS_IN_PLACE_SHARE * len(apart)) and max(apart) <= _RIP_OFFSET_SECONDS
+
+
+def lengths_prove(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
+    """Whether the lengths alone say each file is the release's track at its own place (``lengths_proven``)."""
+    return len(local_tracks) >= _LENGTH_PROVEN_TRACKS and (
+        _every_position_fits(local_tracks, remote_tracks) or _most_positions_fit(local_tracks, remote_tracks))
 
 
 # A badly tagged copy (matcher 12): of the same count, every length in place, this share of the names

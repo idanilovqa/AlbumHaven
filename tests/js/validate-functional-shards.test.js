@@ -39,7 +39,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 168],
   ['cover-providers', 75],
   ['metadata-mutations', 93],
-  ['playback-utilities', 134],
+  ['playback-utilities', 135],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',
@@ -200,7 +200,7 @@ function functionalJobSource() {
   return { workflow, job, jobScript, lane };
 }
 
-test('functional registry holds all 470 cases, and every lane a plan makes of them is whole', () => {
+test('functional registry holds all 471 cases, and every lane a plan makes of them is whole', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -210,7 +210,7 @@ test('functional registry holds all 470 cases, and every lane a plan makes of th
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 470);
+  assert.equal(cases.length, 471);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }

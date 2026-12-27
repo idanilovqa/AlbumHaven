@@ -45,6 +45,7 @@ from music_app.services.musicbrainz_evidence import (
     fold,
     greeklish_same,
     is_filler,
+    lengths_prove,
     _remote_title_forms,
     loosely_same_song,
     medley_agrees,
@@ -357,6 +358,16 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                 _TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * float(remote[index].get("length") or 0) / 1000)
             for index in range(len(local_tracks))):
         pairs, misnamed = {index: index for index in range(len(local_tracks))}, set()
+    # Where most titles are not the release's (a translation, the album's own name on every file), lengths in place
+    # that prove the release (matcher 18) say which track each file left is. One odd title among the release's own
+    # names stays unpaired.
+    if over and not splits and lengths_prove(local_tracks, remote) \
+            and all(index == other for index, other in pairs.items()) \
+            and 2 * len({fold(local_tracks[index].get("title")) for index in range(len(remote))
+                         if index in titled[index]}) < len(remote) \
+            and all(same_take(index, index) for index in over):
+        pairs.update((index, index) for index in over)
+        misnamed -= set(over)
     taken = set(pairs.values()) | covered
     # Order is judged by the release positions the files pair with, in the files' own order: a
     # gap (a release track no file holds), an extra file or one disc of a larger release is no
@@ -378,7 +389,10 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
                        for rival in range(len(remote)))
         quality = "ambiguous" if leftover_both or rivalled else "reordered"
     else:
-        quality = "order_exact" if slots is not None and 2 * len(pairs) >= len(local_tracks) else "ambiguous"
+        # Half the files pair, or they open with the whole release, more songs after it (matcher 18).
+        opening = 2 <= len(pairs) == len(remote) and all(index == other for index, other in pairs.items())
+        quality = "order_exact" if slots is not None and (opening or 2 * len(pairs) >= len(local_tracks)) \
+            else "ambiguous"
     sharing = {other: [index for index in sorted(pairs) if pairs[index] == other] for other in set(pairs.values())}
 
     def delta(index: int, other: int) -> float | None:

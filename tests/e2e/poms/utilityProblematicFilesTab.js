@@ -39,6 +39,10 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.artistDetailSelector = '#utility-problematic-detail [data-musicbrainz-artist-problem]';
     this.detailScroller = page.locator(this.detailScrollerSelector).first();
     this.detailArtist = page.locator('#utility-problematic-detail .utility-detail-meta').first();
+    this.detailCoverButton = this.mainBody.detailCover.locator('[data-open-lightbox]');
+    this.detailCoverPicture = this.detailCoverButton.locator('img');
+    this.lightbox = page.locator('#image-lightbox');
+    this.lightboxImage = page.locator('#image-lightbox-image');
     this.detailLinks = this.mainBody.detail.locator(
       'a[href], [data-open-musicbrainz-url]',
     );

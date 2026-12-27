@@ -352,7 +352,7 @@ test('D2-08: a row\'s text highlights with the mouse and copies without selectin
   // Holding a row still selects it.
   await holdRow(page, lantern);
   await expect(lantern).toHaveAttribute('aria-selected', 'true');
-  await expect(top).toHaveText(/1 selected/);
+  await expect(top.getByRole('button', { name: 'Approve selected' })).toHaveText('Approve selected (1)');
   await top.getByRole('button', { name: 'Clear selection' }).click();
   await expect(selected).toHaveCount(0);
 
@@ -766,9 +766,16 @@ for (const width of [360, 390]) {
     await showQueue(page);
     const detail = page.locator('#utility-problematic-detail');
     const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-    const summary = queueRow(detail, 'Lantern Sng').locator('[data-cdt-column="summary"]');
-    const [from, to] = await Promise.all([summary.locator('.alert-label-change__from'), summary.locator('.alert-label')].map(box));
-    expect(Math.abs((from.top + from.bottom) / 2 - (to.top + to.bottom) / 2), 'old and new on one line').toBeLessThanOrEqual(4);
+    // Old, arrow and new share one line exactly where the change has the room for them beside the row's buttons.
+    const changes = await detail.locator('.edits-queue-row-change--field .edits-queue-row-change__text').evaluateAll((nodes) => nodes
+      .filter((node) => node.querySelector('.alert-label-change__from') && node.querySelector('.alert-label')).map((node) => {
+        const [from, to] = ['.alert-label-change__from', '.alert-label'].map((part) => node.querySelector(part).getBoundingClientRect());
+        return { room: node.closest('.edits-queue-row-line').clientWidth - 12, needed: from.width + to.width,
+          apart: Math.abs((from.top + from.bottom) / 2 - (to.top + to.bottom) / 2) };
+      }));
+    expect(changes.length).toBeGreaterThan(0);
+    // The arrow and its gaps take less than 48 px.
+    for (const change of changes.filter((each) => each.needed + 48 <= each.room)) expect(change.apart).toBeLessThanOrEqual(4);
     for (const line of await detail.locator('.edits-queue-row-change--field').all()) {
       const [field, change] = await Promise.all([line.locator('.edits-queue-row-field'), line.locator('.edits-queue-row-change__text')]
         .map((part) => part.count().then((count) => (count ? box(part) : null))));
@@ -1064,11 +1071,13 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
-  // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box, with
-  // the top pair and the View switch on the line under it) sits within the controls' own padding.
+  // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box with the
+  // View switch beside it; the top pair on the line under them) sits within the controls' own padding.
   await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
   expect(search.top - controls.top, 'little space above the search box').toBeLessThanOrEqual(16);
-  expect(Math.min(top.top, view.top), 'the top pair and the view under the search box').toBeGreaterThanOrEqual(search.bottom);
+  expect(Math.abs((view.top + view.bottom) / 2 - (search.top + search.bottom) / 2), 'the view beside the search box').toBeLessThanOrEqual(1);
+  expect(view.left).toBeGreaterThanOrEqual(search.right);
+  expect(top.top, 'the top pair under the search box').toBeGreaterThanOrEqual(search.bottom);
 
   // A change label wrapped to a second line stays under its row's first line, which ends with the source badge, and
   // clear of the buttons beside it.
@@ -1969,8 +1978,14 @@ for (const [name, viewport] of VIEWPORTS) {
     const detail = page.locator('#utility-problematic-detail');
     const rows = detail.locator('[data-edits-queue-row]');
     const kind = detail.locator('[data-edits-queue-kind-group] > summary');
-    await expect(rows).toHaveCount(40);
-    await expect(kind).toContainText('40 albums, 40 changes');
+    // A long list mounts the rows near the screen: more than the ten a search finds, from the queue's first album on.
+    const expectWholeQueue = async () => {
+      await expect(kind).toContainText('40 albums, 40 changes');
+      await expect.poll(() => rows.count()).toBeGreaterThan(10);
+      await expect(rows.first()).toContainText('Harbor Sessions 1');
+      await expect(rows.nth(1)).toContainText('Meadow Sessions 2');
+    };
+    await expectWholeQueue();
     await expect(searchBox(page)).toHaveAttribute('placeholder', 'Filter artist, album, or track');
 
     // Case, spacing and word order do not matter; every word must be found.
@@ -1989,7 +2004,7 @@ for (const [name, viewport] of VIEWPORTS) {
 
     // Two letters search nothing yet: the whole queue stays, with no message.
     await searchBox(page).fill('ha');
-    await expect(rows).toHaveCount(40);
+    await expectWholeQueue();
     await expect(detail.locator('[data-edits-queue-partial]')).toHaveCount(0);
     await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
     expect(await page.evaluate(() => window.queueReads.filter(Boolean)), 'no read for two letters').toEqual(['SESSIONS harbor']);
@@ -2001,8 +2016,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(searchBox(page)).toBeVisible();
 
     await page.getByRole('button', { name: 'Clear search' }).click();
-    await expect(rows).toHaveCount(40);
-    await expect(kind).toContainText('40 albums, 40 changes');
+    await expectWholeQueue();
     await expect(searchBox(page)).toHaveValue('');
     await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
     await expect(detail.getByRole('button', { name: /^Write to files \(655\)$/ })).toBeEnabled();

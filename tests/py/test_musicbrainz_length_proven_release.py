@@ -26,8 +26,8 @@ LOCAL_TITLES = [f"Lantern Vale, Part {number}" for number in range(1, 9)]
 SECONDS = [301, 254, 412, 198, 367, 280, 333, 449]
 
 
-def _resolve(local_titles=LOCAL_TITLES, local_seconds=SECONDS, releases=None):
-    """Resolve the 2004 album "Lantern Vale" against one release group whose releases are
+def _resolve(local_titles=LOCAL_TITLES, local_seconds=SECONDS, releases=None, album_title="Lantern Vale", year=2004):
+    """Resolve the 2004 album "Lantern Vale" (tagged ``album_title``) against one release group whose releases are
     ``releases``: (id, track titles, lengths in seconds or None)."""
     releases = releases or [(RELEASE, REMOTE_TITLES, SECONDS)]
     by_id = {release_id: (titles, seconds) for release_id, titles, seconds in releases}
@@ -64,7 +64,7 @@ def _resolve(local_titles=LOCAL_TITLES, local_seconds=SECONDS, releases=None):
             return {"release-groups": []}, OK
         raise AssertionError(f"unexpected request {url}")
 
-    album = {"id": 41, "title": "Lantern Vale", "year": 2004,
+    album = {"id": 41, "title": album_title, "year": year,
              "tracks": [{"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
                         for number, (title, seconds) in enumerate(zip(local_titles, local_seconds), start=1)]}
     outcome = resolve_album_releases({"artist_mbid": ARTIST, "canonical_name": "Lantern Vale",
@@ -107,3 +107,40 @@ def test_another_release_fitting_the_lengths_with_other_titles_leaves_the_group_
     # Another edition of the same tracklist is no rival.
     decided = _resolve(releases=[(RELEASE, REMOTE_TITLES, SECONDS), (OTHER, REMOTE_TITLES, SECONDS)])
     assert decided["state"] == "release" and "lengths_proven" in decided["signals"]
+
+
+LONG_TITLES = [*REMOTE_TITLES, "Tin Roof", "Vale End", "Weir Song", "Yew Lane"]
+LONG_LOCAL = [f"Lantern Vale, Part {number}" for number in range(1, 13)]
+LONG_SECONDS = [*SECONDS, 143, 521, 96, 604]
+
+
+def _long(*changes, **album):
+    """Twelve tracks under other titles, each ``(place, seconds)`` of ``changes`` that much longer."""
+    seconds = list(LONG_SECONDS)
+    for place, more in changes:
+        seconds[place] += more
+    return _resolve(LONG_LOCAL, seconds, [(RELEASE, LONG_TITLES, LONG_SECONDS)], **album)
+
+
+def test_eight_lengths_in_place_and_most_of_the_album_prove_the_release_beside_a_few_seconds_off():
+    decided = _long((0, 11), (7, 5))
+    assert (decided["state"], decided["release_mbid"]) == ("release", RELEASE)
+    assert certainty_marker(decided["state"], decided["signals"]) == ("cautious", ["lengths_proven"])
+    assert [(item["track_number"], item["release_position"]) for item in decided["edition"]["track_pairing"]] \
+        == [(n, n) for n in range(1, 13)]
+    assert _long((0, 5), (4, 5), (7, 5))["state"] != "release", "three of twelve off prove nothing"
+    assert _long((0, 16))["state"] != "release", "nor does one far off"
+
+
+def test_lengths_in_place_prove_the_release_under_an_album_title_spelled_nearly_the_same():
+    assert _resolve(album_title="Lantern Vail")["release_mbid"] == RELEASE, "the year agrees too"
+    assert _resolve(album_title="Lantern Vail", year=1990)["state"] != "release"
+    assert _long(album_title="Lantern Vail", year=1990)["release_mbid"] == RELEASE, "from ten tracks without it"
+    assert _long(album_title="Lantern Vale and Other Rivers", year=1990)["state"] != "release", "a longer title is no spelling"
+
+
+def test_files_all_named_like_the_album_pair_with_the_tracks_their_lengths_prove():
+    decided = _resolve(["Lantern Vale"] * 8)
+    assert (decided["state"], decided["release_mbid"]) == ("release", RELEASE)
+    assert [(item["track_number"], item["release_position"]) for item in decided["edition"]["track_pairing"]] \
+        == [(n, n) for n in range(1, 9)]

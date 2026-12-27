@@ -174,6 +174,8 @@ from music_app.services.tracklist_sections import (
 # proportion (0.90 to 1.10, four songs in five within 1.5 %) or all off one way by up to 15 s agree, title for title.
 # 17: the main album's discs are read from the release group's editions (``edition_main_discs``): a later disc is a
 # bonus disc only when the discs before it hold every song of the standard edition and it holds none of them.
+# 18: lengths in place prove a release under other titles with a few of them off or a near album title; a small edition
+# an album opens with is its closest; the same songs in another order are the same track list.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
@@ -181,7 +183,7 @@ from music_app.services.tracklist_sections import (
 # whose title or note says "instrumental", "discs" the releases of albums
 # of several discs. A decision of a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
-                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs"}
+                          13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -752,15 +754,19 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             if unlike_every_edition(album, (listing or {}).get("releases") or []):
                 result.update(_unresolved(album, "tracks_differ"))
                 continue
-        if not release and result["state"] == "release_group" and "track_list" in result["signals"] \
-                and not result.get("disc_position"):
+        if not release and result["state"] == "release_group" and not result.get("disc_position") \
+                and ("track_list" in result["signals"]
+                     or result.get("title_agreement") == "exact" and "durations" in result["signals"]):
             # No edition of the group is the album's own: the closest one, its differences shown as
             # missing and extra tracks (matcher 12).
             listing = _ask_once(asked, mirror, "release_group_editions", result["release_group_mbid"])
             listed = (listing or {}).get("releases") or []
             closest = closest_edition(album, listed, year_of(group.get("first_release_date")),
                                       reordered="reordered_tracks" in result["signals"])
-            if not closest and "track_count" not in result["signals"] and unlike_every_edition(album, listed):
+            if closest and "track_list" not in result["signals"] and not _opens_with(album, closest):
+                closest = None  # On the title, the count and the lengths alone: only an edition held whole.
+            if not closest and "track_list" in result["signals"] and "track_count" not in result["signals"] \
+                    and unlike_every_edition(album, listed):
                 # Other recordings, or remixes of the group's songs: an album MusicBrainz has no release of.
                 result.update(_unresolved(album, "tracks_differ"))
                 continue
@@ -1062,7 +1068,8 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
     the most files paired, the most under their own version ("(live)"), then the album's own release over one
     combining it with another ("A / B"),
     then the nearest track count, the group's original year and the earliest. None when no edition pairs
-    at least half of the files, and two; one not held (``edition_held``), twice as long and in another order,
+    at least half of the files, and two, or is held whole at the album's start (``_opens_with``); one not held
+    (``edition_held``), twice as long and in another order,
     or listing mostly other versions of the songs (``_mostly_another_version``) is none of the album's."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     title = fold(album.get("title"))
@@ -1077,7 +1084,8 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
         pairing = compared["pairing"]
         paired = len(pairing)
         versions = _paired_titles(tracks, edition, pairing)
-        if paired < max(2, (len(tracks) + 1) // 2) or _mostly_another_version(versions) \
+        if paired < max(2, (len(tracks) + 1) // 2) and not _opens_with(album, edition) \
+                or _mostly_another_version(versions) \
                 or not edition_held(paired, len(tracks), count) \
                 or (numbered and (reordered or compared["quality"] == "reordered") and count >= 2 * len(tracks)):
             continue
@@ -1094,6 +1102,20 @@ def closest_edition(album: dict[str, object], editions: list[dict[str, object]],
         if best_rank is None or rank > best_rank:
             best, best_rank = edition, rank
     return best
+
+
+def _opens_with(album: dict[str, object], edition: dict[str, object]) -> bool:
+    """Whether the album opens with every song of an edition of two songs or more, in its order, each by length and
+    four in five by title (the others spelled otherwise): that edition with more songs after it (matcher 18).
+    Track numbers in one run over the whole album give its order, where only some files name a disc."""
+    tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    numbered = sorted(tracks, key=lambda track: int(track.get("track_number") or 0))
+    if [int(track.get("track_number") or 0) for track in numbered] == list(range(1, len(tracks) + 1)):
+        tracks = numbered
+    songs = [track for medium in edition.get("media") or [] for track in medium.get("tracks") or []]
+    return 2 <= len(songs) < len(tracks) and all(map(track_length_agrees, tracks, songs)) \
+        and 5 * sum(same_track_title(track.get("title"), song.get("title"))
+                    for track, song in zip(tracks, songs)) >= 4 * len(songs)
 
 
 def _paired_titles(tracks: list[dict[str, object]], edition: dict[str, object],
@@ -1530,6 +1552,27 @@ def backfill_release_group_tags(repository, client, *, observed_at: datetime,
     return repository.finish_release_group_tags_batch(
         library_id=batch["library_id"], groups=groups, checked=len(done), after=done[-1] if done else None,
         completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
+
+
+def refresh_release_groups(repository, client, *, observed_at: datetime,
+                           limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """The release groups last looked up more than 30 days ago (0938), the oldest first, up to ``limit``: each that an
+    album is matched to is looked up again and stored under its own id, so its genres and tags follow MusicBrainz. One
+    no album uses, or MusicBrainz no longer has, only takes the new time. An unanswered lookup stops the batch, to be
+    asked again by the next. The groups passed and those stored; None when none was."""
+    asked, groups = [], []
+    for row in repository.stale_release_groups(limit=limit, now=observed_at):
+        if row["decided"]:
+            found = client.lookup_release_group(row["mbid"])
+            if found.get("classification") == "complete":
+                groups.append({**found["release_group"], "id": row["mbid"]})
+            elif found.get("classification") != "not_found":
+                break
+        asked.append(row["mbid"])
+    if not asked:
+        return None
+    repository.store_refreshed_groups(groups=groups, asked=asked, observed_at=observed_at)
+    return {"checked": len(asked), "stored": len(groups)}
 
 
 def read_due_editions(repository, client, *, limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
@@ -2449,6 +2492,8 @@ def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
 
 _TRACK_EVIDENCE = frozenset({"track_list", "durations"})
 _NEAR_TITLES = frozenset({"fuzzy", "typo", "partial"})
+# So many lengths in place decide beside an album title spelled nearly the same, whatever the year (matcher 18).
+_MANY_LENGTHS = 10
 _DECIDING_SIGNALS = frozenset({"durations", "track_count", "track_list", "year"})
 _ONE_SONG_SIGNALS = frozenset({"durations", "track_list", "year"})
 
@@ -2549,8 +2594,11 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "title_only")
     # An incomplete album (a few files of a longer release, each in its place) or an edition with
     # bonus files after or beside its own is certain without the release's track count.
-    # Every length in place beside the album's own title is the release, its titles corrected.
-    lengths_proven = not near and evidence.get("title") == "exact" and {"lengths_proven", "track_count"} <= signals
+    # Every length in place beside the album's own title is the release, its titles corrected; beside one
+    # spelled nearly the same, with the year or from ten tracks (matcher 18).
+    lengths_proven = {"lengths_proven", "track_count"} <= signals and (
+        evidence.get("title") == "exact" or evidence.get("title") in {"fuzzy", "typo"}
+        and ("year" in signals or len(album.get("tracks") or []) >= _MANY_LENGTHS))
     certain = level == "strong" and (_CERTAIN_SIGNALS <= signals or signals & EDITION_IN_ORDER_SIGNALS
                                      or lengths_proven or whole) and evidence.get("release_id")
     if album.get("derived") or any(track.get("derived") for track in album.get("tracks") or []):

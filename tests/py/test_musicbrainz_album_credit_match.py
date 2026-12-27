@@ -496,6 +496,23 @@ def test_an_unrelated_joint_or_generic_tag_is_never_settled_by_its_albums_howeve
     assert _settle(local_name, artist, [], elsewhere=[_whole(1, AMBERLINE), _whole(2, AMBERLINE)]) == []
 
 
+def test_a_certain_album_credited_to_an_unrelated_name_is_no_evidence_and_asks_nothing():
+    from music_app.services.musicbrainz_album_credit_match import evidence_albums
+
+    def evidence(*elsewhere, albums=()):
+        return evidence_albums({"local_name": "Amberline", "albums": list(albums), "elsewhere": list(elsewhere)})
+
+    stranger = _whole(1, (OTHER, "Cedar Quay"))
+    assert evidence(stranger) == []
+    assert evidence(_whole(2, (AMBER, "Amberlien")), stranger) == [], "one stranger leaves the artist open"
+    [spelled] = evidence(_whole(2, (AMBER, "Amberlien")))
+    assert spelled["local_album_id"] == 2
+    renamed = _people((AMBER, "Cedar Quay", "Cedar Quay", ["Amberline"]))
+    assert evidence(renamed) == [renamed], "a stored alias is the artist's own name"
+    named = _album(3, AMBERLINE)
+    assert evidence(stranger, albums=[named]) == [named]
+
+
 def test_albums_whose_credit_names_the_artist_are_not_outvoted_by_one_credited_elsewhere():
     [settled] = _settle("Amberline", {"canonical_name": "Amberline"}, [_album(1, AMBERLINE), _album(2, AMBERLINE)],
                         elsewhere=[_whole(3, (OTHER, "Cedar Quay"))])

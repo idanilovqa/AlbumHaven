@@ -76,6 +76,7 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   playbackEvidence,
   settingsModalAppBarActions,
   stepLogger,
+  tagEditorActions,
   trackModalActions,
   utilityEditsQueueActions,
   utilityLogHistoryActions,
@@ -86,12 +87,19 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   const original = await readOneFileAudio(fixture);
   let rating;
 
-  await stepLogger.step('The album is one file, and a listener rates it on its card', async () => {
+  await stepLogger.step('The album is one file, and a listener rates it in Edit Tags', async () => {
     await openArtist(galleryActions);
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: YEAR });
     await trackModalActions.waitForExactAlbumDetails({ title: detailsTitle(fixture), trackTitles: [fixture.album] });
     await trackModalActions.close();
-    rating = await galleryActions.rateAlbumOnCard(fixture.artist, fixture.album, 4);
+    await tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR, expectedTrackCount: 1,
+      galleryActions, trackModalActions });
+    await tagEditorActions.setAlbumRating(4);
+    await tagEditorActions.applyAndWaitForSavedFiles();
+    expect((await readOneFileAudio(fixture)).equals(original), 'the rating is the listener\'s own, never a file tag').toBe(true);
+    await openArtist(galleryActions);
+    await expect.poll(async () => (rating = await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).ariaLabel,
+      { message: 'the card shows the rating', timeout: 15000 }).toBe('Album rating 4/10');
   });
 
   await stepLogger.step('Approved in its Split dialog, Write to files writes it with no album left unwritten', async () => {

@@ -319,7 +319,8 @@ test.describe('FTC-MBID-041 desktop side bar collapse over a browsed tree', () =
         await stepLogger.step('The series gallery stayed, and the expanded side bar shows the Series tree with its series marked', async () => {
           await expect(mobile.galleryBar).toHaveAttribute('data-gallery-context-kind', 'series');
           await expect(mobile.galleryContextName).toHaveText(seeded.largestSeries.name);
-          await navigationPanelActions.setArtistTreeFolded(false);
+          await navigationPanelActions.setArtistTreeFolded(false, { onto: mobile.collapsedRailViewButton('series') });
+          await expect(panel.sidebarList).toHaveAttribute('data-navigation-tree', 'series');
           await expect(panel.seriesTreeItems.filter({ hasText: seeded.largestSeries.name }).first())
             .toHaveAttribute('aria-current', 'true');
         });

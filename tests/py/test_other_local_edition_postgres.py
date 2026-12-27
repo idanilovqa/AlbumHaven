@@ -25,6 +25,7 @@ BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
 DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
 PER_ALBUM = MIGRATION.with_name("0779_look_for_other_editions_once_per_album_of_new_files.sql")
 PER_STATEMENT = MIGRATION.with_name("0933_look_for_other_editions_once_per_statement_of_new_albums.sql")
+ONCE_READ = MIGRATION.with_name("0947_read_an_album_once_when_its_release_is_saved.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
@@ -393,20 +394,20 @@ def test_many_files_and_decisions_of_one_statement_mark_the_albums_with_a_partne
         assert by_title == _with_partners(connection) == sorted(
             f"many-{ten + place}" for ten in range(0, 40, 10) for place in (1, 2))
         _many_lookups(connection)
-        # Only what the other triggers of this table mark is left out: the edition's own function is asked.
+        # What a new decision marks: its own album always, and what its Discogs match leaves behind.
         connection.execute("alter table library.local_album_musicbrainz_releases disable trigger user")
-        for name in ("other_edition_added", "discogs_overruled_added"):
+        for name in ("added", "discogs_overruled_added"):
             connection.execute(
                 f"alter table library.local_album_musicbrainz_releases enable trigger local_album_releases_{name}")
         connection.execute(clear)
         connection.execute(_MANY_DECISIONS)
         marked = _marked(connection)
         partners = _with_partners(connection)
-    # A new decision marks its album where that has a partner, and one album its Discogs match leaves behind.
+        decided = {row["album_key"] for row in connection.execute(
+            "select album_key from library.local_album_musicbrainz_releases where album_key like 'many-%%'").fetchall()}
     assert sorted(f"many-{ten + place}" for ten in range(0, 40, 10) for place in (1, 2, 3, 4)) == [
         key for key in partners if int(key[5:]) % 10 in (1, 2, 3, 4)]
-    decided = {key for key in partners if int(key[5:]) % 10 != 5}
-    assert decided <= set(marked)
+    assert {key for key in partners if int(key[5:]) % 10 != 5} <= decided <= set(marked)
     assert set(marked) - decided <= {f"many-{ten + 5}" for ten in range(0, 40, 10)}
 
 
@@ -428,7 +429,50 @@ def test_many_files_and_decisions_of_one_statement_are_looked_at_together(librar
             connection.execute(written, {"count": count})
         called = {row["name"]: row["calls"] for row in connection.execute(
             "select name, count(*) as calls from pg_temp.called group by name").fetchall()}
-    assert called == {"mark_local_albums_editions": 2}
+    # At the files; a new decision marks its album for the comparison whether it has a partner or not (0947).
+    assert called == {"mark_local_albums_editions": 1}
+
+
+@pytest.mark.parametrize("state, labelled", [("release", True), ("unresolved", False)])
+def test_a_new_decision_marks_its_album_for_the_comparison_the_series_and_its_labels(library, state, labelled):
+    def marked(connection, table):
+        return [row["album_key"] for row in connection.execute(
+            f"select distinct albums.album_key from library.{table} marks"
+            " join library.local_albums albums on albums.id = marks.album_id").fetchall()]
+
+    tables = ("musicbrainz_correction_refresh_marks", "series_tree_dirty_albums", "problematic_index_dirty_albums")
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        _many_references(connection, 2)
+        connection.execute(_MANY_ALBUMS, {"count": 2})
+        for table in tables:
+            connection.execute(f"delete from library.{table}")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " release_mbid, diagnostic, matcher_version, observed_at) select library_id, album_key, %(state)s::text,"
+            " case when %(state)s = 'release' then md5('group 1')::uuid end,"
+            " case when %(state)s = 'release' then md5('release many-1')::uuid end,"
+            " case when %(state)s <> 'release' then 'no_title_match' end, 14, now()"
+            " from library.local_albums where album_key = 'many-1'", {"state": state})
+        found = [marked(connection, table) for table in tables]
+    assert found == [["many-1"], ["many-1"], ["many-1"] if labelled else []]
+
+
+def test_the_changed_songs_of_one_album_mark_it_once(library):
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        connection.execute(_MANY_ALBUMS, {"count": 1})
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, id, artist_id, album_key || '-' || place, 'Song', 1, place,"
+            " '{}'::jsonb from library.local_albums, generate_series(1, 3) place where album_key = 'many-1'")
+        connection.execute("create temporary table called (album_id bigint) on commit drop")
+        connection.execute(
+            "create or replace function library.mark_relation_album_dirty(selected_library_id bigint,"
+            " selected_album_id bigint, previous_key text default null) returns void language sql security definer"
+            " set search_path = pg_catalog as $$ insert into pg_temp.called values (selected_album_id) $$")
+        connection.execute("update library.local_tracks set title = 'Song again' where track_key like 'many-1-%%'")
+        calls = connection.execute(
+            "select count(*) as calls, count(distinct album_id) as albums from pg_temp.called").fetchone()
+    assert (calls["calls"], calls["albums"]) == (1, 1)
 
 
 @pytest.mark.parametrize("write", [
@@ -456,7 +500,7 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM, PER_STATEMENT):  # The first brings its own functions and triggers back.
+        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM, PER_STATEMENT, ONCE_READ):  # The first brings its own functions and triggers back.
             connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
           " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \

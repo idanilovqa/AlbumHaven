@@ -4,11 +4,11 @@
 //   the bonus songs together; a reload and a full rescan keep it joined.
 // - 035: Log History holds one entry for the join naming the bonus files, its Undo gives the bonus album its songs
 //   back, and a full rescan does not join them again.
-// - 045/046/047: Album Details shows the joined bonus songs apart from the album's own, at PC width and at 390 px:
-//   as the edition's bonus disc ("CD 2 • Bonus Disc"), as a headed subsection numbered on (four or more), or
-//   closing the track list numbered on without a heading (one to three). No bonus song sits inside the main list.
-//   046 is an album of eleven songs with a card of four tagged "Bonus EP": one card after the join, both back
-//   after Undo.
+// - 045/046/047/048: Album Details shows the joined bonus songs apart from the album's own, at PC width and at 390 px:
+//   files numbered from 1 again as a bonus disc (045 "CD 2 • Bonus Disc", 046 "CD 2 • Bonus EP"), files numbered
+//   on from the album's last song as a headed subsection (048, four or more) or closing the track list without a
+//   heading (047, one to three). No bonus song sits inside the main list.
+//   046 is an album of eleven songs with a card of four "Bonus EP": one card after the join, both back after Undo.
 // No file is moved by a join: the fixture's files stay in their two folders throughout.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import {
-  BONUS_JOIN_BONUS, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN, createBonusJoinFixture,
+  BONUS_JOIN_BONUS, BONUS_JOIN_CONTINUED, BONUS_JOIN_DISC, BONUS_JOIN_ELEVEN, BONUS_JOIN_EP, BONUS_JOIN_MAIN, createBonusJoinFixture,
   recordBonusJoin, removeBonusJoinFixture,
 } from '../helpers/bonusJoinFixture.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
@@ -28,6 +28,7 @@ let coverPassScope = null;
 const FIXTURE_ALBUMS = [
   ['FTC-MBID-045', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_DISC }],
   ['FTC-MBID-046', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_EP }],
+  ['FTC-MBID-048', { main: BONUS_JOIN_ELEVEN, bonus: BONUS_JOIN_CONTINUED }],
 ];
 
 async function rescan(galleryActions, appBarActions) {
@@ -124,7 +125,7 @@ const JOINED = [{ title: BONUS_JOIN_MAIN.title, songs: [...BONUS_JOIN_MAIN.songs
 async function expectFilesInTheirFolders() {
   for (const album of APART) {
     const names = (await fs.readdir(path.join(fixture.owner, album.title))).filter(name => name.endsWith('.mp3')).sort();
-    expect(names).toEqual(album.songs.map((_song, index) => `${String(index + 1).padStart(2, '0')}.mp3`));
+    expect(names).toEqual(album.songs.map((_song, index) => `${String((album.firstNumber || 1) + index).padStart(2, '0')}.mp3`));
   }
 }
 
@@ -193,7 +194,7 @@ test('FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after t
     const albums = artistAlbums({ page, galleryActions });
     const joined = [{ title: fixture.main.title, songs: [...fixture.main.songs, ...fixture.bonus.songs] }];
     await stepLogger.step('The join is decided with the bonus songs on disc 2 of the edition, and applied', async () => {
-      await recordBonusJoin(fixture, { bonusDisc: 2 });
+      await recordBonusJoin(fixture, { editionDisc: 2 });
       await rescan(galleryActions, appBarActions);
       await albums.expectAlbums(joined, { timeout: 180000 });
     });
@@ -215,7 +216,7 @@ test('FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after t
     }
   });
 
-test('FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back', tag,
+test('FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card\'s own name, and Undo brings both cards back', tag,
   async ({ page, galleryActions, appBarActions, settingsModalAppBarActions, utilityTabBarActions, utilityLogHistoryActions, stepLogger }) => {
     test.setTimeout(900000);
     const albums = artistAlbums({ page, galleryActions });
@@ -230,13 +231,12 @@ test('FTC-MBID-046 a card of four bonus songs joins its album of eleven: one car
     });
     const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
     for (const [width, list] of Object.entries(lists)) {
-      await stepLogger.step(`At ${width}: eleven songs, the heading in capitals, then the four numbered 12 to 15`, async () => {
-        expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 12)]);
-        expect(list.filter(item => item.startsWith('section: ')), width).toEqual(['section: BONUS FROM ANOTHER EDITION']);
-        const heading = list.indexOf('section: BONUS FROM ANOTHER EDITION');
+      await stepLogger.step(`At ${width}: eleven songs, then "CD 2 • Bonus EP" with the four numbered from 1`, async () => {
+        const heading = list.indexOf('disc: CD 2 • Bonus EP');
+        expect(heading, `${width}: ${JSON.stringify(list)}`).toBeGreaterThan(-1);
         expect(songsOf(list.slice(0, heading)), width).toEqual(numbered(fixture.main.songs));
-        expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs, 12));
-        expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
+        expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs));
+        expect(list.filter(item => item.startsWith('section: ')), width).toEqual([]);
         expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
       });
     }
@@ -266,6 +266,30 @@ test('FTC-MBID-047 one to three joined bonus songs close the album\'s track list
       await stepLogger.step(`At ${width}: the album's three songs, then the two numbered 4 and 5, no heading`, async () => {
         expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 4)]);
         expect(list.filter(item => item.startsWith('section: ')), width).toEqual([]);
+        expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
+        expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
+      });
+    }
+  });
+
+test('FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album\'s eleven songs, at PC width and at 390 px', tag,
+  async ({ page, galleryActions, appBarActions, stepLogger }) => {
+    test.setTimeout(600000);
+    const albums = artistAlbums({ page, galleryActions });
+    const joined = [{ title: fixture.main.title, songs: [...fixture.main.songs, ...fixture.bonus.songs] }];
+    await stepLogger.step('The join is decided for files numbered 12 to 15, and applied: one card', async () => {
+      await recordBonusJoin(fixture);
+      await rescan(galleryActions, appBarActions);
+      await albums.expectAlbums(joined, { timeout: 180000 });
+    });
+    const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title));
+    for (const [width, list] of Object.entries(lists)) {
+      await stepLogger.step(`At ${width}: eleven songs, the heading in capitals, then the four numbered 12 to 15`, async () => {
+        expect(songsOf(list), width).toEqual([...numbered(fixture.main.songs), ...numbered(fixture.bonus.songs, 12)]);
+        expect(list.filter(item => item.startsWith('section: ')), width).toEqual(['section: BONUS FROM ANOTHER EDITION']);
+        const heading = list.indexOf('section: BONUS FROM ANOTHER EDITION');
+        expect(songsOf(list.slice(0, heading)), width).toEqual(numbered(fixture.main.songs));
+        expect(songsOf(list.slice(heading)), width).toEqual(numbered(fixture.bonus.songs, 12));
         expect(list.filter(item => /^disc: .*Bonus/iu.test(item)), width).toEqual([]);
         expect(list.filter(item => /^length: Total Length\b.*\d/u.test(item)), width).toHaveLength(1);
       });

@@ -123749,7 +123749,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
-    "case": "FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
+    "case": "FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -123764,7 +123764,7 @@
     ],
     "expectedContracts": [
       "four-song-bonus-card-joins-album-of-eleven-one-card",
-      "bonus-subsection-heading-in-capitals-numbered-on",
+      "bonus-disc-section-named-by-its-card",
       "no-bonus-song-inside-main-list",
       "bonus-join-undo-restores-both-cards"
     ],
@@ -123799,6 +123799,34 @@
     "mutationOwnership": {
       "databaseIdentity": "case:ftc-mbid-047",
       "filesystemCopy": "media/cases/ftc-mbid-047"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+    "case": "FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "album-bonus-join:owned-main-and-bonus-album"
+    ],
+    "filesystemScenarios": [
+      "media-copy:owned-bonus-join-albums"
+    ],
+    "expectedContracts": [
+      "continuing-numbers-stand-under-subsection-heading",
+      "bonus-subsection-heading-in-capitals-numbered-on",
+      "no-bonus-song-inside-main-list"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:ftc-mbid-048",
+      "filesystemCopy": "media/cases/ftc-mbid-048"
     },
     "ownerApproval": "approved"
   },

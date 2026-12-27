@@ -2129,7 +2129,10 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-045 a joined bonus disc is its own disc in Album Details, after the album's songs, at PC width and at 390 px": [
       127.7
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back": [
+      127.7
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px": [
       127.7
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/albumBonusJoin.functional.spec.js|FTC-MBID-047 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px": [

@@ -11771,7 +11771,8 @@ _ALBUM_PAGES_COLUMN = f"""(
         select coalesce(jsonb_agg(jsonb_build_object(
                  'path', files.private_path, 'join_id', joins.id, 'release_mbid', joins.release_mbid::text,
                  'position', (place.item ->> 'position')::integer,
-                 'bonus_disc', joins.bonus_disc, 'disc_title', medium.title,
+                 'track_number', joined_track.track_number, 'bonus_disc', joins.bonus_disc,
+                 'disc_title', medium.title, 'bonus_title', bonus.title, 'main_title', album.title,
                  'edition', coalesce(bonus.corrected_edition, nullif(btrim(bonus.metadata ->> 'edition'), '')))
                  order by files.private_path), '[]'::jsonb) as rows
         from library.album_bonus_joins joins
@@ -11789,7 +11790,7 @@ _ALBUM_PAGES_COLUMN = f"""(
         left join lateral (
           select nullif(btrim(item ->> 'title'), '') as title
           from jsonb_array_elements(edition.media) as media(item)
-          where item ->> 'position' = joins.bonus_disc::text
+          where item ->> 'position' = joins.bonus_disc::text and place.item ->> 'disc' = joins.bonus_disc::text
           limit 1) medium on true
         where joins.library_id = album.library_id and joins.main_album_key = album.album_key
           and joins.state = 'joined' and joins.applied_at is not null
@@ -12311,13 +12312,14 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
     """Where Album Details shows the bonus songs a bonus-only join put on the album (``joined_rows``), never
     inside a main disc's list:
 
-    - a bonus disc of the join's edition (``bonus_disc``, the matcher's): that disc, after the main discs, named by
-      the edition's own title for it or "Bonus Disc";
+    - a bonus disc (``bonus_disc``, the matcher's): that disc, after the main discs, named by the edition's own
+      title for it, else by the bonus album's when that is a name of its own ("Bonus EP"), else "Bonus Disc";
     - loose bonus songs, four or more: after the album's songs, numbered on, under "<EDITION> BONUS TRACKS", or
       "BONUS FROM ANOTHER EDITION" when the bonus album names no edition. Always in capitals;
     - one to three: after the album's songs, numbered on, without a heading.
 
-    Each is marked ``joined_bonus`` with its place in the edition's order (``joined_position``), which the page
+    Each is marked ``joined_bonus`` with its place in the edition's order, else by the files' own numbers
+    (``joined_position``), which the page
     lists and numbers it by; an album-wide rename in Edit Tags leaves its album tag alone. Tags are not changed."""
     by_join: dict[object, list[Mapping[str, object]]] = {}
     for item in joined:
@@ -12325,7 +12327,9 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
             by_join.setdefault(item.get("join_id"), []).append(item)
     placed = []
     for songs in by_join.values():
-        songs = sorted(songs, key=lambda song: (_positive_number(song.get("position")) or 0, str(song["path"])))
+        songs = sorted(songs, key=lambda song: (
+            _positive_number(song.get("position")) or 0, _positive_number(song.get("track_number")) or 0,
+            str(song["path"])))
         disc = _positive_number(songs[0].get("bonus_disc"))
         edition = str(songs[0].get("edition") or "").strip()
         section = "" if len(songs) < BONUS_SUBSECTION_FROM else (
@@ -12333,12 +12337,18 @@ def joined_bonus_placements(joined: list[Mapping[str, object]]) -> list[dict[str
         for place, song in enumerate(songs, start=1):
             mark = {"path": song["path"], "joined_bonus": True, "joined_position": place}
             if disc:
-                placed.append({**mark, "edition_disc": {
-                    "number": disc, "title": str(song.get("disc_title") or "").strip() or BONUS_DISC_TITLE}})
+                placed.append({**mark, "edition_disc": {"number": disc, "title": _bonus_disc_title(song)}})
             else:
                 placed.append({**mark, "section": section, "release_set": True,
                                "edition_release_mbid": song.get("release_mbid")})
     return placed
+
+
+def _bonus_disc_title(song: Mapping[str, object]) -> str:
+    named, own, main = (str(song.get(key) or "").strip() for key in ("disc_title", "bonus_title", "main_title"))
+    if named or not own or (main and main.casefold() in own.casefold()):
+        return named or BONUS_DISC_TITLE
+    return own
 
 
 def _leftover_placement(item: Mapping[str, object]) -> dict[str, object]:

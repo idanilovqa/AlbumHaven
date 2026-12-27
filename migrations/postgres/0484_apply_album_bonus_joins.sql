@@ -20,18 +20,24 @@ alter table library.album_bonus_joins add column if not exists applied_at timest
 alter table library.album_bonus_joins add column if not exists main_album_id bigint;
 -- jsonb-bound: per account (one album rating each)
 alter table library.album_bonus_joins add column if not exists carried jsonb;
--- Where the join's edition holds each bonus song (track_id, disc, position), as the matcher decided the join;
+-- Where the join's edition holds each bonus song (track_id, disc, position), null without an edition of both;
 -- Album Details shows the songs by it.
 -- jsonb-bound: per album (one place per bonus song of the one bonus album)
 alter table library.album_bonus_joins add column if not exists bonus_places jsonb;
--- The edition's disc the bonus songs fill as a bonus disc (after the main album's discs, none of its songs on
--- it); null for loose bonus tracks.
+-- The disc the bonus songs are shown as, after the main album's discs, when their files are numbered from 1 again;
+-- null for loose bonus tracks.
 alter table library.album_bonus_joins add column if not exists bonus_disc integer;
 create unique index if not exists album_bonus_joins_id_idx on library.album_bonus_joins (id);
 
 alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_reason_check;
 alter table library.album_bonus_joins add constraint album_bonus_joins_reason_check check (reason in (
-  'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'album_changed', 'user_apart'));
+  'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'bonus_numbers_unclear', 'main_disc',
+  'album_changed', 'user_apart'));
+-- 0476 asked an edition of every join; the bonus files' own numbers or name may decide one that no edition holds.
+alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_check;
+alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_joined_check;
+alter table library.album_bonus_joins add constraint album_bonus_joins_joined_check check (
+  (state = 'joined') = (main_album_key is not null and main_signature is not null and reason is null));
 
 -- A join the user took apart holds for its songs, whatever key their album has later (a scan adopting a canonical
 -- key, an album-tag edit): the matcher finds the user's record by a song of its decision.

@@ -3904,7 +3904,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
-      "case": "FTC-MBID-046 a card of four bonus songs joins its album of eleven: one card, the four under a heading numbered on from 12, and Undo brings both cards back",
+      "case": "FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleven as its bonus disc: one card, the four under the card's own name, and Undo brings both cards back",
       "area": "album-details",
       "suite": "metadata-mutations"
     },
@@ -3913,6 +3913,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
       "case": "FTC-MBID-047 one to three joined bonus songs close the album's track list, numbered on, without a heading, at PC width and at 390 px",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
+      "case": "FTC-MBID-048 four joined songs numbered on from 12 stand under a heading after the album's eleven songs, at PC width and at 390 px",
       "area": "album-details",
       "suite": "metadata-mutations"
     },

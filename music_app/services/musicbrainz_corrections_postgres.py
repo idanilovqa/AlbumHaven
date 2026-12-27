@@ -2462,6 +2462,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                       for row in connection.execute(_ALBUM_KEYS_SQL, scope).fetchall())
         if not keys:
             return 0, ()  # marked, then deleted: its stored results went with it
+        if len(keys) == 1:
+            # A save's one album: these statements take longer to plan than to run, so until the transaction ends the
+            # connection keeps the plan it makes of each. A batch's are planned for its own albums.
+            connection.execute("set local plan_cache_mode = force_generic_plan")
         connection.execute(_PRUNE_SQL, {"album_keys": keys})
         connection.execute(_PRUNE_ROWS_SQL, {"album_keys": keys})
         changed = {row["album_id"]: row for row in map(_row_mapping, connection.execute(

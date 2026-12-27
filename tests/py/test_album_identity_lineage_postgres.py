@@ -258,6 +258,22 @@ def test_resolve_fails_closed_for_cycles_and_missing_or_cross_library_targets():
     assert missing_repository.resolve(album_id=4)["status"] == "unresolved"
 
 
+def test_resolve_opens_the_named_album_itself_when_its_songs_left_and_came_back():
+    looped = {"cycle_detected": True}
+    rows = [{**_candidate(4, "artist::extras", depth=2), **looped}, {**_candidate(7, "artist::album"), **looped},
+            {**_candidate(None, "", depth=16), **looped}]
+    repository, _connection = _repository(rows)
+
+    for identity in ({"album_id": 4, "album_key": "artist::extras"}, {"album_id": 4}, {"album_key": "artist::extras"}):
+        result = repository.resolve(**identity)
+        assert result["status"] == "current" and result["album"]["album_id"] == 4, identity
+
+    # An album that is not the one named, or does not hold the card's songs, is never guessed.
+    assert repository.resolve(album_id=4, album_key="artist::other")["status"] == "invalid"
+    assert repository.resolve(album_id=4, album_key="artist::extras",
+                              track_paths={"C:/Music/a.mp3"})["status"] == "invalid"
+
+
 def test_resolve_rejects_synthetic_unknown_successors():
     unknown = {
         **_candidate(417655, "unknown artist::"),

@@ -2056,6 +2056,27 @@ def test_the_songs_of_each_disc_image_are_read_with_the_images_disc(monkeypatch)
     assert sorted(((track["disc_number"], track["cue_disc"], track["track_number"]) for track in cedar["tracks"]), key=str) == [(None, disc, number) for disc in (1, 2, 3) for number in (1, 2)]
 
 
+def test_a_join_that_no_edition_confirms_and_an_unclear_one_are_stored(monkeypatch):
+    """0484: the bonus files' numbers or name may decide a join; 0476 asked an edition of every one."""
+    setup_url, repository, _ids, albums = _seed(monkeypatch)
+    from music_app.services.musicbrainz_release_identity_postgres import _store_bonus_joins
+
+    row = {"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined", "reason": None,
+           "release_mbid": None, "bonus_track_ids": [1, 2], "bonus_signature": "bonus", "main_signature": "main",
+           "bonus_places": None, "bonus_disc": 2}
+    read = "select state, reason, main_album_key, release_mbid, bonus_places, bonus_disc from library.album_bonus_joins"
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_bonus_joins(connection, [{"bonus_joins": [row]}], [albums["harbor"], albums["cedar"]], NOW)
+        assert [tuple(stored.values()) for stored in connection.execute(read)] == [
+            ("joined", None, "rel-cedar", None, None, 2)]
+        for reason in ("bonus_numbers_unclear", "main_disc"):
+            apart = {**row, "main_album_id": None, "state": "apart", "reason": reason, "main_signature": None,
+                     "bonus_disc": None}
+            _store_bonus_joins(connection, [{"bonus_joins": [apart]}], [albums["harbor"], albums["cedar"]], NOW)
+            assert [tuple(stored.values()) for stored in connection.execute(read)] == [
+                ("apart", reason, None, None, None, None)]
+
+
 def test_a_bonus_only_join_decision_is_stored_by_album_key_and_outlives_the_bonus_album(monkeypatch):
     """0476: the matcher's decision names both albums by key; an album it no longer decides loses its row."""
     setup_url, repository, ids, albums = _seed(monkeypatch)
@@ -2276,3 +2297,27 @@ def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(mo
     processor.queue_artist(ids["amber"])
     processor.process_next(worker_id="w")
     assert {key: row["signals"] for key, row in held().items()} == {key: row["signals"] for key, row in before.items()}
+
+
+def test_a_main_album_s_context_names_its_joined_records_with_their_edition(monkeypatch):
+    """The matcher sets a joined record's songs aside and labels them by the record's edition (0476)."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    media = [{"position": 1, "tracks": [{"position": 1, "title": "Song 1", "length": 200000}]}]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, media,"
+                           " refreshed_at) values (%s, %s, 'Amber Cedar', %s, %s)",
+                           (RELEASE, GROUP, json.dumps(media), NOW))
+        connection.execute(
+            "insert into library.album_bonus_joins (library_id, bonus_album_key, state, main_album_key, release_mbid,"
+            " bonus_track_ids, bonus_signature, main_signature) select library_id, 'rel-gone', 'joined', album_key,"
+            " %s, '{7,8}', 'b', 'm' from library.local_albums where id = %s", (RELEASE, albums["cedar"]))
+    assert repository.enqueue(reason="test", local_artist_id=ids["amber"], observed_at=NOW) == 1
+    job = repository.claim_due_job(worker_id="w", now=NOW, lease_duration=timedelta(minutes=10))
+    contexts = repository.load_context(job_id=job["id"], worker_id="w")
+    by_title = {album["title"]: album for context in contexts for album in context["albums"]}
+    assert by_title["Amber Cedar"]["bonus_joins"] == [{
+        "release_mbid": RELEASE, "track_ids": [7, 8],
+        "edition": {"id": RELEASE, "release_group_id": GROUP, "media": media}}]
+    assert by_title["Harbor Field"]["bonus_joins"] is None

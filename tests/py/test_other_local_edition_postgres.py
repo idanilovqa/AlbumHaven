@@ -24,6 +24,7 @@ MIGRATION = Path(__file__).resolve().parents[2] / "migrations/postgres/0766_flag
 BY_KEY = MIGRATION.with_name("0776_count_other_local_editions_by_key.sql")
 DISCOGS = MIGRATION.with_name("0777_place_and_join_editions_known_only_from_discogs.sql")
 PER_ALBUM = MIGRATION.with_name("0779_look_for_other_editions_once_per_album_of_new_files.sql")
+PER_STATEMENT = MIGRATION.with_name("0933_look_for_other_editions_once_per_statement_of_new_albums.sql")
 
 # The rule again, over the whole library and without the functions that keep the flag.
 FRESH = """
@@ -287,6 +288,107 @@ def test_albums_whose_files_come_in_two_statements_are_flagged(library):
         assert library.flagged() == ["rel-cedar", "scan-1", "scan-2"]
 
 
+# Per ten albums: 1 and 2 share a title and differ in edition; 3 and 4 share a release group; 5 and 6 share a Discogs
+# master, 6 with a decision too; the rest have no partner.
+_MANY_ALBUMS = (
+    "insert into library.local_albums (library_id, artist_id, album_key, title, metadata)"
+    " select library_id, artist_id, 'many-' || number, 'Many ' || case number %% 10 when 2 then number - 1 else number end,"
+    " jsonb_build_object('edition', 'Edition ' || number)"
+    " from library.local_albums, generate_series(1, %(count)s) number where album_key = 'rel-cedar'")
+_MANY_DECISIONS = (
+    "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+    " release_mbid, matcher_version, observed_at)"
+    " select library_id, album_key, 'release', releases.release_group_mbid, releases.mbid, 14, now()"
+    " from library.local_albums join integration.musicbrainz_releases releases"
+    " on releases.mbid = md5('release ' || album_key)::uuid where album_key like 'many-%%'")
+
+
+def _many_references(connection, count):
+    """The releases of _MANY_DECISIONS and, for the fifth and sixth of ten, a Discogs master."""
+    connection.execute(
+        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+        " select md5('group ' || number)::uuid, 'Many', now() from generate_series(1, %s) number", (count,))
+    connection.execute(
+        "insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media, refreshed_at)"
+        " select md5('release many-' || number)::uuid,"
+        " md5('group ' || case number %% 10 when 4 then number - 1 else number end)::uuid, 'Many', '[]'::jsonb, '[]'::jsonb,"
+        " now() from generate_series(1, %s) number where number %% 10 <> 5", (count,))
+    connection.execute(
+        "insert into integration.discogs_releases (id, master_id, title, refreshed_at)"
+        " select 900000 + number, 800000 + number / 10, 'Many', now() from generate_series(1, %s) number"
+        " where number %% 10 in (5, 6)", (count,))
+
+
+def _many_lookups(connection):
+    connection.execute(
+        "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+        " searched_signature, observed_at) select library_id, album_key, 'found', releases.id, 'x', now()"
+        " from library.local_albums join integration.discogs_releases releases"
+        " on releases.id = 900000 + substr(album_key, 6)::int where album_key like 'many-%%'")
+
+
+def _marked(connection):
+    return sorted(row["album_key"] for row in connection.execute(
+        "select distinct albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+        " join library.local_albums albums on albums.id = marks.album_id").fetchall())
+
+
+def _with_partners(connection):
+    """The many albums that have a partner, by the function the refresh reaches partners with."""
+    return sorted(row["album_key"] for row in connection.execute(
+        "select albums.album_key from library.local_albums albums"
+        " left join library.local_album_musicbrainz_releases decision on decision.library_id = albums.library_id"
+        " and decision.album_key = albums.album_key and decision.state = 'release'"
+        " where albums.album_key like 'many-%%' and exists (select 1 from library.local_album_edition_partners("
+        " albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid))").fetchall())
+
+
+def test_many_albums_and_decisions_of_one_statement_mark_those_with_a_partner(library):
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        _many_references(connection, 40)
+        clear = "truncate library.musicbrainz_correction_refresh_marks"
+        connection.execute(_MANY_ALBUMS, {"count": 40})
+        by_title = _marked(connection)
+        assert by_title == _with_partners(connection) == sorted(
+            f"many-{ten + place}" for ten in range(0, 40, 10) for place in (1, 2))
+        _many_lookups(connection)
+        # Only what the other triggers of this table mark is left out: the edition's own function is asked.
+        connection.execute("alter table library.local_album_musicbrainz_releases disable trigger user")
+        for name in ("other_edition_added", "discogs_overruled_added"):
+            connection.execute(
+                f"alter table library.local_album_musicbrainz_releases enable trigger local_album_releases_{name}")
+        connection.execute(clear)
+        connection.execute(_MANY_DECISIONS)
+        marked = _marked(connection)
+        partners = _with_partners(connection)
+    # A new decision marks its album where that has a partner, and one album its Discogs match leaves behind.
+    assert sorted(f"many-{ten + place}" for ten in range(0, 40, 10) for place in (1, 2, 3, 4)) == [
+        key for key in partners if int(key[5:]) % 10 in (1, 2, 3, 4)]
+    decided = {key for key in partners if int(key[5:]) % 10 != 5}
+    assert decided <= set(marked)
+    assert set(marked) - decided <= {f"many-{ten + 5}" for ten in range(0, 40, 10)}
+
+
+@pytest.mark.parametrize("count", [20, 200])
+def test_many_albums_and_decisions_of_one_statement_are_looked_at_together(library, count):
+    """However many rows a statement writes, no function is called for each of them."""
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        _many_references(connection, count)
+        connection.execute("create temporary table called (name text) on commit drop")
+        for name, arguments, returned in (
+                ("mark_local_album_editions", "p_album_id bigint", "void"),
+                ("mark_local_albums_editions", "p_album_ids bigint[]", "void"),
+                ("mark_discogs_edition_left", "p_library_id bigint, p_album_key text, p_discogs_release_id bigint", "void")):
+            connection.execute(
+                f"create or replace function library.{name}({arguments}) returns {returned} language sql"
+                f" security definer set search_path = pg_catalog as $$ insert into pg_temp.called values ('{name}') $$")
+        connection.execute(_MANY_ALBUMS, {"count": count})
+        connection.execute(_MANY_DECISIONS)
+        called = {row["name"]: row["calls"] for row in connection.execute(
+            "select name, count(*) as calls from pg_temp.called group by name").fetchall()}
+    assert called == {"mark_local_albums_editions": 2}
+
+
 @pytest.mark.parametrize("write", [
     "update library.local_albums set last_seen_at = now(), metadata = metadata || '{\"genre\": \"Folk\"}'::jsonb",
     "update library.local_albums set title = title, artist_id = artist_id, release_year = 2001",
@@ -312,7 +414,7 @@ def test_the_one_time_pass_marks_one_album_of_each_set_and_flags_them_all(librar
     library.run("truncate library.musicbrainz_correction_refresh_marks")
     library.run("delete from library.musicbrainz_correction_refresh_runs")
     with isolatedPostgres._connect(library.url) as connection:
-        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM):  # The first brings its own functions and triggers back.
+        for migration in (MIGRATION, BY_KEY, DISCOGS, PER_ALBUM, PER_STATEMENT):  # The first brings its own functions and triggers back.
             connection.execute(migration.read_text(encoding="utf-8"))
     run = "select total_albums, checked_albums, completed_at is not null as done" \
           " from library.musicbrainz_correction_refresh_runs where reason = 'local-editions'" \

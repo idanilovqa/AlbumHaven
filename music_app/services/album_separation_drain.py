@@ -94,6 +94,7 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
     """One batch in one transaction, committed here; its counts, or None when no album is due (or the library
     is not ready to publish, which leaves the rows for a later pass)."""
     from music_app.services import relation_projection_postgres as relations
+    from music_app.services.album_bonus_join_apply import apply_bonus_joins
     from music_app.services.album_separation_postgres import refresh_album_separation_parts
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
@@ -117,6 +118,7 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
     outcome: dict[str, object] = {}
     try:
         changed = refresh(connection, library_id, album_ids, config, outcome)
+        changed = (*changed, *apply_bonus_joins(connection, library_id, album_ids))
         if changed:
             published = [int(row["id"]) for row in connection.execute(
                 _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
@@ -184,6 +186,7 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
     being matched is set waiting and left to the background pass, and so is a write that queued more than
     OWN_MARKS_LIMIT albums, and the albums of any library but the first. One indexed read, in a savepoint, finds
     the marks and reads their families (_own_families_sql)."""
+    from music_app.services.album_bonus_join_apply import apply_bonus_joins
     from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
 
     def rows(sql: str, parameters: Mapping[str, object]) -> list[dict]:
@@ -207,6 +210,8 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
             library_id = int(read[0]["own_library_id"])
             keys = store_album_separation_parts(
                 connection, library_id, [row for row in read if row.get("album_key") is not None], outcome)
+            if read[0].get("own_bonus_joins"):
+                keys = (*keys, *apply_bonus_joins(connection, library_id, read[0]["own_ids"]))
             parameters = {"library_id": library_id, "waiting_ids": []}
             if keys:
                 # The decision moved tracks, which queued their albums again: decided here, so cleared.
@@ -250,7 +255,20 @@ with taken as (
 ), own as materialized (
   select min(taken.library_id) as library_id, count(*) as marks, array_agg(taken.album_id) as ids from taken
 )
-select own.library_id as own_library_id, own.marks as own_marks, own.ids as own_ids, families.*
+select own.library_id as own_library_id, own.marks as own_marks, own.ids as own_ids,
+  -- Whether a bonus-only join names any of them (album_bonus_joins), so the write reads the records only then.
+  exists (select 1 from library.local_albums albums
+          join library.album_bonus_joins joins
+            on joins.library_id = albums.library_id
+           and joins.bonus_album_key = albums.album_key
+          where albums.id = any(own.ids)
+          union all
+          select 1 from library.local_albums albums
+          join library.album_bonus_joins joins
+            on joins.library_id = albums.library_id
+           and joins.main_album_key = albums.album_key
+          where albums.id = any(own.ids)) as own_bonus_joins,
+  families.*
 from own left join ({families}) families on true
 """
 

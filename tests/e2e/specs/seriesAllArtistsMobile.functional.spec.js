@@ -14,7 +14,7 @@
 //   back as the collapse started: its heading and rows were swapped while the panel was still folding.
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
-import { expectSeriesTreeAnswers, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
+import { expectSeriesTreeAnswers, orderSeriesAlbums, removeSeriesTreeSeries, seedSeriesTreeSeries } from '../helpers/seriesTreeFixture.js';
 import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 
 const tag = { tag: '@area:series' };
@@ -70,7 +70,8 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
       await expect(phone ? mobile.home : mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
       await expectSeriesTreeAnswers(page, expect);
     },
-    async openSeries() {
+    showSeriesTree: () => showTree('series', panel.seriesViewButton),
+    async openSeries(series = seeded.largestSeries) {
       await showTree('series', panel.seriesViewButton);
       const row = panel.seriesTreeItems.filter({ hasText: series.name }).first();
       await expect(row).toBeVisible({ timeout: 60000 });
@@ -321,6 +322,132 @@ test.describe('FTC-MBID-041 desktop side bar collapse over a browsed tree', () =
           await navigationPanelActions.setArtistTreeFolded(false);
           await expect(panel.seriesTreeItems.filter({ hasText: seeded.largestSeries.name }).first())
             .toHaveAttribute('aria-current', 'true');
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+test.describe('FTC-MBID-032 the order of a series', () => {
+  test('FTC-MBID-032 a series gallery lists its albums by year, then by their number in the series', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 2, lists: 0 });
+      try {
+        const expected = await orderSeriesAlbums(seeded.largestSeries.mbid);
+        expect(expected).toHaveLength(seeded.largestSeries.count);
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const mobile = new MobileLayoutPage(page);
+        await stepLogger.step('Open the library and let the Series projection answer', () => trees.start());
+        await stepLogger.step('Series tree → the series: its gallery shows', () => trees.openSeries());
+        await stepLogger.step('The earliest year is first; albums of one year follow their number in the series', async () => {
+          await expect(mobile.galleryCardTitles).toHaveCount(expected.length);
+          for (const [index, albumKey] of expected.entries()) {
+            const title = mobile.galleryCardTitles.nth(index);
+            await expect(title).toBeVisible();
+            await expect(title).not.toHaveText('');
+            await expect(title).toHaveAttribute('data-album-key', albumKey);
+          }
+        });
+        await stepLogger.step('The order is the same after a reload', async () => {
+          await page.reload();
+          await expect(mobile.galleryBar).toHaveAttribute('data-gallery-context-kind', 'series', { timeout: 60000 });
+          await expect(mobile.galleryContextName).toHaveText(seeded.largestSeries.name);
+          await expect(mobile.galleryCardTitles).toHaveCount(expected.length, { timeout: 60000 });
+          for (const [index, albumKey] of expected.entries()) {
+            await expect(mobile.galleryCardTitles.nth(index)).toHaveAttribute('data-album-key', albumKey);
+          }
+        });
+      } finally {
+        await removeSeriesTreeSeries();
+      }
+    });
+});
+
+test.describe('FTC-MBID-033 Featured In', () => {
+  test('FTC-MBID-033 a list sits under Featured In, its albums name it there, and the tree menu moves a series there and back', tag,
+    async ({ navigationPanelActions, page, stepLogger }) => {
+      test.setTimeout(300000);
+      // One series of five and one list of five; the list is a list by its size on MusicBrainz.
+      const seeded = await seedSeriesTreeSeries({ albums: 10, series: 1, lists: 1 });
+      const series = seeded.largestSeries;
+      const list = { ...seeded.largestList, count: 5 };
+      try {
+        const trees = libraryTrees({ page, navigationPanelActions, phone: false, seeded });
+        const panel = navigationPanelActions.navigationPanel;
+        const mobile = new MobileLayoutPage(page);
+        const seriesRow = panel.seriesTreeItems.filter({ hasText: series.name });
+        const openMenu = async () => {
+          await seriesRow.click({ button: 'right' });
+          await expect(panel.seriesTreeMenu).toBeVisible();
+        };
+        const menuItem = (name) => panel.seriesTreeMenu.getByRole('button', { name, exact: true });
+        const openFirstAlbum = async () => {
+          await mobile.galleryCardTitles.first().click();
+          await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
+        };
+        const closeAlbum = async () => {
+          await page.keyboard.press('Escape');
+          await expect(mobile.albumDetails).toBeHidden();
+        };
+
+        await stepLogger.step('Open the library and let the Series projection answer', () => trees.start());
+        await stepLogger.step('The series is a series; the list is under the Featured In heading', async () => {
+          await trees.showSeriesTree();
+          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
+          await expect(panel.seriesTreeFeaturedInHeading).toBeVisible();
+          await expect(panel.seriesTreeFeaturedInHeading).toHaveAttribute('aria-expanded', 'true');
+        });
+        await stepLogger.step('An album of the list names it under Featured In, and under no Series line', async () => {
+          await trees.openSeries(list);
+          await openFirstAlbum();
+          await expect(mobile.albumFeaturedInLine).toBeVisible();
+          await expect(mobile.albumFeaturedInLine).toContainText('Featured In');
+          await expect(mobile.albumFeaturedInLine.getByRole('button', { name: list.name, exact: true })).toBeVisible();
+          await expect(mobile.albumSeriesLine).toHaveCount(0);
+          await closeAlbum();
+        });
+        await stepLogger.step('An album of the series names it under Series, and under no Featured In line', async () => {
+          await trees.openSeries(series);
+          await openFirstAlbum();
+          await expect(mobile.albumSeriesLine).toBeVisible();
+          await expect(mobile.albumSeriesLine).toContainText('Series');
+          await expect(mobile.albumSeriesLine.getByRole('button', { name: series.name, exact: true })).toBeVisible();
+          await expect(mobile.albumFeaturedInLine).toHaveCount(0);
+          await closeAlbum();
+        });
+        await stepLogger.step('A right-click on the series offers Mark as Series (its kind, disabled) and Mark as Featured In', async () => {
+          await trees.showSeriesTree();
+          await openMenu();
+          await expect(panel.seriesTreeMenuItems).toHaveText(['Mark as Series', 'Mark as Featured In']);
+          await expect(menuItem('Mark as Series')).toBeDisabled();
+          await expect(menuItem('Mark as Featured In')).toBeEnabled();
+        });
+        await stepLogger.step('Mark as Featured In moves the series under Featured In, and its album names it there', async () => {
+          await menuItem('Mark as Featured In').click();
+          await expect(panel.seriesTreeMenu).toBeHidden();
+          await expect(panel.seriesTreeLabels).toHaveText(['Featured In', list.name, series.name], { timeout: 60000 });
+          await expect(mobile.galleryCardTitles).toHaveCount(series.count, { timeout: 60000 });
+          await openFirstAlbum();
+          await expect(mobile.albumFeaturedInLine.getByRole('button', { name: series.name, exact: true })).toBeVisible();
+          await expect(mobile.albumSeriesLine).toHaveCount(0);
+          await closeAlbum();
+        });
+        await stepLogger.step('The menu now also offers Use MusicBrainz default, which makes it a series again', async () => {
+          await trees.showSeriesTree();
+          await openMenu();
+          await expect(panel.seriesTreeMenuItems).toHaveText(['Mark as Series', 'Mark as Featured In', 'Use MusicBrainz default']);
+          await expect(menuItem('Mark as Featured In')).toBeDisabled();
+          await menuItem('Use MusicBrainz default').click();
+          await expect(panel.seriesTreeMenu).toBeHidden();
+          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
+        });
+        await stepLogger.step('The choice holds after a reload: the series is a series again', async () => {
+          await page.reload();
+          await expectSeriesTreeAnswers(page, expect);
+          await trees.showSeriesTree();
+          await expect(panel.seriesTreeLabels).toHaveText([series.name, 'Featured In', list.name], { timeout: 60000 });
         });
       } finally {
         await removeSeriesTreeSeries();

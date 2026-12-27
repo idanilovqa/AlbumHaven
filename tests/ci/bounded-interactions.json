@@ -7471,7 +7471,7 @@
         "requests": 1,
         "renderCommits": 0,
         "domMutations": 1,
-        "domQueries": 5,
+        "domQueries": 4,
         "markupBytes": 6000,
         "observers": 1
       },

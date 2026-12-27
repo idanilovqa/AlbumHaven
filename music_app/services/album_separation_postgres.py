@@ -31,14 +31,13 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 
 
 
-# When the album (alias `family`) last changed as matching sees it: its row, or its newest track or file first
-# seen, or a file rewritten (a retag), read through the album's own tracks. A file's modification time counts no
-# later than the scan that saw it, so a file dated in the future (a wrong clock, a copy) never keeps it waiting.
-_LAST_CHANGED_SQL = """greatest(family.first_seen_at, (
-    select max(greatest(tracks.first_seen_at, files.first_seen_at, least(files.modified_at, files.last_seen_at)))
-    from """ + album_tracks_sql("family") + """
-    left join library.local_track_files files on files.track_id = tracks.id
-    where tracks.library_id = family.library_id))"""
+# When the album (alias `family`, a row of family_tracks) last changed as matching sees it: its row, or its newest
+# track or file first seen, or a file rewritten (a retag), its files read by its tracks' ids. A file's modification
+# time counts no later than the scan that saw it, so a file dated in the future (a wrong clock, a copy) never keeps
+# it waiting.
+_LAST_CHANGED_SQL = """greatest(family.first_seen_at, family.newest_track_at, (
+    select max(greatest(files.first_seen_at, least(files.modified_at, files.last_seen_at)))
+    from library.local_track_files files where files.track_id = any(family.track_ids)))"""
 
 
 def _waiting_sql() -> str:
@@ -66,8 +65,7 @@ def _waiting_sql() -> str:
                         where decisions.library_id = family.library_id and decisions.album_key = family.album_key
                         offset 0)
         and (case when family.artist_id is null
-                  then (select count(*) from {album_tracks_sql("family")}
-                        where tracks.library_id = family.library_id) >= 2
+                  then cardinality(family.track_ids) >= 2
                   else {_ARTIST_WITH_IDENTITY_SQL} end)
         and not exists (select 1 from ops.metadata_enrichment_jobs jobs
                         where jobs.library_id = family.library_id and jobs.job_kind = '{JOB_KIND}' and {ended}
@@ -147,17 +145,30 @@ with families as materialized (
     where lookups.library_id = family.library_id and lookups.album_key = family.album_key and lookups.state = 'found'
   ) decided
   group by families.base_key
-), family_waiting as (
-  select families.base_key, bool_or({_WAITING_SQL}) as waiting
+), family_tracks as materialized (
+  -- Each family album once with its tracks, read here once, by album: the waiting test and the listed tracks both
+  -- answer from it. The arrays are null for an album without tracks and hold only what is listed (whole track
+  -- rows of 250 families would spill to disk), so no reader joins back to the tracks.
+  select families.base_key, family.id, family.library_id, family.album_key, family.artist_id, family.first_seen_at,
+    held.track_ids, held.titles, held.disc_numbers, held.track_numbers, held.lengths, held.newest_track_at
   from families
   cross join lateral unnest(families.albums) family
+  cross join lateral (
+    select array_agg(tracks.id) as track_ids, array_agg(tracks.title) as titles,
+      array_agg(tracks.disc_number) as disc_numbers, array_agg(tracks.track_number) as track_numbers,
+      array_agg(tracks.duration_seconds) as lengths, max(tracks.first_seen_at) as newest_track_at
+    from {album_tracks_sql("family")} where tracks.library_id = family.library_id
+  ) held
+), family_waiting as (
+  select family.base_key, bool_or({_WAITING_SQL}) as waiting
+  from family_tracks family
   left join lateral (select keyed.* from library.local_artists keyed where keyed.id = family.artist_id
                      offset 0) artists on true
   left join lateral (select keyed.* from library.local_artist_musicbrainz_matches keyed
                      where keyed.library_id = artists.library_id and keyed.local_artist_id = artists.id
                      offset 0) matches on true
-  where exists (select 1 from {album_tracks_sql("family")} where tracks.library_id = family.library_id)
-  group by families.base_key
+  where family.track_ids is not null
+  group by family.base_key
 ), family_state as (
   select families.base_key, {CHOICES_DIFFER_SQL} as choices_differ, {MANUAL_DECISIONS_SQL} as manual_decisions,
     (select jsonb_build_object('source', joins.source, 'release', joins.release,
@@ -166,21 +177,22 @@ with families as materialized (
      where joins.library_id = %(library_id)s and joins.album_key = families.base_key) as joined
   from families
 )
-select families.base_key as album_key, albums.album_key as current_key, albums.id as album_id, tracks.id as track_id,
+select albums.base_key as album_key, albums.album_key as current_key, albums.id as album_id, tracks.id as track_id,
   tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds, null::jsonb as releases,
   coalesce(family_waiting.waiting, false) as waiting, family_state.choices_differ, family_state.manual_decisions,
   family_state.joined,
   files.library_root_id::text || '/' || {_FOLDER} as folder,
   exists(select 1 from library.album_separation_parts stored
-         where stored.library_id = albums.library_id and stored.album_key = families.base_key) as stored,
+         where stored.library_id = albums.library_id and stored.album_key = albums.base_key) as stored,
   exists(select 1 from library.album_keep_together kept
-         where kept.library_id = albums.library_id and kept.album_key = families.base_key) as kept
-from families
-left join family_waiting on family_waiting.base_key = families.base_key
-join family_state on family_state.base_key = families.base_key
-cross join lateral unnest(families.albums) albums
-left join lateral {album_tracks_sql("albums")} on tracks.library_id = albums.library_id
-left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
+         where kept.library_id = albums.library_id and kept.album_key = albums.base_key) as kept
+from family_tracks albums
+left join family_waiting on family_waiting.base_key = albums.base_key
+join family_state on family_state.base_key = albums.base_key
+left join lateral unnest(albums.track_ids, albums.titles, albums.disc_numbers, albums.track_numbers, albums.lengths)
+  tracks(id, title, disc_number, track_number, duration_seconds) on true
+left join lateral (select found.library_root_id, found.private_path from library.local_track_files found
+                   where found.track_id = tracks.id and found.scan_cache_stale is false offset 0) files on true
 union all
 select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, null, false, false
 from family_releases
@@ -546,6 +558,16 @@ where (select count(*) from folders) > 1
 on conflict (library_id, album_key, folder) do update
   set account_id = excluded.account_id, decided_at = now()
 """
+
+
+def edit_tags_move_keeps_nothing(result: Mapping[str, object], moved_paths: Iterable[str]) -> bool:
+    """Whether a save's move can neither add nor clear a keep-together decision, from its own statement's row
+    (``result``): the tracks went to an album made for them, every file of theirs is one of ``moved_paths``, those
+    lie in one folder, and the album they left has no decision. False when the row does not say."""
+    paths = [str(path) for path in moved_paths]
+    return (result.get("inserted_destination_album") is True and result.get("source_kept_together") is False
+            and result.get("moved_track_file_count") == len(paths)
+            and len({path.replace("\\", "/").rpartition("/")[0] for path in paths}) == 1)
 
 
 def record_edit_tags_keep_together(connection, *, source_album_id: int, destination_album_id: int,

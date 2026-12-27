@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const acorn = require('acorn');
 
 const repoRoot = path.join(__dirname, '..');
 const outputPath = path.join(repoRoot, 'music_app', 'static', 'js', 'runtime-bundle.js');
@@ -7,6 +8,31 @@ const outputPath = path.join(repoRoot, 'music_app', 'static', 'js', 'runtime-bun
 // The load order lives in the component manifest, which the component test SDK reads too.
 const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'component-manifest.json'), 'utf8'));
 const RUNTIME_SCRIPT_PATHS = manifest.bundle.modules;
+
+// The parser decides what a comment is, so `//` in a string, a template or a regular expression stays. A licence
+// notice stays too.
+const KEPT_COMMENT = /^!|@(?:license|preserve)\b/u;
+
+/** `source` without its comments. Every line break stays, so line numbers match the source's. */
+function withoutComments(source) {
+  const comments = [];
+  acorn.parse(source, {
+    ecmaVersion: 'latest',
+    onComment: (_block, text, start, end) => { if (!KEPT_COMMENT.test(text)) comments.push({ start, end }); },
+  });
+  let result = '';
+  let position = 0;
+  for (const { start, end } of comments) {
+    result += source.slice(position, start);
+    position = end;
+    const lineEnds = position === source.length || source[position] === '\n';
+    const breaks = source.slice(start, end).replace(/[^\n]/gu, '');
+    // No spaces are left at the end of a line; a comment between two words still parts them.
+    if (breaks || lineEnds) result = result.replace(/[ \t]+$/u, '') + breaks;
+    else result += ' ';
+  }
+  return result + source.slice(position);
+}
 
 function buildRuntimeBundle() {
   const chunks = [
@@ -18,7 +44,7 @@ function buildRuntimeBundle() {
       .replace(/\r\n?/gu, '\n')
       .replace(/\s+$/u, '');
     chunks.push(`// BEGIN ${scriptPath}`);
-    chunks.push(source);
+    chunks.push(withoutComments(source));
     chunks.push(`// END ${scriptPath}`);
   }
   return `${chunks.join('\n\n')}\n`;
@@ -38,4 +64,5 @@ module.exports = {
   RUNTIME_SCRIPT_PATHS,
   buildRuntimeBundle,
   outputPath,
+  withoutComments,
 };

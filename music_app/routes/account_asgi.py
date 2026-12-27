@@ -18,12 +18,12 @@ from music_app.routes.admin_asgi import _bounded_json_object
 from music_app.routes.appearance_asgi import load_appearance_context
 from music_app.routes.auth_asgi import (
     _form_payload,
-    _password_form_constraints,
     _cookie_secure,
     _policy_config,
     _same_origin,
     passkey_service,
     passkey_site_for,
+    password_form_rules,
     set_session_cookies,
     two_step_service,
 )
@@ -44,6 +44,7 @@ from music_app.services.identity_confirmation_postgres import (
 )
 from music_app.services.passkeys_postgres import NAME_LENGTH, TooManyPasskeys
 from music_app.services.policy_asgi import allowed_actions_for_request
+from music_app.services.two_step_sign_in_postgres import SecondStepRequired
 from music_app.template_environment import create_template_environment
 
 
@@ -120,7 +121,6 @@ async def _page(
     except Exception:
         return HTMLResponse("Account settings are temporarily unavailable.", status_code=503)
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    password_minlength, password_maxlength = _password_form_constraints(request)
     response = await render_page(
         templates,
         request,
@@ -140,8 +140,7 @@ async def _page(
             ),
             "changed": request.query_params.get("changed") == "1",
             "error": error,
-            "password_minlength": password_minlength,
-            "password_maxlength": password_maxlength,
+            **password_form_rules(request, second_step=bool(two_step.added_at or two_step.passkeys)),
         },
         status_code=status_code,
     )
@@ -315,7 +314,7 @@ async def _two_step_change(request: Request, change: Callable[..., Any], **field
         return confirmation_required()
     except RecentAuthenticationRequired:
         return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
-    except TooManyPasskeys as exc:
+    except (SecondStepRequired, TooManyPasskeys) as exc:
         return JSONResponse({"detail": str(exc)}, status_code=409)
     except Exception:
         return JSONResponse({"detail": "This could not be changed. Try again shortly."}, status_code=503)

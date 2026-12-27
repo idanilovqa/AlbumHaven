@@ -15,6 +15,7 @@
     <a href="/login">Sign in</a>
   {% elif valid %}
     <h1>Accept invitation</h1>
+    <p>{{ password_rule }} Choose a password you do not use elsewhere.</p>
     {% if password_invalid %}
       {{ on_page_alert('Choose a different password and try again.', severity='error') }}
     {% elif screening_unavailable %}

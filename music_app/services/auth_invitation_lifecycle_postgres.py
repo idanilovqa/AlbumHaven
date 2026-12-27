@@ -20,7 +20,7 @@ from music_app.services.auth_invitation_models import (
     IssuedInvitationTransaction,
     validated_issued_invitation_token,
 )
-from music_app.services.auth_passwords import PasswordCredential, hash_password
+from music_app.services.auth_passwords import PasswordCredential, hash_password, password_policy_for
 from music_app.services.auth_credential_attempts_postgres import shared_verification_capacity
 from music_app.services.auth_tokens import hash_opaque_token, issue_opaque_token
 from music_app.services.postgres_connections import leased_connection as _leased_connection
@@ -67,10 +67,8 @@ class PostgresInvitationLifecycleService:
         if not isinstance(argon2, Mapping):
             raise ValueError("Account invitation configuration is invalid.")
         self._argon2 = dict(argon2)
-        password_policy = payload.get("password")
-        self._password_policy = (
-            dict(password_policy) if isinstance(password_policy, Mapping) else {}
-        )
+        # Someone who only now gets a password has no second step yet.
+        self._password_policy = password_policy_for(payload.get("password"), second_step=False)
         self._policy_version = _positive_integer(
             payload.get("argon2_policy_version"), "Argon2 policy version"
         )

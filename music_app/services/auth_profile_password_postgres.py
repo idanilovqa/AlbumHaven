@@ -21,9 +21,12 @@ from music_app.services.auth_passwords import (
     PasswordCredential,
     PasswordVerification,
     hash_password,
+    password_policy_for,
     verify_password,
 )
-from music_app.services.auth_sessions_postgres import IS_ADMINISTRATOR_SQL, SessionRevocationReason, session_ends
+from music_app.services.auth_sessions_postgres import (
+    IS_ADMINISTRATOR_SQL, SessionRevocationReason, second_step_sql, session_ends,
+)
 from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
 from music_app.services.sign_in_devices import device_label
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
@@ -42,6 +45,7 @@ _SNAPSHOT_COLUMNS = (
     "hash_policy_version",
     "credential_version",
     "administrator_set",
+    "second_step",
 )
 
 
@@ -75,6 +79,7 @@ class _CredentialSnapshot:
     hash_policy_version: int
     credential_version: int
     administrator_set: bool
+    second_step: bool
 
     def __repr__(self) -> str:
         return (
@@ -243,7 +248,8 @@ class PostgresProfilePasswordService:
                 credential = self._password_hasher(
                     new_password, username=snapshot.username, email=snapshot.email,
                     breached_checker=self._breached_checker, argon2=self._argon2,
-                    policy_version=self._policy_version, password_policy=self._password_policy,
+                    policy_version=self._policy_version,
+                    password_policy=password_policy_for(self._password_policy, second_step=snapshot.second_step),
                 )
                 if not isinstance(credential, PasswordCredential):
                     raise RuntimeError("Profile password hashing failed.")
@@ -424,7 +430,7 @@ class PostgresProfilePasswordService:
     def _load_snapshot(self, account_id: int) -> _CredentialSnapshot | None:
         with self._operation() as connection:
             rows = connection.execute(
-                """
+                f"""
                 select app.accounts.id as account_id,
                        app.accounts.username_display,
                        app.accounts.contact_email,
@@ -432,7 +438,8 @@ class PostgresProfilePasswordService:
                        app.account_credentials.encoded_hash,
                        app.account_credentials.hash_policy_version,
                        app.account_credentials.credential_version,
-                       app.account_credentials.administrator_set
+                       app.account_credentials.administrator_set,
+                       {second_step_sql("app.accounts.id")} as second_step
                 from app.accounts
                 join app.account_credentials
                   on app.account_credentials.account_id = app.accounts.id
@@ -457,6 +464,7 @@ class PostgresProfilePasswordService:
                 row.get("credential_version"), "credential version"
             ),
             administrator_set=row.get("administrator_set") is True,
+            second_step=row.get("second_step") is True,
         )
 
     def _lock_current(

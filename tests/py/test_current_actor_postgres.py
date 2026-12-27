@@ -271,3 +271,19 @@ def test_actor_repr_omits_session_and_contact_secrets(actors):
     assert RAW_SESSION not in rendered
     assert "contact_email" not in rendered
     assert "session_token" not in rendered
+
+
+@pytest.mark.parametrize(("row", "key", "needs_one"), [
+    ({}, "k" * 40, True),
+    ({"is_bootstrap_owner": False, "capability_grants": [
+        {"capability_key": "capability.admin", "scope_kind": "library", "scope_id": 73}]}, "k" * 40, True),
+    ({"is_bootstrap_owner": False}, "k" * 40, False),
+    ({}, "", False),
+], ids=["owner", "administrator", "member", "server without a secrets key"])
+def test_only_administrators_need_a_second_step_and_only_where_one_can_be_added(actors, row, key, needs_one):
+    connection = Connection((_row(second_step_due_at=NOW, **row),))
+    actor = actors.PostgresCurrentActorResolver(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL, "ALBUM_HAVEN_SECRETS_KEY": key},
+        session_service=Sessions(_resolved()), connect=lambda _url: connection).resolve(RAW_SESSION)
+
+    assert actor.second_step_due_at == (NOW if needs_one else None)

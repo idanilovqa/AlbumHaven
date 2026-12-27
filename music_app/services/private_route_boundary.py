@@ -362,7 +362,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
         ):
             # Opaque saved-cover URLs remain stable across authorization changes.
             preference_headers = {"Cache-Control": "private, no-store"}
-        await current_actor_from_request(request)
+        actor = await current_actor_from_request(request)
         resource = _private_resource(request, route_path)
         try:
             await require_action(action, resource=resource)(request)
@@ -375,7 +375,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
 
                 artwork = await browse_artwork_response(request)
                 if artwork is not None:
-                    _refresh_session_csrf_cookie(request, artwork)
+                    refresh_session_csrf_cookie(request, artwork)
                     return artwork
         except HTTPException as exc:
             if exc.status_code == 403 and request.method.upper() not in _READ_METHODS:
@@ -386,6 +386,13 @@ def install_private_route_boundary(app: FastAPI) -> None:
                 and request.scope["path"] in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
+            if (
+                exc.status_code == 403
+                and actor.must_add_second_step
+                and request.method.upper() in _READ_METHODS
+                and (request.scope["path"] in _APP_SHELL_PATHS or request.headers.get("sec-fetch-dest") == "document")
+            ):
+                return RedirectResponse("/login?step=add", status_code=303)
             if (
                 exc.status_code == 403
                 and request.method == "GET"
@@ -423,12 +430,12 @@ def install_private_route_boundary(app: FastAPI) -> None:
                 headers=preference_headers,
             )
             if _same_origin(request):
-                _refresh_session_csrf_cookie(request, rejected)
+                refresh_session_csrf_cookie(request, rejected)
             return rejected
         mark_request_step("authenticated")
         response = await call_next(request)
         if request.method.upper() in _READ_METHODS:
-            _refresh_session_csrf_cookie(request, response)
+            refresh_session_csrf_cookie(request, response)
         return response
 
     app.add_middleware(_PrivateCachePolicy)
@@ -441,7 +448,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
         )
 
 
-def _refresh_session_csrf_cookie(request: Request, response: Response) -> None:
+def refresh_session_csrf_cookie(request: Request, response: Response) -> None:
     raw_session = request.cookies.get(_SESSION_COOKIE)
     try:
         current = issue_session_csrf(

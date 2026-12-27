@@ -72,10 +72,12 @@ test('account form blocks mismatched confirmation without submitting secrets', (
   assert.equal(runtime.error.textContent, '');
 });
 
-function loadTwoStep({ replies, dialog = async () => null, confirmed = true }) {
+function loadTwoStep({ replies, dialog = async () => null, confirmed = true, passkeys = false }) {
+  const passkeyArea = { hidden: true, dataset: { passkeyHost: 'music.test' } };
   const alert = { hidden: true, querySelector: () => message };
   const message = { textContent: '' };
-  const section = element({ querySelector: (selector) => (selector === '[data-passkey-host]' ? null : alert) });
+  const section = element({ querySelector: (selector) => ({
+    '[data-passkey-host]': passkeys ? passkeyArea : null, '[data-without-passkeys]': null }[selector] ?? (selector.startsWith('[data-two-step') ? alert : null)) });
   const requests = [];
   const dialogs = [];
   let reloads = 0;
@@ -95,14 +97,14 @@ function loadTwoStep({ replies, dialog = async () => null, confirmed = true }) {
       querySelector: (selector) => (selector === '[data-two-step]' ? section : null),
     },
   });
-  context.window.AlbumHavenPasskeys = { available: () => false, create: async (options) => ({ made: options.challenge }) };
+  context.window.AlbumHavenPasskeys = { available: () => passkeys, create: async (options) => ({ made: options.challenge }) };
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
   const press = async (action, details = {}) => {
     const button = { dataset: { twoStepAction: action, ...details }, disabled: false };
     await section.listeners.get('click')({ target: { closest: () => button } });
     assert.equal(button.disabled, false);
   };
-  return { press, requests, dialogs, alert, message, reloads: () => reloads };
+  return { press, requests, dialogs, passkeyArea, alert, message, reloads: () => reloads };
 }
 
 const BEGUN = { body: { key: 'JBSWY3DPEHPK3PXP', picture: 'data:image/svg+xml,picture' } };
@@ -177,4 +179,9 @@ test('a passkey is renamed and, after a question, removed', async () => {
   const unsure = loadTwoStep({ replies: {}, confirmed: false });
   await unsure.press('remove-passkey', details);
   assert.deepEqual(unsure.requests, []);
+});
+
+test('a page that offers a passkey without the line for browsers that have none shows the button', () => {
+  const runtime = loadTwoStep({ replies: {}, passkeys: true });
+  assert.equal(runtime.passkeyArea.hidden, false);
 });

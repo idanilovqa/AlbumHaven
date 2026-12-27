@@ -486,8 +486,8 @@ test('the sign-in page takes what the device kept of the account, but not songs 
     named('playback-ownership-helpers.js', 'PLAYBACK_SAME_TAB_STORAGE_KEY')]);
 });
 
-test('a sign-in that needs a code opens the code page without the loading screen', async () => {
-  const ui = loadLoginRuntime({ reply: { status: 200, body: { redirect: '/login?step=code&return_to=%2F', code_needed: true } } });
+test('a sign-in that another sign-in page follows opens it without the loading screen', async () => {
+  const ui = loadLoginRuntime({ reply: { status: 200, body: { redirect: '/login?step=code&return_to=%2F' } } });
   await ui.submitForm();
   assert.deepEqual(ui.navigations, ['/login?step=code&return_to=%2F']);
   assert.deepEqual(ui.stages, []);

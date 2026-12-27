@@ -133,7 +133,8 @@
         useToken(reply.body.csrf_token);
         reply = await requestSignIn();
       }
-      if (reply?.accepted && reply.body?.code_needed === true) {
+      if (reply?.accepted && reply.body?.redirect?.startsWith("/login?")) {
+        // Another sign-in page follows, not the library.
         window.location.assign(reply.body.redirect);
       } else if (reply?.accepted && typeof reply.body?.redirect === "string") {
         window.AlbumHavenStartupProgress?.show(25);

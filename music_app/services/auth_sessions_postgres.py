@@ -44,13 +44,23 @@ _RESOLVED_COLUMNS = (
     "is_administrator",
 )
 # Read with the session, so a permission given or taken away counts at the next request.
-IS_ADMINISTRATOR_SQL = """(
+ADMINISTRATOR_SQL = """(
                  exists (select 1 from app.bootstrap_owners owner
                          where owner.account_id = a.id and owner.owner_key = 'local-bootstrap-owner')
                  or exists (select 1 from app.capabilities held
                             where held.account_id = a.id and held.capability_key = 'capability.admin'
                               and held.revoked_at is null)
-               ) as is_administrator"""
+               )"""
+IS_ADMINISTRATOR_SQL = f"{ADMINISTRATOR_SQL} as is_administrator"
+
+
+def second_step_sql(account_id: str) -> str:
+    """Whether the password alone is not enough: the account has an authenticator app or a passkey."""
+    return f"""(
+                 exists (select 1 from app.auth_totp_factors factor
+                         where factor.account_id = {account_id} and factor.state = 'active')
+                 or exists (select 1 from app.auth_passkeys passkey where passkey.account_id = {account_id})
+               )"""
 
 
 def session_ends(row: Mapping[str, object]) -> tuple[datetime, datetime]:

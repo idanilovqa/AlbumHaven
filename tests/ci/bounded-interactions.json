@@ -21060,10 +21060,10 @@
       "proof": "static"
     },
     {
-      "id": "py:services/private_route_boundary.py#_refresh_session_csrf_cookie",
-      "action": "Run refresh _refresh_session_csrf_cookie",
+      "id": "py:services/private_route_boundary.py#refresh_session_csrf_cookie",
+      "action": "Run refresh refresh_session_csrf_cookie",
       "entrypoints": [
-        "py:music_app/services/private_route_boundary.py#_refresh_session_csrf_cookie:refresh:name"
+        "py:music_app/services/private_route_boundary.py#refresh_session_csrf_cookie:refresh:name"
       ],
       "owners": [
         "music_app/services/private_route_boundary.py"

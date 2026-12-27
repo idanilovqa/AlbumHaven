@@ -9,14 +9,18 @@ import pytest
 from music_app.services.admin_member_mutation_postgres import PostgresAdminMemberMutationService
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_login_postgres import LoginOutcome, PostgresLoginAuthService
-from music_app.services.auth_passwords import hash_password
+from music_app.services.auth_passwords import PasswordPolicyError, hash_password
 from music_app.services.auth_sessions_postgres import PostgresAuthSessionService, SessionRevocationReason
 from music_app.services.authenticator_codes import code_at
 from music_app.services.identity_confirmation import IdentityConfirmationRequired
 from music_app.services.identity_confirmation_postgres import (
     IdentityConfirmationOutcome, PostgresIdentityConfirmationService,
 )
-from music_app.services.two_step_sign_in_postgres import PostgresTwoStepSignInService, SecondStepOutcome
+from music_app.services.current_actor_postgres import PostgresCurrentActorResolver
+from music_app.services.auth_profile_password_postgres import PostgresProfilePasswordService, ProfilePasswordOutcome
+from music_app.services.two_step_sign_in_postgres import (
+    PostgresTwoStepSignInService, SecondStepOutcome, SecondStepRequired,
+)
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_auth_locking_live import auth_lock_inventory
 
@@ -254,3 +258,53 @@ def test_live_an_owner_and_the_server_command_can_take_it_off(account, monkeypat
     assert [row["notice_detail"] for row in account.execute(
         "select notice_detail from app.mail_outbox where notice_kind = 'two_step_reset' order by id")
     ] == ["an administrator", "a command on the server"]
+
+
+def test_live_the_migration_gives_administrators_fourteen_days(account):
+    dates = account.execute("select administrators_need_second_step_from from app.sign_in_policy")
+    assert len(dates) == 1
+    assert timedelta(days=13) < dates[0]["administrators_need_second_step_from"] - account.fixture.now <= timedelta(days=14)
+
+
+def test_live_an_administrator_needs_a_second_step_and_keeps_the_last_one_after_the_date(account):
+    execute, clock = account.execute, account.clock
+    due = execute("select administrators_need_second_step_from as due from app.sign_in_policy")[0]["due"]
+    resolver = PostgresCurrentActorResolver(account.config, session_service=account.sessions)
+
+    def due_at():
+        return resolver.resolve(account.sign_in().session.raw_token).second_step_due_at
+
+    assert due_at() is None, "a member may do without"
+    execute("insert into app.capabilities (account_id, capability_key, scope_kind) values (%s, 'capability.admin', 'global')",
+            account.id)
+    assert due_at() == due
+
+    key, change, mine = _turn_on(account)
+    assert resolver.resolve(change.session_token).second_step_due_at is None
+    account.two_step.turn_off(**mine, user_agent=None, request_ref="live")  # Before the date it may go again.
+    clock[0] = due
+    key, change, mine = _turn_on(account)
+    with pytest.raises(SecondStepRequired):
+        account.two_step.turn_off(**mine, user_agent=None, request_ref="live")
+    left = account.two_step.overview(account.id)
+    assert left.added_at is not None and left.recovery_codes_left == 10
+    assert account.sessions.resolve_session(change.session_token) is not None, "a refusal changes nothing"
+    execute("insert into app.auth_passkeys (account_id, credential_id, public_key, sign_count, name, created_at) "
+            "values (%s, %s, %s, 0, 'Phone', %s)", account.id, b"id", b"key", clock[0])
+    account.two_step.turn_off(**mine, user_agent=None, request_ref="live")
+    assert account.two_step.overview(account.id).added_at is None, "another second step is left"
+
+
+def test_live_a_short_new_password_needs_a_second_step(account):
+    profile = PostgresProfilePasswordService(
+        account.config, clock=lambda: account.clock[0], breached_checker=lambda _password: False,
+        audit_repository=PostgresSecurityAuditRepository())
+
+    def change(session, new):
+        return profile.change_password(account_id=account.id, current_session_id=session, current_password=PASSWORD,
+                                       new_password=new, request_ref="live")
+
+    with pytest.raises(PasswordPolicyError):
+        change(account.sign_in().session.session_id, "fourteen chars")
+    _key, _change, mine = _turn_on(account)
+    assert change(mine["session_id"], "fourteen chars") is ProfilePasswordOutcome.SUCCESS

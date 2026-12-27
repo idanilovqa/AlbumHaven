@@ -984,3 +984,17 @@ def test_the_gate_finds_the_action_of_every_production_route():
             if private_action_for_route(method, named) != action:
                 unnamed.append((method, route.path, named))
     assert (unnamed, checked > 100) == ([], True)
+
+
+def test_after_the_date_an_administrator_without_a_second_step_is_led_to_add_one():
+    from datetime import datetime, timezone
+    from music_app.services.current_actor import ActorState
+
+    app, _ = _app(CurrentActor(
+        state=ActorState.ACTIVE, account_id=7, session_id=11, is_bootstrap_owner=True,
+        second_step_due_at=datetime(2026, 8, 31, tzinfo=timezone.utc)))
+    for path, headers in (("/", {}), ("/albums", {}), ("/status", {"sec-fetch-dest": "document"})):
+        status, _body, sent = _request(app, path, headers=headers, include_headers=True)
+        assert (status, dict(sent)[b"location"]) == (303, b"/login?step=add")
+    assert _request(app, "/status") == (403, b'{"detail":"Add a second step to your sign-in to continue."}')
+    assert _request(app, "/track")[0] == 403

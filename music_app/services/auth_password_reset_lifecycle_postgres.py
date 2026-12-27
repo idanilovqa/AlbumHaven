@@ -16,8 +16,9 @@ from music_app.services.auth_audit_postgres import (
     SecurityAuditCategory,
     SecurityAuditOutcome,
 )
-from music_app.services.auth_passwords import PasswordCredential, hash_password
+from music_app.services.auth_passwords import PasswordCredential, hash_password, password_policy_for
 from music_app.services.auth_credential_attempts_postgres import shared_verification_capacity
+from music_app.services.auth_sessions_postgres import second_step_sql
 from music_app.services.auth_tokens import (
     IssuedOpaqueToken,
     hash_opaque_token,
@@ -45,6 +46,7 @@ _CONTEXT_COLUMNS = (
     "reset_consumed_at",
     "reset_revoked_at",
     "transaction_consumed_at",
+    "second_step",
 )
 
 
@@ -256,7 +258,8 @@ class PostgresPasswordResetLifecycleService:
                     breached_checker=self._breached_checker,
                     argon2=self._argon2,
                     policy_version=self._policy_version,
-                    password_policy=self._password_policy,
+                    password_policy=password_policy_for(
+                        self._password_policy, second_step=snapshot.get("second_step") is True),
                 )
             finally:
                 self._semaphore.release()
@@ -355,7 +358,7 @@ class PostgresPasswordResetLifecycleService:
         self, connection: Any, digest: bytes, now: datetime
     ) -> Mapping[str, object] | None:
         rows = connection.execute(
-            """
+            f"""
             select app.password_reset_transactions.id as transaction_id,
                    app.password_reset_tokens.id as reset_token_id,
                    app.accounts.id as account_id,
@@ -366,7 +369,8 @@ class PostgresPasswordResetLifecycleService:
                    app.password_reset_transactions.expires_at as transaction_expires_at,
                    app.password_reset_tokens.consumed_at as reset_consumed_at,
                    app.password_reset_tokens.revoked_at as reset_revoked_at,
-                   app.password_reset_transactions.consumed_at as transaction_consumed_at
+                   app.password_reset_transactions.consumed_at as transaction_consumed_at,
+                   {second_step_sql("app.accounts.id")} as second_step
             from app.password_reset_transactions
             join app.password_reset_tokens
               on app.password_reset_tokens.id = app.password_reset_transactions.reset_token_id

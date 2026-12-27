@@ -103,6 +103,10 @@ def main(
 
         password_hasher = hash_password
 
+    from music_app.services.auth_passwords import password_policy_for
+
+    # The command cannot tell whether the owner has a second step, so it asks for the longer password.
+    password_policy = password_policy_for(config["password"], second_step=False)
     try:
         credential = password_hasher(
             password,
@@ -111,10 +115,12 @@ def main(
             breached_checker=breached_checker,
             argon2=config["argon2"],
             policy_version=int(config["argon2_policy_version"]),
-            password_policy=config["password"],
+            password_policy=password_policy,
         )
     except Exception:
-        print("Bootstrap password was not accepted.", file=error_stream)
+        print(
+            f"Bootstrap password was not accepted. Use at least {password_policy['min_codepoints']} characters, "
+            "and nothing common.", file=error_stream)
         return 2
     finally:
         password = ""

@@ -172,7 +172,7 @@ def test_break_glass_hashes_with_the_configured_password_policy(break_glass_scri
     dependencies.password_hasher = password_hasher
 
     assert _main(break_glass_script, dependencies) == 0
-    assert observed[0]["password_policy"] == dependencies.config["password"]
+    assert observed[0]["password_policy"] == {**dependencies.config["password"], "min_codepoints": 15}
 
 
 def test_break_glass_rejects_all_argv_before_config_or_password_access(

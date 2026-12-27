@@ -15,7 +15,7 @@ from music_app.services.auth_audit_postgres import (
     CredentialAuditReason, LoginAuditReason, SecurityAuditCategory, SecurityAuditOutcome,
 )
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts
-from music_app.services.auth_sessions_postgres import IssuedBrowserSession
+from music_app.services.auth_sessions_postgres import ADMINISTRATOR_SQL, IssuedBrowserSession, second_step_sql
 from music_app.services.auth_tokens import hash_opaque_token, issue_opaque_token
 from music_app.services.authenticator_codes import (
     accepted_step, is_app_code, new_key, new_recovery_codes, typed_code,
@@ -32,6 +32,13 @@ TRUSTED_DEVICE = timedelta(days=30)
 WRONG_CODES = 5
 # The key is shown in the set-up dialog, so an old one that was never confirmed is not accepted later.
 _SETUP_STAYS_OPEN = timedelta(minutes=15)
+
+
+class SecondStepRequired(Exception):
+    """An administrator's last second step can be replaced, not removed."""
+
+    def __init__(self) -> None:
+        super().__init__("Administrator accounts need two-step sign-in. Add another second step before you remove this one.")
 
 
 class SecondStepOutcome(str, Enum):
@@ -80,9 +87,8 @@ def authenticator_app_is_on(connection, account_id: int) -> bool:
 
 
 def second_step_is_on(connection, account_id: int) -> bool:
-    """Whether the password alone is not enough: the account has an authenticator app or a passkey."""
-    return authenticator_app_is_on(connection, account_id) or bool(connection.execute(
-        "select 1 as active from app.auth_passkeys where account_id = %s limit 1", (account_id,)).fetchall())
+    return bool(connection.execute(
+        f"select 1 as active from app.accounts a where a.id = %s and {second_step_sql('a.id')}", (account_id,)).fetchall())
 
 
 def accept_app_code(connection, box: SecretBox, account_id: int, code: object, now: datetime, *,
@@ -238,6 +244,13 @@ class AccountSecondSteps:
         """After one second step was removed. Without another one nothing of it stays, the recovery codes included."""
         reason, kind = CredentialAuditReason.TWO_STEP_CHANGED, SecurityNoticeKind.TWO_STEP_CHANGED
         if not second_step_is_on(connection, account_id):
+            if connection.execute(
+                f"""
+                select 1 as required from app.accounts a join app.sign_in_policy policy
+                  on policy.administrators_need_second_step_from <= %s
+                where a.id = %s and {ADMINISTRATOR_SQL}
+                """, (now, account_id)).fetchall():
+                raise SecondStepRequired
             remove_second_step(connection, account_id)
             reason, kind = CredentialAuditReason.TWO_STEP_OFF, SecurityNoticeKind.TWO_STEP_OFF
         return self._changed(connection, account_id, session_id, reason, kind, user_agent, request_ref, now, [])

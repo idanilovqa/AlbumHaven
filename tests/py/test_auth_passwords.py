@@ -577,3 +577,16 @@ def test_each_rejected_password_logs_its_reason_code_and_never_the_password(pass
     assert raised.value.reason == reason
     assert [record.getMessage() for record in caplog.records] == [f"Password not accepted: reason={reason}"]
     assert raw not in caplog.text
+
+
+@pytest.mark.parametrize(("configured", "second_step", "minimum"), [
+    (None, False, 15), ({"min_codepoints": 8}, False, 15), ({"min_codepoints": 8}, True, 8),
+    ({"min_codepoints": 20}, False, 20), ({"min_codepoints": 8, "max_codepoints": 12}, False, 12),
+])
+def test_a_password_that_signs_in_alone_must_be_longer(passwords, configured, second_step, minimum):
+    policy = passwords.password_policy_for(configured, second_step=second_step)
+    assert policy["min_codepoints"] == minimum
+    _validate(passwords, "z7" * (minimum // 2) + "q" * (minimum % 2), password_policy=policy)
+    with pytest.raises(passwords.PasswordPolicyError) as refused:
+        _validate(passwords, "z" * (minimum - 1), password_policy=policy)
+    assert refused.value.reason == "length"

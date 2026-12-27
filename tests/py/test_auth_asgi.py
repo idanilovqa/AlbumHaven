@@ -6,6 +6,7 @@ import json
 import re
 from http.cookies import SimpleCookie
 from importlib import import_module, util
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -36,6 +37,7 @@ MODULE = "music_app.routes.auth_asgi"
 CSRF_COOKIE = "__Host-album_haven_login_csrf"
 FORGOT_CSRF_COOKIE = "__Host-album_haven_forgot_csrf"
 SESSION_COOKIE = "__Host-album_haven_session"
+SESSION_CSRF_COOKIE = "__Host-album_haven_csrf"
 CSRF = "c" * 43
 NEXT_CSRF = "n" * 43
 SESSION = "s" * 43
@@ -369,6 +371,57 @@ def test_get_login_sends_someone_signed_in_to_the_app_and_shows_the_form_otherwi
                     {"cookie": f"{SESSION_COOKIE}=live", "accept": "application/json"}):
         status, _headers, _body = _request(app, "GET", headers=headers)
         assert status == 200
+
+
+def _administrator_signs_in(auth_asgi, *, days_left, accept="text/html"):
+    """The sign-in's answer, and the app, for an administrator without a second step."""
+    from datetime import datetime, timedelta, timezone
+    from music_app.services.current_actor import ActorState, CurrentActor
+
+    app, _preauth, _login = _app(auth_asgi, outcome=LoginOutcome.SUCCESS)
+    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
+    app.state.auth_policy_config["public_base_url"] = "https://music.test"
+    due = None if days_left is None else datetime.now(timezone.utc) + timedelta(days=days_left)
+    app.state.current_actor_resolver = SimpleNamespace(resolve=lambda token: CurrentActor(
+        state=ActorState.ACTIVE if token == SESSION else ActorState.ANONYMOUS, account_id=41, session_id=8,
+        second_step_due_at=due))
+    answer = _request(app, "POST", form=_valid_form(), headers=_valid_headers(accept=accept))
+    page = _request(app, "GET", headers={"cookie": f"{SESSION_COOKIE}={SESSION}"},
+                    query="step=add&return_to=%2Falbums%3Fview%3Dgrid")
+    return answer, page, due
+
+
+@pytest.mark.parametrize(("days_left", "opens"), [
+    (None, "/albums?view=grid"),
+    (3, "/login?step=add&return_to=%2Falbums%3Fview%3Dgrid"),
+    (-1, "/login?step=add&return_to=%2Falbums%3Fview%3Dgrid"),
+])
+def test_a_password_alone_leads_an_administrator_to_the_second_step(auth_asgi, days_left, opens):
+    (status, headers, _body), _page, _due = _administrator_signs_in(auth_asgi, days_left=days_left)
+    assert status == 303 and dict(headers)["location"] == opens
+    assert any(cookie.startswith(f"{SESSION_COOKIE}={SESSION}") for cookie in _set_cookies(headers))
+    (status, _headers, body), _page, _due = _administrator_signs_in(
+        auth_asgi, days_left=days_left, accept="application/json")
+    assert status == 200 and json.loads(body) == {"redirect": opens}
+
+
+def test_the_second_step_page_is_a_reminder_until_the_date_and_the_only_page_after_it(auth_asgi):
+    _answer, (status, headers, body), due = _administrator_signs_in(auth_asgi, days_left=3)
+    page = body.decode()
+    assert status == 200 and "no-store" in dict(headers)["cache-control"]
+    assert f"Administrator accounts need two-step sign-in from {due:%B} {due.day}, {due.year}." in page
+    assert '<a href="/albums?view=grid">Later</a>' in page and "Log out" not in page
+    assert 'data-two-step-action="set-up"' in page and 'data-passkey-host="music.test" hidden' in page
+    assert SESSION not in page
+
+    _answer, (status, headers, body), _due = _administrator_signs_in(auth_asgi, days_left=-1)
+    page = body.decode()
+    assert "Add a second step to continue" in page and ">Later<" not in page
+    csrf = re.search(r'action="/logout">\s*<input type="hidden" name="csrf_token" value="([^"]+)"', page).group(1)
+    assert any(cookie.startswith(f"{SESSION_CSRF_COOKIE}={csrf}") for cookie in _set_cookies(headers))
+
+    _answer, (status, headers, _body), _due = _administrator_signs_in(auth_asgi, days_left=None)
+    assert status == 303 and dict(headers)["location"] == "/albums?view=grid", "once it is added, the library opens"
 
 
 def test_get_login_names_the_copy_worker_only_while_the_copy_is_on(auth_asgi, monkeypatch):
@@ -807,11 +860,12 @@ def test_clean_reset_page_uses_transaction_bound_csrf(auth_asgi):
     assert RESET_TRANSACTION not in rendered
     assert dict(headers)["referrer-policy"] == "same-origin"
     assert '<meta name="referrer" content="same-origin">' in rendered
-    assert rendered.count('minlength="8"') == 2
+    assert rendered.count('minlength="15"') == 2 and "At least 15 characters. Choose" in rendered
 
 
 def test_reset_form_minimum_length_comes_from_password_policy(auth_asgi):
     app, _, _ = _app(auth_asgi, password_min=13)
+    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
     app.state.password_reset_lifecycle_service = FakeResetLifecycle()
 
     status, _headers, body = _request(
@@ -824,7 +878,7 @@ def test_reset_form_minimum_length_comes_from_password_policy(auth_asgi):
     rendered = body.decode()
     assert status == 200
     assert rendered.count('minlength="13"') == 2
-    assert 'minlength="8"' not in rendered
+    assert "At least 15 characters, or 13 with two-step sign-in on." in rendered
 
 
 def test_reset_completion_requires_origin_csrf_and_matching_passwords_then_clears_state(auth_asgi):
@@ -1202,11 +1256,11 @@ def test_clean_invitation_page_uses_transaction_bound_csrf_and_same_origin_refer
     assert INVITATION_TRANSACTION not in rendered
     assert dict(headers)["referrer-policy"] == "same-origin"
     assert '<meta name="referrer" content="same-origin">' in rendered
-    assert rendered.count('minlength="8"') == 2
+    assert rendered.count('minlength="15"') == 2 and "At least 15 characters. Choose" in rendered
 
 
 def test_invitation_form_minimum_length_comes_from_password_policy(auth_asgi):
-    app, _, _ = _app(auth_asgi, password_min=13)
+    app, _, _ = _app(auth_asgi, password_min=18)
     app.state.invitation_lifecycle_service = FakeInvitationLifecycle()
 
     status, _headers, body = _request(
@@ -1218,8 +1272,7 @@ def test_invitation_form_minimum_length_comes_from_password_policy(auth_asgi):
 
     rendered = body.decode()
     assert status == 200
-    assert rendered.count('minlength="13"') == 2
-    assert 'minlength="8"' not in rendered
+    assert rendered.count('minlength="18"') == 2
 
 
 def test_invitation_completion_requires_origin_csrf_and_matching_passwords_then_clears_state(auth_asgi):
@@ -2020,7 +2073,6 @@ def test_invitation_handoff_without_cookie_terminates_at_normal_invalid_form(aut
 # service keeps those), and the sign-out itself never fails for it.
 def test_sign_out_forgets_the_last_played_record_and_never_fails_for_it(auth_asgi, monkeypatch):
     import asyncio
-    from types import SimpleNamespace
 
     forgotten = []
 

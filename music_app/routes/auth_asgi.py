@@ -23,7 +23,8 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.page_rendering import render_page
 from music_app.services.app_copy import app_copy_enabled
-from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.current_actor import CurrentActor
+from music_app.services.current_actor_asgi import actor_of_new_session, current_actor_from_request
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_login_postgres import LoginOutcome, PostgresLoginAuthService
 from music_app.services.sign_in_devices import (
@@ -48,7 +49,7 @@ from music_app.services.auth_invitation_models import (
     INVITATION_URL_PURPOSE,
     InvitationCompletionOutcome,
 )
-from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
+from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable, password_policy_for
 from music_app.services.auth_preauth_postgres import PostgresPreAuthCsrfService
 from music_app.services.auth_sessions_postgres import PostgresAuthSessionService
 from music_app.services.auth_sessions_postgres import SessionRevocationReason
@@ -61,6 +62,7 @@ from music_app.services.android_artifact_access import PACKAGES, app_origins, si
 from music_app.services.auth_tokens import hash_opaque_token, normalize_login_identifier
 from music_app.services.passkeys_postgres import PasskeySite, PostgresPasskeyService, passkey_site
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
+from music_app.services.private_route_boundary import refresh_session_csrf_cookie
 from music_app.services.two_step_sign_in_postgres import (
     PENDING_SIGN_IN, TRUSTED_DEVICE, PostgresTwoStepSignInService, SecondStepOutcome,
 )
@@ -164,7 +166,6 @@ async def _render_reset(
     screening_unavailable: bool = False,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    password_minlength, password_maxlength = _password_form_constraints(request)
     response = await render_page(
         templates,
         request,
@@ -175,8 +176,8 @@ async def _render_reset(
             "completed": completed,
             "password_invalid": password_invalid,
             "screening_unavailable": screening_unavailable,
-            "password_minlength": password_minlength,
-            "password_maxlength": password_maxlength,
+            # The page does not say whether this account has a second step; the change itself knows.
+            **password_form_rules(request, second_step=True),
         },
     )
     response.headers["Referrer-Policy"] = "same-origin"
@@ -194,7 +195,6 @@ async def _render_invitation(
     status_code: int = 200,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    password_minlength, password_maxlength = _password_form_constraints(request)
     response = await render_page(
         templates,
         request,
@@ -206,8 +206,7 @@ async def _render_invitation(
             "completed": completed,
             "password_invalid": password_invalid,
             "screening_unavailable": screening_unavailable,
-            "password_minlength": password_minlength,
-            "password_maxlength": password_maxlength,
+            **password_form_rules(request, second_step=False),
         },
         status_code=status_code,
     )
@@ -262,6 +261,19 @@ def _password_form_constraints(request: Request) -> tuple[int, int]:
     if minimum < 1 or maximum < minimum:
         return 8, 256
     return minimum, maximum
+
+
+def password_form_rules(request: Request, *, second_step: bool) -> dict[str, object]:
+    """The length a password form asks for, and the line that says so."""
+    shortest, longest = _password_form_constraints(request)
+    alone = password_policy_for({"min_codepoints": shortest, "max_codepoints": longest}, second_step=False)["min_codepoints"]
+    offers_second_step = bool(_policy_config(request).get("ALBUM_HAVEN_SECRETS_KEY"))
+    shorter = f", or {shortest} with two-step sign-in on" if offers_second_step and shortest < alone else ""
+    return {
+        "password_minlength": shortest if second_step and offers_second_step else alone,
+        "password_maxlength": longest,
+        "password_rule": f"At least {alone} characters{shorter}.",
+    }
 
 
 def _services(request: Request):
@@ -473,8 +485,13 @@ def _generic_unavailable() -> HTMLResponse:
 async def get_login(request: Request) -> HTMLResponse:
     # Someone already signed in opens the app (or the page they were sent from) instead of the form.
     # The form's own token refresh asks for JSON and always gets a token.
-    if not _wants_json(request) and await _signed_in(request):
-        return _no_store(RedirectResponse(_safe_return_path(request.query_params.get("return_to")), status_code=303))
+    if not _wants_json(request) and (actor := await _signed_in(request)) is not None:
+        return_to = _safe_return_path(request.query_params.get("return_to"))
+        if actor.must_add_second_step or (
+            actor.second_step_due_at is not None and request.query_params.get("step") == "add"
+        ):
+            return await _add_second_step_page(request, actor, return_to)
+        return _no_store(RedirectResponse(return_to, status_code=303))
     expired = request.query_params.get("expired") == "1"
     pending = request.cookies.get(_PENDING_SIGN_IN_COOKIE)
     if request.query_params.get("step") == "code" and pending:
@@ -491,15 +508,52 @@ async def get_login(request: Request) -> HTMLResponse:
     return await _login_page(request, status_code=200, failed=False, expired=expired)
 
 
-async def _signed_in(request: Request) -> bool:
-    """Whether the request carries a live session; any failure to tell shows the form."""
+async def _signed_in(request: Request) -> CurrentActor | None:
+    """Who the request's live session belongs to; any failure to tell shows the form."""
     if not request.cookies.get(_SESSION_COOKIE):
-        return False
+        return None
     try:
         actor = await current_actor_from_request(request)
     except Exception:
-        return False
-    return bool(actor.is_authenticated)
+        return None
+    return actor if actor.is_authenticated else None
+
+
+async def _add_second_step_page(request: Request, actor: CurrentActor, return_to: str) -> Response:
+    """An administrator without a second step: a reminder until the date, and the only page that opens after it."""
+    from music_app.routes.web_asgi import _runtime_asset_version
+
+    due = actor.second_step_due_at
+    try:
+        config = _policy_config(request)
+        site = passkey_site_for(request, config)
+        response = await render_page(
+            getattr(request.app.state, "templates", _FALLBACK_TEMPLATES),
+            request,
+            "login-add-step.html",
+            {
+                "request": request,
+                "runtime_asset_version": _runtime_asset_version(),
+                "csrf_token": issue_session_csrf(request.cookies.get(_SESSION_COOKIE), config),
+                "due": None if actor.must_add_second_step else f"{due:%B} {due.day}, {due.year}",
+                "passkey_host": site and site.host,
+                "return_to": return_to,
+            },
+        )
+    except Exception:
+        return _generic_unavailable()
+    refresh_session_csrf_cookie(request, response)
+    return _no_store(response)
+
+
+async def _address_after_password(request: Request, raw_session_token: str, return_to: str) -> str:
+    """Where a password alone leads: administrators are first asked to add a second step."""
+    try:
+        reminded = (await actor_of_new_session(request, raw_session_token)).second_step_due_at is not None
+    except Exception:
+        # Signing in does not depend on the reminder, and after the date every other page leads to it anyway.
+        reminded = False
+    return "/login?" + urlencode({"step": "add", "return_to": return_to}) if reminded else return_to
 
 
 async def _expired_login_page(request: Request, payload: Mapping[str, str]) -> Response:
@@ -564,7 +618,7 @@ async def post_login(request: Request) -> Response:
     if result.outcome is LoginOutcome.CODE_NEEDED:
         address = _code_page(payload.get("return_to"))
         response = (
-            JSONResponse({"redirect": address, "code_needed": True})
+            JSONResponse({"redirect": address})
             if _wants_json(request)
             else RedirectResponse(address, status_code=303)
         )
@@ -579,11 +633,12 @@ async def post_login(request: Request) -> Response:
             return_to=payload.get("return_to"),
         )
 
-    return_path = _safe_return_path(payload.get("return_to"))
+    address = await _address_after_password(
+        request, result.session.raw_token, _safe_return_path(payload.get("return_to")))
     response = (
-        JSONResponse({"redirect": return_path})
+        JSONResponse({"redirect": address})
         if _wants_json(request)
-        else RedirectResponse(return_path, status_code=303)
+        else RedirectResponse(address, status_code=303)
     )
     return _start_session(
         response, result.session, normalize_login_identifier(payload["username"]), config, secure)

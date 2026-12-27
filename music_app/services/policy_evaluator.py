@@ -15,6 +15,14 @@ _PRIMARY_OWNER_ACTIONS = frozenset({
     "catalogue.enrichment.request",
     "library.metadata_matches.review",
 })
+# What is left to an account that must add a second step first: adding it, and logging out.
+_WITHOUT_SECOND_STEP_ACTIONS = frozenset({
+    "account.self.authenticator.replace",
+    "account.self.identity.confirm",
+    "account.self.passkeys.manage",
+    "account.self.recovery_codes.rotate",
+    "auth.session.logout",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +102,8 @@ class PolicyEvaluator:
             return False, "authentication_required"
         if actor.state is not ActorState.ACTIVE:
             return False, "actor_inactive"
+        if actor.must_add_second_step and context.action not in _WITHOUT_SECOND_STEP_ACTIONS:
+            return False, "second_step_required"
         if not constraints.deployment_allowed:
             return False, "deployment_denied"
         if not constraints.client_surface_allowed:

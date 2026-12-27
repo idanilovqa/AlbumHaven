@@ -176,7 +176,8 @@ def test_profile_change_hashes_with_the_configured_password_policy():
     )
 
     assert result.value == "success"
-    assert observed[0]["password_policy"] == _config()["password"]
+    # Without a second step the configured minimum of 13 is raised.
+    assert observed[0]["password_policy"] == {**_config()["password"], "min_codepoints": 15}
 
 
 def test_profile_view_exposes_only_display_identity_suggestion_and_active_sessions():

@@ -115,7 +115,8 @@
     const passkeys = section?.querySelector('[data-passkey-host]');
     if (passkeys && window.AlbumHavenPasskeys?.available(passkeys.dataset.passkeyHost)) {
       passkeys.hidden = false;
-      section.querySelector('[data-without-passkeys]').hidden = true;
+      const withoutPasskeys = section.querySelector('[data-without-passkeys]');
+      if (withoutPasskeys) withoutPasskeys.hidden = true;
     }
     section?.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-two-step-action]');

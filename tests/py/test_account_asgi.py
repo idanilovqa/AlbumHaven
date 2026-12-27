@@ -158,7 +158,7 @@ def test_account_page_renders_approved_security_profile_without_cacheable_secret
     assert "Sign Out" in body
     assert 'href="/admin/server"' not in body
     assert session not in body
-    assert body.count('minlength="8"') == 2
+    assert body.count('minlength="15"') == 2 and "At least 15 characters.</small>" in body
 
 
 def test_bootstrap_owner_sees_server_settings_navigation():
@@ -176,18 +176,16 @@ def test_bootstrap_owner_sees_server_settings_navigation():
 
 
 def test_account_password_form_minimum_length_comes_from_password_policy():
+    from music_app.services.two_step_sign_in_postgres import TwoStepOverview
+
     app, _service = _app(password_min=13)
-
-    status, _headers, body = _request(
-        app,
-        "GET",
-        "/account",
-        session=_session(),
-    )
-
-    assert status == 200
-    assert body.count('minlength="13"') == 2
-    assert 'minlength="8"' not in body
+    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
+    for overview, minimum in ((TwoStepOverview(True), 15), (TwoStepOverview(True, NOW, 8), 13)):
+        app.state.two_step_service = TwoStep(overview)
+        status, _headers, body = _request(app, "GET", "/account", session=_session())
+        assert status == 200
+        assert body.count(f'minlength="{minimum}"') == 2
+        assert "At least 15 characters, or 13 with two-step sign-in on." in body
 
 
 def test_my_account_navigation_keeps_personal_password_and_connected_devices():
@@ -463,3 +461,12 @@ def test_a_wrong_code_or_a_missing_confirmation_changes_nothing():
     app.state.two_step_service = TwoStep(change=IdentityConfirmationRequired("again"))
     status, _headers, body = _finish(app, {"code": "481920"})
     assert status == 403 and json.loads(body)["confirm_identity"] is True
+
+
+def test_an_administrator_is_told_why_the_last_second_step_stays():
+    from music_app.services.two_step_sign_in_postgres import SecondStepRequired
+
+    app, _service = _app()
+    app.state.two_step_service = TwoStep(change=SecondStepRequired())
+    status, _headers, body = _finish(app, {"code": "123456"})
+    assert status == 409 and "Administrator accounts need two-step sign-in" in json.loads(body)["detail"]

@@ -102,7 +102,10 @@ def _authorize(
     if not result.decision.allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Action not permitted.",
+            detail=(
+                "Add a second step to your sign-in to continue."
+                if result.decision.reason_code == "second_step_required" else "Action not permitted."
+            ),
         )
     if action == "app.shell.read":
         from music_app.services.capability_ui import project_capability_ui

@@ -52,6 +52,8 @@ _MIGRATION_OWNED_TABLES = frozenset(
         ("app", "deployment_mode_rules"),
         ("app", "e2e_problematic_file_fixture_seeds"),
         ("app", "generated_preview_storage"),
+        # 0823 seeds its only row, the date administrators need a second step from.
+        ("app", "sign_in_policy"),
         # 0189 seeds its singleton; the change-event readers need it.
         ("library", "change_event_watermark"),
         ("ops", "schema_migration_attestation_retirements"),

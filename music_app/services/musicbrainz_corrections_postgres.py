@@ -1617,16 +1617,26 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 """
 
 # In _SYNC_SQL: which match of an album that shows an edition is to be read for its placement, MusicBrainz' (0765) where
-# it has a release there, else Discogs' (0777).
+# it has a release there, else Discogs' (0777). Each album's match is looked up by its key; only those whose mark
+# changes, hardly any, are joined to the table: joined as whole lists, every album was compared with every other.
 _EDITION_READS_SQL = "".join(f"""
-    , {table}_to_read as (
-      update library.{table} matched
-      set edition_read_due = not matched.edition_read_due
+    , {table}_due as materialized (
+      select editions.library_id, editions.album_key, found.due
       from editions
+      cross join lateral (
+        select matched.edition_read_due, editions.shown and {condition} as due
+        from library.{table} matched
+        where matched.library_id = editions.library_id and matched.album_key = editions.album_key offset 0
+      ) found
+      where found.edition_read_due <> found.due
+    ), {table}_to_read as (
+      update library.{table} matched
+      set edition_read_due = changed.due
+      from {table}_due changed
       where matched.library_id = (select library_id from active_library)
-        and matched.album_key = any(array(select album_key from scope))
-        and matched.library_id = editions.library_id and matched.album_key = editions.album_key
-        and matched.edition_read_due <> (editions.shown and {condition})
+        and matched.album_key = any(array(select album_key from {table}_due))
+        and matched.library_id = changed.library_id and matched.album_key = changed.album_key
+        and matched.edition_read_due <> changed.due
     )""" for table, condition in (
         ("local_album_musicbrainz_releases",
          "editions.on_musicbrainz and matched.edition_placement is null"

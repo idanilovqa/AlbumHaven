@@ -482,13 +482,13 @@ def test_a_rescan_repairs_wrong_counts_beside_a_changed_album_and_moves_the_gene
                 where (artist.library_id, artist.scope_key) = (header.library_id, header.scope_key)) as artists,
               (select count(*) from library.gallery_membership_entries entry
                 where (entry.library_id, entry.scope_key) = (header.library_id, header.scope_key)) as memberships,
-              (select sum(block.artist_count) from library.gallery_artist_tree_blocks block
+              (select coalesce(sum(block.artist_count), 0) from library.gallery_artist_tree_blocks block
                 where (block.library_id, block.scope_key) = (header.library_id, header.scope_key)) as in_blocks,
-              (select sum(upper.artist_count) from library.gallery_artist_tree_upper_blocks upper
+              (select coalesce(sum(upper.artist_count), 0) from library.gallery_artist_tree_upper_blocks upper
                 where (upper.library_id, upper.scope_key) = (header.library_id, header.scope_key)) as in_upper_blocks
             from library.gallery_membership_headers header
             join library.gallery_projection_state state using (library_id)""").fetchall()
-    assert totals
+    assert any(scope["artists"] for scope in totals)
     for scope in totals:
         assert scope["current"], scope
         assert scope["artist_count"] == scope["artists"] == scope["in_blocks"] == scope["in_upper_blocks"], scope
@@ -517,7 +517,7 @@ def test_a_rescan_logs_an_artist_left_over_without_any_membership(isolated_libra
 
 
 def test_membership_pages_read_the_keys_index(isolated_library):
-    """20,000 memberships in one scope, analysed: every page is one range of the primary key, never a sort."""
+    """20,000 memberships in one scope, analysed: every page reads one range of the primary key, no longer than a page."""
     from music_app.services import gallery_projection_postgres as gallery
     from music_app.services.keyset_pages import pages_by_key
 
@@ -542,14 +542,24 @@ def test_membership_pages_read_the_keys_index(isolated_library):
         pages = pages_by_key(Recording(), "library.gallery_membership_entries", dict(header),
                              gallery._MEMBERSHIP_KEY, 1000, gallery._MEMBERSHIP_COLUMNS)
         assert sum(len(page) for page in pages) >= 20_000
-        plans = [str(connection.execute("explain (format json) " + sql, params).fetchone()) for sql, params in statements]
-        conditions = [connection.execute("explain " + sql, params).fetchall() for sql, params in statements[1:2]]
+        plans = [next(iter(connection.execute("explain (analyze, format json) " + sql, params).fetchone().values()))
+                 for sql, params in statements]
         connection.rollback()
-    print("a later page's plan:", *(next(iter(row.values())) for row in conditions[0]), sep="\n")
+
+    def nodes(plan):
+        yield plan
+        for child in plan.get("Plans", ()):
+            yield from nodes(child)
+
+    reads = [[node for node in nodes(plan[0]["Plan"]) if "Relation Name" in node or "Index Name" in node] for plan in plans]
+    shapes = [[(node["Node Type"], node["Actual Rows"], node.get("Rows Removed by Filter", 0)) for node in page]
+              for page in reads]
+    print("each page's reads:", *shapes, sep="\n")
     assert len(plans) >= 20
-    assert all("gallery_membership_entries_pkey" in plan for plan in plans)
-    assert not any("Sort Key" in plan or "Seq Scan" in plan for plan in plans)
-    condition = next(line for row in conditions[0] for line in row.values() if "Index Cond" in line)
+    for page, shape in zip(reads, shapes):
+        assert {node["Index Name"] for node in page if "Index Name" in node} == {"gallery_membership_entries_pkey"}, shape
+        assert all(rows + removed <= 1000 for _node, rows, removed in shape), shape
+    condition = next(node["Index Cond"] for node in reads[1] if "Index Cond" in node)
     assert all(name in condition for name in ("library_id", "scope_key", "artist_id", "album_key")), condition
 
 

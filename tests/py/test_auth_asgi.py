@@ -1257,6 +1257,7 @@ def test_clean_invitation_page_uses_transaction_bound_csrf_and_same_origin_refer
     assert dict(headers)["referrer-policy"] == "same-origin"
     assert '<meta name="referrer" content="same-origin">' in rendered
     assert rendered.count('minlength="15"') == 2 and "At least 15 characters. Choose" in rendered
+    assert 'class="recovery-form"' in rendered and 'class="recovery-submit"' in rendered
 
 
 def test_invitation_form_minimum_length_comes_from_password_policy(auth_asgi):

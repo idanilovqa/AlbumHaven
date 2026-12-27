@@ -177,3 +177,19 @@ test('each cover body read is stamped on the test\'s clock and counted in the re
   assert.deepEqual([counted.seen, counted.bodiesRead], [2, 1]);
   assert.ok(counted.bodyReadMs >= 0);
 });
+
+// Seen on 2026-12-27: a timed album open waited 527 ms for its button while four of these reads ran.
+test('a case that checks no cover bytes reads none, and says so when asked for them', async () => {
+  const { EventEmitter } = require('node:events');
+  const { CoverLookupActions } = await import('../e2e/actions/coverLookupActions.js');
+  const page = new EventEmitter();
+  const actions = new CoverLookupActions({ page }, { readsCoverBytes: false });
+  assert.equal(page.listenerCount('response'), 0);
+  await assert.rejects(actions.readDisplayedImageEvidence(null, 'cover'), /reads no cover bytes/u);
+  assert.match(read('tests/e2e/support/baseFixtures.js'), /new CoverLookupActions\(new CoverLookup\(page, testInfo\), \{ readsCoverBytes \}\)/u);
+  for (const name of ['selectedArtist', 'editTagsPostEditPerformance']) {
+    const spec = read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`);
+    assert.match(spec, /test\.use\(\{ readsCoverBytes: false \}\);/u, name);
+    assert.doesNotMatch(spec, /read(?:DisplayedImage|RemoteCandidate|LocalCoverCard)Evidence/u, name);
+  }
+});

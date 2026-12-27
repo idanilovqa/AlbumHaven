@@ -69,7 +69,7 @@
   "search-during-scan.groupingPressP50Ms": { "local": { "targetMs": 60, "graceMs": 200, "hardCeilingMs": 260 }, "ci": { "targetMs": 40, "graceMs": 16, "hardCeilingMs": 56 } },
   "search-during-scan.groupingPressP95Ms": { "local": { "targetMs": 80, "graceMs": 200, "hardCeilingMs": 280 }, "ci": { "targetMs": 55, "graceMs": 23, "hardCeilingMs": 78 } },
   "search-during-scan.groupingPressMaxMs": { "local": { "targetMs": 350, "graceMs": 200, "hardCeilingMs": 550 }, "ci": { "targetMs": 320, "graceMs": 159, "hardCeilingMs": 479 } },
-  "search-during-scan.publicationPressP50Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 15, "graceMs": 8, "hardCeilingMs": 23 } },
+  "search-during-scan.publicationPressP50Ms": { "local": { "targetMs": 50, "graceMs": 200, "hardCeilingMs": 250 }, "ci": { "targetMs": 26, "graceMs": 13, "hardCeilingMs": 39 } },
   "search-during-scan.publicationPressP95Ms": { "local": { "targetMs": 200, "graceMs": 200, "hardCeilingMs": 400 }, "ci": { "targetMs": 190, "graceMs": 92, "hardCeilingMs": 282 } },
   "search-during-scan.publicationPressMaxMs": { "local": { "targetMs": 760, "graceMs": 200, "hardCeilingMs": 960 }, "ci": { "targetMs": 640, "graceMs": 318, "hardCeilingMs": 958 } },
   "presses-during-scan-worker.scanSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 } },

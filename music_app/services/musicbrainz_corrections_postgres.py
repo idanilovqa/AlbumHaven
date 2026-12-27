@@ -29,7 +29,8 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.edition_title_normalization import title_with_edition
 from music_app.services.musicbrainz_album_filing import filed_sql
-from music_app.services.musicbrainz_corrections_search import fill_search_texts, row_search_text, unopened_fills
+from music_app.services.musicbrainz_corrections_search import (
+    ARTIST_FIELDS, artists_joined_kind, fill_search_texts, row_search_text, unopened_fills)
 from music_app.services.musicbrainz_lookup_queue_postgres import search_lookups_sql
 from music_app.services.musicbrainz_correction_kinds import (
     ALBUM_OWN_FIELDS, ARTIST_RENAME_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
@@ -727,17 +728,17 @@ _STORE_ROWS_SQL = """
     )
     insert into library.local_album_musicbrainz_correction_rows (
       library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, mode, extra,
-      shown_only, local_track_id, search_text, applied_at)
+      shown_only, local_track_id, search_text, joined_kind, applied_at)
     select rows.library_id, rows.album_key, rows.field, rows.disc_number, rows.track_number, rows.current_value,
            rows.proposed_value, rows.kind, rows.mode, coalesce(rows.extra, false), coalesce(rows.shown_only, false),
-           rows.local_track_id, rows.search_text,
+           rows.local_track_id, rows.search_text, rows.joined_kind,
            case when rows.mode <> 'auto' then null
                 when applied.album_key is not null then applied.applied_at
                 else %(now)s end
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(
       library_id bigint, album_key text, field text, disc_number integer, track_number integer,
       current_value text, proposed_value text, kind text, mode text, extra boolean, shown_only boolean,
-      local_track_id bigint, search_text text)
+      local_track_id bigint, search_text text, joined_kind text)
     left join applied using (library_id, album_key, field, disc_number, track_number, current_value, proposed_value);
 """
 
@@ -894,19 +895,27 @@ _LISTED_SQL = _active_library_cte() + f"""
         where library_id = keys.library_id and album_key = keys.album_key offset 0
       ) correction
       left join library.local_album_musicbrainz_correction_decisions decision on {_DECISION_MATCH}
+    ), paired as (
+      -- An album's album artist and every one of its tracks' artists changing alike (0936, told by the comparison) are
+      -- one change of the queue, listed, counted and searched under the album artist's kind while they all stand
+      -- alike; as soon as one of them differs, each stands under its own kind again.
+      select rows.*, case when joined_kind is null then false else (library_id, album_key) not in (
+               select library_id, album_key from rows where joined_kind is not null
+               group by library_id, album_key having count(distinct (state, cleared)) > 1) end as artists_joined
+      from rows
     ), listed as (
       select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
-             case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}' else kind end
-               as grouping,
+             case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}'
+                  when artists_joined then joined_kind else kind end as grouping,
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
-      from rows correction
+      from paired correction
       where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone' and mode = 'auto')
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
       select 'applied', finished.kind, finished.leaves_at, correction.*, false, true,
-             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files
+             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files, false
       from keys
       cross join lateral (
         select * from library.replaced_file_changes
@@ -1232,6 +1241,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'state', listed.state, 'made', listed.made,
                                       'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', removal.reason, 'local_track_id', listed.local_track_id,
+                                      'artists_joined', listed.artists_joined,
                                       'move_parent', target.parent_path, 'move_folder', target.folder_name,
                                       'move_folder_custom', target.folder_name_custom)
                     order by listed.grouping, listed.disc_number, listed.track_number, listed.field,
@@ -1998,7 +2008,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 # Counted before the lock: a user's change never waits for it.
                 unopened = unopened_fills(connection)
                 connection.execute(_LOCK_SQL)
-                if not fill_search_texts(connection, unopened=unopened):
+                # An album whose artists' changes join (_LISTED_SQL) is grouped anew as its rows take their texts.
+                if not fill_search_texts(connection, unopened=unopened, regroup=lambda keys: recount_albums(connection, keys)):
                     return
 
     def _changed(self, album_keys: tuple[str, ...]) -> None:
@@ -2450,8 +2461,10 @@ class MusicBrainzCorrectionsPostgresRepository:
                            "correction_count": len(result["rows"]), "auto_count": auto,
                            "review_count": len(result["rows"]) - auto, "review_whole": result["review_whole"],
                            "remote_update_reasons": result["remote_update_reasons"]})
+            joined = artists_joined_kind(result["rows"], len(compared.get("tracks") or ()))
             rows.extend({**row, "library_id": signed["library_id"], "album_key": signed["album_key"],
-                         "search_text": row_search_text(compared, row)} for row in result["rows"])
+                         "search_text": row_search_text(compared, row),
+                         "joined_kind": joined if row["field"] in ARTIST_FIELDS else None} for row in result["rows"])
         if albums:
             connection.execute(_STORE_SQL, {
                 "albums": json.dumps(albums), "now": now,

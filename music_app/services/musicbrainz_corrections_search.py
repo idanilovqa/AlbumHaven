@@ -6,7 +6,9 @@ a query is compared by the stored text's trigram index alone and finds what ``se
 """
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Callable, Iterable
+
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
 
 QUERY_MAX_LENGTH = 200
 QUERY_MAX_WORDS = 8
@@ -42,6 +44,18 @@ def search_text(names: Iterable[object]) -> str:
         if key and key not in keys:
             keys.append(key)
     return "\n".join(keys)
+
+
+ARTIST_FIELDS = ("album_artist", "artist")
+
+
+def artists_joined_kind(rows: Iterable[dict], tracks: int) -> str | None:
+    """The kind of an album's album artist change when each of its ``tracks`` changes its artist alike, from the same
+    name to the same other name and in the same mode: they are one change of the Edits Queue. Else None."""
+    named = [row for row in rows if row["field"] in ARTIST_FIELDS]
+    albums = [row for row in named if row["field"] == "album_artist"]
+    alike = len({(row["current_value"], row["proposed_value"], row["mode"]) for row in named}) == 1
+    return str(albums[0]["kind"]) if tracks and alike and len(albums) == 1 and len(named) == 1 + tracks else None
 
 
 def row_search_text(album: dict, row: dict) -> str:
@@ -121,7 +135,7 @@ _NEXT_ALBUMS_SQL = """
     order by correction.album_key limit %(albums)s;
 """
 _UNFILLED_ROWS_SQL = f"""
-    select correction.id, correction.album_key, correction.current_value, correction.proposed_value,
+    select correction.id, correction.album_key, correction.field, correction.kind, correction.mode, correction.current_value, correction.proposed_value,
            local.title as album_title, artists.name as artist_name, {_SONG_SQL} as song
     from library.local_album_musicbrainz_correction_rows correction
     join library.local_albums local
@@ -132,9 +146,17 @@ _UNFILLED_ROWS_SQL = f"""
 """
 _FILL_ROWS_SQL = """
     update library.local_album_musicbrainz_correction_rows correction
-    set search_text = filled.search_text
-    from jsonb_to_recordset(%(rows)s::jsonb) as filled(id bigint, search_text text)
+    set search_text = filled.search_text, joined_kind = filled.joined_kind
+    from jsonb_to_recordset(%(rows)s::jsonb) as filled(id bigint, search_text text, joined_kind text)
     where correction.id = filled.id and correction.search_text is null;
+"""
+_ALBUM_TRACKS_SQL = f"""
+    select albums.album_key, count(*) as tracks
+    from library.local_albums albums
+    join library.local_tracks tracks on tracks.album_id = albums.id
+    where albums.library_id = %(library_id)s and albums.album_key = any(%(album_keys)s::text[])
+      and {COMPARED_TRACK_SQL}
+    group by albums.album_key;
 """
 _MOVE_FILL_SQL = """
     update library.musicbrainz_correction_refresh_runs run
@@ -207,10 +229,24 @@ def _stored_text(row: dict) -> str:
                         row.get("proposed_value")))
 
 
-def _filled(rows: list[dict]) -> str:
+def _filled(rows: list[dict], joined: dict[str, str] | None = None) -> str:
+    """The rows' texts; with ``joined``, the kinds :func:`_joined_artists` told, also their joined kind."""
     import json
 
-    return json.dumps([{"id": row["id"], "search_text": _stored_text(row)} for row in rows])
+    return json.dumps([{"id": row["id"], "search_text": _stored_text(row), **({} if joined is None else {
+        "joined_kind": joined.get(row["album_key"]) if row["field"] in ARTIST_FIELDS else None})} for row in rows])
+
+
+def _joined_artists(connection: object, library_id: object, rows: list[dict]) -> dict[str, str]:
+    """The batch's albums whose artist changes are one (0936), told as the comparison does: their kinds by key."""
+    named = {field: {row["album_key"] for row in rows if row["field"] == field} for field in ARTIST_FIELDS}
+    keys = sorted(set.intersection(*named.values()))
+    if not keys:
+        return {}
+    tracks = {row["album_key"]: row["tracks"] for row in map(dict, connection.execute(
+        _ALBUM_TRACKS_SQL, {"library_id": library_id, "album_keys": keys}).fetchall())}
+    kinds = {key: artists_joined_kind([row for row in rows if row["album_key"] == key], tracks.get(key, 0)) for key in keys}
+    return {key: kind for key, kind in kinds.items() if kind}
 
 
 def unopened_fills(connection: object) -> list[dict]:
@@ -219,9 +255,11 @@ def unopened_fills(connection: object) -> list[dict]:
             for row in map(dict, connection.execute(_COUNT_FILLS_SQL).fetchall())]
 
 
-def fill_search_texts(connection: object, *, unopened: list[dict] | None = None) -> bool:
+def fill_search_texts(connection: object, *, unopened: list[dict] | None = None,
+                      regroup: Callable[[list[str]], object] = lambda _keys: None) -> bool:
     """One batch of the one-time fill, in the caller's transaction; whether another batch is left. ``unopened``: the
-    :func:`unopened_fills` read before the caller took its lock.
+    :func:`unopened_fills` read before the caller took its lock. ``regroup`` is given the batch's
+    albums whose stored groups may change with their texts.
 
     A library's finished file changes and waiting look ups go first and its run completes last, so a completed run
     means every table is filled. With every run completed a call is two reads by key."""
@@ -247,7 +285,10 @@ def fill_search_texts(connection: object, *, unopened: list[dict] | None = None)
     rows = [dict(row) for row in connection.execute(
         _UNFILLED_ROWS_SQL, {"library_id": run["library_id"], "album_keys": keys}).fetchall()]
     if rows:
-        connection.execute(_FILL_ROWS_SQL, {"rows": _filled(rows)})
+        joined = _joined_artists(connection, run["library_id"], rows)
+        connection.execute(_FILL_ROWS_SQL, {"rows": _filled(rows, joined)})
+        if joined:
+            regroup(sorted(joined))
     connection.execute(_MOVE_FILL_SQL, {"run_id": run["id"], "cursor": keys[-1],
                                         "albums": len({row["album_key"] for row in rows})})
     return True

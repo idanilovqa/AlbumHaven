@@ -60228,13 +60228,21 @@ function editsQueueTrackRange(numbers) {
 function editsQueueShownRows(rows) {
   const shown = [];
   const groups = new Map();
+  // Joined only while the album artist's own row still stands with its tracks'.
+  const change = (row) => JSON.stringify([row.album_key, 'artists', row.current_value, row.proposed_value, row.state,
+    row.section, row.save_id]);
+  const albumArtists = new Set(rows.filter((row) => row.artists_joined && row.field === 'album_artist').map(change));
+  const joined = (row) => Boolean(row.artists_joined) && albumArtists.has(change(row));
   for (const row of rows) {
-    if (!row.track_number) {
+    // An album's album artist and every track's artist changing alike are one row (the server joins them): its
+    // buttons decide them all.
+    if (!row.track_number && !joined(row)) {
       shown.push({ ...row, members: [row] });
       continue;
     }
     // An album's track order is one change: all its moves are one row.
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : joined(row) ? change(row)
       : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state,
         row.section, row.save_id]);
     if (!groups.has(key)) {
@@ -60246,6 +60254,11 @@ function editsQueueShownRows(rows) {
   }
   return shown.map((row) => {
     if (row.members.length === 1 && row.kind !== 'track_order') return { ...row, id: row.members[0].id };
+    if (joined(row)) {
+      const tracks = row.members.filter((member) => member.field === 'artist').length;
+      return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, fieldLabel: 'Artist and album artist',
+        tracksLabel: tracks === 1 ? '1 track' : `all ${tracks} tracks` };
+    }
     const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
     const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
     return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
@@ -60518,7 +60531,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ') : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
-    : editsQueueFieldLabel(row.field);
+    : row.fieldLabel || editsQueueFieldLabel(row.field);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
@@ -61514,6 +61527,16 @@ function editsQueueWithWholeSets(rows, action) {
       || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
 }
 
+// Whether deciding `rows` moves an album's changes to another kind: its album artist and its tracks' artists change
+// from one name to one other name and only a part of them is decided, so they join or part (the server's kinds).
+function editsQueueArtistsRegroup(rows, ids) {
+  const artist = (row) => row.field === 'artist' || row.field === 'album_artist';
+  const change = (row) => JSON.stringify([row.album_key, row.current_value, row.proposed_value]);
+  const decided = new Map(rows.filter(artist).map((row) => [change(row), row]));
+  return decided.size > 0 && editsQueueListedRows().some((row) => artist(row) && !ids.has(row.id)
+    && decided.has(change(row)) && (row.artists_joined || row.field !== decided.get(change(row)).field));
+}
+
 // `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
 async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeSets(picked, action);
@@ -61559,6 +61582,10 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
     return;
   }
   const ids = new Set(rows.map((row) => row.id));
+  if (editsQueueArtistsRegroup(rows, ids)) {
+    await loadUtilityEditsQueue(true);
+    return;
+  }
   const next = { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
   Object.values(editsQueue.pages).forEach((page) => {
     page.rows = page.rows.flatMap((row) => {

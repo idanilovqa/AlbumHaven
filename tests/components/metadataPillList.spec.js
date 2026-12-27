@@ -443,15 +443,24 @@ for (const width of [1440, 390]) {
       expect(kinds.at(-1)).toBe('more');
     }
     expect(expectOneCentrePerLine(items)).toHaveLength(1);
-    // The edition is a secondary label: the type label's accent with a fainter outline and dimmed text; not a genre's gold.
+    // The edition is a secondary label: grey where the type label is blue and a genre gold, with an outline and text
+    // strong enough to read at a glance.
     const look = (selector) => page.locator(selector).first().evaluate((node) => {
       const style = getComputedStyle(node); return { color: style.color, border: style.borderTopColor }; });
     const [type, edition, genre] = [await look('.album-details-header__release-type'), await look('.album-details-header__tag'), await look('.album-details-header__genres .ui-metadata-pill--genre')];
     expect(edition.color).not.toBe(type.color);
     expect(edition.border).not.toBe(type.border);
     expect(edition.color).not.toBe(genre.color);
-    const alpha = (value) => { const parts = value.match(/[\d.]+/g).map(Number); return parts.length > 3 ? parts[3] : 1; };
-    expect(alpha(edition.border), 'a fainter outline than the type label').toBeLessThan(alpha(type.border));
+    // A computed colour is "rgb(r, g, b)", "rgba(r, g, b, a)" or "color(srgb r g b / a)" with shares of one.
+    const channels = (value) => { const parts = value.replace(/^color\(srgb/, '').match(/[\d.]+/g).map(Number);
+      const scale = value.startsWith('color(') ? 255 : 1; return { rgb: parts.slice(0, 3).map((part) => part * scale), alpha: parts[3] ?? 1 }; };
+    const spread = (value) => Math.max(...channels(value).rgb) - Math.min(...channels(value).rgb);
+    const light = (value) => channels(value).rgb.reduce((sum, part) => sum + part, 0) / 3;
+    expect(spread(edition.color), 'grey text: its channels lie close together').toBeLessThan(60);
+    expect(spread(edition.border), 'a grey outline').toBeLessThan(60);
+    expect(spread(type.color), 'the type label stays coloured').toBeGreaterThan(100);
+    expect(channels(edition.border).alpha, 'an outline that shows').toBeGreaterThanOrEqual(0.45);
+    expect(light(edition.color), 'text that reads on the dark panel').toBeGreaterThan(125);
     await page.evaluate(() => document.querySelector('.album-details-header__tag').insertAdjacentHTML('afterend', '<span class="album-details-header__tag album-details-header__tag--missing">Missing</span>'));
     expect((await look('.album-details-header__tag--missing')).color, 'Missing keeps its warning colour').not.toBe(edition.color);
   });

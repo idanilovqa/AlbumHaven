@@ -4833,7 +4833,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree",
-      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing",
+      "action": "Load the paged root's whole artist tree through the one tree loader (fetchArtistTree): a scope not yet published answers pending and the read waits for /status to report a later gallery_publication_revision, then asks once; polls reporting the same publication ask nothing; an artist's page, whose start-up read missed the publication, waits here too and nowhere else",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadDeferredRootArtistTree:request:fetchArtistTree",
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#fetchArtistTree:request:fetchProjectionOnce"

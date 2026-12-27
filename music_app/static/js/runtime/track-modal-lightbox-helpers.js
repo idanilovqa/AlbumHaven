@@ -1330,10 +1330,11 @@ function openTrackModal(album, options = {}) {
     const loadToken = invalidatePendingTrackModalLoad();
     state.ui.pendingTrackModalLoadAlbumKey = albumKey;
     markAlbumOpenPhase('shell');
+    // Before the loading view: suspending cancels every cover load under way, and the view may start its own.
+    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     openTrackModalShell(albumWithPlaybackContext, options.releaseSet);
     // Already offline: Offline at once instead of loading rows; an answer still replaces it.
     if (isOfflineShown()) renderTrackModalUnreachableState(albumWithPlaybackContext);
-    const coverLoadSuspensionToken = suspendGalleryCoverLoadsForTrackModal();
     markAlbumOpenPhase('details-requested');
     const detailsPromise = loadTrackModalAlbumDetails(albumKey, {
       albumId: albumWithPlaybackContext.album_id || albumWithPlaybackContext.id,

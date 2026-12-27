@@ -4442,7 +4442,12 @@ test('a new settled range replaces queued prefetches and navigation cancels them
 // cover a second time.
 for (const heldCover of ['blob:gallery-card-cover', '']) {
   test(`the loading shell never requests the card's cover address itself (${heldCover ? 'held' : 'not held'} by the preview cache)`, () => {
-    const { context, trackModalCover } = loadHelper({ heldCover, onFetchAlbumDetails: () => new Promise(() => {}) });
+    let loadsAtSuspension = null;
+    const { context, trackModalCover } = loadHelper({
+      heldCover,
+      onFetchAlbumDetails: () => new Promise(() => {}),
+      virtualGrid: { suspendSelectedArtistCoverLoadsForUserAction() { loadsAtSuspension = context.coverLoads.length; return 7; } },
+    });
     const image = new FakeHtmlElement('loading-cover');
     trackModalCover.querySelector = selector => (selector === '.track-modal-cover-visual img' ? image : null);
 
@@ -4456,6 +4461,7 @@ for (const heldCover of ['blob:gallery-card-cover', '']) {
     assert.match(html, / data-production-cover-src="\/cover\.png"/, 'the details\' render reuses this image by its address');
     assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
     assert.deepEqual(context.coverLoads, heldCover ? [] : [{ image, coverSrc: '/cover.png' }]);
+    assert.equal(loadsAtSuspension, 0, 'the suspension cancels loads under way, so the shell starts its own after it');
     assert.deepEqual(context.retainedCovers, heldCover ? [{ image, objectUrl: heldCover }] : []);
   });
 }

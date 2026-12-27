@@ -15835,6 +15835,22 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/auth_asgi.py#get_android_app_links",
+      "action": "Name the Android apps that may use the site's passkeys",
+      "entrypoints": [
+        "py:music_app/routes/auth_asgi.py#get_android_app_links:route:GET /.well-known/assetlinks.json"
+      ],
+      "owners": [
+        "music_app/routes/auth_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/auth_asgi.py#post_login_passkey",
       "action": "Sign in with a passkey",
       "entrypoints": [

@@ -77,6 +77,12 @@ def signing_certificates(channel: str, environ=None) -> frozenset[str]:
     return frozenset(value for value in values if _SHA256_HEX.fullmatch(value))
 
 
+def app_origins(environ=None) -> tuple[str, ...]:
+    """How Android names these apps where a browser would name a web address."""
+    digests = sorted({digest for channel in PACKAGES for digest in signing_certificates(channel, environ)})
+    return tuple(f"android:apk-key-hash:{_b64url(bytes.fromhex(digest))}" for digest in digests)
+
+
 def software_attestation_allowed(channel: str, environ=None) -> bool:
     if channel != "sandbox":
         return False

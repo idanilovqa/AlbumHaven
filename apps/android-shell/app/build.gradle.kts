@@ -167,6 +167,9 @@ dependencies {
     implementation(libs.androidx.activity)
     implementation(libs.androidx.core)
     implementation(libs.androidx.webkit)
+    // The WebView hands a page's passkey requests to these.
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play)
     implementation(libs.media3.session)
     implementation(libs.okhttp)
 

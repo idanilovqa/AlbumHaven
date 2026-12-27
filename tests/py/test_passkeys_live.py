@@ -14,7 +14,8 @@ from tests.py.software_passkey import SoftwarePasskey, asked, question
 from tests.py.test_auth_locking_live import auth_lock_inventory  # noqa: F401
 from tests.py.test_two_step_sign_in_live import PASSWORD, account, encoded_password  # noqa: F401
 
-SITE = PasskeySite("music.example.test", "https://music.example.test")
+APP_ORIGIN = "android:apk-key-hash:q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+SITE = PasskeySite("music.example.test", "https://music.example.test", (APP_ORIGIN,))
 TOKEN = b"the sign-in page's one-time token"
 
 
@@ -71,7 +72,13 @@ def test_live_the_first_passkey_gives_recovery_codes_and_then_signs_in_alone(per
     assert change.recovery_codes == [] and person.two_step.overview(person.id).recovery_codes_left == 10
 
 
-@pytest.mark.parametrize("wrong", ["question", "address", "origin", "not verified", "signature", "unknown", "shape"])
+def test_live_the_sites_own_android_app_signs_in_with_the_passkey(person):
+    passkey, _change = person.add(person.sign_in().session)
+    passkey.origin = APP_ORIGIN
+    assert person.use(passkey.use(asked(TOKEN))).username == "auth.race"
+
+
+@pytest.mark.parametrize("wrong", ["question", "address", "origin", "app", "not verified", "signature", "unknown", "shape"])
 def test_live_an_answer_that_does_not_fit_signs_nobody_in(person, wrong):
     passkey, _change = person.add(person.sign_in().session)
     before = _open_sessions(person)
@@ -80,6 +87,8 @@ def test_live_an_answer_that_does_not_fit_signs_nobody_in(person, wrong):
         passkey.host = "elsewhere.example.test"
     if wrong == "origin":
         passkey.origin = "https://elsewhere.example.test"
+    if wrong == "app":
+        passkey.origin = "android:apk-key-hash:" + "A" * 43
     passkey.verifies_person = wrong != "not verified"
     if wrong == "unknown":
         passkey.id = b"never added"

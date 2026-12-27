@@ -9,6 +9,7 @@ import pytest
 from music_app.services.auth_session_csrf import matches_session_csrf
 from music_app.services.auth_sessions_postgres import IssuedBrowserSession
 from music_app.services.auth_tokens import issue_opaque_token
+from music_app.services.android_artifact_access import app_origins
 from music_app.services.passkeys_postgres import (
     PasskeySignIn, PasskeySite, PostgresPasskeyService, TooManyPasskeys, passkey_site,
 )
@@ -207,3 +208,28 @@ def test_the_browser_is_told_which_passkeys_the_account_has_and_how_they_connect
     held = PostgresPasskeyService.__new__(PostgresPasskeyService)._descriptors(connection, 41)
     options = json.loads(webauthn.options_to_json(webauthn.generate_authentication_options(rp_id="music.test", allow_credentials=held)))
     assert [(item["id"], item.get("transports")) for item in options["allowCredentials"]] == [("MQ", ["hybrid", "internal"]), ("Mg", None)]
+
+
+def test_the_site_names_the_apps_that_may_use_its_passkeys(auth_asgi, monkeypatch):  # noqa: F811
+    path = "/.well-known/assetlinks.json"
+    app, _, _ = sign_in._app(auth_asgi)
+    _offer(app)
+    monkeypatch.delenv("ALBUM_HAVEN_ANDROID_SANDBOX_SIGNING_CERT_SHA256", raising=False)
+    monkeypatch.delenv("ALBUM_HAVEN_ANDROID_STABLE_SIGNING_CERT_SHA256", raising=False)
+    assert sign_in._request(app, "GET", path=path)[0] == 404
+
+    monkeypatch.setenv("ALBUM_HAVEN_ANDROID_STABLE_SIGNING_CERT_SHA256", "ab" * 32)
+    status, _headers, body = sign_in._request(app, "GET", path=path)
+    (named,) = json.loads(body)
+    assert status == 200 and "delegate_permission/common.get_login_creds" in named["relation"]
+    assert named["target"] == {"namespace": "android_app", "package_name": "org.albumhaven.app",
+                               "sha256_cert_fingerprints": [":".join(["AB"] * 32)]}
+
+    _offer(app, address="https://192.0.2.7")
+    assert sign_in._request(app, "GET", path=path)[0] == 404
+
+
+def test_an_android_app_is_named_by_its_certificate(monkeypatch):
+    monkeypatch.setenv("ALBUM_HAVEN_ANDROID_STABLE_SIGNING_CERT_SHA256", "AB:" * 31 + "AB")
+    monkeypatch.setenv("ALBUM_HAVEN_ANDROID_SANDBOX_SIGNING_CERT_SHA256", "not a digest")
+    assert app_origins() == ("android:apk-key-hash:q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s",)

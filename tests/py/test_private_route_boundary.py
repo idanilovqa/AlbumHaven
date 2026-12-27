@@ -53,6 +53,7 @@ def test_private_routes_have_explicit_action_classification():
                 "/accept-invitation",
                 "/accept-invitation/continue",
                 "/favicon.ico",
+                "/.well-known/assetlinks.json",
                 "/app-copy-worker.js",
                 "/static",
                 "/artifacts/android/download/{token}",

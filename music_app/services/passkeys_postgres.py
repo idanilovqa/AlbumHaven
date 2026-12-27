@@ -46,6 +46,12 @@ class PasskeySite:
 
     host: str
     origin: str
+    # The Android apps that open this site, as Android names an app in a passkey's answer.
+    app_origins: tuple[str, ...] = ()
+
+    @property
+    def origins(self) -> list[str]:
+        return [self.origin, *self.app_origins]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,14 +64,14 @@ class TooManyPasskeys(ValueError):
     """The account already holds as many passkeys as it may."""
 
 
-def passkey_site(address: str) -> PasskeySite | None:
+def passkey_site(address: str, app_origins: tuple[str, ...] = ()) -> PasskeySite | None:
     """None for an IP address: browsers make passkeys only for a host name."""
     parts = urlsplit(address)
     host = parts.hostname or ""
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        return PasskeySite(host, f"{parts.scheme}://{parts.netloc}") if host else None
+        return PasskeySite(host, f"{parts.scheme}://{parts.netloc}", app_origins) if host else None
     return None
 
 
@@ -96,7 +102,7 @@ class PostgresPasskeyService(AccountSecondSteps):
             challenge = self._take_challenge(connection, session_id, now)
             made = None if challenge is None else _checked(
                 webauthn.verify_registration_response, credential=credential, expected_challenge=challenge,
-                expected_rp_id=site.host, expected_origin=site.origin, require_user_verification=True)
+                expected_rp_id=site.host, expected_origin=site.origins, require_user_verification=True)
             if made is None:
                 return None
             first = not second_step_is_on(connection, account_id)
@@ -194,7 +200,7 @@ class PostgresPasskeyService(AccountSecondSteps):
             """, (_credential_id(credential), account_id)).fetchall()
         used = _checked(
             webauthn.verify_authentication_response, credential=credential, expected_challenge=challenge,
-            expected_rp_id=site.host, expected_origin=site.origin, credential_public_key=bytes(rows[0]["public_key"]),
+            expected_rp_id=site.host, expected_origin=site.origins, credential_public_key=bytes(rows[0]["public_key"]),
             credential_current_sign_count=rows[0]["sign_count"], require_user_verification=True) if rows else None
         if used is None:
             return False

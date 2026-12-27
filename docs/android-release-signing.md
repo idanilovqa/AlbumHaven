@@ -171,7 +171,9 @@ every other field is published unchanged.
    and deletions, so allocated codes stay recorded.
 8. **Server trust.** Set `ALBUM_HAVEN_ANDROID_STABLE_SIGNING_CERT_SHA256` and
    `ALBUM_HAVEN_ANDROID_SANDBOX_SIGNING_CERT_SHA256` on the servers to the same
-   digests, and configure the synchronizer with them.
+   digests, and configure the synchronizer with them. The servers also name these
+   apps in `/.well-known/assetlinks.json`, which Android requires before an app may
+   use the site's passkeys.
 
 ## Promoting
 

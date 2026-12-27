@@ -7,6 +7,7 @@ import hmac
 import logging
 import ipaddress
 import json
+import re
 import threading
 from collections.abc import Mapping
 from datetime import timedelta
@@ -56,6 +57,7 @@ from music_app.services.auth_session_csrf import (
     matches_session_csrf,
 )
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
+from music_app.services.android_artifact_access import PACKAGES, app_origins, signing_certificates
 from music_app.services.auth_tokens import hash_opaque_token, normalize_login_identifier
 from music_app.services.passkeys_postgres import PasskeySite, PostgresPasskeyService, passkey_site
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
@@ -326,7 +328,7 @@ def passkey_site_for(request: Request, config: Mapping[str, object]) -> PasskeyS
         return None
     if _is_direct_loopback_http(request) and request.url.hostname == "localhost":
         return passkey_site(f"http://{request.url.netloc}")
-    return passkey_site(str(config["public_base_url"]))
+    return passkey_site(str(config["public_base_url"]), app_origins())
 
 
 def _reset_request_service(request: Request):
@@ -663,6 +665,30 @@ async def post_login_code(request: Request) -> Response:
     if result.trusted_device is not None:
         _set_cookie(response, _TRUSTED_DEVICE_COOKIE, result.trusted_device, TRUSTED_DEVICE, secure)
     return _start_session(response, result.session, result.username, config, secure)
+
+
+@router.get("/.well-known/assetlinks.json")
+async def get_android_app_links(request: Request) -> Response:
+    """Names the Android apps that may use this site's passkeys, by the certificates that sign them. Android itself reads
+    this, without a session."""
+    config = _policy_config(request)
+    apps = [
+        {
+            "relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+            "target": {
+                "namespace": "android_app", "package_name": package,
+                "sha256_cert_fingerprints": [_fingerprint(digest) for digest in sorted(signing_certificates(channel))],
+            },
+        }
+        for channel, package in PACKAGES.items() if signing_certificates(channel)
+    ]
+    if not apps or passkey_site_for(request, config) is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return JSONResponse(apps, headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _fingerprint(digest: str) -> str:
+    return ":".join(re.findall("..", digest.upper()))
 
 
 @router.post("/login/passkey")

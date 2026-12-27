@@ -501,7 +501,7 @@ def _is_public(method: str, path: str) -> bool:
         return normalized_method in {"GET", "HEAD"}
     if path in _PUBLIC_AUTH_PATHS:
         return normalized_method in {"GET", "HEAD", "POST"}
-    if path in {"/health", "/favicon.ico"}:
+    if path in {"/health", "/favicon.ico", "/.well-known/assetlinks.json"}:
         return normalized_method in _READ_METHODS
     # The copy's worker script, served from the root only so its scope covers the app page; the
     # same file is public under /static/. The sign-in page installs it before anyone signs in.

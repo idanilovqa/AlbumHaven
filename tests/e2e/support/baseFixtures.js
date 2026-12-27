@@ -639,6 +639,7 @@ export const test = base.extend({
   initialArtistTreeFolded: [null, { option: true }],
   // A failing attempt keeps each tab's long main-thread tasks (observeLongTasks). Off wherever time is measured.
   longTaskEvidence: [true, { option: true }],
+  readsCoverBytes: [true, { option: true }],
 
   workerAuthentication: [async ({ browser }, use, workerInfo) => {
     await use(createWorkerAuthentication({
@@ -950,8 +951,8 @@ export const test = base.extend({
     await use(new AppBarActions(new AppBar(page, testInfo)));
   },
 
-  coverLookupActions: async ({ page }, use, testInfo) => {
-    const actions = new CoverLookupActions(new CoverLookup(page, testInfo));
+  coverLookupActions: async ({ page, readsCoverBytes }, use, testInfo) => {
+    const actions = new CoverLookupActions(new CoverLookup(page, testInfo), { readsCoverBytes });
     try {
       await use(actions);
     } finally {

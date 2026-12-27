@@ -540,6 +540,23 @@ def test_a_request_waits_for_one_small_batch_of_a_refresh_and_no_other_batch_sta
     assert (aside[0] - 215 + store.REFRESH_BATCH_MARKS) * seconds_an_album < 0.5
 
 
+@pytest.mark.parametrize("artist, shown", [("Robin Example", "Robin Example & Casey Example"), ("Guest Singer", "Guest Singer")])
+def test_a_listen_of_a_joint_credit_names_the_track_artist_as_the_player_shows_it(artist, shown):
+    # The web player sends the track's artist as the album artist too: only the library's tag tells a guest's track.
+    from contextlib import nullcontext
+
+    from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
+
+    row = {"tag_album_artist": "Robin Example", "artist_credit": [
+        {"name": "Robin Example", "artist_name": "Robin Example", "join_phrase": " & "},
+        {"name": "Casey Example", "artist_name": "Casey Example", "join_phrase": ""}]}
+    connection = SimpleNamespace(execute=lambda _sql, _params: SimpleNamespace(fetchone=lambda: row))
+    sent = with_corrected_listen_names({"ALBUM_HAVEN_APP_DATABASE_URL": "unused"},
+                                       {"path": "01.mp3", "artist": artist, "album_artist": artist}, library_id=7,
+                                       connect=lambda _url: nullcontext(connection))
+    assert sent == {"path": "01.mp3", "artist": shown, "album_artist": "Robin Example & Casey Example"}
+
+
 def test_an_undo_from_log_history_compares_its_albums_after_the_decision_and_survives_a_failed_comparison(monkeypatch):
     from contextlib import contextmanager, nullcontext
 

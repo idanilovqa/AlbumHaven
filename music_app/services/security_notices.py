@@ -12,6 +12,11 @@ class SecurityNoticeKind(str, Enum):
     NEW_DEVICE = "new_device"
     PASSWORD_CHANGED = "password_changed"
     ADMINISTRATOR_CHANGED = "administrator_changed"
+    TWO_STEP_ON = "two_step_on"
+    TWO_STEP_CHANGED = "two_step_changed"
+    TWO_STEP_OFF = "two_step_off"
+    TWO_STEP_RESET = "two_step_reset"
+    RECOVERY_CODE_USED = "recovery_code_used"
 
 
 @dataclass(frozen=True, slots=True)

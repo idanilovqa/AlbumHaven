@@ -23,7 +23,7 @@ from music_app.services.auth_session_csrf import issue_session_csrf, matches_ses
 
 
 _PUBLIC_AUTH_PATHS = frozenset(
-    {"/login", "/forgot-password", "/reset-password", "/accept-invitation"}
+    {"/login", "/login/code", "/forgot-password", "/reset-password", "/accept-invitation"}
 )
 _LOGGER = logging.getLogger(__name__)
 _READ_METHODS = frozenset({"GET", "HEAD"})
@@ -39,6 +39,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/admin/accounts/{account_id}"): "accounts.read",
     ("PATCH", "/admin/accounts/{account_id}"): "accounts.manage",
     ("POST", "/admin/accounts/{account_id}/sessions/revoke"): "accounts.sessions.revoke",
+    ("POST", "/admin/accounts/{account_id}/two-step/reset"): "accounts.authenticator.reset",
     ("POST", "/admin/accounts/{account_id}/welcome"): "accounts.welcome.send",
     ("POST", "/admin/accounts/{account_id}/password-reset"): "accounts.password_reset.send",
     ("POST", "/admin/accounts/{account_id}/invitation/copy"): "accounts.invitation.copy",
@@ -57,7 +58,12 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/account/appearance"): "account.self.appearance.write",
     ("GET", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.read",
     ("PUT", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.update",
+    ("GET", "/account/confirm-identity"): "account.self.identity.confirm",
     ("POST", "/account/confirm-identity"): "account.self.identity.confirm",
+    ("POST", "/account/authenticator/begin"): "account.self.authenticator.replace",
+    ("POST", "/account/authenticator/finish"): "account.self.authenticator.replace",
+    ("POST", "/account/authenticator/turn-off"): "account.self.authenticator.replace",
+    ("POST", "/account/recovery-codes"): "account.self.recovery_codes.rotate",
     ("POST", "/account/password"): "account.self.password.change",
     ("POST", "/account/password-suggestion/dismiss"): "account.self.password_suggestion.dismiss",
     ("POST", "/account/sessions/end"): "account.self.sessions.revoke",

@@ -2140,3 +2140,108 @@ def test_a_sign_in_shows_the_browsers_device_mark_and_leaves_a_new_one(auth_asgi
     cookie = next(value for value in _set_cookies(headers) if value.startswith(KNOWN_DEVICE_COOKIE + "="))
     assert known_device_mark("rendref", app.state.auth_policy_config) in cookie
     assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=31536000"))
+
+
+class FakeTwoStep:
+    def __init__(self, result=None):
+        self.result = result
+        self.calls = []
+
+    def complete(self, pending_token, code, **kwargs):
+        self.calls.append((pending_token, code, kwargs))
+        return self.result
+
+
+PENDING_COOKIE = "__Host-album_haven_sign_in"
+TRUSTED_COOKIE = "__Host-album_haven_trusted_device"
+
+
+def _post_code(app, *, cookie=f"{CSRF_COOKIE}={CSRF}; {PENDING_COOKIE}=waiting", origin="https://music.test", **fields):
+    return _request(app, "POST", path="/login/code",
+                    form={"code": "481 920", "csrf_token": CSRF, "return_to": "/albums?view=all", **fields},
+                    headers={"origin": origin, "cookie": cookie})
+
+
+@pytest.mark.parametrize("json_reply", [True, False])
+def test_a_correct_password_with_two_step_sign_in_opens_the_code_page_and_no_session(auth_asgi, json_reply):
+    app, _, login = _app(auth_asgi)
+    login.authenticate = lambda **kwargs: login.calls.append(kwargs) or LoginResult(
+        LoginOutcome.CODE_NEEDED, pending_token="waiting-token")
+    headers = _valid_headers(cookie=f"{CSRF_COOKIE}={CSRF}; {TRUSTED_COOKIE}=trusted")
+    if json_reply:
+        headers["accept"] = "application/json"
+
+    status, reply, body = _request(app, "POST", form={**_valid_form(), "return_to": "/albums?view=all"}, headers=headers)
+
+    address = json.loads(body)["redirect"] if json_reply else dict(reply)["location"]
+    assert status == (200 if json_reply else 303)
+    assert address == "/login?step=code&return_to=%2Falbums%3Fview%3Dall"
+    assert login.calls[0]["trusted_device"] == "trusted"
+    (cookie,) = _set_cookies(reply)
+    assert cookie.startswith(f"{PENDING_COOKIE}=waiting-token;")
+    assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=300"))
+
+
+def test_the_code_page_is_shown_only_to_a_browser_that_gave_a_correct_password(auth_asgi):
+    app, _, _ = _app(auth_asgi)
+    shown = {}
+    for name, cookie, query in (("waiting", f"{PENDING_COOKIE}=waiting", "step=code&wrong=1"),
+                                ("recovery", f"{PENDING_COOKIE}=waiting", "step=code&recovery=1"),
+                                ("stranger", "", "step=code")):
+        app.state.auth_preauth_service = FakePreAuth()
+        _status, _headers, body = _request(app, "GET", query=query, headers={"cookie": cookie})
+        shown[name] = body.decode()
+
+    assert "Enter your code" in shown["waiting"] and 'action="/login/code"' in shown["waiting"]
+    assert "Enter a recovery code" in shown["recovery"] and 'name="recovery" value="1"' in shown["recovery"]
+    assert 'action="/login"' in shown["stranger"] and "Enter your code" not in shown["stranger"]
+
+
+def test_an_accepted_code_starts_the_session_and_can_remember_the_browser(auth_asgi):
+    from datetime import datetime, timedelta, timezone
+    from music_app.services.two_step_sign_in_postgres import SecondStepOutcome, SecondStepResult
+
+    app, _, _ = _app(auth_asgi)
+    now = datetime.now(timezone.utc)
+    two_step = app.state.two_step_service = FakeTwoStep(SecondStepResult(
+        SecondStepOutcome.SUCCESS, "rendref",
+        IssuedBrowserSession(SESSION, 8, 41, now, now + timedelta(days=1), now + timedelta(days=7)), "remembered"))
+
+    status, headers, _body = _post_code(app, remember="1")
+
+    assert status == 303 and dict(headers)["location"] == "/albums?view=all"
+    pending, code, options = two_step.calls[0]
+    assert (pending, code, options["remember"]) == ("waiting", "481 920", True)
+    cookies = {value.split("=", 1)[0]: value for value in _set_cookies(headers)}
+    assert f"{SESSION_COOKIE}={SESSION};" in cookies[SESSION_COOKIE] and "Max-Age=604800" in cookies[SESSION_COOKIE]
+    assert "=remembered;" in cookies[TRUSTED_COOKIE] and "Max-Age=2592000" in cookies[TRUSTED_COOKIE]
+    assert "HttpOnly" in cookies[TRUSTED_COOKIE] and "Secure" in cookies[TRUSTED_COOKIE]
+    assert "Max-Age=0" in cookies[PENDING_COOKIE]
+
+
+@pytest.mark.parametrize(("outcome", "address"), [
+    ("WRONG_CODE", "/login?step=code&return_to=%2Falbums%3Fview%3Dall&wrong=1"),
+    ("ENDED", "/login?expired=1&return_to=%2Falbums%3Fview%3Dall"),
+])
+def test_a_refused_code_starts_no_session(auth_asgi, outcome, address):
+    from music_app.services.two_step_sign_in_postgres import SecondStepOutcome, SecondStepResult
+
+    app, _, _ = _app(auth_asgi)
+    app.state.two_step_service = FakeTwoStep(SecondStepResult(SecondStepOutcome[outcome]))
+
+    status, headers, _body = _post_code(app)
+
+    assert status == 303 and dict(headers)["location"] == address
+    assert not any(value.startswith((SESSION_COOKIE, TRUSTED_COOKIE)) for value in _set_cookies(headers))
+
+
+def test_a_code_from_another_site_or_with_a_used_page_token_is_never_checked(auth_asgi):
+    app, preauth, _ = _app(auth_asgi)
+    two_step = app.state.two_step_service = FakeTwoStep()
+
+    assert _post_code(app, origin="https://elsewhere.test")[0] == 400
+    preauth.consume_result = False
+    status, headers, _body = _post_code(app)
+
+    assert status == 303 and "expired=1" in dict(headers)["location"]
+    assert two_step.calls == []

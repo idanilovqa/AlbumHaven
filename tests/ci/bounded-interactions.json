@@ -124,6 +124,39 @@
   ],
   "interactions": [
     {
+      "id": "js:account.js#saveRecoveryCodes",
+      "action": "Copy, download or print the recovery codes",
+      "entrypoints": [
+        "js:music_app/static/js/account.js#saveRecoveryCodes:event:click",
+        "js:music_app/static/js/account.js#saveRecoveryCodes:event:load"
+      ],
+      "owners": [
+        "music_app/static/js/account.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:account.js#bindTwoStep",
+      "action": "Change two-step sign-in",
+      "entrypoints": [
+        "js:music_app/static/js/account.js#bindTwoStep:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/account.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
       "id": "js:account.js#mount",
       "action": "click/input/submit listeners installed by mount",
       "entrypoints": [
@@ -12111,6 +12144,86 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/account_asgi.py#get_confirm_identity",
+      "action": "Say whether confirming asks for a code",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#get_confirm_identity:route:GET /account/confirm-identity"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_begin_authenticator",
+      "action": "Show the key for an authenticator app",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_begin_authenticator:route:POST /account/authenticator/begin"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_finish_authenticator",
+      "action": "Turn on two-step sign-in with a code",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_finish_authenticator:route:POST /account/authenticator/finish"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_turn_off_authenticator",
+      "action": "Turn off two-step sign-in",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_turn_off_authenticator:route:POST /account/authenticator/turn-off"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/account_asgi.py#post_recovery_codes",
+      "action": "Make new recovery codes for the signed-in person",
+      "entrypoints": [
+        "py:music_app/routes/account_asgi.py#post_recovery_codes:route:POST /account/recovery-codes"
+      ],
+      "owners": [
+        "music_app/routes/account_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#resend_managed_account_welcome",
       "action": "Serve POST /admin/accounts/{account_id}/welcome",
       "entrypoints": [
@@ -12162,6 +12275,22 @@
       "action": "Serve POST /admin/accounts/{account_id}/sessions/revoke",
       "entrypoints": [
         "py:music_app/routes/admin_asgi.py#revoke_managed_account_sessions:route:POST /admin/accounts/{account_id}/sessions/revoke"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#reset_managed_account_two_step",
+      "action": "Take two-step sign-in off an account",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#reset_managed_account_two_step:route:POST /admin/accounts/{account_id}/two-step/reset"
       ],
       "owners": [
         "music_app/routes/admin_asgi.py"
@@ -15596,6 +15725,22 @@
       "action": "Serve POST /login",
       "entrypoints": [
         "py:music_app/routes/auth_asgi.py#post_login:route:POST /login"
+      ],
+      "owners": [
+        "music_app/routes/auth_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/auth_asgi.py#post_login_code",
+      "action": "Check the code of a sign-in that waits for one",
+      "entrypoints": [
+        "py:music_app/routes/auth_asgi.py#post_login_code:route:POST /login/code"
       ],
       "owners": [
         "music_app/routes/auth_asgi.py"

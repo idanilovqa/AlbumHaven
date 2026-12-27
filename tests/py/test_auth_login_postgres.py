@@ -54,7 +54,7 @@ def login():
     module = import_module(MODULE)
     assert callable(module.PostgresLoginAuthService)
     assert callable(module.LoginResult)
-    assert set(module.LoginOutcome.__members__) == {"SUCCESS", "INVALID", "THROTTLED"}
+    assert set(module.LoginOutcome.__members__) == {"SUCCESS", "INVALID", "THROTTLED", "CODE_NEEDED"}
     return module
 
 

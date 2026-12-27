@@ -39,6 +39,12 @@ def known_device_mark(username: str, config: Mapping[str, object]) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+def attempts_name(username: str, known_device: bool) -> str:
+    """Whose wrong passwords and codes are counted together: guesses from elsewhere never lock a person out of a browser
+    they already signed in with. No username holds the separator."""
+    return f"{username}|known-device" if known_device else username
+
+
 def is_known_device(mark: object, username: str, config: Mapping[str, object]) -> bool:
     if not isinstance(mark, str) or not mark.isascii():
         return False

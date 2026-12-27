@@ -171,6 +171,28 @@ _SECURITY_NOTICES = {
         "Administrator permissions changed in Album Haven", "The administrator permissions of {detail} were changed.",
         "change your password and check Users & access.",
     ),
+    SecurityNoticeKind.TWO_STEP_ON: (
+        "Two-step sign-in is on in Album Haven", "Two-step sign-in was turned on for your account on this device: {detail}.",
+        "reset your password from the sign-in page and ask an administrator to reset two-step sign-in.",
+    ),
+    SecurityNoticeKind.TWO_STEP_CHANGED: (
+        "Two-step sign-in was changed in Album Haven",
+        "The authenticator app or the recovery codes of your account were replaced on this device: {detail}.",
+        "reset your password from the sign-in page and ask an administrator to reset two-step sign-in.",
+    ),
+    SecurityNoticeKind.TWO_STEP_OFF: (
+        "Two-step sign-in is off in Album Haven", "Two-step sign-in was turned off for your account on this device: {detail}.",
+        "reset your password from the sign-in page now, then turn two-step sign-in on again in My account.",
+    ),
+    SecurityNoticeKind.TWO_STEP_RESET: (
+        "Two-step sign-in was reset in Album Haven",
+        "Two-step sign-in was removed from your account by {detail}. Your password alone signs you in until you set it up again.",
+        "reset your password from the sign-in page now.",
+    ),
+    SecurityNoticeKind.RECOVERY_CODE_USED: (
+        "A recovery code was used in Album Haven", "One of your recovery codes was used to sign in on this device: {detail}.",
+        "change your password, then replace the authenticator app and the recovery codes in My account.",
+    ),
 }
 
 

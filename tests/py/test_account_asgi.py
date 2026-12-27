@@ -61,6 +61,7 @@ def _app(*, is_bootstrap_owner=False, password_min=8):
     app = FastAPI()
     service = Service()
     app.state.profile_password_service = service
+    app.state.two_step_service = TwoStep()
     app.state.runtime_asset_version = "account-runtime-digest"
     app.state.auth_policy_config = {
         "hmac": {"secret": "s" * 48, "key_version": 1},
@@ -375,3 +376,90 @@ def test_a_signed_in_person_confirms_it_is_them_with_their_own_password(outcome,
     assert (calls[0]["account_id"], calls[0]["session_id"], calls[0]["password"]) == (41, 11, "fixture password")
     assert run_asgi_request(app, "POST", "/account/confirm-identity", json_body={"password": 1})[0] == 400
     assert len(calls) == 1
+
+
+class TwoStep:
+    def __init__(self, overview=None, change=None):
+        from music_app.services.two_step_sign_in_postgres import TwoStepOverview
+        self.shown = overview or TwoStepOverview(False)
+        self.change = change
+        self.calls = []
+
+    def overview(self, account_id):
+        return self.shown
+
+    def begin_setup(self, **fields):
+        self.calls.append(fields)
+        return "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+    def finish_setup(self, **fields):
+        self.calls.append(fields)
+        if isinstance(self.change, Exception):
+            raise self.change
+        return self.change
+
+
+@pytest.mark.parametrize(("overview", "shown", "absent"), [
+    ((False,), [], ["Two-step sign-in"]),
+    ((True,), ["Two-step sign-in", "Set up"], ["Turn off", "Recovery codes"]),
+    ((True, NOW, 8), ["Added Aug 31, 2026", "Replace", "Turn off", "8 of 10 left"], ["Set up"]),
+    ((False, NOW, 8), ["Turn off"], []),
+])
+def test_the_account_page_offers_two_step_sign_in_when_the_server_can_keep_its_key(overview, shown, absent):
+    from music_app.services.two_step_sign_in_postgres import TwoStepOverview
+
+    app, _service = _app()
+    app.state.two_step_service = TwoStep(TwoStepOverview(*overview))
+
+    status, _headers, body = _request(app, "GET", "/account", session=_session())
+
+    assert status == 200
+    assert all(text in body for text in shown) and not any(text in body for text in absent)
+
+
+def test_setting_up_shows_a_picture_and_its_key_that_nothing_keeps():
+    app, _service = _app()
+    app.state.two_step_service = TwoStep()
+
+    status, headers, body = _request(app, "POST", "/account/authenticator/begin", session=_session())
+
+    answer = json.loads(body)
+    assert status == 200 and headers["cache-control"] == "no-store"
+    assert answer["key"].startswith("JBSW") and answer["picture"].startswith("data:image/svg+xml")
+
+
+def _finish(app, body):
+    return run_asgi_request(app, "POST", "/account/authenticator/finish", body=json.dumps(body).encode(),
+                            headers={"content-type": "application/json", "origin": "https://music.test",
+                                     "cookie": f"__Host-album_haven_session={_session()}"})
+
+
+def test_turning_it_on_gives_the_browser_its_new_session_and_the_codes_once():
+    from datetime import timedelta
+    from music_app.services.two_step_sign_in_postgres import FactorChange
+
+    app, _service = _app()
+    renewed = issue_opaque_token().raw
+    two_step = app.state.two_step_service = TwoStep(change=FactorChange(
+        renewed, datetime.now(timezone.utc) + timedelta(hours=1), ["ABCD-EFGH"]))
+
+    status, headers, body = _finish(app, {"code": "481920"})
+
+    assert status == 200 and json.loads(body) == {"recovery_codes": ["ABCD-EFGH"]}
+    assert two_step.calls[0]["code"] == "481920" and two_step.calls[0]["session_id"] == 11
+    # The token readable by the page belongs to the renewed session; that session's own cookie is beside it.
+    from music_app.services.auth_session_csrf import matches_session_csrf
+    token = re.search(r"__Host-album_haven_csrf=([^;]+)", headers["set-cookie"]).group(1)
+    assert matches_session_csrf(renewed, token, app.state.auth_policy_config)
+
+
+def test_a_wrong_code_or_a_missing_confirmation_changes_nothing():
+    from music_app.services.identity_confirmation import IdentityConfirmationRequired
+
+    app, _service = _app()
+    app.state.two_step_service = TwoStep(change=None)
+    assert _finish(app, {"code": "000000"})[0] == 400
+    assert _finish(app, {"code": "000000", "more": 1})[0] == 400
+    app.state.two_step_service = TwoStep(change=IdentityConfirmationRequired("again"))
+    status, _headers, body = _finish(app, {"code": "481920"})
+    assert status == 403 and json.loads(body)["confirm_identity"] is True

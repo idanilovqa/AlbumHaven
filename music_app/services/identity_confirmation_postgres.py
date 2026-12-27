@@ -18,6 +18,8 @@ from music_app.services.auth_audit_postgres import (
 from music_app.services.auth_passwords import PasswordVerification, verify_password
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
 from music_app.services.postgres_connections import leased_connection as _leased_connection
+from music_app.services.stored_secrets import SecretBox
+from music_app.services.two_step_sign_in_postgres import SECRETS_PURPOSE, accept_app_code, second_step_is_on
 
 
 _REQUEST_REFERENCE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -26,6 +28,7 @@ _REQUEST_REFERENCE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 class IdentityConfirmationOutcome(str, Enum):
     SUCCESS = "success"
     INVALID = "invalid"
+    CODE_INVALID = "code_invalid"
     STALE = "stale"
 
 
@@ -69,6 +72,7 @@ class PostgresIdentityConfirmationService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._verifier = verifier
         self._audit = audit_repository
+        self._box = SecretBox(payload, SECRETS_PURPOSE)
         self._attempts = attempt_guard if attempt_guard is not None else PostgresCredentialAttempts(
             payload, connect=self._connect, clock=self._clock)
         self._semaphore = verification_semaphore or shared_verification_capacity(payload)
@@ -79,6 +83,7 @@ class PostgresIdentityConfirmationService:
         account_id: object,
         session_id: object,
         password: object,
+        code: object = None,
         request_ref: object,
     ) -> IdentityConfirmationOutcome:
         account = _positive_id(account_id)
@@ -90,7 +95,7 @@ class PostgresIdentityConfirmationService:
         snapshot = self._snapshot(account)
         if snapshot is None:
             return IdentityConfirmationOutcome.STALE
-        reservation = self._attempts.reserve(snapshot.username)
+        reservation = self._attempts.reserve(snapshot.username, known_device=True)
         if reservation is None:
             return IdentityConfirmationOutcome.INVALID
         if not self._semaphore.acquire(blocking=False):
@@ -103,14 +108,15 @@ class PostgresIdentityConfirmationService:
                     stored_policy_version=snapshot.hash_policy_version,
                     argon2=self._argon2, current_policy_version=self._policy_version,
                 )
+                password_accepted = isinstance(verification, PasswordVerification) and bool(verification.valid)
+                accepted = password_accepted and self._code_accepted(account, code)
             except BaseException:
                 self._attempts.finalize(reservation, successful=False)
                 raise
-            self._attempts.finalize(reservation,
-                successful=isinstance(verification, PasswordVerification) and bool(verification.valid))
+            self._attempts.finalize(reservation, successful=accepted)
         finally:
             self._semaphore.release()
-        if not isinstance(verification, PasswordVerification) or not verification.valid:
+        if not accepted:
             with self._operation() as connection:
                 self._append_audit(
                     connection,
@@ -120,7 +126,7 @@ class PostgresIdentityConfirmationService:
                     request_ref=reference,
                     occurred_at=now,
                 )
-            return IdentityConfirmationOutcome.INVALID
+            return IdentityConfirmationOutcome.CODE_INVALID if password_accepted else IdentityConfirmationOutcome.INVALID
         try:
             with self._operation() as connection:
                 locked = connection.execute(
@@ -176,6 +182,15 @@ class PostgresIdentityConfirmationService:
             return IdentityConfirmationOutcome.SUCCESS
         except Exception:
             raise RuntimeError("Identity confirmation persistence failed.") from None
+
+    def code_needed(self, account_id: int) -> bool:
+        with self._operation() as connection:
+            return second_step_is_on(connection, account_id)
+
+    def _code_accepted(self, account_id: int, code: object) -> bool:
+        with self._operation() as connection:
+            return not second_step_is_on(connection, account_id) or accept_app_code(
+                connection, self._box, account_id, code, _aware_utc(self._clock()))
 
     def _snapshot(self, account_id: int) -> _Snapshot | None:
         with self._operation() as connection:

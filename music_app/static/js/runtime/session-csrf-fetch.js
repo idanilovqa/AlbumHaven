@@ -41,29 +41,38 @@
     }
   };
 
-  // The password goes to the server once, from this dialog; nothing keeps it. False when the person cancels.
-  const confirmIdentity = () => {
-    if (typeof showAppFormDialog !== 'function') return Promise.resolve(false);
+  // The password and the code go to the server once, from this dialog; nothing keeps them. False when the person cancels.
+  const confirmIdentity = async () => {
+    if (typeof showAppFormDialog !== 'function') return false;
+    const needs = await window.fetch('/account/confirm-identity')
+      .then((response) => (response.ok ? response.json() : null)).catch(() => null);
+    const codeField = needs?.code_needed
+      ? '<label class="identity-confirmation-field"><span>Code from your authenticator app</span>'
+        + '<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required></label>' : '';
+    let confirmOnEnter;
     return showAppFormDialog({
       title: 'Confirm it\u2019s you',
       description: 'This change asks for your password when you last confirmed over 10 minutes ago.',
       contentHtml: '<label class="identity-confirmation-field"><span>Current password</span>'
-        + '<input type="password" name="password" autocomplete="current-password" required></label>',
+        + '<input type="password" name="password" autocomplete="current-password" required></label>' + codeField,
       submitLabel: 'Confirm',
       onMount(content) {
-        content.querySelector('input').addEventListener('keydown', (event) => {
+        content.addEventListener('keydown', confirmOnEnter = (event) => {
           if (event.key !== 'Enter') return;
           event.preventDefault();
           document.getElementById('app-form-submit').click();
         });
       },
+      onClose(content) { content.removeEventListener('keydown', confirmOnEnter); },
       async onSubmit(content) {
-        const password = content.querySelector('input').value;
+        const password = content.querySelector('[name="password"]').value;
+        const code = content.querySelector('[name="code"]')?.value.trim();
         if (!password) throw new Error('Enter your current password.');
+        if (code === '') throw new Error('Type the 6-digit code the app shows.');
         const response = await window.fetch('/account/confirm-identity', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password }),
+          body: JSON.stringify(code ? { password, code } : { password }),
         });
         if (response.ok) return true;
         const refused = await response.json().catch(() => null);

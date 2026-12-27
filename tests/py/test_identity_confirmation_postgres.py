@@ -95,7 +95,7 @@ def _service(connection, audit, *, valid=True):
         clock=lambda: NOW,
         verifier=lambda *_args, **_kwargs: PasswordVerification(valid, False),
         audit_repository=audit,
-        attempt_guard=SimpleNamespace(reserve=lambda _username: object(),
+        attempt_guard=SimpleNamespace(reserve=lambda _username, **_known: object(),
             finalize=lambda _reservation, **_kwargs: None),
     )
 

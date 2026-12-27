@@ -195,3 +195,11 @@ body {
     transition: none;
   }
 }
+
+.login-step-title { margin: 0 0 8px; font-size: 24px; text-align: center; }
+.login-step-text { margin: 0 0 26px; color: var(--login-muted); font-size: 15px; line-height: 1.5; text-align: center; }
+.login-field input.login-code { text-align: center; font-size: 26px; letter-spacing: 0.22em; font-variant-numeric: tabular-nums; }
+.login-remember { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0 0 14px; color: #d5deea; font-size: 14px; }
+.login-remember input { width: 18px; height: 18px; accent-color: var(--login-green); }
+.login-other { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px; margin-top: 20px; }
+.login-other a { color: #89bdf2; font-size: 13px; text-decoration: none; }

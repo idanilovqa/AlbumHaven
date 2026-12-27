@@ -220,7 +220,7 @@ class PostgresProfilePasswordService:
         snapshot = self._load_snapshot(account_id)
         if snapshot is None:
             return ProfilePasswordOutcome.STALE
-        reservation = self._attempts.reserve(snapshot.username)
+        reservation = self._attempts.reserve(snapshot.username, known_device=True)
         if reservation is None:
             return ProfilePasswordOutcome.CURRENT_PASSWORD_INVALID
         if not self._semaphore.acquire(blocking=False):

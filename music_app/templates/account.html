@@ -94,6 +94,42 @@
         </form>
       </section>
 
+      {% if two_step.available or two_step.added_at %}
+      <section class="account-section" aria-labelledby="two-step-title" data-two-step>
+        <h2 id="two-step-title">Two-step sign-in</h2>
+        <p>{% if two_step.added_at %}Signing in needs your password and a code.{% else %}Add a second step, so a stolen password is not enough to sign in.{% endif %}</p>
+        <div class="sessions">
+          <article class="session">
+            <div>
+              <strong>Authenticator app</strong>
+              <span>{% if two_step.added_at %}Added {{ two_step.added_at.strftime("%b %d, %Y") }}{% else %}Microsoft Authenticator, Google Authenticator or any other app that makes 6-digit codes{% endif %}</span>
+            </div>
+            <div class="two-step-actions">
+              {% if two_step.added_at %}
+              <span class="session-pill">On</span>
+              {{ ui_button('Replace', size='small', aria_label='Replace the authenticator app', attributes={'data-two-step-action': 'set-up'}) }}
+              {{ ui_button('Turn off', size='small', aria_label='Turn off the authenticator app', attributes={'data-two-step-action': 'turn-off'}) }}
+              {% else %}
+              {{ ui_button('Set up', variant='primary', size='small', aria_label='Set up an authenticator app', attributes={'data-two-step-action': 'set-up'}) }}
+              {% endif %}
+            </div>
+          </article>
+          {% if two_step.added_at %}
+          <article class="session">
+            <div>
+              <strong>Recovery codes</strong>
+              <span>{{ two_step.recovery_codes_left }} of 10 left. Each works once.</span>
+            </div>
+            <div class="two-step-actions">
+              {{ ui_button('Get new codes', size='small', attributes={'data-two-step-action': 'new-codes'}) }}
+            </div>
+          </article>
+          {% endif %}
+        </div>
+        {{ on_page_alert('', severity='error', hidden=true, class_name='account-notice', attributes={'data-two-step-error': ''}) }}
+      </section>
+      {% endif %}
+
       <section class="account-section" id="active-sessions" aria-labelledby="sessions-title">
         <h2 id="sessions-title">Active sessions</h2>
         <p>Devices currently signed in to your account.</p>

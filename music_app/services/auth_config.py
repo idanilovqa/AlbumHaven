@@ -355,6 +355,7 @@ def build_auth_config(env: Mapping[str, str]) -> dict[str, Any]:
     )
 
     return AuthConfig({
+        "ALBUM_HAVEN_SECRETS_KEY": str(env.get("ALBUM_HAVEN_SECRETS_KEY") or "").strip(),
         "bootstrap_username_display": username,
         "bootstrap_username_normalized": "rendref",
         "bootstrap_email_normalized": email,

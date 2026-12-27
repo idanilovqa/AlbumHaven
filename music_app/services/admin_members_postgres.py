@@ -30,6 +30,7 @@ class AdminMemberSummary:
     account_status: str
     invitation_delivery_status: str | None
     access_assignment: Mapping[str, object] | None = None
+    two_step_on: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +95,8 @@ class PostgresAdminMembersService:
                              as capability_keys,
                            welcome.delivery_status as welcome_status,
                            (credential.account_id is not null) as has_credential,
+                           exists (select 1 from app.auth_totp_factors factor
+                                   where factor.account_id = account.id and factor.state = 'active') as two_step_on,
                            invitation_delivery.delivery_status
                              as invitation_delivery_status,
                            coalesce(session.active_session_count, 0)
@@ -212,6 +215,7 @@ def _member(value: object) -> AdminMemberSummary:
         active_session_count=active_count,
         last_active_at=_optional_datetime(row.get("last_active_at")),
         has_credential=has_credential,
+        two_step_on=row.get("two_step_on") is True,
         account_status=_account_status(
             is_active=is_active, has_credential=has_credential
         ),

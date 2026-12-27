@@ -35,6 +35,8 @@ class LoginAuditReason(str, Enum):
     BUCKET_BLOCKED = "bucket_blocked"
     VERIFICATION_CAPACITY = "verification_capacity"
     CREDENTIAL_RACE = "credential_race"
+    PASSWORD_VERIFIED = "password_verified"
+    CODE_MISMATCH = "code_mismatch"
 
 
 class RecoveryAuditReason(str, Enum):
@@ -53,6 +55,11 @@ class CredentialAuditReason(str, Enum):
     IDENTITY_CONFIRMATION_INVALID = "identity_confirmation_invalid"
     BREAK_GLASS_RESET = "break_glass_reset"
     SESSION_ENDED = "session_ended"
+    TWO_STEP_ON = "two_step_on"
+    TWO_STEP_CHANGED = "two_step_changed"
+    TWO_STEP_OFF = "two_step_off"
+    TWO_STEP_RESET = "two_step_reset"
+    RECOVERY_CODES_REPLACED = "recovery_codes_replaced"
 
 
 class InvitationAuditReason(str, Enum):
@@ -63,13 +70,14 @@ class InvitationAuditReason(str, Enum):
 
 
 _LOGIN_REASON_MATRIX = {
-    SecurityAuditOutcome.SUCCESS: frozenset({LoginAuditReason.VERIFIED}),
+    SecurityAuditOutcome.SUCCESS: frozenset({LoginAuditReason.VERIFIED, LoginAuditReason.PASSWORD_VERIFIED}),
     SecurityAuditOutcome.INVALID: frozenset(
         {
             LoginAuditReason.CREDENTIAL_MISMATCH,
             LoginAuditReason.ACCOUNT_INELIGIBLE,
             LoginAuditReason.CANDIDATE_INVALID,
             LoginAuditReason.CREDENTIAL_RACE,
+            LoginAuditReason.CODE_MISMATCH,
         }
     ),
     SecurityAuditOutcome.THROTTLED: frozenset(
@@ -96,6 +104,11 @@ _CREDENTIAL_REASON_MATRIX = {
             CredentialAuditReason.IDENTITY_CONFIRMED,
             CredentialAuditReason.BREAK_GLASS_RESET,
             CredentialAuditReason.SESSION_ENDED,
+            CredentialAuditReason.TWO_STEP_ON,
+            CredentialAuditReason.TWO_STEP_CHANGED,
+            CredentialAuditReason.TWO_STEP_OFF,
+            CredentialAuditReason.TWO_STEP_RESET,
+            CredentialAuditReason.RECOVERY_CODES_REPLACED,
         }
     ),
     SecurityAuditOutcome.INVALID: frozenset(

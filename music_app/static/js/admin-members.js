@@ -523,13 +523,17 @@
         }
         return;
       }
-      if (action !== 'revoke' || !window.confirm('Revoke every active session for this user?')) return;
+      const [question, endpoint] = {
+        revoke: ['Revoke every active session for this user?', 'sessions/revoke'],
+        'reset-two-step': ['Reset two-step sign-in for this user? They are signed out everywhere, and their password alone signs them in until they set it up again.', 'two-step/reset'],
+      }[action] || [];
+      if (!endpoint || !window.confirm(question)) return;
       const data = new FormData(form);
       const accountId = String(data.get('account_id') || '');
       setBusy(true);
       try {
         await requestJson(
-          `/admin/accounts/${encodeURIComponent(accountId)}/sessions/revoke`,
+          `/admin/accounts/${encodeURIComponent(accountId)}/${endpoint}`,
           'POST',
           { confirmed: true },
           String(data.get('csrf_token') || ''),

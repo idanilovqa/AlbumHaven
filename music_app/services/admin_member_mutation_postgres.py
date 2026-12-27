@@ -19,6 +19,7 @@ from music_app.services.capability_assignments import (
     store_assignment,
 )
 from music_app.services.identity_confirmation import IdentityConfirmationRequired, confirmation_is_recent
+from music_app.services.second_step_reset import reset_second_step
 from music_app.services.security_notices import queue_administrator_notice
 
 
@@ -333,6 +334,21 @@ class PostgresAdminMemberMutationService:
             raise
         except Exception:
             raise RuntimeError("Session revocation persistence failed.") from None
+
+    def reset_two_step(
+        self, *, actor_account_id: int, actor_session_id: object, library_id: int, target_account_id: int, request_ref: str,
+    ) -> None:
+        """For someone who lost the phone and the recovery codes. Their password alone signs them in until they set
+        two-step sign-in up again."""
+        with self._operation() as connection:
+            self._lock_authority_and_target(
+                connection, actor_account_id=actor_account_id, library_id=library_id, target_account_id=target_account_id)
+            now = lock_current_actor_session(
+                connection, actor_account_id=actor_account_id, actor_session_id=actor_session_id, clock=self._clock,
+                require_recent_auth=True)
+            reset_second_step(
+                connection, target_account_id, by="an administrator", actor_account_id=actor_account_id,
+                request_ref=request_ref, now=now)
 
     def _recent_now(self, authenticated_at: object) -> datetime:
         now = _aware_utc(self._clock())

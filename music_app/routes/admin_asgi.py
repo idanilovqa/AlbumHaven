@@ -110,6 +110,7 @@ _ADMIN_ACTIONS = (
     "accounts.membership.manage",
     "accounts.capabilities.manage",
     "accounts.sessions.revoke",
+    "accounts.authenticator.reset",
     "accounts.welcome.send",
     "accounts.password_reset.send",
     "accounts.invitation.copy",
@@ -427,6 +428,34 @@ async def update_managed_account(request: Request, account_id: int) -> Response:
     except Exception:
         return JSONResponse({"detail": "Account update is temporarily unavailable."}, status_code=503)
     return JSONResponse({"updated": True, **(saved if isinstance(saved, dict) else {})})
+
+
+@router.post("/admin/accounts/{account_id}/two-step/reset")
+async def reset_managed_account_two_step(request: Request, account_id: int) -> Response:
+    payload = await _confirmed_payload(request)
+    actor = request.state.current_actor
+    if payload is None or payload["confirmed"] is not True:
+        return JSONResponse({"detail": "The request was invalid."}, status_code=400)
+    if actor.account_id is None or actor.current_library_id is None:
+        return JSONResponse({"detail": "Action not permitted."}, status_code=403)
+    try:
+        await run_in_threadpool(
+            _mutation_service(request).reset_two_step,
+            actor_account_id=actor.account_id,
+            actor_session_id=actor.session_id,
+            library_id=actor.current_library_id,
+            target_account_id=account_id,
+            request_ref=uuid4().hex,
+        )
+    except IdentityConfirmationRequired:
+        return confirmation_required()
+    except RecentAuthenticationRequired:
+        return JSONResponse({"detail": "Session expired. Sign in again."}, status_code=401)
+    except PermissionError:
+        return JSONResponse({"detail": "Action not permitted."}, status_code=403)
+    except Exception:
+        return JSONResponse({"detail": "This is temporarily unavailable."}, status_code=503)
+    return JSONResponse({"reset": True})
 
 
 @router.post("/admin/accounts/{account_id}/sessions/revoke")

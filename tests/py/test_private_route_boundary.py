@@ -46,6 +46,7 @@ def test_private_routes_have_explicit_action_classification():
             if path in {
                 "/health",
                 "/login",
+                "/login/code",
                 "/forgot-password",
                 "/reset-password",
                 "/accept-invitation",
@@ -109,6 +110,9 @@ def test_private_routes_have_explicit_action_classification():
         ("GET", "/account", "account.self.read"),
         ("POST", "/account/password", "account.self.password.change"),
         ("POST", "/account/confirm-identity", "account.self.identity.confirm"),
+        ("POST", "/account/authenticator/finish", "account.self.authenticator.replace"),
+        ("POST", "/account/recovery-codes", "account.self.recovery_codes.rotate"),
+        ("POST", "/admin/accounts/{account_id}/two-step/reset", "accounts.authenticator.reset"),
         ("POST", "/account/sessions/end", "account.self.sessions.revoke"),
         ("POST", "/admin/accounts/{account_id}/welcome", "accounts.welcome.send"),
         ("POST", "/admin/accounts/{account_id}/password-reset", "accounts.password_reset.send"),

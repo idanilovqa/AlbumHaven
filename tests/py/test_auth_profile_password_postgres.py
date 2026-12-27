@@ -126,7 +126,7 @@ def _service(connection, audit, *, current_valid=True, password_hasher=None):
         or (lambda *_args, **_kwargs: PasswordCredential("$argon2id$new", 4)),
         breached_checker=lambda _password: False,
         audit_repository=audit,
-        attempt_guard=SimpleNamespace(reserve=lambda _username: object(),
+        attempt_guard=SimpleNamespace(reserve=lambda _username, **_known: object(),
             finalize=lambda _reservation, **_kwargs: None),
     )
 

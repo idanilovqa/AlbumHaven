@@ -124,13 +124,17 @@ class MusicBrainzCorrectionService:
                 if shown else {}}
 
     def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset()) -> dict[str, object]:
-        """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
-        ``collapsed`` (waiting for approval first), and the settings and Write to files count once."""
-        sections, write_count = {}, 0
+        """The one-page Edits Queue as it opens: both sections' kinds with their counts (waiting for approval
+        first), the first page of the kinds its first screen shows (:func:`_first_screen_kinds`), and the settings
+        and Write to files count once. Every other kind's first page is read when it comes into view."""
+        counted, write_count = {}, 0
         for section in ("review", "applied"):
-            kinds, write_count = self._repository.kinds(section=section)
-            shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
-            sections[section] = {"kinds": kinds, "pages": self._pages(
+            counted[section], write_count = self._repository.kinds(section=section)
+        first = _first_screen_kinds(counted["review"] + counted["applied"], collapsed)
+        sections = {}
+        for section in ("review", "applied"):
+            shown = [group["kind"] for group in counted[section] if group["kind"] in first]
+            sections[section] = {"kinds": counted[section], "pages": self._pages(
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
         settings = self._repository.settings()
         return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
@@ -321,6 +325,22 @@ def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicB
 
     return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
                                         song_starts=OneFileSteps(config).song_starts)
+
+
+def _first_screen_kinds(kinds: list[dict[str, object]], collapsed: frozenset[str]) -> set[str]:
+    """The open kinds the Edits Queue's first screen shows, in the order it lists them (each kind once, at its
+    first section): as many as hold a page of rows together. The kinds after them start below the screen."""
+    first: set[str] = set()
+    rows = 0
+    for group in kinds:
+        kind = str(group["kind"])
+        if kind in collapsed:
+            continue
+        if kind not in first and rows >= EDITS_QUEUE_PAGE_ROWS:
+            continue
+        first.add(kind)
+        rows += min(int(group["rows"]), EDITS_QUEUE_PAGE_ROWS)
+    return first
 
 
 def _section(section: str) -> None:

@@ -13,12 +13,17 @@
 .album-details-header__secondary,
 .album-details-header__tags { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.74rem; }
 .album-details-header__release-type,
-.album-details-header__tag { --album-details-tag-accent: var(--appearance-player-accent, #55c7ff); display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--album-details-tag-accent) 42%, transparent); border-radius: 999px; color: var(--album-details-tag-accent); font-weight: 750; }
+.album-details-header__tag { --album-details-tag-accent: var(--appearance-player-accent, #55c7ff); display: inline-flex; align-items: center; box-sizing: border-box; min-height: 24px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--album-details-tag-accent) 42%, transparent); border-radius: 999px; color: var(--album-details-tag-accent); font-weight: 750; line-height: 18px; }
+/* One line of text fills a label's 24 px box exactly (18 + padding + border), so a label drawn as a block to
+   end in "…" (the edition, a lone genre) keeps its text on the centre the others share. */
 /* A line too long for its layout: the genres give way first (to one shortened pill), then the edition ends in "…". */
 .album-details-header__tags,
 .album-details-header__secondary { min-width: 0; }
 .album-details-header__release-type { flex: none; }
 .album-details-header__tag { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The edition is a secondary label: the type label's accent, dimmed in its outline and its text. This one rule is
+   its whole look; another colour is another --album-details-tag-accent here. */
+.album-details-header__tag:not(.album-details-header__tag--missing) { border-color: color-mix(in srgb, var(--album-details-tag-accent) 24%, transparent); color: color-mix(in srgb, var(--album-details-tag-accent) 62%, var(--panel, #141414)); font-weight: 600; }
 .album-details-header .album-details-header__genres { flex-shrink: 1000; min-width: 6rem; }
 /* The artist's romanized name: desktop shows only its hover text; phones show this line (J3). */
 .album-details-header .album-details-header__romanized { display: none; color: var(--muted); }
@@ -39,10 +44,7 @@
 .album-details-genres { margin-top: 10px; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
-.album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }
-.album-details-service-link { display: inline-flex; align-items: center; gap: 7px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; text-decoration: none; }
-.album-details-service-link__icon { flex: 0 0 16px; width: 16px; height: 16px; border-radius: 3px; }
-.album-details-service-link:is(:hover, :focus-visible) .album-details-service-link__label { text-decoration: underline; }
+.album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; }
 .album-details-header__actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
 .album-details-header__selection-count { color: var(--appearance-muted, var(--muted)); font-size: 0.75rem; white-space: nowrap; }
 .album-details-header__selection-status { display: inline-flex; align-items: center; gap: 2px; }

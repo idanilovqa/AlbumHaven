@@ -1132,6 +1132,11 @@ test('every track table marks a matching row, never its letters (owner 2026-11-2
   const trackList = albumDetails.slice(albumDetails.indexOf('function buildTrackListHtml'));
   assert.match(trackList, /isSearchMatch: discMatchesSearch \|\| rowMatchesSearch\(displayTitle, secondaryArtist\)/);
   assert.match(highlightPass, /track\?\.secondary_artist/, 'the server is asked about the shown artist too');
+  // A row is looked up by the text it shows: a correction shown in place of a tag is asked about as well.
+  assert.match(highlightPass, /track\?\.display_title/, 'the server is asked about a corrected title');
+  assert.match(highlightPass, /track\?\.display_artist/, 'the server is asked about a corrected artist');
+  assert.match(trackList, /!trackRow && taggedSecondary && track\.display_artist/,
+    "the server's row holds a corrected artist's line; only a track without that row shows the artist itself");
   assert.match(highlightPass, /album-track-table__secondary/, 'a row on screen is tinted by its shown artist too');
   assert.doesNotMatch(trackList.slice(0, trackList.indexOf('isSearchMatch')), /titleHighlightRanges/);
   assert.match(read('modal-and-overlay-helpers.js'), /isSearchMatch/, 'Loose Tracks and collections tint the row too');
@@ -1442,10 +1447,10 @@ test('a set on the album\'s Discogs release is headed EXTRA - [the cover\'s Disc
   const heading = html.split('album-track-table__section-row"')[1].split('data-track-row-path')[0];
   // The badge the album art shows (icon and "Discogs"), opening the release in a new tab.
   const badge = context.buildAlbumServiceLinkHtml({ provider: 'discogs', url: 'https://www.discogs.com/release/900006' });
-  assert.match(badge, /^<a class="album-details-service-link" href="https:\/\/www\.discogs\.com\/release\/900006" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="\/static\/images\/icons\/service-discogs\.png"/);
+  assert.match(badge, /^<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/900006" target="_blank" rel="noopener noreferrer"[^>]*><span class="ui-external-link__icon"/);
   assert.ok(heading.includes(`<span class="album-track-table__section-heading"><span class="album-track-table__section-title">EXTRA -</span>${badge}<span class="album-track-table__section-title">(Live at Lantern Hall)</span></span>`));
-  assert.equal(heading.match(/Discogs/g).length, 2, 'the badge\'s label (and its icon\'s file) only: no word Discogs of its own, no second badge');
-  assert.doesNotMatch(JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {})), /service-link/);
+  assert.equal(heading.match(/>Discogs</g).length, 1, 'the badge\'s label only: no word Discogs of its own, no second badge');
+  assert.doesNotMatch(JSON.stringify(context.buildAlbumTrackTableRow({ ...tracks[1] }, 1, {})), /ui-external-link/);
   // No stored title: "EXTRA - [badge]".
   const untitled = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks: [
     { ...tracks[1], section: 'EXTRA - Discogs' }] }], multiDisc: false });

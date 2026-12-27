@@ -951,7 +951,7 @@ for (const width of [390, 960]) {
     const heading = page.locator('.album-track-table__section-heading');
     await expect(heading).toHaveText('EXTRA -Discogs(Live at Lantern Hall)');
     await expect(heading.locator('.album-track-table__section-title')).toHaveText(['EXTRA -', '(Live at Lantern Hall)']);
-    const link = heading.locator('a.album-details-service-link');
+    const link = heading.locator('a.ui-external-link--discogs');
     await expect(link).toHaveCount(1);
     await expect(link).toBeVisible();
     await expect(link).toHaveText('Discogs');
@@ -960,12 +960,12 @@ for (const width of [390, 960]) {
     const placed = await page.evaluate(() => {
       const line = document.querySelector('.album-track-table__section-heading');
       const [title, edition] = [...line.querySelectorAll('.album-track-table__section-title')].map((part) => part.getBoundingClientRect());
-      const badge = line.querySelector('.album-details-service-link').getBoundingClientRect();
-      const icon = line.querySelector('.album-details-service-link__icon').getBoundingClientRect();
+      const badge = line.querySelector('.ui-external-link').getBoundingClientRect();
+      const icon = line.querySelector('.ui-external-link__icon').getBoundingClientRect();
       return { centre: (badge.top + badge.bottom) / 2 - (title.top + title.bottom) / 2, after: badge.left - title.right,
         before: edition.left - badge.right, oneLine: Math.abs(edition.top - title.top) <= 0.5,
         icon: icon.width > 0 && icon.height > 0,
-        songLinks: document.querySelectorAll('[data-track-row-path="b"] .album-details-service-link').length };
+        songLinks: document.querySelectorAll('[data-track-row-path="b"] .ui-external-link').length };
     });
     expect(Math.abs(placed.centre)).toBeLessThanOrEqual(0.5);
     expect(placed.after).toBeGreaterThan(0);

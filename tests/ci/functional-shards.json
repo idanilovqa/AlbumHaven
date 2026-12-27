@@ -3719,6 +3719,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-037 a search marks the Album Details row that shows a corrected title, typed with and without its accents",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
+      "case": "FTC-MBID-038 a corrected artist's guest shows as a \"feat.\" line under the track, each name its own link or text",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
       "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
       "area": "album-details",
@@ -3825,6 +3841,22 @@
       "project": "functional",
       "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
       "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-040 on a desktop a series chosen from a Loose Tracks page opens its gallery, and Back returns to the page",
+      "area": "series",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+      "case": "FTC-MBID-041 on a desktop collapsing a tree only browsed is one motion: the panel keeps its tree and the rail highlight changes once",
       "area": "series",
       "suite": "metadata-mutations"
     },

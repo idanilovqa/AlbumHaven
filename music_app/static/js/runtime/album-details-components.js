@@ -742,7 +742,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   });
   const sourceMarkersHtml = String(config.sourceMarkersHtml || '');
   // The album's genres (the gallery card's values) end the line, after all that names the album: at most four, then "…".
-  const genreHtml = buildMetadataPillListHtml(config.genres, { className: 'album-details-header__genres' });
+  const genreHtml = buildMetadataPillListHtml(config.genres, { className: 'album-details-header__genres', size: 'label' });
   const tagHtml = sourceMarkersHtml + tagParts.join('') + genreHtml;
   const compactIdentity = [artist, album, year].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
   const stackedPrimary = [artist, album].filter(Boolean).join(' <span aria-hidden="true">•</span> ');
@@ -778,19 +778,13 @@ function renderAlbumArtQualityAlert(coverElement, album) {
   }));
 }
 
-const ALBUM_SERVICE_LINK_PROVIDERS = Object.freeze({
-  discogs: Object.freeze({ label: 'Discogs', host: /(^|\.)discogs\.com$/, icon: '/static/images/icons/service-discogs.png' }),
-  musicbrainz: Object.freeze({ label: 'MusicBrainz', host: /(^|\.)musicbrainz\.org$/, icon: '/static/images/icons/service-musicbrainz.png' }),
-});
-
-// One release page's badge (icon and service name), as under the album art and after a tracklist heading that
-// names a release. Only an HTTPS page on the service's own host renders.
+// One release page's link (the service's icon and name), as under the album art and in a tracklist heading that
+// names a release: the shared external service link, which accepts only the service's own page and turns the
+// Discogs record white on dark themes.
 function buildAlbumServiceLinkHtml(link) {
-  const provider = ALBUM_SERVICE_LINK_PROVIDERS[String(link?.provider || '')];
-  let url = null;
-  try { url = new URL(String(link?.url || '')); } catch { url = null; }
-  if (!provider || !url || url.protocol !== 'https:' || !provider.host.test(url.hostname)) return '';
-  return `<a class="album-details-service-link" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer"><img class="album-details-service-link__icon" src="${provider.icon}" alt="" width="16" height="16"><span class="album-details-service-link__label">${provider.label}</span></a>`;
+  const service = String(link?.provider || '');
+  if (!['discogs', 'musicbrainz'].includes(service) || typeof ButtonComponent === 'undefined') return '';
+  return ButtonComponent.renderExternalServiceLink({ service, href: String(link?.url || ''), subject: 'this release' });
 }
 
 // Known release pages under the album art.
@@ -978,7 +972,7 @@ function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
 // Phone: the album's genres under the cover, in Centered cover under the album's text there (at most four, then
 // "…"); the page header carries none.
 function buildAlbumDetailsGenresHtml(album) {
-  const list = buildMetadataPillListHtml(album?.musicbrainz_genres);
+  const list = buildMetadataPillListHtml(album?.musicbrainz_genres, { size: 'label' });
   return list ? `<div class="album-details-genres" data-album-details-genres>${list}</div>` : '';
 }
 

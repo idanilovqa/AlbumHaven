@@ -3006,12 +3006,12 @@ class PostgresLibraryBrowseRepository:
         from music_app.services.track_transliteration import apply_track_transliterations
 
         detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
-            _attach_album_detail_track_rows(
+            _apply_corrected_track_credits(_attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            ))), musicbrainz.get("credit_galleries")), track_sections),
+            ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
 
@@ -4875,14 +4875,16 @@ class PostgresLibraryBrowseRepository:
                     and self._database_url not in _SEARCH_UTF8_FALLBACK_DATABASES
                 )
             try:
-                cursor = execute_on_one_plan(
-                    active_connection,
-                    _search_preview_sql(
-                        _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
-                        use_utf8_prefilter=use_utf8_prefilter,
-                        use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
-                    ),
-                    params,
+                statement = _search_preview_sql(
+                    _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
+                    use_utf8_prefilter=use_utf8_prefilter,
+                    use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
+                )
+                # A text without trigrams to look up is planned for itself: a plan made for any text reads whole
+                # indexes for it.
+                cursor = (
+                    execute_on_one_plan(active_connection, statement, params) if file_names_indexed
+                    else active_connection.execute(statement, params)
                 )
             except Exception as exc:
                 if (
@@ -4909,16 +4911,15 @@ class PostgresLibraryBrowseRepository:
             return load_rows(owned_connection)
 
     def plan_search_statements(self) -> None:
-        """Makes this connection's plans of the two search statements (with and without the prefilter on whole
-        paths) before a user waits for them. Every pattern is null, so no index or row is read for a match."""
+        """Makes this connection's kept plan of the search statement before a user waits for it. Every pattern is
+        null, so no index or row is read for a match."""
         nothing = {
             "query_like": None, "query_latin_like": None, "query_utf8_prefilter": None, "include_missing": True,
             "search_artist_keys": [], **_root_sidebar_params({}),
         }
         with self._connect_to_database() as connection:
-            for use_path_utf8_prefilter in (False, True):
-                execute_on_one_plan(connection, _search_preview_sql(
-                    use_utf8_prefilter=True, use_path_utf8_prefilter=use_path_utf8_prefilter), nothing)
+            execute_on_one_plan(connection, _search_preview_sql(
+                use_utf8_prefilter=True, use_path_utf8_prefilter=False), nothing)
 
     def plan_album_detail_statements(self) -> None:
         """Makes this connection's plans of Album Details' two large statements before a user waits for them. No
@@ -11684,8 +11685,10 @@ _ALBUM_RELEASE_COLUMN = """(
         on release_group.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
       where decision.state <> 'unresolved' and not decision.out_of_scope)"""
-# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, and
-# the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
+# The library artists with a gallery that the album's track credits name: the names the tags credit, by key, the
+# matched release's one-artist track credits, and each name of a track's shown corrected artist (the album's own
+# tracks, by its key; whole between guest markers, "/" and ";", and split at "&" and "," as well), keyed as
+# local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
       select jsonb_object_agg(artists.artist_key, artists.name)
       from (select array(
@@ -11696,6 +11699,14 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
               where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+              union
+              select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
+              from library.local_tracks corrected
+              -- Each name, whole and at "&" and ",": a release joins two guests with them, and a band may hold one.
+              cross join lateral unnest(array['\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*',
+                                             '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
+              cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
+              where corrected.album_id = album.id and corrected.corrected_artist is not null
             ) as keys offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -11770,7 +11781,9 @@ _ALBUM_SERIES_COLUMN = """(
                'ordering_number', membership.ordering_number)
              order by lower(membership.series_name), membership.series_mbid)
       from library.local_album_musicbrainz_series membership
-      where membership.library_id = album.library_id and membership.album_key = album.album_key)"""
+      where membership.library_id = album.library_id and membership.album_key = album.album_key
+        -- An album of loose tracks alone shows no release, so none of its release's series either.
+        and not exists (select 1 from album_decision decision where decision.out_of_scope))"""
 
 
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
@@ -12165,6 +12178,56 @@ def _apply_musicbrainz_track_covers(album: dict[str, object] | None) -> dict[str
         if band and band.casefold() not in {str(name or "").strip().casefold()
                                             for name in (row.get("artist"), album.get("artist"))}:
             row["cover_of_artist"] = band
+    return album
+
+
+_GUEST_JOIN = re.compile(r"\b(?:feat|featuring|ft|with)\b", re.IGNORECASE)
+
+
+def _release_credit_parts(credit: list[dict[str, object]], album: Mapping[str, object]) -> list[dict[str, str]]:
+    """A release track's artist credit as the parts of a credit line: each credited name a part of its own, joined
+    as the release joins them ("&", ","). The album's own artist leading the credit is not repeated: what follows a
+    guest marker after it reads "feat. …"."""
+    from music_app.services.musicbrainz_release_identity import collapsed_credit
+
+    owner = local_inventory_identity_key(album.get("album_artist") or album.get("artist") or "")
+    names = [(str(part.get("name") or part.get("artist_name") or "").strip(), str(part.get("join_phrase") or ""))
+             for part in collapsed_credit(credit)]
+    names = [(name, join) for name, join in names if name]
+    lead = ""
+    while len(names) > 1 and owner and local_inventory_identity_key(names[0][0]) == owner:
+        lead = "feat. " if _GUEST_JOIN.search(names.pop(0)[1]) else ""
+    return [{**({"lead": lead} if index == 0 and lead else {}), "name": name,
+             "join": join if index + 1 < len(names) else ""} for index, (name, join) in enumerate(names)]
+
+
+def _apply_corrected_track_credits(album: dict[str, object] | None,
+                                   media: object = None) -> dict[str, object] | None:
+    """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist: a
+    guest the correction adds shows as "feat. …" under the title though the tag names the album artist alone, and
+    each name is a part of its own to link. The names are the matched release's own list for that credit (``media``,
+    read with the album's detail), so two guests joined by "&" or "," are two names; a corrected artist no release
+    track credits is split as a tag of the same text would be. Track rows only; the tags stay."""
+    from music_app.services.musicbrainz_release_identity import credit_text
+    from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
+
+    corrected = {str(track.get("path") or ""): track for track in (album or {}).get("tracks") or []
+                 if isinstance(track, Mapping) and track.get("display_artist")}
+    if not corrected:
+        return album
+    credits = {credit_text(track["artist_credit"]): track["artist_credit"]
+               for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
+               for track in medium.get("tracks") or []
+               if isinstance(track, Mapping) and isinstance(track.get("artist_credit"), list)}
+    for row in album.get("track_rows") or []:
+        track = corrected.get(str(row.get("path") or ""))
+        if track is None:
+            continue
+        credit = credits.get(str(track["display_artist"]))
+        parts = _release_credit_parts(credit, album) if credit else _track_row_display_values(
+            {**track, "artist": track["display_artist"], "secondary_credit": ""}, album=album)[1]
+        row["secondary_artist"] = secondary_credit_text(parts)
+        row["secondary_credit"] = parts or None
     return album
 
 
@@ -14820,10 +14883,13 @@ def _search_preview_sql(
         -- Eligible tracks only come from visible search candidates of this library, so their
         -- albums need no second visibility check (one album lookup per track before).
         visible_album_ids as materialized (
-          select distinct
+          select
             eligible_album_tracks.library_id,
-            eligible_album_tracks.album_id
+            eligible_album_tracks.album_id,
+            count(*)::integer as track_count,
+            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
           from eligible_album_tracks
+          group by eligible_album_tracks.library_id, eligible_album_tracks.album_id
         ),
         eligible_matched_track_album_ids as materialized (
           select
@@ -14841,44 +14907,29 @@ def _search_preview_sql(
            and library.local_tracks.id = matched_track_album_ids.track_id
           group by matched_track_album_ids.library_id, matched_track_album_ids.album_id
         ),
+        -- The visible albums that anything matched, with their track counts. Postgres expects a handful of rows from
+        -- each list here and may compare every pair of two joined ones (63 M pairs for a common word), so the lists
+        -- are one hashed subquery: "is true" keeps it from becoming a join.
         matched_album_ids as materialized (
-          select album_title_matches.album_id
-          from album_title_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = album_title_matches.library_id
-           and visible_album_ids.album_id = album_title_matches.album_id
-          union
-          select latin_title_album_matches.album_id
-          from latin_title_album_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = latin_title_album_matches.library_id
-           and visible_album_ids.album_id = latin_title_album_matches.album_id
-          union
-          select library.local_album_featured_artists.album_id
-          from display_artist_matches
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = display_artist_matches.library_id
-           and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
-          join visible_album_ids
-            on visible_album_ids.library_id = library.local_album_featured_artists.library_id
-           and visible_album_ids.album_id = library.local_album_featured_artists.album_id
-          union
-          select credited_album_artist_matches.album_id
-          from credited_album_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_album_artist_matches.library_id
-           and visible_album_ids.album_id = credited_album_artist_matches.album_id
-          union
-          select credited_raw_artist_matches.album_id
-          from credited_raw_artist_matches
-          join visible_album_ids
-            on visible_album_ids.library_id = credited_raw_artist_matches.library_id
-           and visible_album_ids.album_id = credited_raw_artist_matches.album_id
-          union
-          -- Already visible: an eligible track belongs to a visible search candidate. Joining
-          -- visible_album_ids again compared every pair of the two lists ("love": 2.8 M pairs).
-          select eligible_matched_track_album_ids.album_id
-          from eligible_matched_track_album_ids
+          select visible_album_ids.album_id, visible_album_ids.track_count, visible_album_ids.total_duration_seconds
+          from visible_album_ids
+          where (visible_album_ids.album_id in (
+            select album_title_matches.album_id from album_title_matches
+            union all
+            select latin_title_album_matches.album_id from latin_title_album_matches
+            union all
+            select library.local_album_featured_artists.album_id
+            from display_artist_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+            union all
+            select credited_album_artist_matches.album_id from credited_album_artist_matches
+            union all
+            select credited_raw_artist_matches.album_id from credited_raw_artist_matches
+            union all
+            select eligible_matched_track_album_ids.album_id from eligible_matched_track_album_ids
+          )) is true
         ),
         -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
         -- always is, since the album is theirs.
@@ -14943,7 +14994,9 @@ def _search_preview_sql(
             library.local_albums.cover_path as album_cover_path,
             library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
-            featured_credits.album_featured_artists
+            featured_credits.album_featured_artists,
+            matched_album_ids.track_count,
+            matched_album_ids.total_duration_seconds
           from matched_album_ids
           join library.local_albums
             on library.local_albums.id = matched_album_ids.album_id
@@ -15017,23 +15070,6 @@ def _search_preview_sql(
               and library.local_album_featured_artists.album_id = library.local_albums.id
           ) as featured_credits on true
         ),
-        matched_album_identities as (
-          select distinct
-            matched_album_rows.library_id,
-            matched_album_rows.album_id
-          from matched_album_rows
-        ),
-        track_rollups as (
-          select
-            eligible_album_tracks.album_id,
-            count(distinct eligible_album_tracks.track_id)::integer as track_count,
-            coalesce(sum(eligible_album_tracks.duration_seconds), 0)::integer as total_duration_seconds
-          from eligible_album_tracks
-          join matched_album_identities
-              on matched_album_identities.library_id = eligible_album_tracks.library_id
-             and matched_album_identities.album_id = eligible_album_tracks.album_id
-            group by eligible_album_tracks.album_id
-          ),
           missing_album_ids as materialized (
             select
               search_candidate_album_ids.library_id,
@@ -15132,8 +15168,8 @@ def _search_preview_sql(
               null::text as file_stale_marked_at,
               null::bigint as file_library_root_id,
               null::text as file_library_root_category,
-              coalesce(track_rollups.track_count, 0) as track_count,
-              coalesce(track_rollups.total_duration_seconds, 0) as total_duration_seconds
+              matched_album_rows.track_count,
+              matched_album_rows.total_duration_seconds
             from matched_album_rows
             {_artist_musicbrainz_projection_joins_sql(
                 library_id="matched_album_rows.library_id",
@@ -15143,8 +15179,6 @@ def _search_preview_sql(
             left join eligible_matched_track_album_ids
               on eligible_matched_track_album_ids.library_id = matched_album_rows.library_id
              and eligible_matched_track_album_ids.album_id = matched_album_rows.album_id
-            left join track_rollups
-              on track_rollups.album_id = matched_album_rows.album_id
           ),
           missing_preview_rows as (
             select

@@ -1515,6 +1515,7 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
         while True:
             connection.execute(relations.inventory_publication_advisory_lock_sql())
             connection.execute(relations.relation_projection_advisory_lock_sql())
+            held_from = perf_counter()  # every save waits for these two locks: the line below says how long
             # The journal's size rides on the context read: one statement per batch.
             context = _first_row(connection.execute(
                 'select context.*, (select count(*) from library.local_relation_dirty_albums dirty'
@@ -1534,8 +1535,9 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
             replayed['batches'] += 1
             replayed['albums'] += processed
             remaining = pending - processed
-            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s',
-                                             replayed['batches'], processed, remaining)
+            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s held_ms=%.0f',
+                                             replayed['batches'], processed, remaining,
+                                             (perf_counter() - held_from) * 1000)
             if remaining <= 0:
                 # Albums journaled after this batch's count are the next drain's: their writers queue it.
                 if progress is not None:

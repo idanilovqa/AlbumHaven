@@ -239,3 +239,232 @@ test('in Album Details a genre wider than its line ellipsizes inside its pill, a
     await more.click();
   }
 });
+
+// The Album Details header's labels are one size: a genre label and "…" have the "Album" label's box and type.
+async function mountHeader(page, { width, genres, hostWidth = 820, layout = 'classic_bar', tags = [] }) {
+  await mount(page, { width, height: 844, phone: width < 600 });
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/album-details-components.js') });
+  // The app's base layout sizes every box by its border (runtime/base-layout.css).
+  await page.addStyleTag({ content: '* { box-sizing: border-box; }' });
+  await page.evaluate(({ genres, hostWidth, layout, tags }) => {
+    host.style.cssText = `width:${hostWidth}px;max-width:100%;background:var(--panel);overflow:hidden auto;height:400px`;
+    host.setAttribute('role', 'dialog');
+    host.innerHTML = `${buildAlbumDetailsHeaderHtml({ layout, artist: 'Avlen', album: 'Medulla', year: '2004', releaseType: 'Album', tags, genres })}<p id="below" tabindex="0">Tracks</p>`;
+    fitMetadataPillLists(host);
+  }, { genres, hostWidth, layout, tags });
+}
+
+const labelLook = (locator) => locator.evaluate((node) => {
+  const style = getComputedStyle(node);
+  const rect = node.getBoundingClientRect();
+  return { height: rect.height, middle: rect.top + rect.height / 2, fontSize: style.fontSize, fontWeight: style.fontWeight,
+    padding: `${style.paddingTop} ${style.paddingRight} ${style.paddingBottom} ${style.paddingLeft}`, radius: style.borderTopLeftRadius };
+});
+
+for (const width of [1440, 390]) {
+  test(`at ${width} px every label in the Album Details header has the "Album" label's size, "…" included`, async ({ page }) => {
+    await mountHeader(page, { width, genres: GENRES.slice(0, 9), hostWidth: width < 600 ? 350 : 820 });
+    const type = await labelLook(page.locator('.album-details-header__release-type'));
+    const genre = page.locator('.album-details-header__genres > .ui-metadata-pill--genre:visible').first();
+    await expect(genre).toBeVisible();
+    const genreLook = await labelLook(genre);
+    const moreLook = await labelLook(page.locator('.album-details-header__genres > [data-metadata-pill-more]'));
+    expect(type.height).toBeGreaterThanOrEqual(24);
+    for (const [name, look] of [['a genre label', genreLook], ['the "…" label', moreLook]]) {
+      expect(look.height, `${name}: height`).toBe(type.height);
+      expect(Math.abs(look.middle - type.middle), `${name}: on the labels' line`).toBeLessThanOrEqual(0.5);
+      expect(look.radius, `${name}: radius`).toBe(type.radius);
+    }
+    expect({ fontSize: genreLook.fontSize, fontWeight: genreLook.fontWeight, padding: genreLook.padding })
+      .toEqual({ fontSize: type.fontSize, fontWeight: type.fontWeight, padding: type.padding });
+    // Its own colours stay: the gold tone, not the type label's accent.
+    const colours = (locator) => locator.evaluate((node) => getComputedStyle(node).color);
+    expect(await colours(genre)).not.toBe(await colours(page.locator('.album-details-header__release-type')));
+    // A card's pills keep their compact size.
+    await page.evaluate(() => host.insertAdjacentHTML('beforeend', `<div style="width:300px">${buildMetadataPillListHtml(['folk'], { wholeOnly: true })}</div>`));
+    expect((await labelLook(page.locator('[data-metadata-pill-fit="whole"] .ui-metadata-pill'))).height).toBeLessThan(type.height);
+  });
+
+  test(`at ${width} px the rest opens under "…", as wide as its labels, inside its dialog`, async ({ page }) => {
+    await mountHeader(page, { width, genres: GENRES.slice(0, 6), hostWidth: width < 600 ? 350 : 820 });
+    const list = page.locator('.album-details-header__genres');
+    const more = list.locator('[data-metadata-pill-more]');
+    await more.click();
+    const popover = list.locator('.ui-metadata-pill-popover');
+    await expect(popover).toBeVisible();
+    const [moreBox, popBox, hostBox] = [await box(more), await box(popover), await box(page.locator('#host'))];
+    // Anchored to the pill: left edges together, or right edges together where it would leave the dialog.
+    const flipped = moreBox.x + popBox.w > hostBox.right - 8;
+    if (flipped) expect(Math.abs(popBox.right - moreBox.right), 'right edges together').toBeLessThanOrEqual(Math.max(2, hostBox.x + 8 - (moreBox.right - popBox.w)));
+    else expect(Math.abs(popBox.x - moreBox.x), 'left edges together').toBeLessThanOrEqual(2);
+    expect(popBox.y).toBeGreaterThanOrEqual(moreBox.bottom);
+    expect(popBox.y - moreBox.bottom).toBeLessThanOrEqual(8);
+    expect(popBox.x).toBeGreaterThanOrEqual(hostBox.x);
+    expect(popBox.right).toBeLessThanOrEqual(hostBox.right);
+    // No dead space: as wide as its own labels and padding, up to its widest allowed line.
+    const content = await popover.evaluate((node) => {
+      const pills = [...node.querySelectorAll('.ui-metadata-pill')].map((pill) => pill.getBoundingClientRect());
+      const style = getComputedStyle(node);
+      const rows = new Set(pills.map((rect) => Math.round(rect.top))).size;
+      return { rows, right: Math.max(...pills.map((rect) => rect.right)), left: Math.min(...pills.map((rect) => rect.left)),
+        padding: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth) };
+    });
+    if (content.rows === 1) expect(Math.abs(popBox.w - (content.right - content.left + content.padding))).toBeLessThanOrEqual(1);
+    expect(popBox.w).toBeLessThanOrEqual(320);
+  });
+}
+
+test('a list near the dialog\'s right edge opens its rest leftwards, right edges together', async ({ page }) => {
+  await mount(page, { width: 1440 });
+  await page.evaluate((genres) => {
+    host.style.cssText = 'width:420px;height:300px;overflow:hidden auto;background:var(--panel);display:flex;justify-content:flex-end';
+    host.innerHTML = `<div style="width:150px">${buildMetadataPillListHtml(genres, { size: 'label' })}</div>`;
+    fitMetadataPillLists(host);
+  }, GENRES.slice(0, 9));
+  const more = page.locator('[data-metadata-pill-more]');
+  await more.click();
+  const [moreBox, popBox, hostBox] = [await box(more), await box(page.locator('.ui-metadata-pill-popover')), await box(page.locator('#host'))];
+  expect(popBox.w).toBeGreaterThan(hostBox.right - moreBox.x, 'it would not fit to the right');
+  expect(Math.abs(popBox.right - moreBox.right)).toBeLessThanOrEqual(2);
+  expect(popBox.x).toBeGreaterThanOrEqual(hostBox.x);
+});
+
+test('hover and keyboard focus reveal the rest; leaving closes it; a press keeps it open', async ({ page }) => {
+  await mountHeader(page, { width: 1440, genres: GENRES.slice(0, 7) });
+  const more = page.locator('[data-metadata-pill-more]');
+  const popover = page.locator('.ui-metadata-pill-popover');
+  await more.hover();
+  await expect(popover).toBeVisible();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  // The pointer crosses to the rest without closing it, then leaves.
+  await popover.locator('.ui-metadata-pill').first().hover();
+  await expect(popover).toBeVisible();
+  await page.locator('#below').hover();
+  await expect(popover).toHaveCount(0);
+  // Keyboard focus reveals it; moving on closes it.
+  for (let presses = 0; presses < 8 && !(await more.evaluate((node) => node === document.activeElement)); presses += 1) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(more).toBeFocused();
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(popover).toHaveCount(0);
+  // A press on "…" keeps open what hover revealed, though the pointer leaves.
+  await more.click();
+  await page.locator('#below').hover();
+  await expect(popover).toBeVisible();
+  await more.click();
+  await expect(popover).toHaveCount(0);
+});
+
+test('a press outside and Escape close the open rest at once, and Escape leaves the dialog open', async ({ page }) => {
+  await mountHeader(page, { width: 1440, genres: GENRES.slice(0, 7) });
+  // The dialog's own Escape handler, as Album Details has one in the capture phase of the document.
+  await page.evaluate(() => {
+    window.dialogClosed = 0;
+    window.pressed = 0;
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { window.dialogClosed += 1; host.hidden = true; } }, true);
+    document.getElementById('below').addEventListener('click', () => { window.pressed += 1; });
+  });
+  const more = page.locator('[data-metadata-pill-more]');
+  const open = () => page.evaluate(() => Boolean(document.querySelector('.ui-metadata-pill-popover')));
+  await more.click();
+  expect(await open()).toBe(true);
+  // Read in the same task as the press: no timer, frame or transition stands between the press and the close.
+  const afterPress = await page.evaluate(() => {
+    const target = document.getElementById('below');
+    target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0 }));
+    return Boolean(document.querySelector('.ui-metadata-pill-popover'));
+  });
+  expect(afterPress, 'gone within the press itself').toBe(false);
+  await more.click();
+  expect(await open()).toBe(true);
+  await page.locator('#below').click();
+  expect(await open(), 'gone right after a real click outside, with no wait').toBe(false);
+  expect(await page.evaluate(() => window.pressed), 'the press still acts where it landed').toBe(1);
+
+  await more.click();
+  expect(await open()).toBe(true);
+  await page.keyboard.press('Escape');
+  expect(await open(), 'gone right after Escape, with no wait').toBe(false);
+  expect(await page.evaluate(() => window.dialogClosed), 'the dialog did not get that Escape').toBe(0);
+  await expect(page.locator('#host')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => window.dialogClosed), 'the next Escape is the dialog\'s').toBe(1);
+});
+
+// One line: the year's text and every label (type, edition, genres, "…") share a vertical centre, and every label
+// is as tall as the type label. Labels that wrap share their own line's centre.
+const readHeaderLine = (page) => page.evaluate(() => {
+  const line = document.querySelector('.album-details-header__secondary, .album-details-header__tags');
+  const textBox = (node) => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect(); };
+  const read = (node, kind) => {
+    const box = node.getBoundingClientRect();
+    const text = textBox(node);
+    return { kind, top: box.top, height: box.height, centre: box.top + box.height / 2, textCentre: text.top + text.height / 2 };
+  };
+  const items = [];
+  for (const node of line.children) {
+    if (node.matches('[data-metadata-pill-list]')) {
+      for (const pill of node.querySelectorAll(':scope > .ui-metadata-pill:not([hidden])')) items.push(read(pill, pill.matches('[data-metadata-pill-more]') ? 'more' : 'genre'));
+    } else if (node.matches('.album-details-header__release-type')) items.push(read(node, 'type'));
+    else if (node.matches('.album-details-header__tag')) items.push(read(node, 'edition'));
+    else if (!node.className) items.push(read(node, 'year'));
+  }
+  return items;
+});
+
+function expectOneCentrePerLine(items) {
+  const labels = items.filter((item) => item.kind !== 'year');
+  const type = labels.find((item) => item.kind === 'type');
+  for (const label of labels) expect(label.height, `${label.kind}: the type label's height`).toBe(type.height);
+  // A line's members: those whose boxes overlap its first member's.
+  const lines = [];
+  for (const item of items) {
+    const line = lines.find((members) => Math.abs(members[0].centre - item.centre) < type.height / 2);
+    if (line) line.push(item); else lines.push([item]);
+  }
+  for (const members of lines) {
+    // A label's text sits on its box's centre; the year has no box of its own, so its text is what is compared.
+    const centres = members.flatMap((item) => (item.kind === 'year' ? [item.textCentre] : [item.centre, item.textCentre]));
+    expect(Math.max(...centres) - Math.min(...centres), `one centre on a line (${members.map((item) => item.kind).join(', ')})`).toBeLessThanOrEqual(1);
+  }
+  return lines;
+}
+
+for (const width of [1440, 390]) {
+  test(`at ${width} px the year and the type, edition, genre and "…" labels share one centre and one height`, async ({ page }) => {
+    await mountHeader(page, { width, genres: GENRES.slice(0, 7), hostWidth: width < 600 ? 350 : 820, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
+    const items = await readHeaderLine(page);
+    const kinds = items.map((item) => item.kind);
+    expect(kinds.slice(0, 3)).toEqual(['year', 'type', 'edition']);
+    if (width >= 600) {
+      expect(kinds.filter((kind) => kind === 'genre').length).toBeGreaterThanOrEqual(2);
+      expect(kinds.at(-1)).toBe('more');
+    }
+    expect(expectOneCentrePerLine(items)).toHaveLength(1);
+    // The edition is a secondary label: the type label's accent with a fainter outline and dimmed text; not a genre's gold.
+    const look = (selector) => page.locator(selector).first().evaluate((node) => {
+      const style = getComputedStyle(node); return { color: style.color, border: style.borderTopColor }; });
+    const [type, edition, genre] = [await look('.album-details-header__release-type'), await look('.album-details-header__tag'), await look('.album-details-header__genres .ui-metadata-pill--genre')];
+    expect(edition.color).not.toBe(type.color);
+    expect(edition.border).not.toBe(type.border);
+    expect(edition.color).not.toBe(genre.color);
+    const alpha = (value) => { const parts = value.match(/[\d.]+/g).map(Number); return parts.length > 3 ? parts[3] : 1; };
+    expect(alpha(edition.border), 'a fainter outline than the type label').toBeLessThan(alpha(type.border));
+    await page.evaluate(() => document.querySelector('.album-details-header__tag').insertAdjacentHTML('afterend', '<span class="album-details-header__tag album-details-header__tag--missing">Missing</span>'));
+    expect((await look('.album-details-header__tag--missing')).color, 'Missing keeps its warning colour').not.toBe(edition.color);
+  });
+}
+
+test('labels that wrap to a second line keep one height, and one centre on each line', async ({ page }) => {
+  // The header's own line gives way before it wraps (the genres, then the edition, end in "…"), so the labels are
+  // wrapped here by a line that lets none of them shrink.
+  await mountHeader(page, { width: 390, genres: GENRES.slice(0, 7), hostWidth: 350, layout: 'stacked_bar', tags: ['Boxed Anniversary Edition'] });
+  await page.addStyleTag({ content: `.album-details-header__secondary { flex-wrap: wrap; width: 230px; }
+    .album-details-header__secondary > *, .album-details-header__secondary .ui-metadata-pill { flex: none; }
+    .album-details-header__secondary .ui-metadata-pill-list { flex-wrap: wrap; row-gap: 8px; }` });
+  const items = await readHeaderLine(page);
+  expect(items.map((item) => item.kind)).toEqual(expect.arrayContaining(['year', 'type', 'edition', 'genre', 'more']));
+  expect(expectOneCentrePerLine(items).length).toBeGreaterThanOrEqual(2);
+});

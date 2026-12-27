@@ -2029,10 +2029,10 @@ function isCurrentNonAlbumModalRequest(options = {}) {
       === String(options.collectionName || '').trim();
 }
 
-// Choosing an artist or All artists in the tree, or the logo (the library landing page, owner 2026-11-15), leaves
-// the Loose Tracks page, on the desktop page and on a phone.
+// Choosing an artist, All artists or a series in the tree, or the logo (the library landing page, owner
+// 2026-11-15), leaves the Loose Tracks page, on the desktop page and on a phone: every tree row that opens a gallery.
 function closeNonAlbumPageOnTreeNavigation(event) {
-  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], [data-library-home="1"]')) return;
+  if (!event.target?.closest?.('#sidebar-list [data-sidebar-artist], #sidebar-list [data-sidebar-all-artists], #sidebar-list [data-sidebar-series], [data-library-home="1"]')) return;
   const overlay = document.querySelector('#non-album-modal:not([hidden])');
   if (!['is-mobile-page', 'non-album-modal--page'].some(name => overlay?.classList.contains(name))) return;
   // Close in place, never by history traversal: a Back step lands after the artist's

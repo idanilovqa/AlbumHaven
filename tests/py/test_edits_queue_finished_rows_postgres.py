@@ -11,6 +11,7 @@ import pytest
 from music_app.services import musicbrainz_corrections_postgres as corrections
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_runs_testing import decide_all
 from tests.py.test_musicbrainz_corrections_postgres import (
     _corrections,
     _waiting_and_automatic,
@@ -71,7 +72,7 @@ def test_an_automatic_change_leaves_seven_days_after_it_was_applied_and_a_new_co
     assert _listed(service, "review") == waiting, "a waiting row never leaves by itself"
     assert service.write_count() == to_write, "Write to files still writes them, as after Clear applied"
     assert service.clear_applied(actor_account_id=None) == 0, "and nothing is left to clear"
-    assert service.decide_rows(action="undo", section="applied", rows=None, actor_account_id=None) == 0
+    assert decide_all(service, action="undo", section="applied") == 0
 
     # The refresh removes the stored groups that left; the reads stay as they are, and no correction goes.
     repository.refresh(observed_at=clock.now)

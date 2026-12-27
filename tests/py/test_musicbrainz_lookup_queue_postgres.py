@@ -280,7 +280,7 @@ def test_an_album_that_is_never_compared_says_why_instead_of_blaming_musicbrainz
             "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
             " select id, %s, '/lookup-root/' || id || '.flac', %s from library.local_tracks where album_id = %s",
             (root, Jsonb({"scan_cache": entry}), album["id"]))
-    asked = lookups.request(target_kind="album", mode="search", album_key="rel-harbor", actor_account_id=None,
+    asked = lookups.request(target_kind="album", album_key="rel-harbor", actor_account_id=None,
                             observed_at=NOW)
     _finish_jobs(setup_url)
     lookups.advance(observed_at=NOW)

@@ -28,6 +28,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/edits", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/edits/{kind}", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/rows/{action}", "POST", "library.metadata_matches.review"),
+    ("/api/musicbrainz/corrections/rows/run", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/clear-applied", "POST", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
@@ -55,6 +56,8 @@ class Corrections:
         self.fail = fail
         self.notice = notice
         self.calls = []
+        self.run = {"action": "undo", "checked": 0, "total": 4300, "running": True, "failed": False}
+        self.going = False
 
     def matcher_notice(self):
         self.calls.append(("matcher_notice", {}))
@@ -120,6 +123,13 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return 2
 
+    def start_decision_run(self, **kwargs):
+        self.calls.append(("start_decision_run", kwargs))
+        return self.run if self.run and not self.going else None
+
+    def decision_run(self):
+        return self.run if self.going else None
+
     def clear_applied(self, **kwargs):
         self.calls.append(("clear_applied", kwargs))
         return 5
@@ -154,6 +164,8 @@ def owner():
 def app(actor=None, corrections=None, lookups=None):
     built = app_for(actor or owner(), lookups or LookupService())
     built.state.musicbrainz_correction_service = corrections or Corrections()
+    built.state.woken = []
+    built.state.edits_queue_decision_runner = SimpleNamespace(wake=lambda: built.state.woken.append(1))
     return built
 
 
@@ -221,16 +233,40 @@ def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_sess
 
 
 @pytest.mark.parametrize("action,section", [("approve", "review"), ("unapprove", "review"), ("undo", "review"),
-                                            ("undo", "applied")])
-def test_all_decides_every_row_of_the_section(action, section):
+                                            ("undo", "applied"), ("undo", None), ("approve", None)])
+def test_all_records_a_run_wakes_the_worker_and_answers_at_once(action, section):
     corrections = Corrections()
+    built = app(corrections=corrections)
 
-    status, payload = request(app(corrections=corrections), "POST", f"/api/musicbrainz/corrections/rows/{action}",
-                              json_body={"section": section, "all": True})
+    status, payload = request(built, "POST", f"/api/musicbrainz/corrections/rows/{action}",
+                              json_body={"all": True, **({"section": section} if section else {})})
 
-    assert (status, payload) == (200, {"decided": 2})
-    assert corrections.calls == [("decide_rows", {"action": action, "section": section, "rows": None,
-                                                  "actor_account_id": 7, "split_format": None})]
+    assert (status, payload) == (202, {"run": corrections.run})
+    assert corrections.calls == [("start_decision_run", {"action": action, "section": section, "actor_account_id": 7})]
+    assert built.state.woken == [1]
+
+
+def test_one_run_goes_at_a_time_and_nothing_to_decide_starts_none():
+    corrections = Corrections()
+    corrections.going = True
+    built = app(corrections=corrections)
+
+    assert request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={"all": True}) == (
+        409, {"detail": "The changes are already being approved or undone."})
+    assert request(built, "GET", "/api/musicbrainz/corrections/rows/run") == (200, {"run": corrections.run})
+    corrections.run, corrections.going = None, False
+    assert request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={"all": True}) == (
+        200, {"run": None})
+    assert built.state.woken == []
+
+
+def test_a_server_without_the_worker_records_no_run():
+    corrections = Corrections()
+    built = app(corrections=corrections)
+    built.state.edits_queue_decision_runner = None
+
+    assert request(built, "POST", "/api/musicbrainz/corrections/rows/undo", json_body={"all": True})[0] == 503
+    assert corrections.calls == []
 
 
 @pytest.mark.parametrize("action,body", [

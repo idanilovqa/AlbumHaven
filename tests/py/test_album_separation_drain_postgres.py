@@ -314,6 +314,31 @@ def test_a_family_waiting_on_a_siblings_own_job_wakes_when_that_job_ends(library
         assert solenium["id"] in _due(connection, library_id), "the sibling's job ended: the family is due"
 
 
+def test_nothing_of_an_album_that_is_gone_stays_in_the_queue(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    gone, also_gone = 900_000_001, 900_000_002  # ids no album has: a removed album's marks have no foreign key
+    mark = ("insert into library.album_separation_due (library_id, album_id, marked_xid, waiting)"
+            " values (%s, %s, %s::xid8, %s)")
+    with isolatedPostgres._connect(setup_url) as connection:
+        _job(connection, library_id, solenium["id"], "queued")
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        for album_id, xid, waiting in ((gone, "3", True), (gone, "4", False), (also_gone, "3", True)):
+            connection.execute(mark, (library_id, album_id, xid, waiting))
+        connection.commit()
+        # The write that removes an album marks it once more, and takes its earlier marks along.
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, gone))
+        separation.drop_marks_of_gone_albums(connection)
+        connection.commit()
+        assert _due(connection, library_id) == set()
+        assert _due(connection, library_id, waiting=True) == {solenium["id"], also_gone}
+        # A pass finds the waiting mark of an album a scan removed; a present album goes on waiting.
+        separation.wake_for_switched_off_sources(connection, MATCHING_ON)
+        assert _due(connection, library_id, waiting=True) == {solenium["id"]}
+
+
 def test_a_switched_off_source_or_a_changed_artist_match_wakes_waiting_families(library):  # noqa: F811
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]

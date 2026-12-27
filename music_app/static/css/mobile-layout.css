@@ -766,7 +766,6 @@
 #utility-modal.is-mobile-page > .utility-modal-dialog { height: auto; max-height: none; min-height: 0; background: transparent; }
 #utility-modal.is-mobile-page .utility-modal-body { overflow: visible; }
 #utility-modal.is-mobile-page .utility-detail { overflow: visible; }
-.mobile-loop-count { display: block; }
 /* An album page's genre ends the header's second line; a long line clips the genre, never the artist or year. */
 .mobile-page-romanized { display: block; color: var(--muted); }
 /* Stacked and Editorial show it in the body identity instead; their pinned bar keeps its two lines. */

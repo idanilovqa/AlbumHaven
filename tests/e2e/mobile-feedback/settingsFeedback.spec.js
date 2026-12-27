@@ -102,7 +102,7 @@ test('FTC-PHONE-FEEDBACK-056 Loop pickers align their selection and repeat keeps
   const ui = new MobileSettingsFeedbackPage(page);
   await ui.usePalette('parchment-pine');
   await ui.openFourLoopSong();
-  await expect(ui.loopCount).toHaveText('4 saved loops');
+  await expect(ui.pageSummary).toHaveText(/^\S.* · 4 saved loops$/);
   await ui.speed.click();
   await ui.expectAnchoredSelection(ui.speedMenu, ui.speed);
   await snapshot('107-anchored-loop-speed');

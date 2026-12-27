@@ -51,6 +51,8 @@ const ALBUM = { back: true, title: 'Gypsum Evenings', summary: 'Gypsum Quay · 2
 const ART = '<span class="custom-collection-header-art" id="mobile-page-collection-artwork"><div class="album-artbox"></div></span>';
 const LOOP_ART = '<div id="mobile-loop-page-cover" class="utility-detail-cover utility-loop-sticky-cover mobile-loop-page-cover"><div class="album-artbox"></div></div>';
 const LABELS = '<span>10 albums</span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre">Slow Rock</span></span>';
+// The tabs whose header has the section picker; the app hides it on the others.
+const SECTION_PICKER_TABS = [...runtime('mobile-navigation.js').match(/function mobileUtilitySubsectionAttribute[\s\S]*?\(\{([^}]*)\}\)/)[1].matchAll(/([\w-]+)'?: '/g)].map((tab) => tab[1]);
 const UTILITIES = [...runtime('mobile-navigation.js').match(/MOBILE_UTILITY_SECTIONS = Object\.freeze\(\{([\s\S]*?)\}\);/)[1].matchAll(/^ {2}'?([\w-]+)'?: \{ label: '([^']+)'/gm)];
 
 // Every screen: the controls and the art before its title, and `taller` where it has a further row under the two lines.
@@ -90,8 +92,8 @@ const SCREENS = {
   'collection or playlist': { lead: 1, art: true, html: mobilePage('non-album', { menu: 'mobile-page-library-button', art: ART, title: 'Evening List', summary: '18 tracks' }) },
   'collection or playlist, scrolled past its cover': { lead: 1, art: true, html: mobilePage('non-album', { menu: 'mobile-page-library-button', cover: true, title: 'Evening List', summary: '18 tracks' }) },
   'Cover Art Look Up': { lead: 1, page: 'cover-lookup', html: mobilePage('cover-lookup', { back: true, title: 'Cover Art Look Up', summary: 'Gypsum Evenings · Gypsum Quay' }) },
-  ...Object.fromEntries(UTILITIES.map(([, tab, label]) => [`Settings, ${tab}`, { lead: 2, page: 'utilities', html: mobilePage('utilities', { menu: 'mobile-settings-button', back: true, title: label, summary: tab === 'android' ? '' : '18 entries', settings: true }) }])),
-  'Settings, one song in Loops': { lead: 1, art: true, html: mobilePage('utilities', { back: true, art: LOOP_ART, title: 'Quartz Song', summary: 'Gypsum Quay<span class="mobile-loop-count">3 loops</span>', settings: true, attributes: 'data-loop-song="true"' }) },
+  ...Object.fromEntries(UTILITIES.map(([, tab, label]) => [`Settings, ${tab}`, { lead: 2, page: 'utilities', html: mobilePage('utilities', { menu: 'mobile-settings-button', back: true, title: label, summary: tab === 'android' ? '' : '18 entries', settings: SECTION_PICKER_TABS.includes(tab) }) }])),
+  'Settings, one song in Loops': { lead: 1, art: true, html: mobilePage('utilities', { back: true, art: LOOP_ART, title: 'Quartz Song', summary: 'Gypsum Quay · Gypsum Evenings · 2004 · 3 saved loops', attributes: 'data-loop-song="true"' }) },
   'Password page': { lead: 2, template: 'account.html', html: settingsBar('Password', 'listener', 'page-gallery-bar__back--narrow-only') },
   'Users page': { lead: 2, template: 'admin-members.html', html: settingsBar('Users &amp; access', 'Library', '', '<button class="button ui-button ui-button--primary ui-button--medium">Add user</button>') },
   'user page': { lead: 2, template: 'admin-account-detail.html', html: settingsBar('Add user', '', '') },

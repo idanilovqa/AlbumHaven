@@ -330,6 +330,23 @@ def _adopt_newer_cover_selections(
     return int(revision)
 
 
+def _process_memory() -> str:
+    """Measurement only, not for main."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in ("peak_ws", "ws", "a", "b", "c", "d", "private", "peak_private")]
+
+    counters = Counters(cb=ctypes.sizeof(Counters))
+    ctypes.windll.kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    read = ctypes.windll.psapi.GetProcessMemoryInfo
+    read.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    read(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
+    return f"private_mb={counters.private >> 20} peak_mb={counters.peak_private >> 20}"
+
+
 def refresh_library_state(
     library_state: dict[str, object],
     *,
@@ -482,6 +499,7 @@ def refresh_library_state(
             rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
         logger.info("Library scan cache grouped album_count=%d elapsed_ms=%.1f", len(rebuilt_albums),
                     (time.perf_counter() - albums_started_at) * 1000)
+        logger.info("Memory after the grouping %s", _process_memory())
         previous_album_keys = album_key_snapshot(rebuilt_albums)
         with cache_lock:
             if int(library_state.get("scan_generation") or 0) == scan_generation:

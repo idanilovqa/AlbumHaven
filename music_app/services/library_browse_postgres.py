@@ -12205,9 +12205,10 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
                                    media: object = None) -> dict[str, object] | None:
     """A track whose shown artist is a correction (``display_artist``) gets its credit line from that artist: a
     guest the correction adds shows as "feat. …" under the title though the tag names the album artist alone, and
-    each name is a part of its own to link. The names are the matched release's own list for that credit (``media``,
-    read with the album's detail), so two guests joined by "&" or "," are two names; a corrected artist no release
-    track credits is split as a tag of the same text would be. Track rows only; the tags stay."""
+    each name is a part of its own to link. The names are the matched release's own list for that credit, a track's or
+    its recording's, as the correction took it (``media``, read with the album's detail), so two guests joined by "&"
+    or "," are two names; a corrected artist neither credits is split as a tag of the same text would be. Track rows
+    only; the tags stay."""
     from music_app.services.musicbrainz_release_identity import credit_text
     from music_app.services.track_rows import _track_row_display_values, secondary_credit_text
 
@@ -12215,10 +12216,10 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
                  if isinstance(track, Mapping) and track.get("display_artist")}
     if not corrected:
         return album
-    credits = {credit_text(track["artist_credit"]): track["artist_credit"]
+    credits = {credit_text(track[kind]): track[kind]
                for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
-               for track in medium.get("tracks") or []
-               if isinstance(track, Mapping) and isinstance(track.get("artist_credit"), list)}
+               for track in medium.get("tracks") or [] if isinstance(track, Mapping)
+               for kind in ("recording_artist_credit", "artist_credit") if isinstance(track.get(kind), list)}
     for row in album.get("track_rows") or []:
         track = corrected.get(str(row.get("path") or ""))
         if track is None:

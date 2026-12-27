@@ -8,6 +8,15 @@ import pytest
 import requests
 
 
+@pytest.fixture(scope="module", autouse=True)
+def built_ssl_context():
+    """The shared SSL context is built once per process, and loading its CA bundle can take over 3 s on a Windows
+    runner: it is built before the first test here, so that no budget below measures this process's first load."""
+    from music_app.services import cover_provider_http
+
+    cover_provider_http._http_ssl_context()
+
+
 def test_automatic_cover_budget_clamps_network_timeout():
     from music_app.services.cover_provider_deadline import (
         automatic_cover_budget,
@@ -100,9 +109,6 @@ def test_automatic_http_request_uses_remaining_budget(monkeypatch):
         return Response()
 
     monkeypatch.setattr(cover_provider_http.urllib.request, "urlopen", fake_urlopen)
-    # The shared SSL context is built once per process, and loading its CA bundle can take over 3 s on a
-    # Windows runner: build it first, so the budget below measures the request and not this process's first load.
-    cover_provider_http._http_ssl_context()
     with automatic_cover_budget(3.0):
         payload = cover_provider_http._http_get_bytes(
             "https://images.example/cover.jpg", "AlbumHavenTests/1.0",

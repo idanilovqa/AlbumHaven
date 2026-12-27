@@ -3532,6 +3532,9 @@ jobs:
         id: plan
         run: node scripts/ci/plan-codex-review.cjs --output-dir .tmp/codex-review
 
+      - name: Install the parser the runtime bundle is built with
+        run: npm ci --ignore-scripts
+
       - name: Verify generated runtime parity before review
         run: |
           node <<'NODE'

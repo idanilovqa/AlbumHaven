@@ -88,7 +88,9 @@ function artistAlbums({ page, galleryActions }) {
         await mobile.galleryCards.getByRole('button', { name: album.title, exact: true }).click();
         await expect(mobile.albumDetails).toBeVisible({ timeout: 60000 });
         await expect(mobile.albumRows).toHaveCount(album.songs.length, { timeout: 60000 });
-        for (const song of album.songs) await expect(mobile.albumRows.filter({ hasText: song })).toHaveCount(1);
+        for (const song of album.songs) {
+          await expect(mobile.albumRows.filter({ has: page.getByText(song, { exact: true }) })).toHaveCount(1);
+        }
         await page.keyboard.press('Escape');
         await expect(mobile.albumDetails).toBeHidden();
       }

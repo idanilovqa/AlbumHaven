@@ -351,13 +351,22 @@ export class GalleryActions {
   // Owner (2026-12-26): Home is the default page on web too. A test of the gallery opens the app at its
   // default address, sees Home, and switches to All Artists to continue from the gallery.
   async gotoAllArtistsFromHome() {
-    await this.goto('/');
+    await this.gotoHome();
     await this.switchToAllArtistsFromHome();
     await this.waitForGalleryReady();
   }
 
-  async switchToAllArtistsFromHome() {
+  async gotoHome() {
+    await this.goto('/');
+    await this.waitForHome();
+  }
+
+  async waitForHome() {
     await expect(this.galleryPage.home).toBeVisible({ timeout: 60000 });
+  }
+
+  async switchToAllArtistsFromHome() {
+    await this.waitForHome();
     await this.galleryPage.allArtistsLink.click();
     await expect(this.galleryPage.home).toBeHidden({ timeout: 60000 });
   }

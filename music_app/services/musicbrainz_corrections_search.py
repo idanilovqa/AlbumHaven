@@ -10,6 +10,9 @@ from typing import Iterable
 
 QUERY_MAX_LENGTH = 200
 QUERY_MAX_WORDS = 8
+# A search needs one word this long: a trigram index answers nothing shorter, so shorter words alone would read every
+# change. Beside a longer word they narrow what it found.
+QUERY_WORD_MIN = 3
 # The changes a search reads at most, of the queue and of the finished file changes each; with more, the page says
 # the search found more than it shows. A search lists everything it read at once.
 SEARCH_ROW_LIMIT = 200
@@ -23,11 +26,11 @@ def _key(value: object) -> str:
 
 
 def search_text(names: Iterable[object]) -> str:
-    """The stored search text of a change: each name's key once, a line each. A bare number is no name."""
+    """The stored search text of a change: each name's key once, a line each."""
     keys: list[str] = []
     for name in names:
         key = _key(name)
-        if key and not key.isdigit() and key not in keys:
+        if key and key not in keys:
             keys.append(key)
     return "\n".join(keys)
 
@@ -46,7 +49,8 @@ def row_search_text(album: dict, row: dict) -> str:
 
 def search_patterns(query: object) -> list[str]:
     """The LIKE patterns of a typed query, one per word, every one of which a change's text must hold; none for an
-    empty query. Raises ValueError for a query longer than the box allows."""
+    empty query. Raises ValueError for a query longer than the box allows, or with no word of QUERY_WORD_MIN
+    characters."""
     text = str(query or "")
     if len(text) > QUERY_MAX_LENGTH:
         raise ValueError("The search is too long.")
@@ -57,4 +61,6 @@ def search_patterns(query: object) -> list[str]:
             words.append(key)
     if len(words) > QUERY_MAX_WORDS:
         raise ValueError("The search has too many words.")
+    if words and max(map(len, words)) < QUERY_WORD_MIN:
+        raise ValueError("The search needs a longer word.")
     return ["%" + key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]

@@ -1960,12 +1960,20 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(searchBox(page)).toHaveValue('  SESSIONS   harbor ');
     await expect(page.getByRole('button', { name: 'Clear search' })).toBeVisible();
     // One read after the pause in typing, not one per letter.
-    expect(await page.evaluate(() => window.queueReads.filter(Boolean))).toEqual(['SESSIONS   harbor']);
+    expect(await page.evaluate(() => window.queueReads.filter(Boolean))).toEqual(['SESSIONS harbor']);
     // The whole queue's buttons act on the whole queue: unavailable while only a part is listed.
     for (const label of ['Approve all', 'Undo all', 'Clear applied']) await expect(detail.getByRole('button', { name: label })).toBeDisabled();
     await expect(detail.getByRole('button', { name: /^Write to files/ })).toBeDisabled();
 
+    // Two letters search nothing yet: the whole queue stays, and the page says what it waits for.
+    await searchBox(page).fill('ha');
+    await expect(detail.locator('[data-edits-queue-partial]')).toHaveText(/Type at least 3 letters to search/);
+    await expect(rows).toHaveCount(40);
+    await expect(detail.getByRole('button', { name: 'Approve all' })).toBeEnabled();
+    expect(await page.evaluate(() => window.queueReads.filter(Boolean)), 'no read for two letters').toEqual(['SESSIONS harbor']);
+
     await searchBox(page).fill('harbor glass');
+    await expect(detail.locator('[data-edits-queue-partial]')).toHaveCount(0);
     await expect(rows).toHaveCount(0);
     await expect(detail).toContainText('No matching changes.');
     await expect(searchBox(page)).toBeVisible();

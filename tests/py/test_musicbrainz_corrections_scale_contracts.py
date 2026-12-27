@@ -82,7 +82,7 @@ class _Library:
             return 1 if isinstance(value, str) else len(value)
         if "leaves_at <= %(now)s" in sql and "limit %(limit)s" in sql:
             return min(params["limit"], self.in_kind)  # the groups that left the queue, by their index (0768)
-        if "search_text like all" in sql and "limit %(limit)s" in sql:
+        if "search_text like %(word0)s" in sql and "limit %(limit)s" in sql:
             # A search's found changes, of the queue and of the finished file changes, by the text's index (0780).
             return 2 * params["limit"]
         paged = isinstance(params.get("limit"), int) and "limit %(limit)s" in sql

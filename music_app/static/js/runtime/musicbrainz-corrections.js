@@ -13,7 +13,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
-  query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
+  query: '', searchShort: false, searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
 // Needed" filter; true shows them by default.
@@ -688,17 +688,23 @@ function buildEditsQueueCorrectionsHtml() {
     ${listed ? `<div class="edits-queue-tables">${listed}</div>` : `<div class="utility-empty-state">${empty}</div>`}`;
 }
 
-// A search that found more changes than it reads says so: what is listed is only a part.
+// What a search says about itself: that it needs a longer word before it starts, or that it found more changes than
+// it reads, so what is listed is only a part.
 function buildEditsQueuePartialHtml() {
-  return editsQueue.query && editsQueue.partial ? `<div data-edits-queue-partial>${buildOnPageAlertHtml({ severity: 'info',
-    role: 'status', flat: true, className: 'on-page-alert--compact', title: 'Showing only the first matches',
-    message: 'Type more to narrow the search.' })}</div>` : '';
+  const note = editsQueue.searchShort ? { title: `Type at least ${EDITS_QUEUE_SEARCH_WORD_MIN} letters to search` }
+    : editsQueue.query && editsQueue.partial ? { title: 'Showing only the first matches', message: 'Type more to narrow the search.' } : null;
+  return note ? `<div data-edits-queue-partial>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', ...note })}</div>` : '';
 }
 
 // The search box is the shared search field (partials/search-input.html), taken once from the page's template and
 // kept as one node: each render puts it back in the controls, so what is being typed and its caret stay.
 const EDITS_QUEUE_SEARCH_PAUSE_MS = 250;
 const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
+const EDITS_QUEUE_SEARCH_MAX_WORDS = 8;
+// A search needs one word this long (the server's QUERY_WORD_MIN): its index answers nothing shorter, so shorter
+// words alone would read every change. Beside a longer word they narrow what it found.
+const EDITS_QUEUE_SEARCH_WORD_MIN = 3;
 
 function editsQueueSearchBox() {
   if (editsQueue.searchBox) return editsQueue.searchBox;
@@ -751,13 +757,29 @@ function editsQueueSearchFinds(names) {
 }
 
 function searchEditsQueue(value) {
-  const query = String(value || '').trim().replace(/\s+/g, ' ').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH);
-  if (query === editsQueue.query) return null;
+  const words = String(value || '').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH).split(/\s+/).filter((word) => editsQueueSearchKey(word))
+    .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
+  const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
+  const query = short ? '' : words.join(' ');
+  const noted = short !== editsQueue.searchShort;
+  editsQueue.searchShort = short;
+  if (query === editsQueue.query) {
+    if (noted) renderUtilityEditsQueue();
+    return null;
+  }
   editsQueue.query = query;
   // Nothing acts on a row the search no longer shows.
   editsQueue.selected = new Set();
   editsQueue.searchCollapsed.clear();
-  return refreshEditsQueueAfterChange();
+  // The list of the search before stays on screen until the read is drawn; nothing in it can be acted on meanwhile.
+  getUtilityModalElements().detail?.querySelectorAll?.('.edits-queue-top-actions, .edits-queue-tables')
+    .forEach((part) => part.setAttribute('inert', ''));
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  // One read of the found changes, drawn once when it arrives.
+  return loadUtilityEditsQueue(true, { render: false, lookups: false });
 }
 
 // A refresh of every compared album (a new set of comparison rules) is checked off album by album as the
@@ -1014,7 +1036,8 @@ const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURICompon
 
 // The page in one read of the corrections, with each open kind's first page, and one of the queued look ups (their
 // own service: the page shows without them when it fails). `render: false`: the caller renders the page itself, with
-// the rows of the last read; every render builds and measures every open kind.
+// the rows of the last read; every render builds and measures every open kind. `lookups: false`: the look ups on
+// screen stay (a search changes none).
 async function loadUtilityEditsQueue(force = false, options = {}) {
   if (editsQueue.loading) return editsQueue.loading;
   watchEditsQueueUnsavedSaves();
@@ -1036,7 +1059,7 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
     applyEditsQueueUnsavedKind();
   });
-  const lookups = readEditsQueueLookups().then((payload) => {
+  const lookups = options.lookups === false ? null : readEditsQueueLookups().then((payload) => {
     editsQueue.lookups = payload.queued;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
   }, () => { editsQueue.lookups = []; });
@@ -1744,9 +1767,14 @@ function openEditsQueueRow(key) {
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
   // The row is opened in the whole queue: a search would hide it.
-  if (editsQueue.query) {
-    editsQueue.query = '';
-    editsQueue.kinds = null;
+  if (editsQueue.query || editsQueue.searchShort) {
+    if (editsQueue.query) editsQueue.kinds = null;
+    Object.assign(editsQueue, { query: '', searchShort: false });
+    const input = editsQueue.searchBox?.querySelector?.('input[type="search"]');
+    if (input) {
+      input.value = '';
+      if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
+    }
   }
   editsQueue.found = null;
   editsQueue.target = { id: editsQueueRowId(row), album_key: row.album_key, kinds };

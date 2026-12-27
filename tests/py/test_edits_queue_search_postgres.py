@@ -64,7 +64,8 @@ def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):
     assert song and _queue(service, "dont wander")[0] == song
     # By a value, before or after the change.
     title = {row for row in whole if row[2] == "rel-harbor" and row[3] == "album"}
-    assert title and _queue(service, "harbour")[0] == title == _queue(service, "harbor field")[0]
+    assert title and _queue(service, "harbour")[0] == title
+    assert _queue(service, "harbor field")[0] == {row for row in whole if row[2] == "rel-harbor"}
     # Every word must be found in the change; a word found nowhere lists nothing.
     assert _queue(service, "cedar harbour")[0] == set()
     nothing, no_counts, queue = _queue(service, "lighthouse")

@@ -117,34 +117,41 @@ class MusicBrainzCorrectionService:
         Write to files writes, and the first page of each kind not ``collapsed``, read together. With a ``query``,
         only the changes it finds."""
         _section(section)
-        read = self._queue_read((section,), collapsed, query)
-        return {"section": section, **read.pop("sections")[section], **read}
+        found = self._found((section,), query)
+        read, write_count = self._section_read(section, collapsed, found)
+        return {"section": section, **read, **self._queue_state(write_count, found)}
 
     def edits_queue_sections(self, *, collapsed: frozenset[str] = frozenset(), query: str = "") -> dict[str, object]:
         """The one-page Edits Queue in one read: both sections' kinds with the first page of each kind not
         ``collapsed`` (waiting for approval first), and the settings and Write to files count once. With a
         ``query``, only the changes it finds."""
-        return self._queue_read(("review", "applied"), collapsed, query)
-
-    def _queue_read(self, names: tuple[str, ...], collapsed: frozenset[str], query: str) -> dict[str, object]:
-        patterns = search_patterns(query)
-        found, partial = self._repository.search(
-            sections=names, patterns=patterns, limit=SEARCH_ROW_LIMIT) if patterns else ([], False)
+        found = self._found(("review", "applied"), query)
         sections, write_count = {}, 0
-        for section in names:
-            # Write to files writes the whole queue, searched or not: its count is the stored one.
-            kinds, write_count = self._repository.kinds(section=section)
-            if patterns:
-                # Everything a search found comes with this read, whichever kinds are closed: it has no further pages.
-                sections[section] = _found_section(found, section)
-                continue
-            shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
-            sections[section] = {"kinds": kinds, "pages": self._pages(
-                section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
+        for section in ("review", "applied"):
+            sections[section], write_count = self._section_read(section, collapsed, found)
+        return {"sections": sections, **self._queue_state(write_count, found)}
+
+    def _found(self, sections: tuple[str, ...], query: str) -> tuple[list[dict[str, object]], bool] | None:
+        """What a search finds in ``sections`` and whether that is only a part of it; None without a search."""
+        patterns = search_patterns(query)
+        return self._repository.search(sections=sections, patterns=patterns, limit=SEARCH_ROW_LIMIT) if patterns else None
+
+    def _section_read(self, section: str, collapsed: frozenset[str],
+                      found: tuple[list[dict[str, object]], bool] | None) -> tuple[dict[str, object], int]:
+        # Write to files writes the whole queue, searched or not: its count is the stored one.
+        kinds, write_count = self._repository.kinds(section=section)
+        if found is not None:
+            # Everything a search found comes with this read, whichever kinds are closed: it has no further pages.
+            return _found_section(found[0], section), write_count
+        shown = [group["kind"] for group in kinds if group["kind"] not in collapsed]
+        return {"kinds": kinds, "pages": self._pages(
+            section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}, write_count
+
+    def _queue_state(self, write_count: int, found: tuple[list[dict[str, object]], bool] | None) -> dict[str, object]:
         settings = self._repository.settings()
-        return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
+        return {"write_count": write_count, "settings": self._settings_payload(settings),
                 "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings),
-                **({"partial": partial} if patterns else {})}
+                **({} if found is None else {"partial": found[1]})}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""

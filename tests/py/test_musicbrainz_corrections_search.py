@@ -9,7 +9,7 @@ import pytest
 
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_search import (
-    QUERY_MAX_LENGTH, QUERY_MAX_WORDS, SEARCH_ROW_LIMIT, _key, row_search_text, search_patterns, search_text)
+    QUERY_MAX_LENGTH, QUERY_MAX_WORDS, QUERY_WORD_MIN, SEARCH_ROW_LIMIT, _key, row_search_text, search_patterns, search_text)
 from music_app.services.view_search import search_terms_match_fields
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=timezone.utc)
@@ -30,11 +30,11 @@ def test_a_change_is_found_by_its_albums_artist_and_title_its_song_and_both_valu
            "proposed_value": "Mira Vale & Guest"}
 
     assert row_search_text(ALBUM, row).split("\n") == ["miravale", "copperhills", "harborbells", "miravaleguest"]
-    # The song of its own disc; an album's own change names no song; a bare number is no name.
+    # The song of its own disc; an album's own change names no song; a year is found by its digits.
     assert "quietpier" in row_search_text(ALBUM, {**row, "disc_number": 2})
     assert row_search_text(ALBUM, {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "1998",
-                                   "proposed_value": "2001"}) == "miravale\ncopperhills"
-    assert search_text(["", None, "  ", "7"]) == ""
+                                   "proposed_value": "2001"}) == "miravale\ncopperhills\n1998\n2001"
+    assert search_text(["", None, "  ", "-"]) == ""
 
 
 @pytest.mark.parametrize("query,names,found", [
@@ -59,11 +59,16 @@ def test_a_query_finds_what_the_shared_search_rule_finds(query, names, found):
 def test_a_querys_patterns_are_one_per_word_and_an_overlong_query_is_refused():
     assert search_patterns("") == search_patterns("  ") == search_patterns("- / !") == []
     assert search_patterns(" Harbor  harbor BELLS ") == ["%harbor%", "%bells%"]
-    assert len(search_patterns(" ".join(f"w{number}" for number in range(QUERY_MAX_WORDS)))) == QUERY_MAX_WORDS
+    assert len(search_patterns(" ".join(f"word{number}" for number in range(QUERY_MAX_WORDS)))) == QUERY_MAX_WORDS
     with pytest.raises(ValueError):
-        search_patterns(" ".join(f"w{number}" for number in range(QUERY_MAX_WORDS + 1)))
+        search_patterns(" ".join(f"word{number}" for number in range(QUERY_MAX_WORDS + 1)))
     with pytest.raises(ValueError):
         search_patterns("x" * (QUERY_MAX_LENGTH + 1))
+    # One word must be long enough for the index; shorter words beside it narrow what it found.
+    assert QUERY_WORD_MIN == 3 and search_patterns("k9 harbor") == ["%k9%", "%harbor%"]
+    for short in ("k9", "a b", "é"):
+        with pytest.raises(ValueError):
+            search_patterns(short)
 
 
 class Repository:

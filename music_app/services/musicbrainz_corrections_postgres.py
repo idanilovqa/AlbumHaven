@@ -1291,19 +1291,24 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
 
 # A search (0780): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
 # most %(limit)s changes of each table. Their rows are then listed by key (_KIND_PAGE_SQL), whatever the queue holds.
-_SEARCH_ALBUMS_SQL = _active_library_cte() + """
+def _search_albums_sql(words: int) -> str:
+    """The statement for ``words`` typed words (%(word0)s …): one condition a word, which the index answers; it does
+    not answer ``like all(array)``."""
+    def holds(table: str) -> str:
+        return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
+
+    return _active_library_cte() + f"""
     (select 'rows' as origin, correction.album_key
      from library.local_album_musicbrainz_correction_rows correction
-     where correction.library_id = (select library_id from active_library)
-       and correction.search_text like all(%(patterns)s::text[])
+     where correction.library_id = (select library_id from active_library) and {holds("correction")}
      limit %(limit)s)
     union all
     (select 'files', finished.album_key
      from library.replaced_file_changes finished
-     where finished.library_id = (select library_id from active_library)
-       and finished.search_text like all(%(patterns)s::text[])
+     where finished.library_id = (select library_id from active_library) and {holds("finished")}
      limit %(limit)s);
 """
+
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
@@ -2035,8 +2040,9 @@ class MusicBrainzCorrectionsPostgresRepository:
         those rows (each with the ``sort_title`` its page sorts by), and whether more than ``limit`` changes hold
         them, so that this is only a part. Two statements, both by index."""
         with self._connect(self._database_url) as connection:
-            found = [_row_mapping(row) for row in connection.execute(
-                _SEARCH_ALBUMS_SQL, {"patterns": list(patterns), "limit": int(limit) + 1}).fetchall()]
+            found = [_row_mapping(row) for row in connection.execute(_search_albums_sql(len(patterns)), {
+                **{f"word{number}": pattern for number, pattern in enumerate(patterns)},
+                "limit": int(limit) + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
             albums = [_page_album(_row_mapping(row), None) for row in connection.execute(_KIND_PAGE_SQL, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),

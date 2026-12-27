@@ -1418,27 +1418,6 @@ async def retry_relation_catch_up(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "started": started})
 
 
-@router.get("/refresh")
-async def refresh(request: Request) -> RedirectResponse:
-    query_args = request.query_params
-    await run_in_threadpool(
-        state_service.start_background_refresh_for_state,
-        _library_state(request),
-        _app_config(request),
-        _app_logger(request),
-        force=True,
-        scan_mode="background",
-    )
-    location = "/?" + urlencode(
-        [
-            ("refreshed", "1"),
-            ("artist", query_args.get("artist", "")),
-            ("q", query_args.get("q", "")),
-        ]
-    )
-    return RedirectResponse(location, status_code=302)
-
-
 @router.get("/track")
 def track(request: Request, path: str = "") -> FileResponse:
     # Only track files of the actor's library: any other file under a root (a cover, a booklet)

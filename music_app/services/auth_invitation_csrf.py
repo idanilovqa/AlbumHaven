@@ -6,7 +6,7 @@ import base64
 from collections.abc import Mapping
 import hmac
 
-from music_app.services.auth_tokens import hash_opaque_token, keyed_bucket_digest
+from music_app.services.auth_tokens import accepted_hmac_configs, hash_opaque_token, keyed_bucket_digest
 
 
 _DOMAIN = "account-invitation-csrf"
@@ -36,10 +36,10 @@ def matches_invitation_csrf(
         return False
     try:
         hash_opaque_token(supplied_csrf)
-        expected = issue_invitation_csrf(raw_transaction, config)
+        expected = [issue_invitation_csrf(raw_transaction, policy) for policy in accepted_hmac_configs(config)]
     except (TypeError, ValueError):
         return False
-    return hmac.compare_digest(supplied_csrf, expected)
+    return any(hmac.compare_digest(supplied_csrf, value) for value in expected)
 
 
 def _validated_transaction(value: object) -> str:

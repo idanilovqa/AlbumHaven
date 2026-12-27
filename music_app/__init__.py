@@ -354,6 +354,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.services.track_references import TrackReferenceStore
     from music_app.services.private_route_boundary import install_private_route_boundary
     from music_app.services.request_shape_guard import RequestShapeGuard
+    from music_app.services.response_protection import ResponseProtection
     from music_app.services.route_templates import describe_endpoints
     from music_app.services.http_compression import JsonGzipMiddleware
     from music_app.services.compressed_static_files import (
@@ -483,6 +484,7 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     # Around everything: background warm-up steps aside from a request's arrival until its response starts.
     app.add_middleware(foreground_requests.ForegroundRequestMiddleware)
+    app.add_middleware(ResponseProtection, hsts_seconds=lambda: app.state.config.get("ALBUM_HAVEN_HSTS_SECONDS") or 0)
     app.add_middleware(RequestShapeGuard)
     app.mount("/static", static_files, name="static")
     static_gzip_cache.warm_in_background(static_dir)
@@ -749,6 +751,12 @@ def create_asgi_app():
         if web_hosts_background:
             _app.state.cover_provider_cache_pruner.start()
         configure_stream_map_store(runtime.config)
+        from music_app.services.lastfm_postgres import LastfmPostgresAdapter
+
+        try:
+            await run_in_threadpool(LastfmPostgresAdapter(runtime.config).seal_saved_session_keys)
+        except Exception as error:
+            runtime.logger.error("Saved Last.fm session keys were not encrypted: %s", type(error).__name__)
         _startup_timing(runtime.logger, "previews-and-cover-cache")
         _app.state.library_warmup_thread = _start_library_warmup(
             runtime,

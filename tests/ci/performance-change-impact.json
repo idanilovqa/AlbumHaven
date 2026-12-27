@@ -6,6 +6,7 @@
     "music_app/services/postgres_first_requests.py",
     "music_app/services/foreground_requests.py",
     "music_app/services/request_shape_guard.py",
+    "music_app/services/response_protection.py",
     "music_app/services/route_templates.py",
     "music_app/services/problematic_index.py",
     "migrations/postgres/0268_create_album_duplicate_results.sql",
@@ -614,6 +615,7 @@
         "music_app/services/postgres_first_requests.py",
         "music_app/services/foreground_requests.py",
         "music_app/services/request_shape_guard.py",
+        "music_app/services/response_protection.py",
         "music_app/services/route_templates.py"
       ],
       "targets": [

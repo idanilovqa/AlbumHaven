@@ -1410,12 +1410,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
         json_body={"full_rescan": True},
     )
     cancel_status, _cancel_headers, cancel_body = _run_asgi_request(asgi_app, "POST", "/cancel-refresh-api")
-    refresh_status, refresh_headers, _refresh_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/refresh",
-        query={"artist": "Broadcast", "q": "Tender Buttons"},
-    )
 
     assert bootstrap_status == 200
     payload = _decode_json(bootstrap_body)
@@ -1462,8 +1456,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
     assert _decode_json(refresh_api_body) == {"ok": True, "full_rescan": True}
     assert cancel_status == 200
     assert _decode_json(cancel_body) == {"ok": True, "cancelled": True}
-    assert refresh_status == 302
-    assert refresh_headers["location"] == "/?refreshed=1&artist=Broadcast&q=Tender+Buttons"
     assert refresh_calls == [
         {
             "library_state": library_state,
@@ -1471,13 +1463,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
             "logger": asgi_logger,
             "force": True,
             "scan_mode": "manual_full_rescan",
-        },
-        {
-            "library_state": library_state,
-            "config": asgi_app.state.config,
-            "logger": asgi_logger,
-            "force": True,
-            "scan_mode": "background",
         },
     ]
     assert cancel_calls == [library_state]

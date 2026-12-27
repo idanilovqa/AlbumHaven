@@ -344,7 +344,8 @@ def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
     assert not rewritten, f"an unchanged Full Rescan wrote or deleted published rows: {rewritten}"
 
 
-# What a gallery scope holds. A tree block is a position, not content: a patched scope may cut its blocks elsewhere.
+# What a gallery scope holds. A tree block is a position, not content: a patched scope may cut its blocks elsewhere,
+# but every artist keeps the rank a page reads through them.
 _GALLERY_TABLES = {
     "library.gallery_membership_entries":
         "scope_key, artist_id, album_key, artist_sort, artist_display, album_year, album_sort, payload",
@@ -356,11 +357,15 @@ _GALLERY_TABLES = {
 
 
 def _gallery_rows(setup_url: str) -> dict[str, list]:
+    reads = {table: f"select {columns} from {table}" for table, columns in _GALLERY_TABLES.items()}
+    reads["the artists' ranks"] = """select artist.scope_key, artist.artist_id, tree.rank
+        from library.gallery_membership_artists artist cross join lateral
+          library.gallery_artist_tree_rank(artist.library_id, artist.scope_key, artist.artist_id) tree"""
     with isolatedPostgres._connect(setup_url) as connection:
         return {
-            table: sorted(json.dumps(dict(row), sort_keys=True, default=str)
-                          for row in connection.execute(f"select {columns} from {table}").fetchall())
-            for table, columns in _GALLERY_TABLES.items()
+            name: sorted(json.dumps(dict(row), sort_keys=True, default=str)
+                         for row in connection.execute(read).fetchall())
+            for name, read in reads.items()
         }
 
 
@@ -404,6 +409,18 @@ def test_a_full_rescan_rewrites_only_the_changed_albums_gallery_rows(isolated_li
     assert len(rewritten) <= 2, f"one changed album rewrote the gallery rows of {len(rewritten)} albums"
 
 
+def _assert_gallery_equals_a_rebuild(library, setup_url: str, label: str) -> None:
+    patched = _gallery_rows(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers")
+        connection.commit()
+    _build_missing_gallery_scopes(library)
+    rebuilt = _gallery_rows(setup_url)
+    assert all(rebuilt.values()), "every gallery table needs rows for this case to prove anything"
+    mismatched = [name for name in rebuilt if patched[name] != rebuilt[name]]
+    assert not mismatched, f"{label}: the rescans' gallery differs from a rebuild in {mismatched}"
+
+
 @pytest.mark.parametrize("seed", _SEEDS[:3])
 def test_gallery_scopes_after_rescans_equal_a_rebuild_over_random_edits(isolated_library, seed):
     setup_url, build = isolated_library
@@ -415,12 +432,30 @@ def test_gallery_scopes_after_rescans_equal_a_rebuild_over_random_edits(isolated
     for _ in range(_STEPS // 2):
         library.edit()
         library.full_rescan()
-    patched = _gallery_rows(setup_url)
-    with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("delete from library.gallery_membership_headers")
-        connection.commit()
+    _assert_gallery_equals_a_rebuild(library, setup_url, f"seed {seed}")
+
+
+def test_gallery_scopes_equal_a_rebuild_after_one_album_changed_was_added_or_was_removed(isolated_library):
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
     _build_missing_gallery_scopes(library)
-    rebuilt = _gallery_rows(setup_url)
-    assert all(rebuilt.values()), "every gallery table needs rows for this case to prove anything"
-    mismatched = [table for table in _GALLERY_TABLES if patched[table] != rebuilt[table]]
-    assert not mismatched, f"seed {seed}: the rescans' gallery differs from a rebuild in {mismatched}"
+
+    def change():
+        library.albums[0].update(album_artist="An Artist Of Its Own", track_artists=["An Artist Of Its Own"] * 2)
+
+    def add():
+        library.add_album(album_artist="Zoe Added", track_artists=["Zoe Added"] * 2)
+
+    def remove():
+        del library.albums[1]
+
+    for step in (change, add, remove):
+        before = _membership_versions(setup_url)
+        library.edits += 1
+        step()
+        library.full_rescan()
+        assert _membership_versions(setup_url) != before, f"{step.__name__}: the album did not reach the gallery"
+        _assert_gallery_equals_a_rebuild(library, setup_url, f"one album, {step.__name__}")

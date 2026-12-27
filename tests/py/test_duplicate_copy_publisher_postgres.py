@@ -64,6 +64,13 @@ def publisher_schema(retirement_database):
         # Every targeted publication reads the titles a user set for the albums it builds (user_titled_albums),
         # live as 0494 defines the table; nothing here saves a title, so it stays empty.
         db.execute(next(MIGRATIONS.glob("0494_*.sql")).read_text(encoding="utf-8"))
+        # Every read of the stored file entries asks which songs a bonus-only join put on their album
+        # (album_bonus_joins), live as 0476 defines the table; nothing is joined here, so it stays empty.
+        joins = next(MIGRATIONS.glob("0476_*.sql")).read_text(encoding="utf-8")
+        db.execute(re.search(r"create table if not exists library\.album_bonus_joins \(.*?\n\);", joins, re.S).group())
+        applied = next(MIGRATIONS.glob("0484_*.sql")).read_text(encoding="utf-8")
+        db.execute("; ".join(re.findall(r"^alter table library\.album_bonus_joins add column [^;]+", applied, re.M)))
+        db.execute("grant select, insert, update, delete on library.album_bonus_joins to album_haven_app")
     return retirement_database
 
 @pytest.fixture

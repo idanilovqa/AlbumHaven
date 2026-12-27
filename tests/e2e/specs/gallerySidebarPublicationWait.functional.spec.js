@@ -1,6 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { NavigationPanelActions, SearchToolbarActions } from '../actions/index.js';
 import { GalleryPage, NavigationPanel, SearchToolbar } from '../poms/index.js';
+import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import {
   removeWholeLibraryGalleryScope, rewindArtistOutOfGalleryProjection,
 } from '../helpers/postgresProjectionFixture.js';
@@ -250,6 +251,8 @@ test('FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a s
   };
   const inNewTab = async (url) => {
     const tab = await page.context().newPage();
+    // The base fixture starts it for its own page only; without it no search in this tab ever counts as settled.
+    await getProductionViewObserver(tab).initialize();
     return opened(tab, new NavigationPanelActions(new NavigationPanel(tab, testInfo)), url);
   };
   let library;
@@ -302,13 +305,15 @@ test('FTC-GALLERY-PUBLICATION-003 the library, an artist in a second tab and a s
     }
   });
 
-  await stepLogger.step('The cleared search shows the whole published tree, read at most once', async () => {
+  await stepLogger.step('The cleared search shows the whole published tree, each tree read at most once', async () => {
     await search.tab.bringToFront();
-    const reads = search.recorded.treeReads().length;
     await new SearchToolbarActions(new SearchToolbar(search.tab, testInfo)).clearSearchWithEnter();
-    await expect.poll(() => search.actions.readSidebarArtistNames(), {
-      timeout: 60_000, message: 'Expected the tree the library page shows, with nothing else pressed',
-    }).toEqual(await library.actions.readSidebarArtistNames());
-    expect(search.recorded.treeReads().length - reads).toBeLessThanOrEqual(1);
+    // The rescan's last publications still arrive: both pages are read anew each time, and a read counts for its tree.
+    await expect(async () => {
+      expect(await search.actions.readSidebarArtistNames(), 'The tree the library page shows, with nothing else pressed')
+        .toEqual(await library.actions.readSidebarArtistNames());
+    }).toPass({ timeout: 60_000 });
+    const { repeated } = await readsAroundPublication(search.recorded, missed);
+    expect(repeated, 'The cleared search read a published tree twice.').toEqual([]);
   });
 });

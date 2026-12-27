@@ -764,6 +764,9 @@ def search_primary_remote_cover(
     )
     primary_candidates: list[CoverCandidate] = []
     effective_logger = logger or _LOGGER
+    # A process's first request builds the shared SSL context, which can take seconds: done here, before any time
+    # limit starts, so that the first album's providers do not lose that time.
+    cover_provider_http._http_ssl_context()
     album_deadline = time.perf_counter() + _AUTOMATIC_ALBUM_BUDGET_SECONDS
     # Only an album without any cover is also searched without its edition.
     bare_album = None if has_local_cover else cover_provider_matching.bare_album_title(album, edition)

@@ -47,7 +47,7 @@ def token(monkeypatch):
     for thread in stopped_workers:
         thread.join(30)
     del stopped_workers
-    runtime_shutdown.reopen_runtime()
+    e2eResetHost.reopen_without_stopped_apps()
 
 
 # A module-level owner the stand-in apps hand their leaked work to, as an app could hand a worker to

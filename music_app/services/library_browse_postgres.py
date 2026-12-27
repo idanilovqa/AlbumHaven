@@ -14932,9 +14932,11 @@ def _search_preview_sql(
           )) is true
         ),
         -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
-        -- always is, since the album is theirs.
+        -- always is, since the album is theirs. One row per album and artist: the albums' rows look themselves up in
+        -- it as one hashed list, where a join to a list per album was planned row by row (every found album
+        -- against every other, for a word in thousands of titles).
         search_found_artists as materialized (
-          select found.album_id, array_agg(found.artist_id) as artist_ids
+          select found.album_id, found.artist_id
           from (
             select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
             from display_artist_matches
@@ -14966,7 +14968,6 @@ def _search_preview_sql(
                    not in ('various artists', 'various')
                )
           ) as found
-          group by found.album_id
         ),
         matched_album_rows as (
           select
@@ -15003,8 +15004,6 @@ def _search_preview_sql(
           left join library.local_artists
             on library.local_artists.library_id = library.local_albums.library_id
            and library.local_artists.id = library.local_albums.artist_id
-          left join search_found_artists
-            on search_found_artists.album_id = library.local_albums.id
           left join lateral (
             select
               jsonb_agg(
@@ -15015,7 +15014,10 @@ def _search_preview_sql(
                    'featured_kind', library.local_album_featured_artists.featured_kind,
                    'found_by_search', (
                      library.local_album_featured_artists.featured_kind = 'owner'
-                     or coalesce(credited_artists.id = any(search_found_artists.artist_ids), false)
+                     or coalesce((library.local_albums.id, credited_artists.id) in (
+                       select search_found_artists.album_id, search_found_artists.artist_id
+                       from search_found_artists
+                     ), false)
                    ),
                    'artist_mbid', coalesce(artist_match.artist_mbid, artist_group.artist_mbid)::text,
                    'artist_canonical_name', musicbrainz_artist.canonical_name,

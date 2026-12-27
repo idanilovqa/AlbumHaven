@@ -3140,8 +3140,8 @@ class VirtualArtistGrid {
 
     // A scroll draws rows the gallery has not measured yet at their real height, and one above the view that is
     // taller than its estimate would push the view down. The card in view is held across such a draw.
-    const heldAnchor = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
-      ? this.captureScrollAnchor()
+    const heldCard = !force && this.drawsUnmeasuredRowAboveView(visible, start, end, viewportTop)
+      ? this.captureCardInView()
       : null;
     this.topSpacerEl.style.height = `${visible.length ? visible[0].top : 0}px`;
     const bottomHeight = visible.length
@@ -3167,7 +3167,7 @@ class VirtualArtistGrid {
     });
     if (typeof keepGalleryArtistInfoAnchorAfterRedraw === 'function') keepGalleryArtistInfoAnchorAfterRedraw();
     this.activateGalleryCoverImages(this.containerEl);
-    if (heldAnchor) this.restoreScrollAnchor(heldAnchor);
+    if (heldCard) this.holdCardInView(heldCard);
     if (
       typeof galleryCoverLoadScheduler !== 'undefined'
       && typeof galleryCoverLoadScheduler.pruneObsoleteConsumerTasks === 'function'
@@ -3889,6 +3889,38 @@ class VirtualArtistGrid {
       }
       return false;
     });
+  }
+
+  // The first card showing in the view, and where it stands on screen. After a jump (the scroll bar, End) the cards
+  // still drawn are the ones left behind, none of them in view: there is nothing to hold then.
+  captureCardInView() {
+    const view = this.scrollEl.getBoundingClientRect();
+    for (const card of this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')) {
+      const { top, bottom } = card.getBoundingClientRect();
+      if (bottom < view.top + 1) continue;
+      if (top >= view.bottom) return null;
+      return {
+        cardKey: card.getAttribute('data-gallery-card-key'),
+        sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(card, this.containerEl),
+        top,
+      };
+    }
+    return null;
+  }
+
+  // Puts that card back where it stood, by the scroll position alone. The target is kept inside the scroll range, so
+  // at the gallery's end the content settles against the end. What the browser rounds off the scroll position is
+  // the whole visual phase afterwards: an earlier remainder is taken into the target, never added to.
+  holdCardInView(held) {
+    const card = Array.from(this.containerEl.querySelectorAll('.album-card[data-gallery-card-key]')).find((candidate) => (
+      candidate.getAttribute('data-gallery-card-key') === held.cardKey
+      && this.getRenderedSectionOccurrenceKey(candidate, this.containerEl) === held.sectionOccurrenceKey
+    ));
+    const moved = card ? card.getBoundingClientRect().top - held.top : 0;
+    if (Math.abs(moved) < 1 / 64) return;
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    this.applyScrollAnchorVisualPhase(0);
+    this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) - phase + moved, { clampToScrollRange: true });
   }
 
   getVisibleBlockRange(section, start, end) {

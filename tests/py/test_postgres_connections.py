@@ -1163,3 +1163,64 @@ def test_a_lease_that_replaces_its_ended_connection_asks_for_one(driver, monkeyp
     held.__exit__(None, None, None)
 
     assert max(minimums, default=1) == 1, "its own ended connection went back before it asked"
+
+
+@pytest.mark.parametrize("dead", [1, 4])
+def test_borrowers_beside_dead_connections_stay_within_the_maximum_and_a_returned_dead_one_is_discarded(
+    driver, monkeypatch, dead,
+):
+    give_back, finish = threading.Event(), threading.Event()
+    lent, served, seen = [], [], []
+
+    def borrow(into, until):
+        with postgres_connections.pooled_connection(_URL, workload="background") as connection:
+            into.append(connection._connection)
+            until.wait(20)
+
+    def start(number, into, until):
+        threads = [threading.Thread(target=borrow, args=(into, until), daemon=True) for _ in range(number)]
+        for thread in threads:
+            thread.start()
+        return threads
+
+    def wait_for(connections, number):
+        deadline = time.monotonic() + 10
+        while len(connections) < number and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)  # long enough for one too many
+        assert len(connections) == number
+
+    postgres_connections.pooled_connection(_URL, workload="background")  # makes the pool
+    pool = postgres_connections._pools[(_URL, "background")]
+    maximum = pool.max_size
+    assert maximum == 4
+    pool.resize(0, dead)  # no spare beside the lent ones
+    threads = start(dead, lent, give_back)
+    wait_for(lent, dead)
+    pool.resize(0, maximum)
+    for connection in lent:
+        connection.closed = True
+    connect = driver.connect
+
+    def counted_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        seen.append((pool.get_stats()["pool_size"], sum(not each.closed for each in driver.connections)))
+        return connection
+
+    monkeypatch.setattr(driver, "connect", counted_connect)
+    driver.delay = 0.05  # so that their attempts overlap
+
+    threads += start(6, served, finish)
+    wait_for(served, maximum - dead)
+    give_back.set()
+    wait_for(served, maximum)
+    returned_dead = pool.get_stats().get("returns_bad", 0)
+    finish.set()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(served) == 6
+    assert not any(connection in lent for connection in served)
+    assert returned_dead == dead, "a dead connection was put back"
+    assert max(size for size, _live in seen) <= maximum
+    assert max(live for _size, live in seen) <= maximum

@@ -158,7 +158,7 @@ def test_changes_stored_before_the_search_take_their_text_from_stored_values_in_
         unchanged = connection.execute(
             "select album_key, signature, computed_at from library.local_album_musicbrainz_corrections"
             " order by album_key").fetchall()
-        assert search.fill_search_texts(connection) is False, "a finished fill reads its two empty indexes and stops"
+        assert search.fill_search_texts(connection) is False, "a finished fill finds no open run and stops"
         assert connection.execute("select count(*) as n from library.musicbrainz_correction_refresh_runs"
                                   " where reason = 'search-text'").fetchone()["n"] == 1
 
@@ -166,7 +166,74 @@ def test_changes_stored_before_the_search_take_their_text_from_stored_values_in_
     assert after == before, "each change has the text its comparison would store"
     assert [change["search_text"] for change in kept] == ["amberline\nambercedar\ndontwander"]
     assert list(map(dict, unchanged)) == list(map(dict, signatures)), "no album is compared again"
-    # The file change's batch first (no run yet), then an album a batch, then the pass that finds none left.
-    assert progress[0] == [] and progress[-1] == [(albums, albums, True)]
-    assert [step[0][0] for step in progress[1:-1]] == list(range(1, albums + 1))
+    # The file change's batch first, then an album a batch, then the pass that finds none left and completes.
+    assert progress[0] == [(0, albums, False)] and progress[-1] == [(albums, albums, True)]
+    assert [step[0][0] for step in progress[1:albums + 1]] == list(range(1, albums + 1))
+    assert all(step[0][2] is False for step in progress[:albums + 1]), "completed only once nothing is left"
     assert _queue(service, "harbor")[0], "found once filled"
+
+
+def test_the_fill_steps_aside_for_a_request_before_every_batch_and_a_new_library_has_nothing_to_walk(monkeypatch):
+    from music_app.services import foreground_requests, musicbrainz_corrections_search as search
+
+    setup_url, service = _searched(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The refresh above opened and completed the run at once: every change had its text, no album was walked.
+        assert [dict(run) for run in connection.execute(
+            "select total_albums, checked_albums, cursor_album_key, completed_at is not null as completed"
+            " from library.musicbrainz_correction_refresh_runs where reason = 'search-text'").fetchall()] == [
+                {"total_albums": 0, "checked_albums": 0, "cursor_album_key": None, "completed": True}]
+        connection.execute("update library.local_album_musicbrainz_correction_rows set search_text = null")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = 'search-text'")
+        albums = connection.execute("select count(distinct album_key) as n"
+                                    " from library.local_album_musicbrainz_correction_rows").fetchone()["n"]
+    monkeypatch.setattr(search, "FILL_ALBUMS", 1)
+    steps = []
+    monkeypatch.setattr(foreground_requests, "step_aside", lambda: steps.append("aside"))
+    batches = search.fill_search_texts
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections_postgres.fill_search_texts",
+                        lambda connection: steps.append("batch") or batches(connection))
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        service._repository._fill_search_texts(connection)
+
+    # An album a batch, the completing pass and the pass that finds no run; a request goes first before each.
+    assert steps == ["aside", "batch"] * (albums + 2)
+    assert _queue(service, "harbor")[0]
+
+
+def test_a_search_finds_waiting_look_ups_in_the_whole_queue_also_those_queued_before_the_search(monkeypatch):
+    from music_app.services import musicbrainz_corrections_search as search, musicbrainz_lookup_queue_postgres as queue
+
+    setup_url, service = _searched(monkeypatch)
+    lookups = queue.MusicBrainzLookupQueuePostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    ask = {"target_kind": "album", "mode": "queue", "actor_account_id": None, "observed_at": NOW}
+    lookups.request(album_key="rel-cedar", **ask)
+    with isolatedPostgres._connect(setup_url) as connection:
+        queue.queue_album_lookup(connection, album_key="rel-harbor", actor_account_id=None, observed_at=NOW)
+
+    def found(query):
+        return [row["album_key"] for row in service.edits_queue_sections(query=query)["lookups"]]
+
+    assert found("cedar") == ["rel-cedar"] and found("harbor") == ["rel-harbor"], "either way of queueing names it"
+    assert found("amberline") == ["rel-cedar", "rel-harbor"], "by the artist, oldest first"
+    assert found("amberline cedar") == ["rel-cedar"], "every word"
+    assert "lookups" not in service.edits_queue_sections(), "the whole queue's look ups are read by their own page"
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections.SEARCH_ROW_LIMIT", 1)
+    monkeypatch.setattr(queue, "QUEUED_PAGE", 1)
+    part = service.edits_queue_sections(query="amberline")
+    assert part["partial"] is True and len(part["lookups"]) == 1
+    first = lookups.list_lookups()
+    assert (len(first["queued"]), first["queued_count"]) == (1, 2), "the first page counts the whole queue"
+    monkeypatch.setattr("music_app.services.musicbrainz_corrections.SEARCH_ROW_LIMIT", 200)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As look ups queued before the search stood.
+        connection.execute("update ops.musicbrainz_lookup_requests set search_text = null")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = 'search-text'")
+    assert found("amberline") == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        while search.fill_search_texts(connection):
+            pass
+    assert found("amberline") == ["rel-cedar", "rel-harbor"]

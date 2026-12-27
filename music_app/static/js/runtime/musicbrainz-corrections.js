@@ -14,7 +14,7 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   target: null, finding: null, found: null,
   // The search box: what the listed changes were asked with, the kinds closed during this search, and whether the
   // search found more changes than it reads.
-  lookupsNext: null, lookupsRead: null, lookupsEnd: null,
+  foundLookups: null, lookupsNext: null, lookupsTotal: 0, lookupsRead: null, lookupsEnd: null,
   query: '', searchCollapsed: new Set(), partial: false, searchTimer: null, searchBox: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -651,12 +651,17 @@ function buildEditsQueueFlatHtml() {
     + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 }
 
-// How many look ups are queued: the ones read, and a plus while the queue has more than those.
-const editsQueueLookupsCount = (listed) => `${listed}${editsQueue.lookupsNext ? '+' : ''} queued`;
+// How many look ups are queued: all of them, as their first page counts them, whatever part is listed. A search
+// counts what it lists.
+const editsQueueLookupsCount = (listed) => `${editsQueue.query ? listed : Math.max(listed, editsQueue.lookupsTotal || 0)} queued`;
+
+// The look ups listed: a search's own, found by the server in the whole queue; else the pages read.
+const editsQueueShownLookups = () => (editsQueue.query && editsQueue.foundLookups
+  ? editsQueue.foundLookups : (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title])));
 
 // The queued MusicBrainz look ups: the page's last section, while something is queued.
 function editsQueueLookupsSection() {
-  const items = (editsQueue.lookups || []).filter((item) => editsQueueSearchFinds([item.artist_name, item.album_title]));
+  const items = editsQueueShownLookups();
   return items.length ? { title: 'MusicBrainz look ups', count: editsQueueLookupsCount(items.length), open: true,
     bodyHtml: buildEditsQueueLookupsHtml(items), attributes: { 'data-edits-queue-lookups': '1' } } : null;
 }
@@ -833,7 +838,7 @@ function buildEditsQueueLookupEntryHtml(item, startsAt = formatEditsQueueTime(ed
 
 // The queued look ups after the first page: the next page is read when the end of their list comes into view, one
 // read at a time, and its entries are added below the ones listed. A page is 100 look ups, so a read never grows
-// with the queue. A search lists the look ups read so far: it reads no further page.
+// with the queue. A search's look ups come with its answer: it reads no further page.
 function watchEditsQueueLookupsEnd(detail) {
   editsQueue.lookupsEnd?.disconnect();
   editsQueue.lookupsEnd = null;
@@ -862,8 +867,6 @@ function readMoreEditsQueueLookups() {
     const list = section?.querySelector?.('.edits-queue-list');
     if (!list) return;
     list.insertAdjacentHTML('beforeend', added.map((item) => buildEditsQueueLookupEntryHtml(item)).join(''));
-    const count = section.querySelector('.album-track-table__disc-count');
-    if (count) count.textContent = editsQueueLookupsCount(editsQueue.lookups.length);
     watchEditsQueueLookupsEnd(detail);
   }, () => { editsQueue.lookupsNext = null; }).finally(() => { editsQueue.lookupsRead = null; });
   return editsQueue.lookupsRead;
@@ -1133,17 +1136,19 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
     if (asked !== editsQueue.query) return;
     editsQueue.failed = false;
     editsQueue.partial = payload.partial === true;
+    editsQueue.foundLookups = Array.isArray(payload.lookups) ? payload.lookups : null;
     applyEditsQueueCounts(payload);
   }, () => {
     // Nothing stored is shown without its read; only the device's own unsaved saves.
-    Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
+    Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0, foundLookups: null });
     applyEditsQueueUnsavedKind();
   });
   const lookups = options.lookups === false ? null : readEditsQueueLookups().then((payload) => {
     editsQueue.lookups = payload.queued;
     editsQueue.lookupsNext = payload.queued_next || null;
+    editsQueue.lookupsTotal = Number(payload.queued_count) || 0;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
-  }, () => { Object.assign(editsQueue, { lookups: [], lookupsNext: null }); });
+  }, () => { Object.assign(editsQueue, { lookups: [], lookupsNext: null, lookupsTotal: 0 }); });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
     if (editsQueue.outdated) {
@@ -1914,7 +1919,7 @@ function flashEditsQueueFoundRow() {
 }
 
 function openEditsQueueLookup(id) {
-  const item = (editsQueue.lookups || []).find((entry) => String(entry.request_id) === String(id));
+  const item = editsQueueShownLookups().find((entry) => String(entry.request_id) === String(id));
   if (!item) return;
   if (item.target_kind === 'album') {
     openTrackModal({ key: item.album_key, name: item.album_title, album_artist: item.artist_name, year: item.year, preview_only: true, tracks: [] });

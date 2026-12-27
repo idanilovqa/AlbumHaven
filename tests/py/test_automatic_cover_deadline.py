@@ -17,6 +17,16 @@ def built_ssl_context():
     cover_provider_http._http_ssl_context()
 
 
+@pytest.fixture(autouse=True)
+def own_spotify_state(monkeypatch):
+    """The pace and the rate-limit mark are the process's: a 429 here kept Spotify out of later files' searches."""
+    from music_app.services import cover_provider_spotify
+
+    monkeypatch.setattr(cover_provider_spotify, "_SPOTIFY_REQUEST_PACING", {})
+    yield
+    cover_provider_spotify.reset_spotify_rate_limit_state()
+
+
 def test_automatic_cover_budget_clamps_network_timeout():
     from music_app.services.cover_provider_deadline import (
         automatic_cover_budget,

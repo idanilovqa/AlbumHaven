@@ -699,6 +699,28 @@ def test_a_request_arriving_mid_warm_up_stops_its_remaining_reads(driver, monkey
     assert not any(getattr(connection, "_album_haven_warmed", False) for connection in browse._pool)
 
 
+def test_a_warm_up_that_yields_to_a_request_is_no_failed_label_read(driver, monkeypatch, caplog):
+    """Every yielded start logged "Artist labels were unavailable", which hides a read that did fail."""
+    from music_app.services import foreground_requests
+    from music_app.services.artist_labels import attach_artist_labels
+
+    monkeypatch.setattr(postgres_connections, "_FOREGROUND_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 0.3)
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": _URL}
+    reached = []
+
+    def warm(connect):
+        with foreground_requests.foreground_request():  # a request arrives before the label read
+            reached.append("labels")
+            attach_artist_labels(config, {"artist": "\u05d0"}, connect=connect)
+            reached.append("a read after it")
+
+    postgres_connections.prewarm_connection_pool(_URL, warmers={"browse": warm})
+
+    assert set(reached) == {"labels"}
+    assert not [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+
+
 def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
     monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
     active, overlaps = [0], []

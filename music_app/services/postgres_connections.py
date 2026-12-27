@@ -795,8 +795,9 @@ class _BorrowedConnection:
         _end_warm_up_read(self._connection)
 
 
-class _WarmUpYielded(Exception):
-    """A request arrived: the warm-up's remaining reads on this connection are skipped."""
+class _WarmUpYielded(BaseException):
+    """A request arrived: the warm-up's remaining reads on this connection are skipped. No failure, so a read's own
+    `except Exception` never takes it for one: it ends the whole warm-up of the connection."""
 
 
 def _warm_connection(connection, warm: Callable[[Callable[..., object]], None]) -> None:

@@ -240,7 +240,10 @@ test('FTC-MBID-046 a card of four songs numbered from 1 joins its album of eleve
     const lists = await stepLogger.step('Album Details is read at both widths', () => trackListsAtBothWidths({ page, galleryActions }, fixture.main.title,
       'disc: CD 2 • Bonus EP'));
     for (const [width, list] of Object.entries(lists)) {
-      await stepLogger.step(`At ${width}: eleven songs, then "CD 2 • Bonus EP" with the four numbered from 1`, async () => {
+      await stepLogger.step(`At ${width}: "CD 1" with the eleven songs, then "CD 2 • Bonus EP" with the four numbered from 1`, async () => {
+        // The files carry no disc number: "CD 1" comes from the bonus disc after them.
+        expect(list[0], width).toBe('disc: CD 1');
+        expect(list.filter(item => item.startsWith('disc: ')), width).toEqual(['disc: CD 1', 'disc: CD 2 • Bonus EP']);
         const heading = list.indexOf('disc: CD 2 • Bonus EP');
         expect(heading, `${width}: ${JSON.stringify(list)}`).toBeGreaterThan(-1);
         expect(songsOf(list.slice(0, heading)), width).toEqual(numbered(fixture.main.songs));

@@ -228,6 +228,36 @@ def test_live_applied_titles_leave_the_queue_when_cleared_and_after_their_days(w
     assert edits.counts(now=NOW + timedelta(days=400))[0] == {"review": (1, 1)}
 
 
+def test_live_a_run_over_the_loose_tracks_rest_leaves_those_already_read(watcher_repair_inventory):
+    from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
+
+    _seed(watcher_repair_inventory, "review", "review", "review")
+    edits = _edits(watcher_repair_inventory)
+    listed = edits.page(section="review", after=None, limit=9, now=NOW)[0]
+    assert len(listed) == 3
+    runs = MusicBrainzCorrectionDecisionRuns(watcher_repair_inventory.config, connect=isolatedPostgres._connect)
+
+    # The page read its first track; the selection covers what follows.
+    rest = {"section": "review", "kind": "loose_track", "after_title": listed[0]["sort_title"], "after_key": "",
+            "after_track": listed[0]["track_id"], "before": 1, "changes": 2}
+    # Read before the tracks were asked: nothing of them was seen, so nothing is decided.
+    runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW,
+               seen=(0, NOW - timedelta(days=900)), rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+    assert {state for _track, changes in _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0])
+            for _field, state in changes} == {"pending"}
+
+    started = runs.start(action="approve", sections=["review"], actor_account_id=None, observed_at=NOW, seen=(0, NOW),
+                         rests=[rest])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    assert started["total_changes"] == 2
+    assert [changes for _track, changes in _shown(edits.page(section="review", after=None, limit=9, now=NOW)[0])] == [
+        [("title", "pending")], [("title", "approved")], [("title", "approved")]]
+
+
 def test_live_approve_all_and_undo_all_decide_the_loose_tracks_by_track_as_the_headings_count_them(
         watcher_repair_inventory, monkeypatch):
     from music_app.services import musicbrainz_correction_decision_runs as decision_runs

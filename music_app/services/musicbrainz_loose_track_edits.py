@@ -42,7 +42,7 @@ def queue_item(stored: Mapping[str, object]) -> dict[str, object]:
                       "current_value": change["current_value"], "proposed_value": change["proposed_value"],
                       "kind": KIND, "mode": "auto" if change["certain"] else "review", "state": change["state"],
                       "source": "musicbrainz", "track_title": str(stored["compared_title"]),
-                      "local_track_id": track_id} for change in changes]}
+                      "local_track_id": track_id, "asked_at": stored.get("asked_at")} for change in changes]}
 
 
 def part_picked(rows: Iterable[Mapping[str, object]]) -> tuple[list[Mapping[str, object]], list[dict[str, object]]]:

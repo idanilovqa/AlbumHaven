@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from collections.abc import Mapping
 
 from fastapi import APIRouter, HTTPException, Request
@@ -53,6 +54,8 @@ _FINISHED_ROW_FIELDS = ("made", "old_file")
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
 _PICKED_LIMIT = 500
+# A decision names at most this many kinds whose changes the page has not read to their end.
+_RESTS_LIMIT = 100
 _REVIEW = "library.metadata_matches.review"
 _MOVE = "library.files.move"
 _WRITE_FILES = "library.files.edit_tags"
@@ -113,7 +116,7 @@ async def get_edits_queue(request: Request, section: str = "applied", collapsed:
             "settings": {"auto_submit_bulks": settings.get("auto_submit_bulks") is True,
                          "next_run_at": settings.get("next_run_at")},
             "refreshing": _queue_progress(result.get("refreshing")), "deciding": result.get("deciding"),
-            **_write_state(request)}
+            **({"seen": _seen_text(result["seen"])} if result.get("seen") else {}), **_write_state(request)}
 
 
 def _is_query(query: str) -> bool:
@@ -208,17 +211,19 @@ async def matcher_notice(request: Request) -> dict[str, object] | None:
 
 @router.get("/edits/{kind}")
 async def get_edits_queue_page(kind: str, request: Request, section: str = "applied", after: str = "",
-                               limit: int = 50, through: str = ""):
+                               limit: int = 50, through: str = "", seen: str = ""):
     """A page of albums of one kind (at most ``limit``, ending at about 50 rows), each with its rows; ``after`` is
     the previous page's ``next_after``. Read through an album (``through``, its key: the queue opened at its row),
-    the page says whether it ``reached`` it, so no read goes past it."""
+    the page says whether it ``reached`` it, so no read goes past it. With ``seen`` (the queue's own read), a change
+    stored after that read is marked ``late``."""
     await _require_current_library_owner(request)
     cursor = _page_cursor(after) if after else None
+    place = _seen_place(seen) if seen else None
     if section not in SECTIONS or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None) \
-            or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
+            or (seen and place is None) or (through and not (through.strip() and len(through) <= 1024 and "\x00" not in through)):
         raise HTTPException(400, "Invalid page.")
     page = await _call(request, "edits_queue_page", section=section, kind=kind, after=cursor, limit=limit,
-                       **({"through": through} if through else {}))
+                       **({"through": through} if through else {}), **({"seen": place} if place else {}))
     return {**_queue_page(page), **({"reached": page["reached"] is True} if through else {})}
 
 
@@ -238,6 +243,20 @@ def _cursor_text(place: tuple[object, object]) -> str:
     return json.dumps(list(place), ensure_ascii=False)
 
 
+def _seen_text(seen: tuple[int, datetime]) -> str:
+    return json.dumps([seen[0], seen[1].isoformat()])
+
+
+def _seen_place(text: object) -> tuple[int, datetime] | None:
+    """What a read of the queue saw last (_seen_text): the newest change's id, and when it was read."""
+    try:
+        row_id, read_at = json.loads(text) if isinstance(text, str) and len(text) <= 100 else (None, None)
+        moment = datetime.fromisoformat(read_at)
+    except (TypeError, ValueError):
+        return None
+    return (row_id, moment) if type(row_id) is int and 0 <= row_id < 2 ** 63 and moment.tzinfo else None
+
+
 def _page_cursor(after: str) -> tuple[str, str] | None:
     try:
         value = json.loads(after) if len(after) <= 4096 else None
@@ -251,10 +270,18 @@ def _page_cursor(after: str) -> tuple[str, str] | None:
 @router.post("/rows/{action}")
 async def decide_rows(action: str, request: Request):
     """Approve, unapprove, undo or redo the picked rows of one Edits Queue section ({"section", "rows"}), remembered; or,
-    but for a Redo, every change of the queue this action is for ({"all": true}, or of one section with "section"): 202 with the run
-    that decides them in the background, refused while one goes."""
+    but for a Redo, every change of the queue this action is for ({"all": true}, or of one section with "section"), or a
+    selection's changes the page has not read ({"rests": [{"section", "kind", "after", "before", "changes"}], "seen"}: of
+    each kind what follows its last page read, a page's ``next_after`` or null for all of it, and how many of the kind the
+    page knows before and after that place; ``seen`` as the queue's read gave it, nothing newer is decided): 202 with the
+    run that decides them in the background, refused while one goes."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
+    if action in ROW_ACTIONS and isinstance(body, Mapping) and set(body) == {"rests", "seen"}:
+        rests, seen = _selected_rests(body["rests"], ROW_ACTIONS[action][1]), _seen_place(body["seen"])
+        if rests is None or seen is None:
+            raise HTTPException(400, "Invalid data correction request.")
+        return await _start_decision_run(request, action, None, actor.account_id, rests=rests, seen=seen)
     section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
     # An album in one file approved from its dialog also names the format the dialog showed ("split_format"); the
     # service keeps it only for a file that is converted, and only as one of the allowed formats.
@@ -291,11 +318,31 @@ async def decide_rows(action: str, request: Request):
     return {"decided": decided}
 
 
-async def _start_decision_run(request: Request, action: str, section: str | None, account_id: int):
+def _selected_rests(value: object, sections: Mapping[str, object]) -> list[dict[str, object]] | None:
+    """The kinds a selection covers past their last page read, each once with that page's place; None when any is not
+    one of ``sections``' kinds."""
+    if not isinstance(value, list) or not 0 < len(value) <= _RESTS_LIMIT:
+        return None
+    rests = []
+    for rest in value:
+        if not isinstance(rest, Mapping) or set(rest) != {"section", "kind", "after", "before", "changes"}:
+            return None
+        section, kind, after = rest["section"], rest["kind"], rest["after"]
+        place = _page_cursor(after) if isinstance(after, str) else None
+        if not isinstance(section, str) or section not in sections or not isinstance(kind, str) \
+                or not 0 < len(kind) <= 100 or "\x00" in kind or (after is not None and place is None) \
+                or any(type(rest[count]) is not int or not 0 <= rest[count] < 2 ** 31 for count in ("before", "changes")):
+            return None
+        rests.append({**rest, "after": place})
+    return rests if len({(rest["section"], rest["kind"]) for rest in rests}) == len(rests) else None
+
+
+async def _start_decision_run(request: Request, action: str, section: str | None, account_id: int, **selected):
     runner = decision_runner(request.app)
     if runner is None:
         raise _unavailable()
-    run = await _call(request, "start_decision_run", action=action, section=section, actor_account_id=account_id)
+    run = await _call(request, "start_decision_run", action=action, section=section, actor_account_id=account_id,
+                      **selected)
     if run is None:
         going = await _call(request, "decision_run")
         if going and going["running"]:
@@ -587,7 +634,7 @@ def _rows(value: object, fields: tuple[str, ...] = _ROW_FIELDS) -> list[dict[str
 
 
 def _queue_rows(value: object) -> list[dict[str, object]]:
-    return [{**kept, **{field: row[field] for field in _FINISHED_ROW_FIELDS if row.get(field)}}
+    return [{**kept, **{field: row[field] for field in (*_FINISHED_ROW_FIELDS, "late") if row.get(field)}}
             for row, kept in zip(value or (), _rows(value, _QUEUE_ROW_FIELDS))]
 
 

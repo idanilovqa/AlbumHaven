@@ -1463,6 +1463,74 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+// A Shift-click takes everything between its two rows, also what the page has not read: the kind above holds 85,000
+// changes of which it read 50. The click asks the server nothing, and the count is the true one.
+test('a Shift-click across kinds selects the unread changes between its rows, counts them, and Undo hands them over', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const albums = (kind, from, count) => Array.from({ length: count }, (_, index) => ({ album_key: `${kind} ${from + index}`,
+      album_title: `album ${from + index}`, artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1,
+        track_title: 'song', current_value: `song ${from + index}`, proposed_value: `Song ${from + index}`, kind, mode: 'auto', state: 'applied' }] }));
+    const totals = [['case', 85000], ['spacing', 10]];
+    window.sent = [];
+    window.reads = 0;
+    window.fetch = async (url, options = {}) => {
+      if (options.method === 'POST') {
+        window.sent.push(JSON.parse(options.body));
+        const run = { action: 'undo', checked: 0, total: 84950, running: true, failed: false };
+        return { ok: true, status: 202, json: async () => (window.sent.at(-1).rests ? { run } : { decided: 1 }) };
+      }
+      window.reads += 1;
+      // A further page of the long kind waits until the test lets it through.
+      if (url.includes('after=')) await new Promise((resolve) => { window.letPage = resolve; });
+      const body = url.includes('after=') ? { albums: albums('case', 50, 50), next_after: '["x","99"]' }
+        : { write_count: 0, seen: '[31, "2026-12-27T10:00:00+00:00"]', settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+          kinds: totals.map(([kind, rows]) => ({ kind, albums: rows, rows })),
+          pages: { case: { albums: albums('case', 0, 50), next_after: '["x","49"]' }, spacing: { albums: albums('spacing', 0, 10), next_after: null } } } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  });
+  const row = (kind, index) => page.locator(`#edits-queue-${kind} [data-edits-queue-row]`, { hasText: new RegExp(`Song ${index}(?!\\d)`) });
+  const place = { position: { x: 4, y: 8 } };
+  await holdRow(page, row('case', 2));
+  await expect(undoPair(page)).toHaveText('Undo selected (1)');
+  await page.locator('[data-edits-queue-kind-group="spacing"] > summary').scrollIntoViewIfNeeded();
+  await row('spacing', 3).scrollIntoViewIfNeeded();
+  await expect.poll(() => page.evaluate(() => Boolean(window.letPage)), 'the long kind\'s next page is on its way').toBe(true);
+  const reads = await page.evaluate(() => window.reads);
+
+  await page.evaluate(() => document.addEventListener('pointerup', () => {
+    const from = performance.now();
+    setTimeout(() => { window.clicked = performance.now() - from; });
+  }, { capture: true, once: true }));
+  await row('spacing', 3).locator('[data-cdt-column="field"], [data-cdt-column="summary"]').filter({ visible: true }).first()
+    .click({ ...place, modifiers: ['Shift'] });
+  // 84,998 of the long kind from the third on, four of the kind below.
+  await expect(undoPair(page)).toHaveText('Undo selected (85002)');
+  expect(await page.evaluate(() => window.reads), 'the click reads nothing').toBe(reads);
+  expect(await page.evaluate(() => window.clicked), 'and holds the page up for no noticeable time').toBeLessThan(200);
+
+  // The page that arrives is selected too, and the count stays.
+  await page.evaluate(() => window.letPage());
+  await expect.poll(() => page.evaluate(() => editsQueue.pages['applied:case'].rows.length)).toBe(100);
+  await expect(undoPair(page)).toHaveText('Undo selected (85002)');
+  await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[80].id));
+  await expect(row('case', 80)).toHaveClass(/album-track-table__row--selected/);
+  await page.evaluate(() => editsQueue.lists.get('case').reveal(editsQueueListRows('case')[0].id));
+  await expect(row('case', 1), 'a row above the first click is not').not.toHaveClass(/album-track-table__row--selected/);
+
+  // Undo: the read ones by name, the rest by the place they start at; the queue shows the run.
+  await undoPair(page).click();
+  await expect(page.locator('[data-edits-queue-deciding]')).toBeVisible();
+  const sent = await page.evaluate(() => window.sent);
+  expect(sent.map((body) => [body.rows?.length, body.rests, body.seen])).toEqual([[102, undefined, undefined],
+    [undefined, [{ section: 'applied', kind: 'case', after: '["x","99"]', before: 100, changes: 84900 }], '[31, "2026-12-27T10:00:00+00:00"]']]);
+});
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.

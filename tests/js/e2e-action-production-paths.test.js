@@ -6781,7 +6781,7 @@ test('gallery traversal waits for a pending root page before treating the loaded
   assert.equal(boundaryWaits, 1);
 });
 
-test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async () => {
+test('root gallery boundary settlement keeps its original bounded timeout and observes only real page progress', async (t) => {
   const { GalleryPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href);
   const owner = {
     galleryScrollSelector: '#albums-scroll',
@@ -6804,6 +6804,9 @@ test('root gallery boundary settlement keeps its original bounded timeout and ob
       assert.equal(predicate(args), true);
     },
   };
+  // A clock that moves on at every reading: a millisecond passing between two of them took 1 off the 5,000.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => { now += 1; return now; });
   await GalleryPage.prototype.waitForRootGalleryBoundaryProgress.call(owner, {
     maxScrollTop: 600, pageCursor: 'next-page', pageRevision: 'r1',
   });

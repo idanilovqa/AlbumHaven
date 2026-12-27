@@ -40,6 +40,14 @@ def _number(value: object) -> int | None:
     return int(text) if text.isdigit() and 0 < int(text) < 2**62 else None
 
 
+def _folder(value: object) -> int | None:
+    """A folder choice: 0 is no folder, None is not given. Anything else unreadable is None too."""
+    if type(value) is bool:
+        return None
+    text = str(value if value is not None else "").strip()
+    return int(text) if text.isdigit() and int(text) < 2**62 else None
+
+
 def _cursor(value: object) -> tuple[str, int] | None:
     time_text, _, id_text = str(value or "").partition("|")
     number = _number(id_text)
@@ -70,10 +78,28 @@ async def physical_collection_page(request: Request) -> JSONResponse:
                 return _error("member_not_found", 404)
         page = await run_in_threadpool(
             repository.load_page, owner_account_id=owner, wants=query.get("list") == "wants", own=owner == actor.account_id,
-            library_id=actor.current_library_id, search=query.get("q") or "", cursor=_cursor(query.get("cursor")))
+            library_id=actor.current_library_id, search=query.get("q") or "", cursor=_cursor(query.get("cursor")),
+            folder=_folder(query.get("folder")))
+        # The folder list comes with a list's first page; later pages do not repeat it.
+        folders = None if query.get("cursor") else await run_in_threadpool(repository.folders, owner_account_id=owner)
     except Exception:
         return _error("physical_collection_unavailable", 503)
-    return _answer({**page, "own": owner == actor.account_id})
+    return _answer({**page, "own": owner == actor.account_id, **({} if folders is None else {"folders": folders})})
+
+
+@router.post("/api/physical-collection/folders")
+async def add_physical_folder(request: Request) -> JSONResponse:
+    payload = await _body(request)
+    if isinstance(payload, JSONResponse):
+        return payload
+    name = " ".join(payload.get("name").split()) if isinstance(payload.get("name"), str) else ""
+    if set(payload) != {"name"} or not name or len(name) > 100 or name.casefold() in {"all", "uncategorized"}:
+        return _error("invalid_request", 400)
+    try:
+        folder_id = await run_in_threadpool(_repository(request).create_folder, account_id=request.state.current_actor.account_id, name=name)
+    except Exception:
+        return _error("physical_collection_unavailable", 503)
+    return _answer({"id": folder_id, "name": name}, 201)
 
 
 @router.get("/api/physical-collection/members")
@@ -144,13 +170,15 @@ async def add_physical_copy(request: Request) -> JSONResponse:
     if isinstance(payload, JSONResponse):
         return payload
     release_id = _number(payload.get("release_id"))
-    if release_id is None or not set(payload) <= {"release_id", "second_copy"} or type(payload.get("second_copy", False)) is not bool:
+    folder = _folder(payload["folder"]) if "folder" in payload else 0
+    if (release_id is None or not set(payload) <= {"release_id", "second_copy", "folder"} or type(payload.get("second_copy", False)) is not bool
+            or folder is None):
         return _error("invalid_request", 400)
     try:
         edition = await _edition_to_store(request, release_id)
         copy = await run_in_threadpool(
             _repository(request).add_copy, account_id=request.state.current_actor.account_id, release_id=release_id,
-            edition=edition, second_copy=payload.get("second_copy", False))
+            edition=edition, second_copy=payload.get("second_copy", False), folder_id=folder or None)
     except AlreadyOwned:
         return _error("already_owned", 409)
     except DiscogsUnavailable as error:
@@ -166,13 +194,15 @@ async def update_physical_copy(request: Request, copy_id: str) -> JSONResponse:
     if isinstance(payload, JSONResponse):
         return payload
     number, media, sleeve, notes = _number(copy_id), payload.get("media"), payload.get("sleeve"), payload.get("notes")
-    if (number is None or set(payload) != {"media", "sleeve", "notes"} or media not in MEDIA_CONDITIONS
+    folder = _folder(payload["folder"]) if "folder" in payload else None
+    if (number is None or set(payload) - {"folder"} != {"media", "sleeve", "notes"} or media not in MEDIA_CONDITIONS
+            or ("folder" in payload and folder is None)
             or sleeve not in SLEEVE_CONDITIONS or not isinstance(notes, str) or len(notes) > 2000):
         return _error("invalid_request", 400)
     try:
         found = await run_in_threadpool(
             _repository(request).update_copy, account_id=request.state.current_actor.account_id, copy_id=number,
-            media=media, sleeve=sleeve, notes=notes.strip())
+            media=media, sleeve=sleeve, notes=notes.strip(), folder=folder)
     except Exception:
         return _error("physical_collection_unavailable", 503)
     return _answer({"copy_id": number}, background=send_waiting_later(request)) if found else _error("copy_not_found", 404)

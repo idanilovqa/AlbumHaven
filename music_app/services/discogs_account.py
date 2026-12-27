@@ -67,7 +67,7 @@ class DiscogsUserApi:
         self._reserve, self._send = reserve, send
 
     def _call(self, method: str, path: str, *, token: DiscogsToken | None, oauth: dict[str, str] | None = None,
-              params: dict[str, object] | None = None) -> bytes:
+              params: dict[str, object] | None = None, body: dict[str, object] | None = None) -> bytes:
         self._reserve()
         fields = {
             "oauth_consumer_key": self._key, "oauth_nonce": secrets.token_hex(16),
@@ -78,20 +78,21 @@ class DiscogsUserApi:
         query = urllib.parse.urlencode({name: value for name, value in (params or {}).items() if value is not None})
         status, body = self._send(method, f"{self._base}{path}{'?' + query if query else ''}", {
             "Authorization": header, "User-Agent": self._agent, "Accept": "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
-        }, b"" if method in {"POST", "PUT"} else None)
+            "Content-Type": "application/json" if body is not None else "application/x-www-form-urlencoded",
+        }, json.dumps(body).encode("utf-8") if body is not None else b"" if method in {"POST", "PUT"} else None)
         if status == 429 or status >= 500:
             raise DiscogsUnavailable("busy" if status == 429 else "unreachable")
         if status >= 400:
             raise DiscogsRefused(status)
         return body
 
-    def _json(self, method: str, path: str, token: DiscogsToken, params: dict[str, object] | None = None) -> dict:
-        body = self._call(method, path, token=token, params=params)
-        if not body:
+    def _json(self, method: str, path: str, token: DiscogsToken, params: dict[str, object] | None = None,
+              body: dict[str, object] | None = None) -> dict:
+        answer = self._call(method, path, token=token, params=params, body=body)
+        if not answer:
             return {}
         try:
-            payload = json.loads(body)
+            payload = json.loads(answer)
         except ValueError:
             raise DiscogsUnavailable("unreachable") from None
         return payload if isinstance(payload, dict) else {}
@@ -160,9 +161,25 @@ class DiscogsUserApi:
         payload = self._json("GET", f"{self._user(username)}/collection/releases/{int(release_id)}", token)
         return [item for item in payload.get("releases") or [] if isinstance(item, dict)]
 
-    def add_copy(self, token: DiscogsToken, username: str, release_id: int) -> int:
-        """Adds to Uncategorized (folder 1) and returns the new copy's instance id. Sending it twice makes two copies."""
-        instance = self._json("POST", f"{self._user(username)}/collection/folders/1/releases/{int(release_id)}", token).get("instance_id")
+    def folders(self, token: DiscogsToken, username: str) -> list[dict]:
+        """The user's own folders with their record counts: not "All" (0), which is no folder, nor "Uncategorized" (1)."""
+        found = self._json("GET", f"{self._user(username)}/collection/folders", token).get("folders") or []
+        return [folder for folder in found if isinstance(folder, dict) and isinstance(folder.get("id"), int) and folder["id"] > 1
+                and str(folder.get("name") or "").strip()]
+
+    def create_folder(self, token: DiscogsToken, username: str, name: str) -> int:
+        folder = self._json("POST", f"{self._user(username)}/collection/folders", token, body={"name": name}).get("id")
+        if not isinstance(folder, int):
+            raise DiscogsUnavailable("unreachable")
+        return folder
+
+    def move_copy(self, token: DiscogsToken, username: str, *, folder_id: int, release_id: int, instance_id: int, to_folder_id: int) -> None:
+        self._call("POST", f"{self._user(username)}/collection/folders/{int(folder_id)}/releases/{int(release_id)}"
+                   f"/instances/{int(instance_id)}", token=token, body={"folder_id": int(to_folder_id)})
+
+    def add_copy(self, token: DiscogsToken, username: str, release_id: int, folder_id: int = 1) -> int:
+        """Adds to a folder (1 is Uncategorized) and returns the new copy's instance id. Sending it twice makes two copies."""
+        instance = self._json("POST", f"{self._user(username)}/collection/folders/{int(folder_id)}/releases/{int(release_id)}", token).get("instance_id")
         if not isinstance(instance, int):
             raise DiscogsUnavailable("unreachable")
         return instance

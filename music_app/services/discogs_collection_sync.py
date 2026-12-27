@@ -89,13 +89,20 @@ def _send(accounts, api: DiscogsUserApi, account_id: int, username: str, token: 
         api.remove_copy(token, username, folder_id=change["payload"]["folder_id"], release_id=release_id, instance_id=change["payload"]["instance_id"])
     elif change["copy_found"]:
         instance_id, folder_id = change["instance_id"], change["folder_id"]
+        if action in {"add_copy", "move_copy"}:
+            target = _discogs_folder(accounts, api, account_id, username, token, change)
         if action == "add_copy" and instance_id is None:
-            instance_id, folder_id = _add_once(accounts, api, account_id, username, token, change), 1
+            instance_id, folder_id = _add_once(accounts, api, account_id, username, token, change, target), target
             if not accounts.link_copy(account_id=account_id, copy_id=change["copy_id"], instance_id=instance_id, folder_id=folder_id):
                 # Removed in the app while this was on its way.
                 api.remove_copy(token, username, folder_id=folder_id, release_id=release_id, instance_id=instance_id)
                 return
         if instance_id is None:
+            return
+        if action == "move_copy":
+            if target != (folder_id or 1):
+                api.move_copy(token, username, folder_id=folder_id or 1, release_id=release_id, instance_id=instance_id, to_folder_id=target)
+                accounts.link_copy(account_id=account_id, copy_id=change["copy_id"], instance_id=instance_id, folder_id=target)
             return
         for name, value in (("media", GRADE_TEXT.get(change["media"], "")), ("sleeve", GRADE_TEXT.get(change["sleeve"], "")), ("notes", change["notes"])):
             # A dropdown cannot be emptied through the API, and a new copy has nothing to clear.
@@ -103,14 +110,28 @@ def _send(accounts, api: DiscogsUserApi, account_id: int, username: str, token: 
                 api.set_field(token, username, folder_id=folder_id, release_id=release_id, instance_id=instance_id, field_id=fields[name], value=value)
 
 
-def _add_once(accounts, api: DiscogsUserApi, account_id: int, username: str, token: DiscogsToken, change: dict) -> int:
+def _discogs_folder(accounts, api: DiscogsUserApi, account_id: int, username: str, token: DiscogsToken, change: dict) -> int:
+    """The Discogs folder of the copy's app folder: 1 (Uncategorized) for none. A folder made in the app is made on
+    Discogs here, unless Discogs already has one of that name."""
+    if change["app_folder_id"] is None:
+        return 1
+    if change["folder_discogs_id"] is not None:
+        return change["folder_discogs_id"]
+    name = change["folder_name"]
+    found = next((folder["id"] for folder in api.folders(token, username) if str(folder["name"]).strip().casefold() == name.casefold()), None)
+    folder_id = found if found is not None else api.create_folder(token, username, name)
+    accounts.link_folder(account_id=account_id, folder_id=change["app_folder_id"], discogs_folder_id=folder_id)
+    return folder_id
+
+
+def _add_once(accounts, api: DiscogsUserApi, account_id: int, username: str, token: DiscogsToken, change: dict, folder_id: int) -> int:
     """Adding twice makes two copies on Discogs. A retry first looks for the copy an earlier, unanswered try made."""
     if change["attempts"]:
         known = accounts.linked_instances(account_id=account_id, release_id=change["release_id"])
         for copy in api.copies_of(token, username, change["release_id"]):
             if isinstance(copy.get("instance_id"), int) and copy["instance_id"] not in known:
                 return copy["instance_id"]
-    return api.add_copy(token, username, change["release_id"])
+    return api.add_copy(token, username, change["release_id"], folder_id)
 
 
 def _lists_current(accounts, api: DiscogsUserApi, account_id: int, username: str, token: DiscogsToken) -> bool:
@@ -121,6 +142,9 @@ def _lists_current(accounts, api: DiscogsUserApi, account_id: int, username: str
     total = (page.get("pagination") or {}).get("items")
     newest = {item.get("instance_id") for item in page.get("releases") or [] if isinstance(item, dict)}
     if total != len(local["copies"]) or not newest <= linked:
+        return False
+    # A record moved, or a folder made, renamed or removed on Discogs shows in its folder list.
+    if local["folders"] != {folder["id"]: (" ".join(str(folder["name"]).split())[:100], folder.get("count")) for folder in api.folders(token, username)}:
         return False
     return (api.wants_page(token, username).get("pagination") or {}).get("items") == len(local["wants"])
 
@@ -135,9 +159,10 @@ def _read(accounts, api: DiscogsUserApi, account_id: int, username: str, token: 
     fields = api.field_ids(token, username)
     remote_copies = [item for item in api.collection(token, username) if isinstance(item.get("instance_id"), int) and isinstance(item.get("id"), int)]
     remote_wants = [item for item in api.wants(token, username) if isinstance(item.get("id"), int)]
+    remote_folders = [{"id": folder["id"], "name": " ".join(str(folder["name"]).split())[:100]} for folder in api.folders(token, username)]
     local = accounts.local_lists(account_id=account_id)
     waiting = {(row["action"], row["copy_id"] if row["copy_id"] is not None else row["release_id"]) for row in local["waiting"]}
-    plan: dict[str, list] = {key: [] for key in ("editions", "link", "insert", "delete_copies", "insert_wants", "delete_wants", "queue")}
+    plan: dict[str, list] = {"folders": remote_folders, **{key: [] for key in ("editions", "link", "insert", "delete_copies", "insert_wants", "delete_wants", "queue")}}
 
     by_instance = {copy["instance_id"]: copy for copy in local["copies"] if copy["instance_id"] is not None}
     unlinked: dict[int, list] = defaultdict(list)
@@ -164,8 +189,17 @@ def _read(accounts, api: DiscogsUserApi, account_id: int, username: str, token: 
         merged = {name: values[name] or copy[name] for name in values}
         if merged != values and ("update_copy", copy["id"]) not in waiting:
             plan["queue"].append(("update_copy", item["id"], copy["id"]))
-        if copy["instance_id"] != item["instance_id"] or any(merged[name] != copy[name] for name in merged):
-            plan["link"].append({"id": copy["id"], "instance_id": item["instance_id"], "folder_id": item.get("folder_id") or 1, **merged})
+        # The folder: Discogs wins, except while the user's own move is on its way, and except a folder made here
+        # that Discogs has not received yet, which is then sent.
+        there = item.get("folder_id") or 1
+        moving = bool({("move_copy", copy["id"]), ("add_copy", copy["id"])} & waiting)
+        unsent = there == 1 and copy["folder_id"] is not None and copy["folder_discogs_id"] is None
+        if unsent and not moving:
+            plan["queue"].append(("move_copy", item["id"], copy["id"]))
+        keep_folder = moving or unsent
+        moved = not keep_folder and (copy["folder_discogs_id"] or 1) != there
+        if copy["instance_id"] != item["instance_id"] or moved or any(merged[name] != copy[name] for name in merged):
+            plan["link"].append({"id": copy["id"], "instance_id": item["instance_id"], "folder_id": there, "keep_folder": keep_folder, **merged})
     for copy in local["copies"]:
         if copy["id"] in seen:
             continue
@@ -198,4 +232,5 @@ def _read(accounts, api: DiscogsUserApi, account_id: int, username: str, token: 
         return True
     accounts.apply_read(account_id=account_id, plan=plan)
     accounts.note(account_id=account_id, full_read=True)
-    return any(plan[key] for key in ("link", "insert", "delete_copies", "insert_wants", "delete_wants"))
+    return any(plan[key] for key in ("link", "insert", "delete_copies", "insert_wants", "delete_wants")) or local["folder_names"] != {
+        folder["id"]: folder["name"] for folder in remote_folders}

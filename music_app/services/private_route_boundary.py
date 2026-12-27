@@ -60,6 +60,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/api/physical-collection/owned-albums"): "account.self.physical_collection.read",
     ("GET", "/api/physical-collection/editions/search"): "account.self.physical_collection.edit",
     ("GET", "/api/physical-collection/editions/for-album"): "account.self.physical_collection.edit",
+    ("POST", "/api/physical-collection/folders"): "account.self.physical_collection.edit",
     ("POST", "/api/physical-collection/copies"): "account.self.physical_collection.edit",
     ("PATCH", "/api/physical-collection/copies/{copy_id}"): "account.self.physical_collection.edit",
     ("DELETE", "/api/physical-collection/copies/{copy_id}"): "account.self.physical_collection.edit",

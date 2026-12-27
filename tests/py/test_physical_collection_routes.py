@@ -18,6 +18,14 @@ class Repository:
         self.calls.append(("load_page", kwargs))
         return {"total": 1, "items": [], "next_cursor": None}
 
+    def folders(self, **kwargs):
+        self.calls.append(("folders", kwargs))
+        return [{"id": 4, "name": "Vinyl", "records": 2}]
+
+    def create_folder(self, **kwargs):
+        self.calls.append(("create_folder", kwargs))
+        return 4
+
     def owned_editions(self, **kwargs):
         self.calls.append(("owned_editions", kwargs))
         return []
@@ -96,7 +104,7 @@ def test_own_list_reads_the_session_account_and_another_member_is_read_only_or_r
 
     status, payload = call("GET", "/api/physical-collection", query={"member": 77})
     assert status == 200 and payload["own"] is False
-    assert repository.calls[-1][1]["owner_account_id"] == 77 and repository.calls[-1][1]["own"] is False
+    assert repository.calls[-2][1]["owner_account_id"] == 77 and repository.calls[-2][1]["own"] is False
 
     assert call("GET", "/api/physical-collection", query={"member": 78}) == (404, {"error": "member_not_found"})
     assert call("GET", "/api/physical-collection", query={"member": "x"}) == (404, {"error": "member_not_found"})
@@ -158,3 +166,40 @@ def test_wants_and_owned_albums(client):
     assert type(repository.calls[-1][1]["account_id"]) is int
     for bad in ({}, {"albums": "a"}, {"albums": [1]}, {"albums": [{"key": "a"}]}, {"albums": [albums[0]] * 101}):
         assert call("POST", "/api/physical-collection/owned-albums", json_body=bad) == (400, {"error": "invalid_request"})
+
+
+def test_folders_come_with_a_first_page_and_filter_add_and_move_by_id(client):
+    repository, _discogs, call = client
+    status, payload = call("GET", "/api/physical-collection", query={"folder": "4"})
+    assert status == 200 and payload["folders"] == [{"id": 4, "name": "Vinyl", "records": 2}]
+    assert [name for name, _ in repository.calls[-2:]] == ["load_page", "folders"] and repository.calls[-2][1]["folder"] == 4
+    account_id = repository.calls[-1][1]["owner_account_id"]
+    # 0 is "no folder"; no folder parameter is every folder; a later page does not repeat the folder list.
+    call("GET", "/api/physical-collection", query={"folder": "0"})
+    assert repository.calls[-2][1]["folder"] == 0
+    call("GET", "/api/physical-collection")
+    assert repository.calls[-2][1]["folder"] is None
+    assert "folders" not in call("GET", "/api/physical-collection", query={"cursor": "2026-01-01T00:00:00+00:00|5"})[1]
+    # Another member's folders are read for that member.
+    call("GET", "/api/physical-collection", query={"member": 77})
+    assert repository.calls[-1] == ("folders", {"owner_account_id": 77})
+
+    assert call("POST", "/api/physical-collection/folders", json_body={"name": "  Box   sets "}) == (201, {"id": 4, "name": "Box sets"})
+    assert repository.calls[-1] == ("create_folder", {"account_id": account_id, "name": "Box sets"})
+    for body in ({}, {"name": " "}, {"name": "x" * 101}, {"name": "All"}, {"name": "uncategorized"}, {"name": 5}, {"name": "A", "account_id": 2}):
+        assert call("POST", "/api/physical-collection/folders", json_body=body) == (400, {"error": "invalid_request"})
+
+    assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "folder": 4})[0] == 201
+    assert repository.calls[-1][1]["folder_id"] == 4
+    call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "second_copy": True})
+    assert repository.calls[-1][1]["folder_id"] is None
+    good = {"media": "", "sleeve": "", "notes": ""}
+    call("PATCH", "/api/physical-collection/copies/9", json_body=good)
+    assert repository.calls[-1][1]["folder"] is None
+    call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": 0})
+    assert repository.calls[-1][1]["folder"] == 0
+    call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": 4})
+    assert repository.calls[-1][1]["folder"] == 4
+    for bad in ("x", -1, True, None):
+        assert call("PATCH", "/api/physical-collection/copies/9", json_body={**good, "folder": bad}) == (400, {"error": "invalid_request"})
+        assert call("POST", "/api/physical-collection/copies", json_body={"release_id": 21, "folder": bad}) == (400, {"error": "invalid_request"})

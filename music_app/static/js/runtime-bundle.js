@@ -77376,6 +77376,8 @@ const PHYSICAL_SLEEVE_GRADES = [...PHYSICAL_GRADES, ['generic', 'Generic sleeve'
 const physicalCollection = {
   open: false, wants: false, member: null, members: [], items: [], total: 0, cursor: null, search: '', loading: false, failed: false,
   request: 0, searchTimer: null,
+  // The shown collection's folders, and the one the list is narrowed to: null is every folder, 0 is no folder.
+  folders: [], folder: null,
   // The open window's editions and what it shows them for.
   window: null,
 };
@@ -77439,9 +77441,15 @@ function physicalCollectionPageElement() {
     if (physicalCollection.cursor && !physicalCollection.loading && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 600) loadPhysicalCollectionPage(false);
   }, { passive: true });
   page.addEventListener('choice-select-change', (event) => {
+    if (event.detail.name === 'physical-folder') {
+      physicalCollection.folder = event.detail.value === '' ? null : Number(event.detail.value);
+      loadPhysicalCollectionPage(true);
+      return;
+    }
     if (event.detail.name !== 'physical-member') return;
     physicalCollection.member = Number(event.detail.value) || null;
     physicalCollection.wants = false;
+    physicalCollection.folder = null;
     syncPhysicalCollectionControls();
     loadPhysicalCollectionPage(true);
   });
@@ -77485,6 +77493,7 @@ function renderPhysicalCollectionChrome() {
   const search = controls.querySelector('[data-physical-page-search]');
   const searching = search && document.activeElement === search;
   controls.innerHTML = `${members}${ButtonComponent.renderTextSwitch({ attribute: 'data-physical-list', label: 'List', onLabel: 'Collection', offLabel: 'Want list', choice: true })}`
+    + '<span class="physical-collection-folder" data-physical-folder-filter hidden></span>'
     + '<input class="utility-search-input physical-collection-search" type="search" data-physical-page-search placeholder="Search this list" aria-label="Search this list" autocomplete="off">'
     + ButtonComponent.renderActionButton({ ariaLabel: 'Add record', title: 'Add record', iconClass: 'physical-add-icon', attributes: { 'data-physical-add': '1' } });
   if (search) controls.querySelector('[data-physical-page-search]').replaceWith(search);
@@ -77497,6 +77506,22 @@ function syncPhysicalCollectionControls() {
   const page = physicalCollectionPageElement();
   ButtonComponent.syncTextSwitch(page.querySelector('.ui-text-switch'), !physicalCollection.wants);
   page.querySelector('[data-physical-add]').hidden = !physicalCollectionViewsOwn();
+  syncPhysicalFolderFilter();
+}
+
+// The folder filter: shown for a collection that has folders, redrawn only when the folders or the choice change.
+function syncPhysicalFolderFilter() {
+  const slot = physicalCollectionPageElement().querySelector('[data-physical-folder-filter]');
+  const shown = !physicalCollection.wants && physicalCollection.folders.length > 0;
+  const key = shown ? JSON.stringify([physicalCollection.folders, physicalCollection.folder]) : '';
+  slot.hidden = !shown;
+  if (slot.dataset.shown === key) return;
+  slot.dataset.shown = key;
+  slot.innerHTML = shown ? buildChoiceSelectHtml({
+    name: 'physical-folder', label: 'Folder', value: physicalCollection.folder ?? '',
+    options: [{ value: '', label: 'All folders' }, { value: 0, label: 'No folder' },
+      ...physicalCollection.folders.map((folder) => ({ value: folder.id, label: folder.name, text: `${folder.name} (${folder.records})` }))],
+  }) : '';
 }
 
 function buildPhysicalCardHtml(item, index, own) {
@@ -77510,7 +77535,8 @@ function buildPhysicalCardHtml(item, index, own) {
   const cover = item.album || own
     ? `<button class="album-card__artbox-trigger cover" type="button" data-physical-record="${index}" aria-label="Open ${escapeHtml(item.title)}">${artbox}</button>`
     : `<div class="album-card__artbox-trigger cover">${artbox}</div>`;
-  const status = [physicalGradeLabel(item), item.album ? '' : 'No files'].filter(Boolean).join(' · ');
+  const folder = physicalCollection.folders.find((entry) => entry.id === item.folder_id)?.name;
+  const status = [folder, physicalGradeLabel(item), item.album ? '' : 'No files'].filter(Boolean).join(' · ');
   return `<section class="album-card physical-card" data-gallery-display="${display}" data-physical-card="${index}">${cover}`
     + `<div class="album-body gallery-card-info"><h3 class="album-title">${escapeHtml(item.title)}</h3>`
     + `<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist">${escapeHtml(item.artist)}</span></div></div>`
@@ -77538,6 +77564,7 @@ async function loadPhysicalCollectionPage(fromStart) {
   const query = new URLSearchParams({ list: physicalCollection.wants ? 'wants' : 'collection' });
   if (physicalCollection.member && !physicalCollectionViewsOwn()) query.set('member', String(physicalCollection.member));
   if (physicalCollection.search) query.set('q', physicalCollection.search);
+  if (physicalCollection.folder !== null && !physicalCollection.wants) query.set('folder', String(physicalCollection.folder));
   if (!fromStart && physicalCollection.cursor) query.set('cursor', physicalCollection.cursor);
   physicalCollection.loading = true;
   try {
@@ -77545,6 +77572,15 @@ async function loadPhysicalCollectionPage(fromStart) {
     if (request !== physicalCollection.request) return;
     physicalCollection.items = fromStart ? page.items : [...physicalCollection.items, ...page.items];
     physicalCollection.total = page.total;
+    if (page.folders) {
+      physicalCollection.folders = page.folders;
+      // A folder removed meanwhile (here or on Discogs) cannot stay the filter.
+      if (physicalCollection.folder > 0 && !page.folders.some((folder) => folder.id === physicalCollection.folder)) {
+        physicalCollection.folder = null;
+        loadPhysicalCollectionPage(true);
+        return;
+      }
+    }
     physicalCollection.cursor = page.next_cursor;
     physicalCollection.failed = false;
   } catch (_error) {
@@ -77555,6 +77591,7 @@ async function loadPhysicalCollectionPage(fromStart) {
   physicalCollection.loading = false;
   if (!physicalCollection.open) return;
   physicalCollectionPageElement().querySelector('#physical-collection-summary').textContent = physicalCollectionCountText();
+  syncPhysicalFolderFilter();
   renderPhysicalCollectionItems();
   if (fromStart) physicalCollectionPageElement().querySelector('[data-physical-scroll]').scrollTop = 0;
 }
@@ -77774,7 +77811,10 @@ function physicalCollectionChanged() {
 
 async function addPhysicalCopy(releaseId, secondCopy = false) {
   try {
-    await physicalCollectionFetch('/api/physical-collection/copies', { method: 'POST', body: { release_id: releaseId, second_copy: secondCopy } });
+    await physicalCollectionFetch('/api/physical-collection/copies', { method: 'POST', body: {
+      // A record added while the list shows one folder goes into that folder.
+      release_id: releaseId, second_copy: secondCopy, ...(physicalCollection.folder > 0 && physicalCollectionViewsOwn() ? { folder: physicalCollection.folder } : {}),
+    } });
   } catch (error) {
     if (error.code !== 'already_owned') { showToast(physicalCollectionErrorText(error), 'error'); return false; }
     const again = await showAppConfirmDialog({ title: 'Already in your collection', message: 'Add a second copy of this edition?', acceptLabel: 'Add second copy', cancelLabel: 'Cancel' });
@@ -77817,20 +77857,38 @@ function openPhysicalRecordWindow(item, anchor, wants = physicalCollection.wants
   const grades = (name, label, options, value) => buildChoiceSelectHtml({
     name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}`, text })),
   });
-  openFloatingWindow({
+  const form = openFloatingWindow({
     title, anchor, trailingHtml: physicalDiscogsLinkHtml('release', item.release_id, 'this edition'),
     bodyHtml: `<form class="physical-window-fields" data-physical-copy-form="${item.copy_id}"><div class="physical-window-filters physical-window-filters--two">`
       + `${grades('physical-media', 'Media', PHYSICAL_GRADES, item.media)}${grades('physical-sleeve', 'Sleeve', PHYSICAL_SLEEVE_GRADES, item.sleeve)}</div>`
+      + buildChoiceSelectHtml({
+        name: 'physical-copy-folder', label: 'Folder', value: item.folder_id || 0,
+        options: [{ value: 0, label: 'Folder: none', text: 'No folder' },
+          ...physicalCollection.folders.map((folder) => ({ value: folder.id, label: `Folder: ${folder.name}`, text: folder.name })),
+          { value: 'new', label: 'Folder: new', text: 'New folder…' }],
+      })
+      + '<input class="utility-search-input physical-window-input" type="text" name="folder_name" maxlength="100" placeholder="New folder name" aria-label="New folder name" autocomplete="off" hidden>'
       + `<input class="utility-search-input physical-window-input" type="text" name="notes" maxlength="2000" value="${escapeHtml(item.notes)}" placeholder="Notes" aria-label="Notes" autocomplete="off">`
       + `<div class="physical-window-actions">${ButtonComponent.renderButton({ label: 'Remove', attributes: { 'data-physical-remove': String(item.copy_id) } })}`
       + `${ButtonComponent.renderButton({ label: 'Save', variant: 'primary', type: 'submit' })}</div></form>`,
-  }).body.querySelector('form').addEventListener('submit', async (event) => {
+  }).body.querySelector('form');
+  form.addEventListener('choice-select-change', (event) => {
+    if (event.detail.name !== 'physical-copy-folder') return;
+    form.elements.folder_name.hidden = event.detail.value !== 'new';
+    if (event.detail.value === 'new') form.elements.folder_name.focus({ preventScroll: true });
+  });
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const form = event.currentTarget;
     const value = (name) => form.querySelector(`[data-choice-select="${name}"]`).getAttribute('data-choice-value') || '';
     try {
+      let folder = value('physical-copy-folder');
+      if (folder === 'new') {
+        const name = form.elements.folder_name.value.trim();
+        if (!name) { form.elements.folder_name.focus({ preventScroll: true }); return; }
+        folder = (await physicalCollectionFetch('/api/physical-collection/folders', { method: 'POST', body: { name } })).id;
+      }
       await physicalCollectionFetch(`/api/physical-collection/copies/${item.copy_id}`, {
-        method: 'PATCH', body: { media: value('physical-media'), sleeve: value('physical-sleeve'), notes: form.elements.notes.value },
+        method: 'PATCH', body: { media: value('physical-media'), sleeve: value('physical-sleeve'), notes: form.elements.notes.value, folder: Number(folder) || 0 },
       });
     } catch (error) {
       showToast(physicalCollectionErrorText(error), 'error');

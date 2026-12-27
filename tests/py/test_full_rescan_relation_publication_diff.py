@@ -102,7 +102,8 @@ class RelationLibrary:
                     "path": str(path), "mtime": 1_720_000_000.0 + self.edits, "size": 13,
                     "album": album["title"], "album_artist": album["album_artist"], "artist": artist,
                     "title": album.get("track_title", f"Track {number:02d}"), "track_number": number,
-                    "disc_number": 1, "duration_seconds": 60, "year": 2026, "edition": "", "album_rating": 0,
+                    "disc_number": album.get("discs", {}).get(number, 1), "duration_seconds": album.get("seconds", 60),
+                    "year": album.get("year", 2026), "edition": "", "album_rating": 0,
                     "library_root_id": _ROOT_ID, "library_root_category": "main_library", "exception_type": None,
                 }
         return entries
@@ -384,12 +385,109 @@ def _membership_versions(setup_url: str) -> dict[tuple[str, str, str], str]:
         }
 
 
+def _add_albums_of_every_kind(library) -> None:
+    """Values that could read back from the database as another type or spelling than they were written with."""
+    library.add_album(year=None)
+    library.add_album(year="1987", title="A Year As Text")
+    library.add_album(title="Two Discs", track_artists=["Artist 01"] * 4, discs={3: 2, 4: 2}, seconds=61.25)
+    library.add_album(title="Several Artists", album_artist="Various Artists",
+                      track_artists=["Artist 02", "Artist 03 feat. Artist 04", "Artist 05 & Artist 06"])
+    library.add_album(title="\u201cAccents\u201d \u00c9t\u00e9", album_artist="Bj\u00f6rk \u00c9l\u00e8ve",
+                      track_artists=["Bj\u00f6rk \u00c9l\u00e8ve"] * 2)
+    library.add_album(title="Unknown", album_artist="", track_artists=["", ""])
+    library.add_album(title="Goes Missing")
+
+
+def test_a_rescan_that_changes_nothing_moves_every_scope_to_the_current_generation(isolated_library):
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(20):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    before = _membership_versions(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.gallery_projection_state set generation = generation + 1")
+        connection.commit()
+    library.full_rescan()
+    assert _membership_versions(setup_url) == before
+    with isolatedPostgres._connect(setup_url) as connection:
+        behind = connection.execute("""select count(*) as headers, count(*) filter (
+              where header.source_generation <> state.generation) as behind
+            from library.gallery_membership_headers header
+            join library.gallery_projection_state state using (library_id)""").fetchone()
+    assert behind["headers"] and behind["behind"] == 0, behind
+
+
+def test_a_rescan_repairs_an_artist_whose_stored_count_drifted(isolated_library):
+    """No album changed: only the artists' own rows are wrong, one count and one row that is gone."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(40):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    table = "library.gallery_membership_artists"
+    right = _gallery_rows(setup_url)[table]
+    with isolatedPostgres._connect(setup_url) as connection:
+        for change, position in ((f"update {table} set occurrence_count = occurrence_count + 5", 0),
+                                 (f"delete from {table}", 1)):
+            connection.execute(f"""{change} where (scope_key, artist_id) in (select scope_key, artist_id from (
+                select scope_key, artist_id, row_number() over (partition by scope_key order by artist_id) as position
+                from {table}) numbered where position = {position + 1})""")
+        connection.commit()
+    assert _gallery_rows(setup_url)[table] != right
+    library.full_rescan()
+    assert _gallery_rows(setup_url)[table] == right
+
+
+def test_membership_pages_read_the_keys_index(isolated_library):
+    """20,000 memberships in one scope, analysed: every page is one range of the primary key, never a sort."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.keyset_pages import pages_by_key
+
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    statements = []
+
+    class Recording:
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            return connection.execute(sql, params)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        header = connection.execute("select library_id, scope_key from library.gallery_membership_headers limit 1").fetchone()
+        connection.execute("""insert into library.gallery_membership_entries
+            select %(library_id)s, %(scope_key)s, 'artist ' || number / 3, 'album ' || number, array['a'], 'a', 2000, 'a', '{}'
+            from generate_series(1, 20000) number""", header)
+        connection.execute("analyze library.gallery_membership_entries")
+        pages = pages_by_key(Recording(), "library.gallery_membership_entries", dict(header),
+                             gallery._MEMBERSHIP_KEY, 1000, gallery._MEMBERSHIP_COLUMNS)
+        assert sum(len(page) for page in pages) >= 20_000
+        plans = [str(connection.execute("explain (format json) " + sql, params).fetchone()) for sql, params in statements]
+        conditions = [connection.execute("explain " + sql, params).fetchall() for sql, params in statements[1:2]]
+        connection.rollback()
+    print("a later page's plan:", *(next(iter(row.values())) for row in conditions[0]), sep="\n")
+    assert len(plans) >= 20
+    assert all("gallery_membership_entries_pkey" in plan for plan in plans)
+    assert not any("Sort Key" in plan or "Seq Scan" in plan for plan in plans)
+    condition = next(line for row in conditions[0] for line in row.values() if "Index Cond" in line)
+    assert all(name in condition for name in ("library_id", "scope_key", "artist_id", "album_key")), condition
+
+
 def test_a_full_rescan_rewrites_only_the_changed_albums_gallery_rows(isolated_library):
     """One changed album made every scope that shows it rewrite all of its rows, under the inventory lock."""
     setup_url, build = isolated_library
     library = build(_SEEDS[0])
     for _ in range(_ALBUMS):
         library.add_album()
+    _add_albums_of_every_kind(library)
+    library.full_rescan()
+    del library.albums[max(library.albums)]  # its files are gone: a missing album
+    library.edits += 1
     library.full_rescan()
     _build_missing_gallery_scopes(library)
     before = _membership_versions(setup_url)

@@ -332,14 +332,48 @@ def _album_keys_that_differ(connection, library_id, scope_key, desired):
     return differing
 
 
+def _artists_counted_wrong(connection, library_id, scope_key):
+    """The artists whose stored row does not count the memberships the scope holds, or is missing. One statement. A
+    wrong total of the scope or of its artist tree is only logged: a patch moves totals, it does not count them."""
+    row = _first(connection.execute("""
+        with held as (
+          select artist_id, count(*) as memberships from library.gallery_membership_entries
+          where library_id=%(library_id)s and scope_key=%(scope_key)s group by artist_id),
+        artist as (
+          select artist_id, occurrence_count from library.gallery_membership_artists
+          where library_id=%(library_id)s and scope_key=%(scope_key)s),
+        counted as (
+          select coalesce(array_agg(held.artist_id) filter (
+              where held.memberships is distinct from artist.occurrence_count), '{}') as wrong,
+            count(artist.artist_id) as artists, coalesce(sum(held.memberships), 0) as memberships
+          from held full join artist on artist.artist_id=held.artist_id)
+        select array_remove(counted.wrong, null) as wrong,
+          counted.artists <> header.artist_count or counted.memberships <> header.occurrence_count
+            or (header.artist_tree_ready and (
+              counted.artists <> (select coalesce(sum(artist_count), 0) from library.gallery_artist_tree_blocks
+                where library_id=%(library_id)s and scope_key=%(scope_key)s)
+              or counted.artists <> (select coalesce(sum(artist_count), 0) from library.gallery_artist_tree_upper_blocks
+                where library_id=%(library_id)s and scope_key=%(scope_key)s))) as totals_wrong
+        from counted join library.gallery_membership_headers header
+          on header.library_id=%(library_id)s and header.scope_key=%(scope_key)s
+        """, {"library_id": library_id, "scope_key": scope_key})) or {}
+    wrong = set(row.get("wrong") or ())
+    if wrong or row.get("totals_wrong"):
+        _LOGGER.warning("Gallery scope %s: %s artists were counted wrong and are written again; its totals were %s.",
+                        scope_key[:8], len(wrong), "wrong" if row.get("totals_wrong") else "right")
+    return wrong
+
+
 def _republish_headers_from_snapshot(connection, context, repository, headers, alias_maps, conflict_message):
     """Republish each header from a complete snapshot of the current sources in this transaction: the memberships of
     the albums that differ from the stored ones, the removed ones included, compare-and-swapped from the header's own
-    source generation so a concurrent writer's newer generation is never acknowledged. A refusal raises ``conflict_message``."""
+    source generation so a concurrent writer's newer generation is never acknowledged. An artist whose stored row counts
+    its memberships wrong is written again with them. A refusal raises ``conflict_message``."""
     from music_app.services import library_browse_postgres as browse
     from music_app.services.relation_projection_postgres import json_by_item
 
     missing_rows = repository._load_missing_album_rows(connection=connection)
+    differing = []
     for header in headers:
         state = dict(header["view_state"])
         rows = browse._with_alias_names(alias_maps, connection.execute(
@@ -349,16 +383,29 @@ def _republish_headers_from_snapshot(connection, context, repository, headers, a
         snapshot = browse._prepare_root_gallery_snapshot(rows, missing, browse._root_alias_view(alias_maps), state)
         desired = membership_rows(snapshot)
         keys = _album_keys_that_differ(connection, context["library_id"], header["scope_key"], desired)
-        published = _first(connection.execute("""select library.patch_gallery_membership(
-            %(library_id)s,%(scope_key)s,%(expected)s,%(generation)s,%(builder)s,
-            %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
-            **context, "scope_key": header["scope_key"], "expected": header["source_generation"],
-            "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
-            "keys": sorted(keys),
-            "rows": Jsonb([row for row in desired if row["album_key"] in keys], dumps=json_by_item),
-        }))
-        if not published or not published.get("published"):
-            raise RuntimeError(conflict_message)
+        uncounted = _artists_counted_wrong(connection, context["library_id"], header["scope_key"])
+        recounted = {row["album_key"] for row in desired if row["artist_id"] in uncounted}
+
+        def patch(expected, album_keys, rows):
+            published = _first(connection.execute("""select library.patch_gallery_membership(
+                %(library_id)s,%(scope_key)s,%(expected)s,%(generation)s,%(builder)s,
+                %(revision)s,%(view_state)s,%(keys)s,%(rows)s) as published""", {
+                **context, "scope_key": header["scope_key"], "expected": expected,
+                "builder": BUILDER_VERSION, "revision": snapshot["revision"], "view_state": Jsonb(state),
+                "keys": sorted(album_keys), "rows": Jsonb(rows, dumps=json_by_item),
+            }))
+            if not published or not published.get("published"):
+                raise RuntimeError(conflict_message)
+
+        expected = header["source_generation"]
+        if recounted:
+            # The function writes nothing for albums whose memberships are right already: they go and come back.
+            patch(expected, recounted, [])
+            expected = context["generation"]
+        handed_over = keys | recounted
+        patch(expected, handed_over, [row for row in desired if row["album_key"] in handed_over])
+        differing.append(len(keys))
+    _LOGGER.info("Gallery scopes published again: %s; albums that differed in each: %s", len(headers), differing)
 
 
 def _first(cursor):

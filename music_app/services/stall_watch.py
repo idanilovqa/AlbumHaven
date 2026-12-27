@@ -113,4 +113,6 @@ def start_if_enabled() -> StallWatch | None:
         return None
     watch = StallWatch(asyncio.get_running_loop())
     watch.start()
+    from music_app.services import hold_probe
+    hold_probe.start()
     return watch

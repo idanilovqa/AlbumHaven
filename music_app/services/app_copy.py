@@ -18,7 +18,7 @@ URL serves a worker that deletes every copy and unregisters itself.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os

@@ -30521,7 +30521,7 @@ async function fetchArtistTree(key, url, init, resume = null) {
 }
 
 function artistTreeAwaitsPublication(key) {
-  return Boolean(state.ui.artistTreePublicationWaits?.[key]);
+  return Boolean(key) && false; // probe: a waiting tree is asked for again on every status poll
 }
 
 // From the status poll: a tree read that missed an earlier publication than /status reports asks again, once.

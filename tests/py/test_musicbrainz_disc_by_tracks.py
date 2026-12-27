@@ -2,7 +2,10 @@
 a second CD, or a disc titled unlike its release. Nothing calls MusicBrainz."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services.musicbrainz_enrichment import _match_tracks_alone
+from music_app.services.musicbrainz_release_identity import _decision
 
 SET = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000b1"
 SINGLE = "5d1b7e2a-0c4f-4a8e-9b1c-0000000000b2"
@@ -77,3 +80,45 @@ def test_releases_of_the_albums_length_are_compared_nearest_year_first():
     _match_tracks_alone(candidate, [{**_album("Bootleg"), "year": 1985}], mirror)
 
     assert mirror.calls[0] == releases[5]["release_group_id"], "1985 first"
+
+
+TRANSLATED = [("Fyrtårnet", "The Lighthouse", 165), ("Bølgerne", "The Waves", 391), ("Isbjerget", "Glacier", 273),
+              ("Tågen", "Fog", 438), ("Havnen", "Harbour", 199), ("Skibet", "Vessel", 292), ("Stormen", "Tempest", 351),
+              ("Månen", "Moonlight", 267)]
+
+
+def _translated(*, year=1999, songs=8, gaps=None, tagged=1999):
+    """An album tagged in one language, and what the step makes of its release listed in another."""
+    listed = [(title, seconds + (gaps or {}).get(place, 0)) for place, (_own, title, seconds)
+              in enumerate(TRANSLATED[:songs])]
+    mirror = Mirror({})
+    mirror.call = lambda method, *args, **_kwargs: (
+        {"tracks": _medium(1, listed)["tracks"], "release_id": SINGLE} if method == "release_group_tracks" else {})
+    candidate = {"mbid": "artist", "albums": [_open()], "release_browse": [
+        {"id": SINGLE, "title": "Book of Tides", "release_group_id": GROUP, "date": str(year),
+         "release_group_first_release_date": str(year),
+         "discs": [{"position": 1, "title": "", "format": "CD", "track_count": songs}]}]}
+    album = {**_album("Tidevandets Bog", [(own, seconds) for own, _title, seconds in TRANSLATED[:songs]]), "year": tagged}
+    _match_tracks_alone(candidate, [album], mirror)
+    return album, candidate["albums"][0]
+
+
+def test_an_album_tagged_in_another_language_is_its_release_group_and_never_its_edition():
+    album, evidence = _translated(gaps={2: 1, 5: -1})
+
+    decision = _decision(album, evidence)
+
+    # The group alone: the edition would replace the titles of the files' language.
+    assert (decision["state"], decision["release_group_mbid"], decision["release_mbid"]) == ("release_group", GROUP, None)
+
+
+@pytest.mark.parametrize("unlike", [
+    {"year": 1997},            # Sung again in another language some years later.
+    {"tagged": None},
+    {"gaps": {3: 4}},          # One song of another length: another recording.
+    {"songs": 7},              # Too few lengths to say anything alone.
+])
+def test_equal_lengths_under_other_titles_are_no_evidence_without_the_year_every_song_and_eight_of_them(unlike):
+    album, evidence = _translated(**unlike)
+
+    assert _decision(album, evidence)["state"] == "unresolved"

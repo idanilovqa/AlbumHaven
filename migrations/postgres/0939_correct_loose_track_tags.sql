@@ -71,6 +71,10 @@ alter table library.local_track_musicbrainz_matches
 create index if not exists local_track_musicbrainz_matches_asked_idx
   on library.local_track_musicbrainz_matches (library_id, observed_at, track_id);
 
+-- The primary key starts with library_id, so a deleted track's cascade needs an index of its own.
+create index if not exists local_track_musicbrainz_matches_track_idx
+  on library.local_track_musicbrainz_matches (track_id);
+
 drop table if exists library.local_track_file_kept_loose_albums;
 
 comment on table library.local_track_musicbrainz_corrections is

@@ -761,6 +761,82 @@ def test_postgres_album_restore_accepts_an_already_detached_blank_album_track(
     _assert_album_restore_updates_existing_track_identity_in_place(connection)
 
 
+class KeptLooseConnection(StructuralTagEditConnection):
+    """One edited file on no album, with the album the app wrote into it (``kept_loose_album``)."""
+
+    kept, stored_album = "Salt Roads", ""
+    ordered_albums = []
+
+    def execute(self, sql, params=None):
+        if "with edited_files as" in _normalized_sql(sql):
+            self.executed.append((sql, params))
+            return FakeCursor([{"private_path": path, "track_id": 7, "album_id": None, "track_metadata": {},
+                                "album_key": None, "album_owner": None, "kept_loose_album": self.kept}
+                               for path in params[0][:1]])
+        if "as resolved_entries" in _normalized_sql(sql):
+            stored = {"album": self.stored_album, "kept_loose_album": self.kept}
+            return FakeCursor([{
+                "blocked_by_ordered_selection": False, "ordered_albums": self.ordered_albums,
+                "resolved_entries": [{"private_path": path, "album_id": None, "previous_entry": stored}
+                                     for path in params["changed_paths"]]}])
+        return super().execute(sql, params)
+
+
+@pytest.mark.parametrize("before, after, changed, label", [
+    ("", "Salt Roads", {"album", "title"}, "Loose track with its album filled in"),
+    ("Salt Roads", "Salt Roads", {"title", "artist", "year"}, "Loose track with its album filled in"),
+    ("Salt Roads", "", {"album"}, "Missing album"),
+])
+@pytest.mark.parametrize("state_knows", [True, False])
+def test_postgres_a_loose_track_whose_album_the_app_filled_is_saved_on_no_album(
+        monkeypatch, before, after, changed, label, state_knows):
+    """The stored entry decides, whether or not the loaded state already holds ``kept_loose_album``."""
+    paths, entries, _updated = _entries()
+    path = paths[0]
+    known = {"kept_loose_album": "Salt Roads"} if state_knows else {}
+    previous = {path: {**entries[path], "album": before, **known}}
+    updated = {path: {**previous[path], "album": after, "title": "Harbour Glass",
+                      **({"artist": "Copper Tide", "year": 2001} if "artist" in changed else {})}}
+    connection = KeptLooseConnection(_successful_result(path_count=1))
+    adapter = _adapter(monkeypatch, connection)
+
+    edit = {"changed_paths": {path}, "previous_file_entries": previous, "updated_file_entries": updated,
+            "changed_field_names": changed}
+    adapter.validate_structural_tag_edit(**edit)
+    result = adapter.persist_structural_tag_edit(**edit)
+
+    assert result["track_rows_updated"] == 1 and not result.get("destination_album_id")
+    assert not any("insert into library.local_albums" in _normalized_sql(sql) for sql, _params in connection.executed)
+    (rows,) = [params["input_rows"] for _sql, params in connection.executed
+               if isinstance(params, dict) and "input_rows" in params]
+    assert rows[0]["file_entry"]["local_album_membership_problem"] == label
+
+
+def test_postgres_filling_a_loose_tracks_album_is_not_joining_an_album_of_that_name_with_ordered_covers(monkeypatch):
+    paths, entries, _updated = _entries()
+    path = paths[0]
+    previous = {path: {**entries[path], "album": ""}}
+    connection = KeptLooseConnection(_successful_result(path_count=1))
+    connection.ordered_albums = [{"id": 41, "title": "Salt Roads", "edition": None}]
+    edit = {"changed_paths": {path}, "previous_file_entries": previous, "changed_field_names": {"album"},
+            "updated_file_entries": {path: {**previous[path], "album": "Salt Roads"}}}
+
+    _adapter(monkeypatch, connection).validate_structural_tag_edit(**edit)
+
+
+def test_postgres_a_person_giving_a_filled_loose_track_another_album_puts_it_there(monkeypatch):
+    paths, entries, _updated = _entries()
+    path = paths[0]
+    previous = {path: {**entries[path], "album": "Salt Roads"}}
+    connection = KeptLooseConnection(_successful_result(path_count=1))
+    adapter = _adapter(monkeypatch, connection)
+
+    edit = {"changed_paths": {path}, "previous_file_entries": previous, "changed_field_names": {"album"},
+            "updated_file_entries": {path: {**previous[path], "album": "My Harbour Songs"}}}
+    adapter.validate_structural_tag_edit(**edit)
+    assert adapter.persist_structural_tag_edit(**edit)["destination_album_id"] == 41
+
+
 def test_postgres_exception_track_album_rename_keeps_inventory_membership_detached(
     monkeypatch,
 ):

@@ -239,3 +239,33 @@ def test_forty_albums_past_the_searches_a_job_makes_are_all_asked_within_two_hou
 
     assert {album for asked in library.asked for album in asked} == set(range(1, 41))
     assert jobs == 14 and (jobs - 1) * matcher.ASK_WAITING_AGAIN_IN <= timedelta(hours=2)
+
+
+def test_seven_albums_musicbrainz_has_no_release_of_are_called_unknown_a_few_a_job(monkeypatch):
+    # The whole resolver against an index that answers every search with nothing.
+    class Empty:
+        def __getattr__(self, _name):
+            return lambda *_args, **_options: {"classification": "complete", "releases": [], "release_groups": [],
+                                               "artists": [], "recordings": [], "relations": []}
+
+    class Library(_Library):
+        def load_context(self, **options):
+            [context] = super().load_context(**options)
+            return [{**context, "artist_mbid": "00000000-0000-4000-8000-0000000000e1", "albums": [
+                {**album, "title": f"Harbour Contract {album['id']}", "year": 2001, "tracks": [
+                    {"title": f"Harbour Contract {album['id']} Track {number}", "disc_number": 1, "track_number": number,
+                     "duration_seconds": 180 + number} for number in range(1, 5)]} for album in context["albums"]]}]
+
+    library = Library(dict.fromkeys(range(1, 8)))
+    processor = matcher.MusicBrainzAlbumReleaseProcessor(repository=library, client=Empty(), now=lambda: NOW)
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    unknown = []
+    while not unknown or library.enqueued:
+        library.reason = library.enqueued[0]["reason"] if library.enqueued else library.reason
+        library.enqueued = []
+        assert processor.process_next(worker_id="worker")["state"] == "succeeded"
+        unknown.append(sorted(key for key, result in library.stored.items()
+                              if result and result["diagnostic"] == "no_title_match"))
+        assert len(unknown) <= 3
+
+    assert unknown == [[1, 2, 3], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7]]

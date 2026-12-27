@@ -84,3 +84,22 @@ def test_a_watched_change_read_again_from_the_file_keeps_the_filled_album():
 
     assert _albums(entries.values()) == {"Second Tide": ["Low Water"]}
     assert "kept_loose_album" not in entries[other["path"]]
+
+
+def test_a_scan_stores_a_filled_track_on_no_album_beside_the_album_of_that_name():
+    """The row builder gives a file no album holds an album of its own from its tag, or the stored one of that name."""
+    from music_app.services.scan_cache_persistence import _inventory_rows_from_albums
+
+    def stored(entries):
+        by_path = {entry["path"]: {**entry, "mtime": 1.0, "size": 10} for entry in entries}
+        _artists, albums, featured, tracks, files = _inventory_rows_from_albums(
+            by_path, build_albums_from_file_cache(by_path))
+        return ([row["title"] for row in albums], {row["title"]: row["album_key"] is not None for row in tracks},
+                len(featured), len(files))
+
+    filled = _file("songs", "Harbour Glass", album="Salt Roads", number=3, filled=True)
+    assert stored([filled]) == ([], {"Harbour Glass": False}, 0, 1)
+    assert stored([_file("Salt Roads", "First Light", album="Salt Roads", number=1),
+                   _file("Salt Roads", "Low Water", album="Salt Roads", number=2), filled])[:2] == (
+        ["Salt Roads"], {"First Light": True, "Low Water": True, "Harbour Glass": False})
+    assert stored([{**filled, "album": "My Harbour Songs"}])[:2] == (["My Harbour Songs"], {"Harbour Glass": True})

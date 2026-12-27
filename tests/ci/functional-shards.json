@@ -3922,7 +3922,8 @@
       "test": "tests/e2e/specs/editsQueueRedo.spec.js",
       "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",

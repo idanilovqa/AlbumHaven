@@ -2049,6 +2049,53 @@ def test_a_catch_up_interrupted_during_its_root_walk_never_publishes_the_root_as
 
 
 @pytest.mark.skipif(os.name != "nt", reason="A junction is a Windows mount of another folder.")
+def _walk_while_a_folder_goes(root, monkeypatch, gone, error=FileNotFoundError):
+    """A root catch-up whose walk has listed ``gone`` and finds it removed when it opens it."""
+    original_scandir = os.scandir
+
+    def scandir(path):
+        if Path(path) == gone:
+            raise error("folder went")
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    reconciler = _catch_up_reconciler(root, [])
+    return reconciler, lambda: reconciler.reconcile(_request(paths=(root,), deleted_subtrees=(root,)))
+
+
+@pytest.mark.parametrize("cache", ["cover_variants", "v1/cover_variants"])
+def test_a_preview_folder_the_preview_move_removed_does_not_fail_the_catch_up(tmp_path, monkeypatch, cache):
+    """The preview move removes each preview folder it empties, also while a catch-up walks the library. The
+    failed catch-up marked the root unhealthy, which holds back every deletion (run 52073130299)."""
+    root = tmp_path / "Music"
+    tracks = _catch_up_root(root, 2)
+    gone = tracks[0].parent / ".album-haven" / cache / "65"
+    gone.mkdir(parents=True)
+    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, gone)
+
+    result = catch_up()
+
+    assert result.health == "healthy"
+    assert sorted(result.active_track_paths) == sorted(str(track) for track in tracks)
+    assert len(reconciler._repository.calls) == 1
+
+
+@pytest.mark.parametrize("folder, error", [
+    ("Album Extra", FileNotFoundError),  # may hold media: a drive that went away looks the same
+    (".album-haven/cover_variants/65", PermissionError),
+])
+def test_any_other_folder_the_walk_cannot_open_still_fails_the_catch_up(tmp_path, monkeypatch, folder, error):
+    root = tmp_path / "Music"
+    unopened = _catch_up_root(root, 1)[0].parent / folder
+    unopened.mkdir(parents=True)
+    reconciler, catch_up = _walk_while_a_folder_goes(root, monkeypatch, unopened, error)
+
+    with pytest.raises(error, match="folder went"):
+        catch_up()
+
+    assert reconciler._repository.calls == []
+
+
 def test_an_album_folder_that_is_a_junction_onto_another_drive_is_read_at_its_library_path(tmp_path):
     """FTC-LIBROOTS-021: a Re-scan once the drive is back restores the album where the library has it."""
     import _winapi

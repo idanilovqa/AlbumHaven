@@ -2,6 +2,12 @@
 
 ## 0.12.230 - 2026-12-27
 
+- Covers: an album without a cover is also searched without the edition in its title, such as "Deluxe Edition". A manual lookup asks for that title last.
+- Covers: the Bandcamp search opens only pages that can be the album, and keeps a cover it has found when a later page takes too long.
+- Covers: a search with nothing found is tried again after 12 hours, or after one hour when a provider failed.
+- Covers: an album folder without a picture takes the front cover from its "Scans" folder when that picture is nearly square. Albums whose files did not change get it with the next Full Rescan.
+- Start: old album exclusions are looked up directly. Before, every album was read for them.
+- Android: an app update that Android saved under another name installs, and an unfinished download left behind is removed.
 - Playback: a song you start right after reloading the page goes on where it stopped, also when you press Play very early.
 
 ## 0.12.229 - 2026-12-27

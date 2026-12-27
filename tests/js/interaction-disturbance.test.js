@@ -178,6 +178,36 @@ test('each cover body read is stamped on the test\'s clock and counted in the re
   assert.ok(counted.bodyReadMs >= 0);
 });
 
+// notification-history's press on a notification waited 750 ms for the card to stand still while three of these reads ran
+// (PR Gates run 52110143190); it checks one picture, and cover-lookup two. They read a picture when they check it.
+test('a timed case that checks single pictures reads those only, when it asks for them', async () => {
+  const { EventEmitter } = require('node:events');
+  const { CoverLookupActions } = await import('../e2e/actions/coverLookupActions.js');
+  const page = new EventEmitter();
+  page.url = () => 'http://127.0.0.1:4173/';
+  const shown = 'http://127.0.0.1:4173/cover/fixtureCoverReference0?size=480';
+  const actions = new CoverLookupActions({ page }, { readsCoverBytes: 'when asked' });
+  const reads = [];
+  for (const url of [shown, 'http://127.0.0.1:4173/cover/fixtureCoverReference1?size=480']) {
+    page.emit('response', {
+      request: () => ({ resourceType: () => 'image' }), url: () => url, finished: async () => null, ok: () => true,
+      body: async () => { reads.push(url); return Buffer.from('bytes'); },
+    });
+  }
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.deepEqual(reads, [], 'nothing is read while no check asks');
+  const evidence = await actions.imageEvidenceFor(shown);
+  assert.equal(evidence.error, null);
+  assert.equal(evidence.value.src, shown);
+  assert.match(evidence.value.sha256, /^[0-9A-F]{64}$/u);
+  await actions.imageEvidenceFor(shown);
+  assert.deepEqual(reads, [shown], 'the picture asked for, once');
+  assert.equal(await actions.imageEvidenceFor('http://127.0.0.1:4173/cover/neverServed'), undefined);
+  for (const name of ['notificationHistoryPerformance', 'coverLookupPerformance']) {
+    assert.match(read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`), /^\s*test\.use\(\{ readsCoverBytes: 'when asked' \}\);$/mu, name);
+  }
+});
+
 // Seen on 2026-12-27: a timed album open waited 527 ms for its button while four of these reads ran.
 test('a case that checks no cover bytes reads none, and says so when asked for them', async () => {
   const { EventEmitter } = require('node:events');

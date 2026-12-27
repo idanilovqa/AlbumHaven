@@ -122,7 +122,8 @@ export class CoverLookupActions {
   // [coverReferences] is the server's reference <-> fixture file mapping, read from the isolated
   // E2E database unless a unit test supplies its own.
   // [readsCoverBytes]: every cover the page is served is read whole over the browser's protocol, which holds up the
-  // test's next press meanwhile. A case that asks for no image evidence turns it off.
+  // test's next press meanwhile. A case that asks for no image evidence turns it off (false); a timed case that checks
+  // single pictures reads each when it asks for its evidence ('when asked').
   constructor(coverLookup, {
     coverReferences = { coverPathForReference, coverReferenceForPath }, readsCoverBytes = true,
   } = {}) {
@@ -148,7 +149,7 @@ export class CoverLookupActions {
         && responseLocation.pathname.startsWith('/cover/');
       if (resourceType !== 'image' && !isSameOriginCoverFetch) return;
       noteImageResponseSeen();
-      const evidence = (async () => {
+      const readEvidence = () => (async () => {
         const failure = await response.finished();
         if (failure) throw failure;
         if (!response.ok()) {
@@ -167,8 +168,17 @@ export class CoverLookupActions {
         (value) => ({ value, error: null }),
         (error) => ({ value: null, error }),
       );
-      this.imageResponseEvidence.set(responseUrl, evidence);
+      this.imageResponseEvidence.set(responseUrl, readsCoverBytes === 'when asked' ? readEvidence : readEvidence());
     });
+  }
+
+  // The evidence of the picture served at [src], or undefined when none was; each is read once.
+  imageEvidenceFor(src) {
+    const kept = this.imageResponseEvidence.get(src);
+    if (typeof kept !== 'function') return kept;
+    const evidence = kept();
+    this.imageResponseEvidence.set(src, evidence);
+    return evidence;
   }
 
   async waitForModalReady(options = {}) {
@@ -1616,7 +1626,7 @@ export class CoverLookupActions {
           sha256: createHash('sha256').update(Buffer.from(bytes)).digest('hex').toUpperCase(),
         };
       } else {
-        const pendingEvidence = this.imageResponseEvidence.get(src);
+        const pendingEvidence = this.imageEvidenceFor(src);
         if (!pendingEvidence) return false;
         const evidence = await pendingEvidence;
         if (evidence.error) throw evidence.error;

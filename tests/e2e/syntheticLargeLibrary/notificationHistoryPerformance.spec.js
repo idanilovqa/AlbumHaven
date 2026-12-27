@@ -118,6 +118,9 @@ async function scrollDrawerToBoundary(page, coverLookup, direction) {
 }
 
 test.describe(`${CASE_ID} large notification history`, () => {
+  // It checks the bytes of one picture, inside a clock; every other picture would be read for nothing.
+  test.use({ readsCoverBytes: 'when asked' });
+
   test('keeps history bounded and leaves search responsive', async ({
     coverLookupActions,
     galleryActions,

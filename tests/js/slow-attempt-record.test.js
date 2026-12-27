@@ -52,7 +52,7 @@ test('the totals are read before the clock starts and after it ends, never while
 
 test('only a measure over its target leaves a record, from the shortest clock that can hold it', async () => {
   const { readyClock, takeEndedClocks, whileClockRuns } = await load('clockScope.js');
-  const { noteOverTarget, takeSlowRecords, watchPage } = await load('slowAttemptRecord.js');
+  const { noteOverTarget, recordLine, takeSlowRecords, watchPage } = await load('slowAttemptRecord.js');
   const { page, seen } = watchedPage();
   const timed = async (ms, work) => {
     await readyClock();
@@ -71,7 +71,11 @@ test('only a measure over its target leaves a record, from the shortest clock th
   const records = await takeSlowRecords();
 
   assert.deepEqual(records.map(({ metricId, actualMs, targetMs }) => [metricId, actualMs, targetMs]), [['a.slowMs', 100, 40]]);
-  assert.ok(records[0].ms >= 110, `the long clock, got ${records[0].ms}`);
+  assert.ok(records[0].clockMs >= 110, `the long clock, got ${records[0].clockMs}`);
+  // A real record, so a field that the line takes and the record lacks shows; the words depend on this computer's load.
+  assert.match(recordLine(records[0]),
+    /^\[slow-attempt\] a\.slowMs 100 ms \(target 40\), clock slow-attempt-record\.test\.js:\d+ \d+(\.\d)? ms: \S/u);
+  assert.doesNotMatch(recordLine(records[0]), /undefined|null|NaN/u);
   assert.equal(records[0].page.workMs, 119);
   assert.match(records[0].clockAt, /slow-attempt-record\.test\.js:\d+/u);
   assert.deepEqual(await takeSlowRecords(), [], 'taking the records ends the watching');
@@ -127,7 +131,7 @@ test('a slow press has its own record: the totals are read only between two pres
 
   const [record] = await takeSlowRecords();
 
-  assert.ok(record.ms >= 125 && record.clockAt === 'pressSampler.js', JSON.stringify(record));
+  assert.ok(record.clockMs >= 125 && record.clockAt === 'pressSampler.js', JSON.stringify(record));
   for (const read of seen.reads) assert.ok(out.every(([from, to]) => read <= from || read >= to), 'a read lay inside a press');
 });
 
@@ -139,8 +143,11 @@ test('the words name whose work it was, and say so when nothing explains it', as
     [{}, /^not explained$/u],
     [{ page: { workMs: 90 }, frames: { longest: [{ script }] } }, /^the page's own work took 90 ms, longest script draw in a\.js:7$/u],
     [{ machine: machine({ server: 40, others: 340 }, { others: [['scanner.exe', 300]] }) }, /^the processors were full, most of it programs beside the test, first of them scanner\.exe \(340 ms in all\)$/u],
-    [{ machine: machine({ server: 20 }, { idleMs: 180 }) }, /^the processors' totals add up to only 50% of the machine's time: the machine itself was held up$/u],
-    [{ machine: machine({ server: 95 }, { idleMs: 290 }) }, /^the server worked 95 ms$/u],
+    [{ page: { workMs: 90 }, machine: { ...machine({ browser: 20 }, { idleMs: 380 }), browser: { renderer: 20 } } },
+      /^the page's tasks lasted 90 ms, but it had a processor for only 20 ms$/u],
+    // Totals that fall short name nobody: a machine that was held up cannot be told from them.
+    [{ machine: machine({ server: 20 }, { idleMs: 180 }) }, /^not explained$/u],
+    [{ machine: machine({ server: 95 }, { idleMs: 290 }) }, /^the server had a processor for 95 ms$/u],
     [{ runnerShare: 0.9 }, /^the test runner was busy/u],
     [{ page: null, frames: null, machine: null }, /^not explained$/u],
   ]) assert.match(inWords({ ...quiet, ...change }), words);

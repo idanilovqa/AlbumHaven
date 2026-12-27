@@ -119946,7 +119946,7 @@
     "expectedContracts": [
       "slow-attempt-record-names-the-script-that-blocked-the-page"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

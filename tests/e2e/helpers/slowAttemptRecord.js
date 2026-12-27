@@ -1,6 +1,10 @@
 // What a measure over its target leaves behind: who did the work while its clock ran. A diagnosis: nothing is judged by it.
 // Every part is a running total read before the clock starts and again after it has ended, or a list the browser keeps by
 // itself, so nothing is read while a clock runs. ALBUM_HAVEN_E2E_SLOW_RECORD=off leaves it out.
+//
+// A hosted machine that was held up looks like slow work of whoever ran: the cycles are counted by a clock that normally
+// runs on while the hypervisor holds a processor, so that time is charged to the process, or the idle one, that was on it.
+// No total read here shows it, and none may be read as ruling it out.
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -8,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const READER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/ci/processor_totals.py');
 const READER_TIMEOUT_MS = 1000;
+// Its first answer waits for the program to start, before the test begins.
+const READER_START_MS = 15000;
 const KEPT_CLOCKS = 400;
 const KEPT_FRAMES = 3;
 // Some measures are read from the wall clock, in whole milliseconds.
@@ -15,7 +21,6 @@ const ROUNDING_MS = 2;
 // Where the words below begin. They choose a sentence, never a verdict on the case.
 const MOSTLY = 0.5;
 const FULL = 0.85;
-const HELD_UP = 0.8;
 
 const round = (value) => Math.round(value * 10) / 10;
 // A part that cannot be read is left out, and every record of the test says why. It never fails the case.
@@ -45,12 +50,12 @@ function startReader() {
   child.stdin.on('error', () => end('ended'));
   createInterface({ input: child.stdout }).on('line', (line) => waiting.shift()?.(JSON.parse(line)));
   for (const held of [child, child.stdin, child.stdout]) held.unref();
-  return (question) => new Promise((resolve) => {
+  return (question, timeoutMs = READER_TIMEOUT_MS) => new Promise((resolve) => {
     if (!child) {
       resolve(null);
       return;
     }
-    const late = setTimeout(() => end('no answer in time'), READER_TIMEOUT_MS);
+    const late = setTimeout(() => end('no answer in time'), timeoutMs);
     waiting.push((answer) => { clearTimeout(late); resolve(answer); });
     child.stdin.write(`${question}\n`);
   });
@@ -67,7 +72,10 @@ export async function watchPage(page, { port, env = process.env } = {}) {
   unread.clear();
   watched = null;
   if (env.ALBUM_HAVEN_E2E_SLOW_RECORD === 'off') return;
-  if (process.platform === 'win32') ask ??= startReader();
+  if (process.platform === 'win32' && !ask) {
+    ask = startReader();
+    await ask('read', READER_START_MS);
+  }
   const session = await readPart(() => page.context().newCDPSession(page));
   await readPart(() => session.send('Performance.enable'));
   watched = { page, session, port };
@@ -158,28 +166,32 @@ export function inWords({ ms, page, frames, runnerShare, machine }) {
   const said = [];
   if (page?.workMs >= ms * MOSTLY) {
     const script = frames?.longest[0]?.script;
-    said.push(`the page's own work took ${page.workMs} ms`
-      + (script ? `, longest script ${script.name || '(unnamed)'} in ${script.file}:${script.position}` : ''));
+    // The browser times a task by the wall clock, so a page that waited for a processor inside one counts that too.
+    const ranMs = machine?.browser?.renderer;
+    said.push(ranMs < page.workMs * MOSTLY
+      ? `the page's tasks lasted ${page.workMs} ms, but it had a processor for only ${ranMs} ms`
+      : `the page's own work took ${page.workMs} ms`
+        + (script ? `, longest script ${script.name || '(unnamed)'} in ${script.file}:${script.position}` : ''));
   }
   if (machine) {
-    const { byRole, idleMs, machineMs, wallMs, others } = machine;
+    const { byRole, machineMs, wallMs, others } = machine;
     const used = Object.values(byRole).reduce((sum, part) => sum + part, 0);
-    const accounted = used + (idleMs ?? 0);
-    if (accounted < machineMs * HELD_UP) {
-      said.push(`the processors' totals add up to only ${Math.round((accounted / machineMs) * 100)}% of the machine's time: `
-        + 'the machine itself was held up');
-    } else if (used >= machineMs * FULL) {
+    if (used >= machineMs * FULL) {
       const [largest, largestMs] = Object.entries(byRole).sort((a, b) => b[1] - a[1])[0];
       const whose = largest === 'others' ? `programs beside the test, first of them ${others[0]?.[0]}` : `the ${largest}`;
       said.push(`the processors were full, most of it ${whose} (${largestMs} ms in all)`);
     }
     for (const role of ['server', 'worker', 'database']) {
-      if (byRole[role] >= wallMs * MOSTLY) said.push(`the ${role} worked ${byRole[role]} ms`);
+      if (byRole[role] >= wallMs * MOSTLY) said.push(`the ${role} had a processor for ${byRole[role]} ms`);
     }
   }
   if (runnerShare >= MOSTLY) said.push('the test runner was busy, so the end can have been read late');
   return said.length ? said.join('; ') : 'not explained';
 }
+
+// The record's line in the log: a passing run keeps no attachment.
+export const recordLine = ({ metricId, actualMs, targetMs, clockAt, clockMs, inWords: words }) => (
+  `[slow-attempt] ${metricId} ${actualMs} ms (target ${targetMs}), clock ${clockAt} ${clockMs} ms: ${words}`);
 
 async function browserTypes() {
   const session = await watched.page.context().browser().newBrowserCDPSession();
@@ -223,7 +235,8 @@ export async function takeSlowRecords() {
       };
       records.push({
         metricId: measure.metricId, actualMs: round(measure.actualMs), targetMs: measure.targetMaximum,
-        clockAt: clock.at, ...seen, inWords: inWords(seen),
+        clockAt: clock.at, clockMs: seen.ms, page: seen.page, frames: seen.frames, runnerShare: seen.runnerShare,
+        machine: seen.machine, inWords: inWords(seen),
         ...(unread.size ? { unread: [...unread] } : {}),
       });
     }

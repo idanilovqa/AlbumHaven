@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect } from '../helpers/clockExpect.js';
 import { takeEndedClocks } from '../helpers/clockScope.js';
-import { takeSlowRecords, watchPage } from '../helpers/slowAttemptRecord.js';
+import { recordLine, takeSlowRecords, watchPage } from '../helpers/slowAttemptRecord.js';
 import { test as base } from './baseFixtures.js';
 import { trackReferencesForPaths } from '../helpers/trackReferences.js';
 import { loadSyntheticSearchInventory } from '../helpers/syntheticSearchInventory.js';
@@ -917,9 +917,7 @@ export const test = base.extend({
     const records = await takeSlowRecords();
     if (!records.length) return;
     await testInfo.attach('slow-attempts', { body: JSON.stringify(records, null, 1), contentType: 'application/json' });
-    for (const { metricId, actualMs, targetMs, clockMs, clockAt, inWords } of records) {
-      console.log(`[slow-attempt] ${metricId} ${actualMs} ms (target ${targetMs}), clock ${clockAt} ${clockMs} ms: ${inWords}`);
-    }
+    for (const record of records) console.log(recordLine(record));
   },
   syntheticSearchInventory: [async ({}, use) => {
     await use(await loadSyntheticSearchInventory());

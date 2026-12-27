@@ -30,6 +30,6 @@ test('a script that keeps the page busy for 150 ms is named with its work', asyn
   assert.equal(record.frames.longest[0].script.name, 'blockThePage');
   assert.ok(record.frames.longest[0].script.durationMs >= 145);
   // A computer so full that the clock is several times longer than the script says that instead.
-  assert.match(record.inWords, record.page.workMs >= record.ms / 2 ? /the page's own work took .* blockThePage/u : /./u);
-  if (process.platform === 'win32') assert.ok(record.machine.browser.renderer >= 100, JSON.stringify(record.machine));
+  assert.match(record.inWords, record.page.workMs >= record.clockMs / 2 ? /the page's (own work took .* blockThePage|tasks lasted)/u : /./u);
+  if (process.platform === 'win32') assert.ok(record.machine?.browser.renderer > 0, JSON.stringify(record));
 });

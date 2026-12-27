@@ -1,0 +1,170 @@
+"""Albums added with Add to Library in the stored gallery, on real Postgres (migration 0762)."""
+from __future__ import annotations
+
+import uuid
+from datetime import date, timedelta
+
+import pytest
+
+from music_app.services.release_catalog import PostgresReleaseCatalog
+from music_app.services.release_identity import release_identity_key
+from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import OperationCounts
+from tests.py.live_library_contracts import counting_library_sql, live_app, measure_live_scans, seed_scaled_library
+from tests.py.test_edits_always_save_postgres import (  # noqa: F401 (live fixture and helpers)
+    _generation,
+    _headers,
+    _publish_custom_scopes,
+    _rows,
+    library,
+)
+from tests.py.test_gallery_membership_catch_up_postgres import _common_scope, _lower, _membership, _rebuilt_membership
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+
+
+@pytest.fixture
+def release():
+    """Makes a catalogue album with a day-precise future date, and removes what it made."""
+    made = []
+
+    def make(fixture, artist, title):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            row = connection.execute(
+                """insert into integration.release_catalog
+                     (identity_key, artist, title, release_date, date_precision, release_type, genre, cover_url,
+                      track_count, length_seconds)
+                   values (%s, %s, %s, %s, 'day', 'Album', 'Prog', 'https://covers.example/a.jpg', 9, 2700) returning id""",
+                (release_identity_key(artist, title), artist, title, date.today() + timedelta(days=40))).fetchone()
+        made.append((fixture, row["id"]))
+        return row["id"]
+
+    yield make
+    for fixture, release_id in made:
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("delete from integration.release_catalog where id = %s", (release_id,))
+
+
+def _scope(fixture):
+    return _rows(fixture, """select libraries.id as library_id, owners.account_id from app.bootstrap_owners owners
+        join library.libraries libraries on libraries.owner_account_id = owners.account_id
+          and libraries.name = 'Local Library' where owners.owner_key = 'local-bootstrap-owner'""")[0]
+
+
+def _add(fixture, release_id):
+    assert PostgresReleaseCatalog(fixture.config).add_to_library(release_id, **_scope(fixture)) is True
+
+
+def _remove(fixture, release_id):
+    assert PostgresReleaseCatalog(fixture.config).remove_from_library(
+        release_id, **_scope(fixture), may_remove=False) == "removed"
+
+
+def _shown_in(fixture, release_id):
+    return {row["scope_key"] for row in _rows(
+        fixture, "select distinct scope_key from library.gallery_membership_entries where album_key = %s",
+        (f"added-release::{release_id}",))}
+
+
+def _browse(fixture):
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    return PostgresLibraryBrowseRepository(fixture.config)
+
+
+def _albums(payload):
+    groups = [*payload.get("artist_groups", ()), *payload.get("primary_artist_groups", ()),
+              *payload.get("family_artist_groups", ())]
+    return {album["key"]: album for group in groups for album in group["albums"]}
+
+
+def test_live_an_added_album_is_in_the_gallery_the_artist_page_search_and_tree_until_removed(library, release):
+    artist, title = f"Newcomer {uuid.uuid4().hex[:8]}", "Wanted Album"
+    release_id, key = (made := release(library, artist, title)), f"added-release::{made}"
+    browse, scope = _browse(library), _common_scope(library)
+    page = {"surface": "albums", "gallery_page_size": "100"}
+    before, generation = browse.build_root_counts_payload(query_params={}), _generation(library)
+
+    _add(library, release_id)
+    assert _generation(library) == generation + 1  # what an open page follows
+    assert _headers(library)[scope] == generation + 1
+    after = browse.build_root_counts_payload(query_params={})
+    assert (after["album_count"], after["artist_count"]) == (before["album_count"] + 1, before["artist_count"] + 1)
+    root = _albums(browse.build_root_startup_preview_payload(query_params=page))
+    assert len(root) == after["album_count"], "the counts are the cards"
+    card = root[key]
+    assert (card["inventory_status"], card["name"], card["album_artist"], card["track_count_preview"]) == (
+        "added", title, artist, 9)
+    assert card["cover_preview_url"] == f"/home/releases/{release_id}/cover?size=thumb"
+    assert key in _albums(browse.build_selected_artist_payload(query_params={"artist": artist}))
+    assert key in _albums(browse.build_search_payload(query_params={"q": title}))
+    assert artist in str(browse.build_artist_tree_window_payload(query_params={"artist": artist}))
+    assert browse.build_album_detail_payload(key)["inventory_status"] == "added"
+    assert key not in str(browse.build_problematic_files_page(limit=200))
+
+    # The keyed publication leaves exactly what a full one builds.
+    published = _membership(library, scope)
+    assert _rebuilt_membership(library, scope) == published
+
+    _remove(library, release_id)
+    assert _shown_in(library, release_id) == set()
+    assert browse.build_root_counts_payload(query_params={}) == before
+
+
+def test_live_an_added_album_follows_the_main_library_source(library, release):
+    _publish_custom_scopes(library)
+    release_id = release(library, f"Newcomer {uuid.uuid4().hex[:8]}", "Sourced")
+    _add(library, release_id)
+    states = {row["scope_key"]: row["view_state"].get("visible_library_categories") for row in _rows(
+        library, "select scope_key, view_state from library.gallery_membership_headers")}
+    expected = {key for key, categories in states.items() if not categories or "main_library" in categories}
+    assert _shown_in(library, release_id) == expected
+
+
+def test_live_a_lagging_header_gets_the_album_and_stays_behind(library, release):
+    scope = _common_scope(library)
+    # A generation of its own, so the header can stand one behind it.
+    _add(library, release(library, f"First {uuid.uuid4().hex[:8]}", "One"))
+    behind = _generation(library) - 1
+    _lower(library, scope, behind)
+    release_id = release(library, f"Second {uuid.uuid4().hex[:8]}", "Two")
+    _add(library, release_id)
+    assert scope in _shown_in(library, release_id)
+    assert _headers(library)[scope] == behind
+
+
+def test_live_the_library_s_own_copy_of_the_album_is_the_only_one_shown(library, release):
+    owned = _rows(library, """select albums.title, artists.name from library.local_albums albums
+        join library.local_artists artists on artists.id = albums.artist_id order by albums.id limit 1""")[0]
+    release_id = release(library, f"The {owned['name']}", owned["title"])
+    before = _browse(library).build_root_counts_payload(query_params={})
+    _add(library, release_id)
+    assert _shown_in(library, release_id) == set()
+    assert _browse(library).build_root_counts_payload(query_params={}) == before
+
+
+def test_live_adding_and_removing_one_album_reads_no_more_at_production_library_size(
+    watcher_repair_inventory, release, tmp_path, monkeypatch,  # noqa: F811
+):
+    from tests.py.asgi_testing import run_asgi_request
+
+    fixture = watcher_repair_inventory
+    owned = {**fixture.entry("Owned/Here/01.flac", artist="Owned", album="Here"), "album_artist": "Owned"}
+
+    def measured(method):
+        def run(album_count: int) -> OperationCounts:
+            seed_scaled_library(fixture, album_count, [owned])
+            release_id = release(fixture, "Owned", "Not Yet Out")
+            app = live_app(fixture, tmp_path / f"{method}-{album_count}", monkeypatch)
+            if method == "DELETE":
+                _add(fixture, release_id)
+                isolatedPostgres.settle_maintenance(fixture.setup_url)
+            counts = OperationCounts()
+            with counting_library_sql(monkeypatch, counts):
+                status, _headers_sent, body = run_asgi_request(app, method, f"/home/releases/{release_id}/library")
+            assert status == 200, body
+            assert bool(_shown_in(fixture, release_id)) is (method == "POST")
+            return counts
+        return run
+
+    measure_live_scans("py:routes/home_releases_asgi.py#add_release_to_library", measured("POST"))
+    measure_live_scans("py:routes/home_releases_asgi.py#remove_release_from_library", measured("DELETE"))

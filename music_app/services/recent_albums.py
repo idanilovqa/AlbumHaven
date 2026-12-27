@@ -11,23 +11,45 @@ from music_app.services.postgres_connections import pooled_connection as _connec
 RECENT_PERIOD_DAYS = {"week": 7, "month": 30, "half_year": 182, "year": 365}
 RECENT_ALBUM_LIMIT = 200
 
+# A play imported from Last.fm is the same listen as one kept here when it names the same track at the same time
+# (within the track's length and two minutes: one source stamps the start, the other may stamp the end).
+_LASTFM_PLAYS_SQL = """
+    union all
+    select t.album_id, to_timestamp(p.played_at)
+    from integration.lastfm_plays p
+    join library.local_tracks t on t.id = p.track_id and t.library_id = %(library_id)s
+    where p.account_id = %(account_id)s and t.album_id is not null
+      and p.played_at >= extract(epoch from now() - make_interval(days => %(days)s))::bigint
+      and not exists (
+        select 1 from integration.listen_history h
+        where h.track_id = p.track_id and h.account_id = p.account_id and h.library_id = t.library_id
+          and (h.measured_listened_seconds is null or h.measured_listened_seconds > 0)
+          and h.played_at between to_timestamp(p.played_at) - make_interval(secs => coalesce(t.duration_seconds, 0) + 120)
+                              and to_timestamp(p.played_at) + make_interval(secs => coalesce(t.duration_seconds, 0) + 120)
+      )
+"""
+
 _RECENT_ALBUMS_SQL = """
-with recent as (
-    select t.album_id, max(h.played_at) as last_played_at, count(*) as play_count
+with plays as (
+    select t.album_id, h.played_at
     from integration.listen_history h
     join library.local_tracks t on t.id = h.track_id and t.library_id = h.library_id
-    where h.account_id = %s and h.library_id = %s and t.album_id is not null
-      and h.played_at >= now() - make_interval(days => %s)
+    where h.account_id = %(account_id)s and h.library_id = %(library_id)s and t.album_id is not null
+      and h.played_at >= now() - make_interval(days => %(days)s)
       and (h.measured_listened_seconds is null or h.measured_listened_seconds > 0)
-    group by t.album_id
-    order by last_played_at desc, t.album_id
-    limit %s
+    {lastfm_plays}
+), recent as (
+    select album_id, max(played_at) as last_played_at, count(*) as play_count
+    from plays
+    group by album_id
+    order by last_played_at desc, album_id
+    limit %(limit)s
 )
 select a.album_key, a.title, a.release_year, a.cover_path, a.metadata,
        ar.name as artist_name, r.last_played_at, r.play_count, rating.rating,
        totals.track_count, totals.total_duration_seconds
 from recent r
-join library.local_albums a on a.id = r.album_id and a.library_id = %s
+join library.local_albums a on a.id = r.album_id and a.library_id = %(library_id)s
 left join library.local_artists ar on ar.id = a.artist_id and ar.library_id = a.library_id
 left join library.libraries l on l.id = a.library_id
 left join app.album_ratings rating
@@ -54,7 +76,12 @@ class PostgresRecentAlbums:
         if not self._database_url:
             raise RuntimeError("An application database is required.")
         with self._connect(self._database_url) as connection:
-            rows = connection.execute(_RECENT_ALBUMS_SQL, (account_id, library_id, RECENT_PERIOD_DAYS[period], limit, library_id)).fetchall()
+            # The Last.fm history is its own feature: without its table, Recent counts the plays kept here.
+            imported = connection.execute("select to_regclass('integration.lastfm_plays') is not null as present").fetchone()
+            sql = _RECENT_ALBUMS_SQL.format(lastfm_plays=_LASTFM_PLAYS_SQL if imported["present"] else "")
+            rows = connection.execute(sql, {
+                "account_id": account_id, "library_id": library_id, "days": RECENT_PERIOD_DAYS[period], "limit": limit,
+            }).fetchall()
         result = []
         for row in rows:
             metadata = row["metadata"] if isinstance(row["metadata"], Mapping) else {}

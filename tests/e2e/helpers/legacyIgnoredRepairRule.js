@@ -9,7 +9,7 @@ const execFileAsyncDefault = promisify(execFile);
 
 // A rule saved before track references, for a file the library has since lost: no reference was ever named for
 // its path. It is written as such a rule was (a stored repair key, no label), through the isolated setup role.
-async function runSetupSql(sql, { env = process.env, execFileAsync = execFileAsyncDefault, platform = process.platform } = {}) {
+export async function runSetupSql(sql, { env = process.env, execFileAsync = execFileAsyncDefault, platform = process.platform } = {}) {
   const databaseUrl = String(env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL || '').trim();
   if (!databaseUrl) {
     throw new Error('ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL is required to stage a legacy rule.');

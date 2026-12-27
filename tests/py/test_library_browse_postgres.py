@@ -26,6 +26,16 @@ def _search_answers_without_the_loose_tracks_store(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _library_without_added_albums(monkeypatch):
+    """Nor do they model the albums added from the release catalogue; test_added_release_gallery.py covers what a
+    gallery read does with them and test_added_release_gallery_postgres.py proves it on a real store."""
+    from music_app.services import added_release_gallery
+
+    for load in ("load_scope_added_rows", "load_artist_added_release_rows"):
+        monkeypatch.setattr(added_release_gallery, load, lambda *_args, **_kwargs: [])
+
+
 def test_duplicate_reconstruction_reuses_cover_paths_without_changing_payloads(monkeypatch, tmp_path):
     from copy import deepcopy
     from music_app.services import library_browse_postgres as browse

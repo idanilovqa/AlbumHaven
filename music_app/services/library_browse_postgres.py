@@ -66,7 +66,7 @@ from music_app.services.library_roots import (
     summarize_root_provenance_payloads,
 )
 from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
-from music_app.services import foreground_requests
+from music_app.services import added_release_gallery, foreground_requests
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.opinion_read_seams import (
     build_popularity_browse_payload,
@@ -598,7 +598,8 @@ class PostgresLibraryBrowseRepository:
         read the persisted per-album results (FTC-TAGS-015) by key, on ``connection`` when the
         caller has one, and never compute them. A caller that already read them
         (``_indexed_duplicate_results``) passes that read as ``stored``."""
-        albums = list(albums)
+        # An added album has no files, so no copies and no stored result to read or wait for.
+        albums = [album for album in albums if album.get("inventory_status") != "added"]
         keys = list({str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or "") for album in albums} - {""})
         if not keys:
             return True
@@ -1718,7 +1719,10 @@ class PostgresLibraryBrowseRepository:
             preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[:_STARTUP_PREVIEW_ARTIST_LIMIT]
             # Only the previewed artists' missing albums (audit 2026-12-09 S5); the header counts the others.
             missing_albums = _missing_album_projection_payloads(
-                self._load_missing_album_rows(artist_names=candidate_artists, connection=connection),
+                [
+                    *self._load_missing_album_rows(artist_names=candidate_artists, connection=connection),
+                    *self._load_artist_added_album_rows(candidate_artists, view_state, connection),
+                ],
                 view_state=view_state,
             )
             _include_missing_album_artists(relation_alias_maps, missing_albums)
@@ -1966,7 +1970,7 @@ class PostgresLibraryBrowseRepository:
             artist_count = gallery_page.pop("artist_count", None)
             missing_keys = list({str(row["missing_album_key"]) for row in page if row.get("missing_album_key")})
             missing_by_key = {album["key"]: album for album in _missing_album_projection_payloads(
-                self._load_missing_album_rows(album_keys=missing_keys, connection=connection), view_state=view_state
+                self._load_file_less_album_rows(missing_keys, connection), view_state=view_state
             )} if missing_keys else {}
             for occurrence in page:
                 if occurrence.get("missing_album_key"):
@@ -2346,10 +2350,13 @@ class PostgresLibraryBrowseRepository:
                 (
                     _search_missing_album_rows
                     if _search_missing_album_rows is not None
-                    else _with_alias_names(relation_alias_maps, self._load_missing_album_rows(
-                        artist_names=selected_artist_scope,
-                        connection=_connection,
-                    ))
+                    else _with_alias_names(relation_alias_maps, [
+                        *self._load_missing_album_rows(
+                            artist_names=selected_artist_scope,
+                            connection=_connection,
+                        ),
+                        *self._load_artist_added_album_rows(selected_artist_scope, view_state, _connection),
+                    ])
                 ),
                 view_state=view_state,
                 query=(
@@ -2369,7 +2376,9 @@ class PostgresLibraryBrowseRepository:
             _annotate_album_payload_problematic_tracks(albums, rows)
         if gallery_summary:
             for album in albums:
-                album["can_play"] = bool(album.get("track_count_preview"))
+                album["can_play"] = (
+                    album.get("inventory_status") != "added" and bool(album.get("track_count_preview"))
+                )
         family_artists = list(family_context["family_artists"])
         full_family_artist_scope = _expanded_artist_name_list(
             [artist_display, *family_artists],
@@ -2881,6 +2890,11 @@ class PostgresLibraryBrowseRepository:
             if base_album_key != normalized_album_key:
                 rows = self._load_album_detail_rows(base_album_key, connection=connection)
         if not rows:
+            if added_release_gallery.added_release_id(normalized_album_key) is not None:
+                added_albums = _missing_album_projection_payloads(
+                    added_release_gallery.load_published_added_rows(connection, [normalized_album_key])
+                )
+                return added_albums[0] if added_albums else None
             missing_albums = _missing_album_projection_payloads(
                 self._load_missing_album_rows(
                     album_key=normalized_album_key,
@@ -4587,6 +4601,22 @@ class PostgresLibraryBrowseRepository:
             "artist_keys": [local_inventory_identity_key(artist) for artist in candidate_artists],
         }).fetchall(), chosen)
 
+    def _load_file_less_album_rows(self, album_keys: list[str], connection: Any) -> list[object]:
+        """A gallery page's albums without files, by key: missing ones and added ones (added_release_gallery)."""
+        local_keys, added_keys = added_release_gallery.split_added_keys(album_keys)
+        rows = self._load_missing_album_rows(album_keys=local_keys, connection=connection) if local_keys else []
+        return [*rows, *added_release_gallery.load_published_added_rows(connection, added_keys)]
+
+    def _load_artist_added_album_rows(
+        self, artist_names: Iterable[str], view_state: Mapping[str, object], connection: Any,
+    ) -> list[dict[str, object]]:
+        from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
+        return added_release_gallery.load_artist_added_release_rows(
+            connection, scope_key=gallery_projection_scope_key(view_state),
+            artist_ids=[_row_artist_identity({"artist_name": name}) for name in artist_names],
+        )
+
     def _load_missing_album_rows(
         self,
         album_key: str | None = None,
@@ -4731,7 +4761,13 @@ class PostgresLibraryBrowseRepository:
                     ),
                     params,
                 )
-            return _SearchPreviewRows(cursor.fetchall())
+            found = _SearchPreviewRows(cursor.fetchall())
+            if include_missing:
+                from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
+                found.missing_album_rows.extend(added_release_gallery.load_scope_added_rows(
+                    active_connection, scope_key=gallery_projection_scope_key(view_state)))
+            return found
 
         if connection is not None:
             return load_rows(connection)
@@ -7580,6 +7616,9 @@ def _missing_album_projection_payloads(
                 for value in search_fields
             ):
                 continue
+        if first.get("added_release_id"):
+            missing_albums.append(added_release_gallery.added_release_album(first))
+            continue
         stale_timestamps = sorted(
             str(row.get("file_stale_marked_at") or "").strip()
             for row in album_rows

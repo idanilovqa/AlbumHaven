@@ -261,6 +261,10 @@ class Config:
     ALBUM_HAVEN_RELEASE_REFRESH_ENABLED = (
         os.environ.get("ALBUM_HAVEN_RELEASE_REFRESH_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
     )
+    # The mailbox music newsletters arrive in, read only. Without an address and an app password none is read.
+    ALBUM_HAVEN_RELEASE_MAIL_HOST = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_HOST", "imap.gmail.com").strip()
+    ALBUM_HAVEN_RELEASE_MAIL_USER = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_USER", "").strip()
+    ALBUM_HAVEN_RELEASE_MAIL_PASSWORD = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_PASSWORD", "").strip()
     MUSICBRAINZ_ENRICHMENT_ENABLED = (
         os.environ.get("MUSICBRAINZ_ENRICHMENT_ENABLED", "0").strip().lower()
         not in {"0", "false", "no"}

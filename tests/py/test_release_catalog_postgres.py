@@ -1,4 +1,4 @@
-"""The release catalogue on real Postgres (migration 0760): one row per album, date-bounded reads, Add to Library.
+"""The release catalogue on real Postgres (migrations 0760 and 0761): one row per album, date-bounded reads, Add to Library.
 
 Each test owns its rows through a unique artist name, so tests never see each other's data.
 """
@@ -165,3 +165,64 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
     assert album["image_url"].startswith("/home/shop-editions/") and album["image_url"].endswith("/image")
     assert sorted((edition["name"], sorted(shop["shop"] for shop in edition["shops"])) for edition in album["editions"]) == [
         ("black", ["one", "two"]), ("gold", ["one"])]
+
+
+def test_a_newsletter_is_read_again_only_when_due_and_never_more_than_three_times(catalog, runtime_url):
+    message = f"<{uuid.uuid4().hex}@example.test>"
+    try:
+        assert catalog.newsletters_to_read([message]) == {message}
+        catalog.record_newsletter(message, sender="Shop", received_at=None, found=2)
+        assert catalog.newsletters_to_read([message]) == set()
+        for expected in ({message}, {message}, set()):
+            with isolatedPostgres._connect(runtime_url) as connection:
+                connection.execute("update integration.release_newsletter_mail set read_at = now() - interval '11 days' where message_id = %s", (message,))
+            assert catalog.newsletters_to_read([message]) == expected
+            catalog.record_newsletter(message, sender="Shop", received_at=None, found=0)
+    finally:
+        with isolatedPostgres._connect(runtime_url) as connection:
+            connection.execute("delete from integration.release_newsletter_mail where message_id = %s", (message,))
+
+
+def test_recent_counts_a_listen_known_here_and_at_lastfm_once(owned, monkeypatch):
+    """The Last.fm history table belongs to its own feature, so this test makes it inside a transaction it rolls back."""
+    from contextlib import nullcontext
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from music_app.services.recent_albums import PostgresRecentAlbums
+
+    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    connection = psycopg.connect(setup_url, row_factory=dict_row)
+    try:
+        library, account = owned["library"], owned["adder"]
+        album = connection.execute(
+            "insert into library.local_albums (library_id, album_key, title) values (%s, %s, 'Album') returning id",
+            (library, f"album-{owned['artist']}"),
+        ).fetchone()["id"]
+        track = connection.execute(
+            "insert into library.local_tracks (library_id, album_id, track_key, title, duration_seconds)"
+            " values (%s, %s, %s, 'Song', 200) returning id", (library, album, f"track-{owned['artist']}"),
+        ).fetchone()["id"]
+        connection.execute(
+            "insert into integration.listen_history (library_id, account_id, track_id, played_at)"
+            " values (%s, %s, %s, now() - interval '1 day')", (library, account, track),
+        )
+        recent = PostgresRecentAlbums({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: nullcontext(connection))
+        load = lambda period: [row["play_count"] for row in recent.load(account_id=account, library_id=library, period=period)]  # noqa: E731
+        if connection.execute("select to_regclass('integration.lastfm_plays') is null as absent").fetchone()["absent"]:
+            assert load("week") == [1]
+            connection.execute("create table integration.lastfm_plays (account_id bigint, played_at bigint, name_id bigint, track_id bigint)")
+        else:
+            connection.execute("alter table integration.lastfm_plays drop constraint if exists lastfm_plays_name_id_fkey")
+        # The same listen stamped at its start, one from another player, and one outside the week.
+        for index, ago in enumerate(("1 day 190 seconds", "2 days", "20 days")):
+            connection.execute(
+                "insert into integration.lastfm_plays (account_id, played_at, name_id, track_id)"
+                " values (%s, extract(epoch from now() - %s::interval)::bigint, %s, %s)", (account, ago, index + 1, track),
+            )
+        assert load("week") == [2]
+        assert load("month") == [3]
+    finally:
+        connection.rollback()
+        connection.close()

@@ -17,9 +17,11 @@ function albumCardHtml(album, options = {}) {
   const displayName = album?.display_name || album?.name || '';
   const displayYear = album?.display_year || album?.year || '';
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
+  // Added from the release catalogue: no files, so nothing to rate and perhaps no track list yet.
+  const albumAdded = album?.inventory_status === 'added';
   const summary = getAlbumCardSummary(album);
   const rating = getAlbumCardRating(album);
-  const ratingMarkup = buildGalleryRatingHtml({
+  const ratingMarkup = albumAdded ? '' : buildGalleryRatingHtml({
     value: rating || 0,
     maximum: 10,
     label: rating === null ? 'Album unrated' : `Album rating ${rating}/10`,
@@ -80,7 +82,7 @@ function albumCardHtml(album, options = {}) {
     coverHtml,
     actionHtml,
   });
-  return buildGalleryCardHtml({
+  const cardHtml = buildGalleryCardHtml({
     identity: getAlbumCardNodeIdentity(album),
     renderKey: getAlbumCardRenderKey(album),
     albumKey,
@@ -92,12 +94,13 @@ function albumCardHtml(album, options = {}) {
     year: displayYear,
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
-    lengthDisplay: summary.lengthDisplay,
+    lengthDisplay: albumAdded && !summary.trackCount ? '' : summary.lengthDisplay,
     artboxHtml,
     sourceCategories: getAlbumCardSourceCategories(album),
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
+  return albumAdded && typeof decorateAddedReleaseCardHtml === 'function' ? decorateAddedReleaseCardHtml(cardHtml, album) : cardHtml;
 }
 
 function getAlbumCardRating(album) {
@@ -150,6 +153,7 @@ function getAlbumCardRenderKey(album) {
     getAlbumCardSourceCategories(album),
     album?.has_duplicate_files === true,
     String(state?.gallery?.mainState?.view || state?.view?.gallery_display_mode || 'cards'),
+    ...(typeof addedReleaseCardRenderKey === 'function' ? addedReleaseCardRenderKey(album) : []),
   ]);
 }
 
@@ -3228,6 +3232,7 @@ class VirtualArtistGrid {
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
+    if (typeof syncAddedReleaseCountdowns === 'function') syncAddedReleaseCountdowns(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
     const images = Array.from(rootEl.querySelectorAll('img[data-gallery-cover-src]'));
     images.sort((left, right) => (

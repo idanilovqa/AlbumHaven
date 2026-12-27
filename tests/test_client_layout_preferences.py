@@ -52,11 +52,13 @@ class Connection:
         return self
     def __exit__(self, *_):
         pass
-    def execute(self, sql, params):
+    def execute(self, sql, params=None):
         self.calls.append((sql, params))
         return self
     def fetchall(self):
         return self.rows
+    def fetchone(self):
+        return {'present': False}
 
 
 def test_loading_preferences_requires_and_queries_exact_account():
@@ -84,11 +86,12 @@ def test_recent_albums_query_scopes_account_and_library_and_bounds_work():
     connection = Connection([])
     repository = PostgresRecentAlbums({'ALBUM_HAVEN_APP_DATABASE_URL': 'test'}, connect=lambda _: connection)
     assert repository.load(account_id=17, library_id=23) == []
-    sql, parameters = connection.calls[0]
-    assert parameters == (17, 23, 7, 24, 23)
-    assert 'h.played_at >= now() - make_interval(days => %s)' in sql
+    sql, parameters = connection.calls[-1]
+    assert parameters == {'account_id': 17, 'library_id': 23, 'days': 7, 'limit': 24}
+    assert 'h.played_at >= now() - make_interval(days => %(days)s)' in sql
+    assert 'lastfm_plays' not in sql  # without the Last.fm history table, only the plays kept here
     with pytest.raises(ValueError):
         repository.load(account_id=17, library_id=23, period='decade')
-    assert 'h.account_id = %s and h.library_id = %s' in sql
+    assert 'h.account_id = %(account_id)s and h.library_id = %(library_id)s' in sql
     with pytest.raises(ValueError):
         repository.load(account_id=17, library_id=23, limit=10000)

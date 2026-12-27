@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 from typing import Any
 
+from music_app.services.added_release_gallery import publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
 
 GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
@@ -18,6 +19,8 @@ RELEASE_PAGE_LIMIT = 600
 SHOP_LINK_LIMIT = 2000
 # A shop row not seen by a refresh for this long has left the shop's feed.
 SHOP_LINK_KEEP_DAYS = 14
+NEWSLETTER_READS = 3
+NEWSLETTER_READ_AGAIN_DAYS = 10
 
 _LIST_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
@@ -106,6 +109,7 @@ def _release_payload(row: Mapping[str, Any], *, account_id: int, may_remove: boo
 
 class PostgresReleaseCatalog:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None):
+        self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or _connect
 
@@ -188,7 +192,8 @@ class PostgresReleaseCatalog:
     # --- Add to Library ----------------------------------------------------------------------------------------
 
     def add_to_library(self, release_id: int, *, library_id: int, account_id: int) -> bool:
-        """False when the release does not exist. Adding one that is already there keeps who added it."""
+        """False when the release does not exist. Adding one that is already there keeps who added it.
+        The library's gallery shows the album with this commit (`added_release_gallery`)."""
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -199,6 +204,8 @@ class PostgresReleaseCatalog:
                 """,
                 (library_id, account_id, release_id),
             ).fetchone()
+            if row is not None:
+                publish_added_release(connection, self._config, library_id, release_id)
         return row is not None
 
     def remove_from_library(self, release_id: int, *, library_id: int, account_id: int, may_remove: bool) -> str:
@@ -213,6 +220,7 @@ class PostgresReleaseCatalog:
                 (library_id, release_id, may_remove, account_id),
             ).fetchone()
             if row is not None:
+                publish_added_release(connection, self._config, library_id, release_id)
                 return "removed"
             still_there = connection.execute(
                 "select 1 from library.added_releases where library_id = %s and release_id = %s",
@@ -267,6 +275,32 @@ class PostgresReleaseCatalog:
                 (SHOP_LINK_KEEP_DAYS,),
             )
         return count
+
+    def newsletters_to_read(self, message_ids: Iterable[str]) -> set[str]:
+        """The mails never read, and those due another look: MusicBrainz often lists an album weeks after its mail."""
+        wanted = list(message_ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                select message_id from integration.release_newsletter_mail
+                where message_id = any(%s) and (times_read >= %s or read_at > now() - make_interval(days => %s))
+                """,
+                (wanted, NEWSLETTER_READS, NEWSLETTER_READ_AGAIN_DAYS),
+            ).fetchall()
+        return set(wanted) - {row["message_id"] for row in rows}
+
+    def record_newsletter(self, message_id: str, *, sender: str, received_at: Any, found: int) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                insert into integration.release_newsletter_mail (message_id, sender, received_at, found_count)
+                values (%s, %s, %s, %s)
+                on conflict (message_id) do update set
+                  read_at = now(), times_read = integration.release_newsletter_mail.times_read + 1,
+                  found_count = greatest(integration.release_newsletter_mail.found_count, excluded.found_count)
+                """,
+                (message_id, sender, received_at, found),
+            )
 
     def record_refresh(self, source: str, *, status: str, error_class: str = "", item_count: int = 0) -> None:
         with self._connection() as connection:

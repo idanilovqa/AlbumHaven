@@ -110,6 +110,59 @@ test('shop editions sort pre-orders first then newest, filter by format and avai
   assert.deepEqual(Array.from(groups[1].albums[1].editions[0].shops, shop => shop.shop), ['insideout']);
 });
 
+test('a double click on a release asks for its details once, and a failed answer can be asked again', async () => {
+  const requests = [];
+  let answer;
+  const opened = [];
+  const context = load({
+    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} }, document: { getElementById: () => null },
+    fetch: (url) => { requests.push(url); return new Promise((resolve) => { answer = resolve; }); },
+    openTrackModal: album => opened.push(album.name), showToast() {}, formatAlbumDuration: String,
+  }, 'home-releases.js');
+  vm.runInContext('homeReleasesState.shown = true;', context);
+  const both = [context.openHomeReleaseDetails(7), context.openHomeReleaseDetails(7)];
+  assert.equal(requests.length, 1);
+  answer({ ok: false, status: 503, json: async () => ({ ok: false }) });
+  await Promise.all(both);
+  assert.deepEqual(opened, []);
+  const again = context.openHomeReleaseDetails(7);
+  assert.equal(requests.length, 2);
+  answer({ ok: true, json: async () => ({ ok: true, release: { id: 7, title: 'Album', tracks: [] } }) });
+  await again;
+  assert.deepEqual(opened, ['Album']);
+});
+
+test('a Recent card opens the gallery card menu with the full album, and a later press drops a late answer', async () => {
+  const listeners = {};
+  const menus = [];
+  const loads = [];
+  const context = load({
+    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener: (type, listener) => { listeners[type] = listener; } },
+    document: { getElementById: () => null }, showToast() {},
+    trackModalAlbumDetailsAtOnce: () => null,
+    loadTrackModalAlbumDetails: key => new Promise((resolve) => { loads.push({ key, resolve }); }),
+    showAlbumCardContextMenu: (x, y, album) => menus.push([x, y, album.key]),
+  }, 'home-releases.js');
+  vm.runInContext('homeReleasesState.shown = true; bindHomeReleases();', context);
+  const card = { isConnected: true, querySelector: () => ({ getAttribute: () => 'album-1' }) };
+  let stopped = 0;
+  const rightClick = () => listeners.contextmenu({
+    clientX: 5, clientY: 6, preventDefault() {}, stopImmediatePropagation() { stopped += 1; },
+    target: { closest: selector => (selector === '[data-home-recent-grid] .album-card' ? card : null) },
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  rightClick();
+  assert.deepEqual([loads[0].key, stopped, menus.length], ['album-1', 1, 0]);
+  loads[0].resolve({ key: 'album-1' });
+  await settle();
+  assert.deepEqual(menus, [[5, 6, 'album-1']]);
+  rightClick();
+  listeners.pointerdown({ target: { closest: () => null }, pointerType: 'mouse' });
+  loads[1].resolve({ key: 'album-1' });
+  await settle();
+  assert.equal(menus.length, 1);
+});
+
 // Bounded-interaction contracts (tests/ci/bounded-interactions.json).
 test('request capture: Home asks once for each section, release and library change, whatever the releases listed', async () => {
   const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
@@ -145,6 +198,42 @@ test('request capture: Home asks once for each section, release and library chan
         '/home/recent-albums?period=week', '/home/releases?tab=new', '/home/releases?tab=upcoming', '/home/shop-editions',
         '/home/releases/7', '/home/releases/7/library',
       ] : ['/home/releases/7/library']);
+      return { requests };
+    },
+  });
+});
+
+test('request capture: a right-click on a Recent card asks for that one album, whatever the albums listed', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/home-releases.js#bindHomeReleases', {
+    setup(listed) {
+      const capture = createRequestCapture(() => jsonResponse({ ok: true, album: { key: 'album-1' } }));
+      const listeners = {}, menus = [], loaded = new Map();
+      const context = load({
+        window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener: (type, listener) => { listeners[type] = listener; } },
+        document: { getElementById: () => null }, showToast() {},
+        trackModalAlbumDetailsAtOnce: key => loaded.get(key) || null,
+        loadTrackModalAlbumDetails: async (key) => {
+          const { album } = await (await capture.fetch(`/album-details?album_key=${key}`)).json();
+          loaded.set(key, album);
+          return album;
+        },
+        showAlbumCardContextMenu: (_x, _y, album) => menus.push(album.key),
+      }, 'home-releases.js');
+      vm.runInContext(`homeReleasesState.shown = true; homeReleasesState.recent.albums = Array.from({ length: ${listed} }, (_unused, index) => ({ key: 'album-' + index })); bindHomeReleases();`, context);
+      return { capture, listeners, menus };
+    },
+    async act({ capture, listeners, menus }, pass) {
+      const before = capture.requests.length;
+      const card = { isConnected: true, querySelector: () => ({ getAttribute: () => 'album-1' }) };
+      listeners.contextmenu({
+        clientX: 5, clientY: 6, preventDefault() {}, stopImmediatePropagation() {},
+        target: { closest: selector => (selector === '[data-home-recent-grid] .album-card' ? card : null) },
+      });
+      for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve));
+      assert.equal(menus.length, pass);
+      const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options?.method }));
+      assert.equal(requests.length, pass === 1 ? 1 : 0);
       return { requests };
     },
   });

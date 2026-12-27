@@ -119947,5 +119947,30 @@
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/addedReleaseGallery.functional.spec.js",
+    "case": "FTC-RELEASES-001 an album added on Home is a gallery album until it is removed from its card",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 1,
+    "databaseScenarios": [
+      "release-catalog:owned-upcoming-album"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "added-album-in-gallery-and-artist-tree",
+      "added-album-card-has-countdown-and-no-play",
+      "added-album-opens-details",
+      "removed-album-leaves-gallery-and-artist-tree"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:added-release-gallery",
+      "filesystemCopy": "none"
+    },
+    "ownerApproval": "pending"
   }
 ]

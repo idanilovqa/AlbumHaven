@@ -63728,9 +63728,11 @@ function albumCardHtml(album, options = {}) {
   const displayName = album?.display_name || album?.name || '';
   const displayYear = album?.display_year || album?.year || '';
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
+  // Added from the release catalogue: no files, so nothing to rate and perhaps no track list yet.
+  const albumAdded = album?.inventory_status === 'added';
   const summary = getAlbumCardSummary(album);
   const rating = getAlbumCardRating(album);
-  const ratingMarkup = buildGalleryRatingHtml({
+  const ratingMarkup = albumAdded ? '' : buildGalleryRatingHtml({
     value: rating || 0,
     maximum: 10,
     label: rating === null ? 'Album unrated' : `Album rating ${rating}/10`,
@@ -63791,7 +63793,7 @@ function albumCardHtml(album, options = {}) {
     coverHtml,
     actionHtml,
   });
-  return buildGalleryCardHtml({
+  const cardHtml = buildGalleryCardHtml({
     identity: getAlbumCardNodeIdentity(album),
     renderKey: getAlbumCardRenderKey(album),
     albumKey,
@@ -63803,12 +63805,13 @@ function albumCardHtml(album, options = {}) {
     year: displayYear,
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
-    lengthDisplay: summary.lengthDisplay,
+    lengthDisplay: albumAdded && !summary.trackCount ? '' : summary.lengthDisplay,
     artboxHtml,
     sourceCategories: getAlbumCardSourceCategories(album),
     hasDuplicateFiles: album?.has_duplicate_files === true,
     displayMode: options.displayMode || state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
   });
+  return albumAdded && typeof decorateAddedReleaseCardHtml === 'function' ? decorateAddedReleaseCardHtml(cardHtml, album) : cardHtml;
 }
 
 function getAlbumCardRating(album) {
@@ -63861,6 +63864,7 @@ function getAlbumCardRenderKey(album) {
     getAlbumCardSourceCategories(album),
     album?.has_duplicate_files === true,
     String(state?.gallery?.mainState?.view || state?.view?.gallery_display_mode || 'cards'),
+    ...(typeof addedReleaseCardRenderKey === 'function' ? addedReleaseCardRenderKey(album) : []),
   ]);
 }
 
@@ -66939,6 +66943,7 @@ class VirtualArtistGrid {
 
   activateGalleryCoverImages(rootEl = this.containerEl) {
     if (typeof syncGalleryCardMetadataMotion === 'function') syncGalleryCardMetadataMotion(rootEl);
+    if (typeof syncAddedReleaseCountdowns === 'function') syncAddedReleaseCountdowns(rootEl);
     if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
     const images = Array.from(rootEl.querySelectorAll('img[data-gallery-cover-src]'));
     images.sort((left, right) => (
@@ -77265,6 +77270,8 @@ const homeReleasesState = {
   upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0 },
   shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
   details: new Map(),
+  detailsLoads: new Map(),
+  recentMenuRequest: 0,
   longPress: null,
   swallowClickId: '',
 };
@@ -77361,6 +77368,21 @@ async function loadHomeRecent() {
     recent.status = 'failed';
   }
   renderHomeRecent();
+}
+
+// A Recent card opens the gallery card's own menu. Its row holds only what the card shows, and the menu's actions
+// need the album's files and permissions, so the full album is read first.
+async function showHomeRecentMenu(x, y, card) {
+  const key = card.querySelector('[data-album-key]')?.getAttribute('data-album-key') || '';
+  const request = ++homeReleasesState.recentMenuRequest;
+  try {
+    const album = key ? trackModalAlbumDetailsAtOnce(key) || await loadTrackModalAlbumDetails(key) : null;
+    if (request !== homeReleasesState.recentMenuRequest || !homeReleasesState.shown || !card.isConnected) return;
+    if (!album) throw new Error('No album');
+    showAlbumCardContextMenu(x, y, album, card);
+  } catch (_error) {
+    if (request === homeReleasesState.recentMenuRequest) showToast('Unable to load this album.', 'error', 3200);
+  }
 }
 
 /* New and Upcoming releases: cards under date headers, filtered by genre. */
@@ -77479,17 +77501,24 @@ function homeReleaseDetailsAlbum(release) {
     remote_release: true, allowed_actions: {},
   };
 }
-async function openHomeReleaseDetails(id) {
+// A second click before the answer waits for the same request.
+function loadHomeReleaseDetails(id) {
+  const { details, detailsLoads } = homeReleasesState;
+  if (!detailsLoads.has(id)) {
+    detailsLoads.set(id, fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`).then(({ release }) => {
+      if (!release) throw new Error('No release');
+      details.set(id, release);
+      return release;
+    }).finally(() => detailsLoads.delete(id)));
+  }
+  return detailsLoads.get(id);
+}
+async function openHomeReleaseDetails(id, { originCardKey = '' } = {}) {
   const known = findHomeRelease(id)?.release;
   try {
-    let release = homeReleasesState.details.get(Number(id));
-    if (!release) {
-      release = (await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`)).release;
-      if (!release) throw new Error('No release');
-      homeReleasesState.details.set(Number(id), release);
-    }
-    if (!homeReleasesState.shown) return;
-    openTrackModal(homeReleaseDetailsAlbum({ ...known, ...release }), { originCardKey: `home-release:${Number(id)}` });
+    const release = homeReleasesState.details.get(Number(id)) || await loadHomeReleaseDetails(Number(id));
+    if (!originCardKey && !homeReleasesState.shown) return;
+    openTrackModal(homeReleaseDetailsAlbum({ ...known, ...release }), { originCardKey: originCardKey || `home-release:${Number(id)}` });
   } catch (_error) {
     showToast('Unable to load this release.', 'error', 3200);
   }
@@ -77520,11 +77549,10 @@ function hideHomeReleaseMenu() {
   menu.scrollOrigin = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
-function showHomeReleaseMenu(x, y, id) {
-  const release = findHomeRelease(id)?.release;
+function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)?.release) {
   if (!release) return false;
   const item = release.added === true
-    ? (release.can_remove === true && homeReleasesAllowed('remove') ? ['remove', 'Remove from Library'] : null)
+    ? (release.can_remove === true ? ['remove', 'Remove from Library'] : null)
     : (homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null);
   if (!item) { hideHomeReleaseMenu(); return false; }
   if (typeof hideAlbumCardContextMenu === 'function') hideAlbumCardContextMenu();
@@ -77547,6 +77575,7 @@ async function setHomeReleaseInLibrary(id, add) {
       release.can_remove = release.added && payload.can_remove === true;
       renderHomeReleases(section);
     }
+    refreshGalleryAfterReleaseChange();
     showToast(add ? 'Added to your library.' : 'Removed from your library.', 'success', 2600);
   } catch (_error) {
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
@@ -77752,6 +77781,14 @@ function bindHomeReleases() {
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
   window.addEventListener('contextmenu', (event) => {
+    const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card');
+    if (recentCard) {
+      hideHomeReleaseMenu();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void showHomeRecentMenu(event.clientX, event.clientY, recentCard);
+      return;
+    }
     const id = homeReleaseCardId(event.target);
     if (!id) { hideHomeReleaseMenu(); return; }
     event.preventDefault();
@@ -77761,6 +77798,7 @@ function bindHomeReleases() {
     showHomeReleaseMenu(event.clientX, event.clientY, id);
   }, true);
   window.addEventListener('pointerdown', (event) => {
+    homeReleasesState.recentMenuRequest += 1;
     const menu = document.getElementById('home-release-context-menu');
     if (menu && !menu.hidden && !menu.contains(event.target)) hideHomeReleaseMenu();
     clearHomeReleaseLongPress();
@@ -77811,12 +77849,124 @@ function syncHomeReleases(host, show) {
     stopReleaseCountdownTimer();
     hideHomeReleaseMenu();
     clearHomeReleaseLongPress();
+    syncAddedReleaseCountdowns();
     return;
   }
   bindHomeReleases();
   startReleaseCountdownTimer(homeReleasesState.host);
   showHomeSection(homeReleasesState.section);
 }
+
+/* Added albums in the gallery: a card whose album is `added-release::<id>` (added_release_gallery.py). It has no
+   files, so the gallery's own open, menu and long press never see it: it opens the release's details and offers
+   the release's own menu. */
+const ADDED_RELEASE_KEY = /^added-release::(\d+)$/;
+function addedReleaseId(album) {
+  return album?.inventory_status === 'added' ? ADDED_RELEASE_KEY.exec(String(album.key || ''))?.[1] || '' : '';
+}
+// Only a date known to the day counts down, until the album is out.
+function addedReleaseCountdownTarget(album) {
+  const date = String(album?.release_date || '');
+  const target = /^\d{4}-\d{2}-\d{2}$/.test(date) ? releaseDateLocalMidnight(date) : NaN;
+  return target > Date.now() ? target : 0;
+}
+function addedReleaseCardRenderKey(album) {
+  if (!addedReleaseId(album)) return [];
+  const target = addedReleaseCountdownTarget(album);
+  const preference = target ? readReleaseCountdownPreference() : null;
+  return [target, preference?.style || '', preference?.position || ''];
+}
+function decorateAddedReleaseCardHtml(html, album) {
+  // With no track list yet, the type stands where the track count would be, as on Home.
+  if (!Number(album.track_count_preview)) {
+    const type = String(album.release_type || 'Album');
+    html = html.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(type.length > 2 ? type[0].toUpperCase() + type.slice(1).toLowerCase() : type)}</span>`);
+  }
+  const target = html.includes('data-gallery-display="cards"') ? addedReleaseCountdownTarget(album) : 0;
+  if (!target) return html;
+  const { style, position } = readReleaseCountdownPreference();
+  const positionClass = { under: 'rc-under', bottom: 'rc-bottom-bar', over: 'rc-over' }[position];
+  const card = html.replace('<section class="album-card"', `<section class="album-card has-release-countdown ${positionClass}"`);
+  const bar = buildReleaseCountdownHtml(style, target);
+  return position === 'bottom' ? card.replace(/<\/section>\s*$/, `${bar}</section>`) : card.replace('</button>', `</button>${bar}`);
+}
+// Called after the gallery draws cards. Home, while shown, owns the page's one countdown timer.
+function syncAddedReleaseCountdowns(root = document.getElementById('artist-groups')) {
+  if (homeReleasesState.shown || !root?.querySelector?.('.release-countdown[data-release-countdown]')) return;
+  drawReleaseCountdowns(root);
+  const gallery = document.getElementById('artist-groups') || root;
+  if (releaseCountdownTimerRoot !== gallery) startReleaseCountdownTimer(gallery);
+}
+// The gallery and its artist tree already hold the change on the server; the page asks for them again.
+function refreshGalleryAfterReleaseChange() {
+  if (typeof refreshCurrentViewAfterBackgroundCompletion !== 'function') return;
+  void Promise.resolve(refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true })).catch(() => {});
+}
+const addedReleaseGesture = { timer: 0, pointerId: null, x: 0, y: 0, opened: false, menuRequest: 0 };
+async function showAddedReleaseMenu(x, y, id) {
+  const request = ++addedReleaseGesture.menuRequest;
+  try {
+    // Who may remove it is the server's answer for this account, never a part of the shared gallery.
+    const { release } = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`);
+    if (request === addedReleaseGesture.menuRequest && release?.added === true) showHomeReleaseMenu(x, y, id, release);
+  } catch (_error) {
+    if (request === addedReleaseGesture.menuRequest) showToast('Unable to load this release.', 'error', 3200);
+  }
+}
+function clearAddedReleaseLongPress() {
+  if (addedReleaseGesture.timer) clearTimeout(addedReleaseGesture.timer);
+  addedReleaseGesture.timer = 0;
+  addedReleaseGesture.pointerId = null;
+}
+function bindAddedReleaseCards() {
+  const cardOf = event => event.target?.closest?.('.album-card[data-gallery-card-key^="added-release::"]') || null;
+  const idOf = card => ADDED_RELEASE_KEY.exec(card.dataset.galleryCardKey)?.[1] || '';
+  const claim = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+  window.addEventListener('click', (event) => {
+    const card = cardOf(event);
+    if (!card) return;
+    claim(event);
+    if (addedReleaseGesture.opened) { addedReleaseGesture.opened = false; return; }
+    void openHomeReleaseDetails(idOf(card), { originCardKey: card.dataset.galleryCardKey });
+  }, true);
+  window.addEventListener('contextmenu', (event) => {
+    const card = cardOf(event);
+    if (!card) return;
+    claim(event);
+    // A long press that already opened the menu is the same request.
+    if (!addedReleaseGesture.opened) void showAddedReleaseMenu(event.clientX, event.clientY, idOf(card));
+  }, true);
+  window.addEventListener('pointerdown', (event) => {
+    const menu = document.getElementById('home-release-context-menu');
+    if (menu && !menu.hidden && !menu.contains(event.target)) hideHomeReleaseMenu();
+    clearAddedReleaseLongPress();
+    addedReleaseGesture.opened = false;
+    addedReleaseGesture.menuRequest += 1;
+    const card = cardOf(event);
+    if (!card || String(event.pointerType || '').toLowerCase() !== 'touch' || event.isPrimary === false) return;
+    Object.assign(addedReleaseGesture, { pointerId: event.pointerId, x: Number(event.clientX) || 0, y: Number(event.clientY) || 0 });
+    addedReleaseGesture.timer = setTimeout(() => {
+      addedReleaseGesture.timer = 0;
+      addedReleaseGesture.opened = true;
+      void showAddedReleaseMenu(addedReleaseGesture.x, addedReleaseGesture.y, idOf(card));
+    }, HOME_RELEASE_LONG_PRESS_MS);
+  }, true);
+  window.addEventListener('pointermove', (event) => {
+    if (addedReleaseGesture.pointerId !== event.pointerId || !addedReleaseGesture.timer) return;
+    if (Math.hypot((Number(event.clientX) || 0) - addedReleaseGesture.x, (Number(event.clientY) || 0) - addedReleaseGesture.y) > HOME_RELEASE_LONG_PRESS_MOVE_PX) clearAddedReleaseLongPress();
+  }, true);
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, clearAddedReleaseLongPress, true);
+  window.addEventListener('keydown', (event) => { if (event.key === 'Escape') hideHomeReleaseMenu(); }, true);
+  window.addEventListener('scroll', (event) => {
+    const menu = document.getElementById('home-release-context-menu');
+    if (menu && !menu.hidden && pointerMenuScrolledSinceOpen(menu, event)) hideHomeReleaseMenu();
+  }, true);
+  // A changed countdown style or position is part of the card's render key, so the cards are drawn again.
+  window.addEventListener('album-haven:release-countdown-change', () => {
+    if (!homeReleasesState.shown && document.querySelector('#artist-groups .has-release-countdown') && typeof renderArtistGroups === 'function') renderArtistGroups({ preserveScroll: true });
+  });
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') bindAddedReleaseCards();
 
 // END js/runtime/home-releases.js
 

@@ -1,10 +1,18 @@
 """The release feeds' reading rules: which albums are kept, their genre, one identity per album, shop editions."""
 from __future__ import annotations
 
+import logging
 from datetime import date
+from email.message import EmailMessage
+
+import pytest
 
 from music_app.services import release_refresh
+from music_app.services.release_catalog import GENRES
+from music_app.services.release_feeds import FEEDS, feed_posts
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
+from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mailbox, parse_mail, read_new_mail
 
 TODAY = date(2026, 12, 26)
 
@@ -105,6 +113,192 @@ def test_shop_products_become_editions_of_one_album_and_merchandise_is_left_out(
     assert (links[1]["format"], links[1]["preorder"], links[1]["listed_date"]) == ("CD", False, date(2026, 12, 1))
 
 
+def test_a_wanted_post_keeps_a_little_known_album_and_lends_its_genre_but_not_past_an_excluded_tag():
+    releases = [
+        _release("g1", "Nahawa Demo", "Sahel Morning", "2026-12-01"),
+        _release("g2", "Nahawa Demo", "Another Record", "2026-12-01"),
+        _release("g3", "Rapper Demo", "Loud Bars", "2026-12-01"),
+        _release("g4", "Low", "Low", "2026-12-01"),
+    ]
+    posts = [Post("Feed", "New music: Nahawa Demo returns with 'Sahel Morning', out now. Rapper Demo: Loud Bars. A low week.", "World")]
+    result = release_refresh.listenbrainz_releases(_fetch(releases, {}, {"artist-Rapper Demo": ["hip hop"]}), TODAY, posts)
+    assert [(row["title"], row["genre"]) for row in result] == [("Sahel Morning", "World")]
+
+
+def test_feed_posts_read_rss_and_atom_and_refuse_a_document_type():
+    feed = {"name": "Feed", "genre": "World", "url": "https://feed.example/"}
+    rss = ('<?xml version="1.0"?><rss xmlns:c="http://purl.org/rss/1.0/modules/content/"><channel><title>Site</title><item>'
+           "<title>Band &amp; Co</title><c:encoded>&lt;p&gt;Album&lt;/p&gt;&lt;script&gt;x&lt;/script&gt;</c:encoded></item></channel></rss>")
+    atom = '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>One</title><content>Two</content></entry></feed>'
+    assert [(post.text, post.genre) for post in feed_posts(feed, rss)] == [("Band & Co\nAlbum", "World")]
+    assert [post.text for post in feed_posts(feed, atom)] == ["One\nTwo"]
+    with pytest.raises(ValueError):
+        feed_posts(feed, '<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
+
+
+def _mail(sender: str, body: str, *, subject: str = "News", kind: str = "html") -> bytes:
+    message = EmailMessage()
+    message["From"], message["Subject"], message["Message-ID"] = sender, subject, "<one@example.test>"
+    message["Date"] = "Fri, 25 Dec 2026 10:00:00 +0000"
+    message.set_content(body, subtype=kind)
+    return message.as_bytes()
+
+
+def test_only_registered_senders_are_read_and_a_mail_names_its_titles():
+    assert parse_mail(_mail("Shop <news@thebandwagonusa.com.evil.example>", "x")) is None
+    # The host M-Theory Audio mails through serves other labels too.
+    assert parse_mail(_mail("Someone Else <noreply@sitezoogle.com>", "x")) is None
+    assert parse_mail(_mail("M-Theory Audio <noreply@sitezoogle.com>", "x")).sender == "M-Theory Audio"
+    mail = parse_mail(_mail(
+        "The Band Wagon USA <rita@thebandwagonusa.com>",
+        "<style>b{}</style><p>Northlight - Harbour of Glass (CD, LP)</p><p>It follows \u2018Old Rope\u2019.</p><p>January 16 Release</p>"))
+    assert mail.post.genre == "Prog"
+    assert candidate_titles(mail.post.text) == ["Old Rope", "Harbour of Glass"]
+
+
+def test_every_newsletter_has_a_genre_for_albums_musicbrainz_has_not_tagged():
+    # Without one, a new album by an untagged artist is dropped.
+    assert all(genre in GENRES for _name, genre, _artist in SENDERS.values())
+
+
+def test_everyday_words_are_an_album_only_when_written_as_names_side_by_side():
+    albums = [{"id": "1", "artist": "Light", "title": "The Whole"}, {"id": "2", "artist": "Hans Demo", "title": "Long Road Home"}]
+    def named(text, **post): return mentioned_albums([Post("Feed", text, **post)], albums)
+    assert named("Light up the night, we play the whole record") == {}
+    assert named("LIGHT: The Whole (LP)") == {"1": ""}
+    assert named("Hans Demo returns this winter with an album called long road home") == {"2": ""}
+    assert named("Release day for Long Road Home!") == {}
+    assert named("Release day for Long Road Home!", artist="Hans Demo", genre="Prog") == {"2": "Prog"}
+
+
+def test_a_newsletter_line_with_the_surname_first_still_names_its_artist():
+    mail = parse_mail(_mail("Just For Kicks <info@justforkicks.de>", "<p>DEMO, HANS</p><p>“Long Road Home ltd CD+Blu-ray”</p>"))
+    assert names_artist(mail.post, "Hans Demo")
+    assert candidate_titles(mail.post.text) == ["Long Road Home"]
+
+
+def test_a_shop_that_quotes_titles_gives_the_artist_and_not_the_label():
+    def product(title): return {"title": title, "vendor": "Some Label", "product_type": "CD", "published_at": "2026-12-20T00:00:00Z",
+                                "handle": "x", "tags": [], "images": [], "body_html": ""}
+    links = release_refresh.shopify_links({"shop": "Shop", "base": "https://shop.example"}, {"products": [
+        product('Northlight "Harbour (Re)Done" US Exclusive 2LP (PRE-ORDER)'),
+        product('Hans Demo “Long Road Home” CD (NEW ARTIST & RELEASE)'), product('Hans Demo "Old One" Used CD'),
+    ]}, TODAY)
+    assert [(link["artist"], link["title"], link["format"], link["edition_name"], link["preorder"]) for link in links] == [
+        ("Northlight", "Harbour (Re)Done", "2LP", "US Exclusive 2LP", True), ("Hans Demo", "Long Road Home", "CD", "CD", False)]
+
+
+def _group(title, artist, day, **changes):
+    return {"id": f"group-{title}", "title": title, "primary-type": "Album", "first-release-date": day,
+            "artist-credit": [{"name": artist}], "releases": [{"id": "release-1"}], "tags": [], **changes}
+
+
+def test_a_newsletter_title_is_an_album_only_when_musicbrainz_dates_it_new_by_an_artist_the_mail_names():
+    mail = parse_mail(_mail("Radiant Records <info@radiantrecords.com>", '<p>Northlight present "Harbour of Glass"</p>'))
+    def answer(*groups):
+        return release_refresh.newsletter_release(mail, "Harbour of Glass", lambda _query: {"release-groups": list(groups)}, TODAY)
+    found = answer(_group("Harbour of Glass", "Somebody Else", "2027-01-16"), _group("Harbour of Glass", "Northlight", "2027-01-16"))
+    assert (found["artist"], found["release_date"], found["genre"], found["release_mbid"]) == ("Northlight", date(2027, 1, 16), "Prog", "release-1")
+    assert answer(_group("Harbour of Glass", "Northlight", "2001-01-16")) is None
+    assert answer(_group("Harbour of Glass", "Northlight", "2027-01-16", **{"secondary-types": ["Live"]})) is None
+    assert answer(_group("Harbour of Glass II", "Northlight", "2027-01-16")) is None
+    assert answer(_group("Harbour of Glass", "Northlight", "2027-01-16", tags=[{"name": "hip hop", "count": 3}])) is None
+
+
+def test_the_mailbox_is_opened_read_only_and_a_known_mail_is_not_fetched_again():
+    calls = []
+    class Client:
+        def __init__(self, host, timeout):
+            calls.append(("connect", host))
+        def login(self, user, password):
+            calls.append(("login", user))
+        def select(self, box, readonly):
+            calls.append(("select", box, readonly))
+        def uid(self, command, *arguments):
+            calls.append((command, *arguments))
+            if command == "search":
+                return "OK", [b"1 2" if "radiantrecords" in arguments[-1] else b""]
+            uid, what = arguments
+            if "HEADER" in what:
+                return "OK", [(b"", b"Message-ID: <mail-" + uid + b"@example.test>\r\n\r\n"), b")"]
+            return "OK", [(b"", _mail("Radiant Records <info@radiantrecords.com>", "Hello")), b")"]
+        def logout(self):
+            calls.append(("logout",))
+    mails = read_new_mail(("imap.example", "me", "secret"), unread_of=lambda ids: set(ids) - {"<mail-1@example.test>"},
+                          today=TODAY, connect=Client)
+    assert len(mails) == 1 and ("select", "INBOX", True) in calls and calls[-1] == ("logout",)
+    fetched = [call for call in calls if call[0] == "fetch" and "PEEK[]" in call[2]]
+    assert [call[1] for call in fetched] == [b"2"]
+    assert not [call for call in calls if call[0] == "fetch" and "PEEK" not in call[2]]
+    assert newsletter_mailbox({"ALBUM_HAVEN_RELEASE_MAIL_USER": "me"}) is None
+
+
+def _product(artist, name, released, handle="album-cd"):
+    return (f'<div class="card product-box box-standard"><img src="https://www.justforkicks.de/a.jpeg?ts=1" class="product-image">'
+            f'<div class="jfk-card-album-interpret">\n{artist}\n</div><div class="product-name">\n{name}\n</div>'
+            f'<div class="jfk-coming-soon-release-date">V\u00d6-Datum: {released}</div>'
+            f'<a href="https://www.justforkicks.de/shop/prog/{handle}">Details</a></div>')
+
+
+def test_just_for_kicks_pages_give_artist_edition_and_stated_date():
+    links = release_refresh.just_for_kicks_links("".join((
+        _product("URE, MIDGE", "Chapters   3CD Expanded Edition", "22.12.2026"),
+        _product("RPWL", "Some Album   LP sea smoke blue", "07.01.2027"),
+        _product("NORTHLIGHT", "Logo   T-Shirt", "07.01.2027"),
+        _product("NORTHLIGHT", "Undated   CD", "demn\u00e4chst"),
+    )), TODAY)
+    assert [(link["artist"], link["title"], link["format"], link["release_date"], link["preorder"]) for link in links] == [
+        ("Midge Ure", "Chapters", "3CD", date(2026, 12, 22), False), ("RPWL", "Some Album", "LP", date(2027, 1, 7), True)]
+
+
+def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(monkeypatch):
+    texts, lookups = [], []
+    class Catalog:
+        def upsert_releases(self, releases): return len(list(releases))
+        def upsert_shop_links(self, links): return len(list(links))
+        def newsletters_to_read(self, ids): return set(ids)
+        def record_newsletter(self, *_args, **_kwargs): recorded.append(_args[0])
+        def releases_needing_details(self, limit): return [{"id": n, "release_mbid": f"r{n}"} for n in range(limit)]
+        def save_details(self, *_args, **_kwargs): pass
+        def record_refresh(self, *_args, **_kwargs): pass
+    recorded = []
+    monkeypatch.setattr(release_refresh.musicbrainz_http, "get_json", lambda url, *_a, **_k: (lookups.append(url), ({}, {}))[1])
+    text = " ".join(f'"Title number {n}"' for n in range(80))
+    mails = [Mail(f"<{n}>", "Radiant Records", None, Post("Radiant Records", text, "Prog")) for n in range(3)]
+    release_refresh.refresh_releases(
+        {"ALBUM_HAVEN_RELEASE_MAIL_USER": "me", "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": "x"}, logger=logging.getLogger("test"),
+        catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda url: (texts.append(url), "<rss/>")[1],
+        read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
+    assert len(texts) == len(set(texts)) == len(FEEDS) + 2
+    titles = [url for url in lookups if "/release-group?" in url]
+    assert 0 < len(titles) <= release_refresh.NEWSLETTER_TITLES_PER_RUN and recorded == ["<0>"]
+    assert len(lookups) - len(titles) == release_refresh.DETAILS_PER_RUN
+
+
+def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_step(monkeypatch):
+    recorded, outcome = [], {}
+    class Catalog:
+        def upsert_releases(self, releases): return len(list(releases))
+        def upsert_shop_links(self, links): return len(list(links))
+        def newsletters_to_read(self, ids): return set(ids)
+        def record_newsletter(self, message_id, **_kwargs): recorded.append(message_id)
+        def releases_needing_details(self, limit): return []
+        def record_refresh(self, source, *, status: str, **_kwargs): outcome[source] = status
+    def run(refused):
+        recorded.clear()
+        monkeypatch.setattr(release_refresh.musicbrainz_http, "get_json", lambda url, *_a, **_k: (
+            (None, {"status": "http_503"}) if any(f"mail+{n}" in url for n in refused) else ({}, {"status": "ok"})))
+        mails = [Mail(f"<{n}>", "Shop", None, Post("Shop", f'"Mail {n}"', "Prog")) for n in range(5)]
+        release_refresh.refresh_releases(
+            {"ALBUM_HAVEN_RELEASE_MAIL_USER": "me", "ALBUM_HAVEN_RELEASE_MAIL_PASSWORD": "x"}, logger=logging.getLogger("test"),
+            catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda _url: "<rss/>",
+            read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
+    run({1})
+    assert recorded == ["<0>", "<2>", "<3>", "<4>"] and outcome["newsletter-albums"] == "ok"
+    run({0, 1, 2})
+    assert recorded == [] and outcome["newsletter-albums"] == "refused"
+
+
 def test_one_failing_or_refusing_source_does_not_stop_the_others():
     class Catalog:
         def __init__(self):
@@ -116,6 +310,8 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
             return len(self.links)
         def releases_needing_details(self, limit):
             return []
+        def newsletters_to_read(self, message_ids):
+            return set(message_ids)
         def record_refresh(self, source, *, status, error_class="", item_count=0):
             self.recorded[source] = status
 
@@ -126,11 +322,12 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
             raise release_refresh.SourceRefused("nuclearblast")
         return {"products": []}
 
-    import logging
-
     catalog = Catalog()
     summary = release_refresh.refresh_releases(
-        {}, logger=logging.getLogger("test"), catalog=catalog, fetch=fetch, today=TODAY, pause=lambda _seconds: None)
+        {}, logger=logging.getLogger("test"), catalog=catalog, fetch=fetch, fetch_text=lambda _url: "",
+        today=TODAY, pause=lambda _seconds: None)
     assert summary["listenbrainz"] == "failed" and catalog.recorded["listenbrainz"] == "failed"
     assert catalog.recorded["shop:Nuclear Blast"] == "refused"
     assert catalog.recorded["shop:GEP"] == "ok" and catalog.recorded["musicbrainz-details"] == "ok"
+    assert catalog.recorded["shop:Just For Kicks"] == "failed"  # a page without products is a changed page
+    assert "newsletters" not in catalog.recorded  # no mailbox set

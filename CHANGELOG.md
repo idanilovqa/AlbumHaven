@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.229 - 2026-12-27
+
+- Phones: the header's title and the line under it stand in the same place on every screen.
+
 ## 0.12.228 - 2026-12-27
 
 - Full rescan: the scan lets pages and presses go first while it loads the stored files, groups them into albums and saves what it found. Before, a small request could wait about a second for it. A few single waits of up to about six tenths of a second remain in each rescan.

@@ -686,7 +686,8 @@ def test_live_login_failure_audit_does_not_invert_success_account_throttle_locks
             assert not worker.is_alive(), "login worker must exit before database cleanup"
     assert failures == []
     assert success_error is None, f"successful login failed: {success_error!r}; SQL failures: {sql_errors!r}"
-    assert success[1] is True
+    session, pending_token = success
+    assert session is not None and pending_token is None
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         audits = connection.execute("""select outcome from app.security_audit_events
             where request_ref in ('failure-lock-order', 'success-lock-order') order by outcome""").fetchall()

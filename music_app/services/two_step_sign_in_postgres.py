@@ -176,7 +176,7 @@ class PostgresTwoStepSignInService:
         with self._connect(self._database_url) as connection, connection.transaction():
             yield connection
 
-    def complete(
+    def finish_sign_in(
         self, pending_token: object, code: object, *, remember: bool, known_device: Callable[[str], bool],
         user_agent: str | None, request_ref: str, source_class: str | None = None,
     ) -> SecondStepResult:
@@ -193,7 +193,7 @@ class PostgresTwoStepSignInService:
         result = SecondStepResult(SecondStepOutcome.ENDED)
         try:
             with self._operation() as connection:
-                result = self._complete(
+                result = self._check_code(
                     connection, digest, typed_code(code), remember=remember, known=known, user_agent=user_agent,
                     request_ref=request_ref, source_class=source_class)
         finally:
@@ -210,7 +210,7 @@ class PostgresTwoStepSignInService:
         ).fetchall()
         return rows[0]["username_normalized"] if rows else None
 
-    def _complete(self, connection, digest, code, *, remember, known, user_agent, request_ref, source_class):
+    def _check_code(self, connection, digest, code, *, remember, known, user_agent, request_ref, source_class):
         ended = SecondStepResult(SecondStepOutcome.ENDED)
         # The account first and the pending sign-in second, the order in which a password sign-in locks them.
         owner = connection.execute(

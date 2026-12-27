@@ -71,3 +71,77 @@ test('account form blocks mismatched confirmation without submitting secrets', (
   assert.equal(runtime.confirmation.validity, '');
   assert.equal(runtime.error.textContent, '');
 });
+
+function loadTwoStep({ replies, dialog = async () => null, confirmed = true }) {
+  const alert = { hidden: true, querySelector: () => message };
+  const message = { textContent: '' };
+  const section = element({ querySelector: () => alert });
+  const requests = [];
+  const dialogs = [];
+  let reloads = 0;
+  const context = vm.createContext({
+    window: {
+      confirm: () => confirmed,
+      location: { reload() { reloads += 1; } },
+      fetch: async (url, init) => {
+        requests.push([url, JSON.parse(init.body)]);
+        const { status = 200, body } = replies[url];
+        return { ok: status < 400, json: async () => body };
+      },
+      showAppFormDialog: async (options) => { dialogs.push(options); return dialog(options); },
+    },
+    document: {
+      querySelectorAll: () => [],
+      querySelector: (selector) => (selector === '[data-two-step]' ? section : null),
+    },
+  });
+  vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+  const press = async (action) => {
+    const button = { dataset: { twoStepAction: action }, disabled: false };
+    await section.listeners.get('click')({ target: { closest: () => button } });
+    assert.equal(button.disabled, false);
+  };
+  return { press, requests, dialogs, alert, message, reloads: () => reloads };
+}
+
+const BEGUN = { body: { key: 'JBSWY3DPEHPK3PXP', picture: 'data:image/svg+xml,picture' } };
+
+test('setting up shows the picture and key, sends the typed code and then the recovery codes once', async () => {
+  const runtime = loadTwoStep({
+    replies: {
+      '/account/authenticator/begin': BEGUN,
+      '/account/authenticator/finish': { body: { recovery_codes: ['ABCD-EFGH', 'JKLM-NPQR'] } },
+    },
+    dialog: (options) => (options.onSubmit
+      ? options.onSubmit({ querySelector: () => ({ value: ' 481 920 ' }) }) : true),
+  });
+  await runtime.press('set-up');
+
+  assert.deepEqual(runtime.requests, [
+    ['/account/authenticator/begin', {}], ['/account/authenticator/finish', { code: '481 920' }]]);
+  assert.match(runtime.dialogs[0].contentHtml, /src="data:image\/svg\+xml,picture"/);
+  assert.match(runtime.dialogs[0].contentHtml, /JBSW Y3DP EHPK 3PXP/);
+  assert.match(runtime.dialogs[1].contentHtml, /ABCD-EFGH<\/code><code>JKLM-NPQR/);
+  assert.equal(runtime.reloads(), 1);
+});
+
+test('closing the set-up dialog changes nothing', async () => {
+  const runtime = loadTwoStep({ replies: { '/account/authenticator/begin': BEGUN } });
+  await runtime.press('set-up');
+  assert.equal(runtime.requests.length, 1);
+  assert.equal(runtime.dialogs.length, 1);
+  assert.equal(runtime.reloads(), 0);
+});
+
+test('turning it off asks first, and a refusal is shown on the page', async () => {
+  const unsure = loadTwoStep({ replies: {}, confirmed: false });
+  await unsure.press('turn-off');
+  assert.deepEqual(unsure.requests, []);
+
+  const runtime = loadTwoStep({
+    replies: { '/account/authenticator/turn-off': { status: 503, body: { detail: 'Try again shortly.' } } } });
+  await runtime.press('turn-off');
+  assert.equal(runtime.message.textContent, 'Try again shortly.');
+  assert.equal(runtime.alert.hidden, false);
+  assert.equal(runtime.reloads(), 0);
+});

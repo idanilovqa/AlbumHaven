@@ -603,7 +603,7 @@ async def post_login_code(request: Request) -> Response:
         known_device = request.cookies.get(KNOWN_DEVICE_COOKIE)
         _, source_class = _request_source(request, config)
         result = await run_in_threadpool(
-            (await run_in_threadpool(two_step_service, request)).complete,
+            (await run_in_threadpool(two_step_service, request)).finish_sign_in,
             request.cookies.get(_PENDING_SIGN_IN_COOKIE),
             payload["code"],
             remember=payload.get("remember") == "1",

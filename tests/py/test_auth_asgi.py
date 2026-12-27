@@ -2147,7 +2147,7 @@ class FakeTwoStep:
         self.result = result
         self.calls = []
 
-    def complete(self, pending_token, code, **kwargs):
+    def finish_sign_in(self, pending_token, code, **kwargs):
         self.calls.append((pending_token, code, kwargs))
         return self.result
 

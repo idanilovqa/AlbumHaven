@@ -401,7 +401,7 @@ class TwoStep:
 
 @pytest.mark.parametrize(("overview", "shown", "absent"), [
     ((False,), [], ["Two-step sign-in"]),
-    ((True,), ["Two-step sign-in", "Set up"], ["Turn off", "Recovery codes"]),
+    ((True,), ["Two-step sign-in", "Set up", "data-two-step-error"], ["Turn off", "Recovery codes"]),
     ((True, NOW, 8), ["Added Aug 31, 2026", "Replace", "Turn off", "8 of 10 left"], ["Set up"]),
     ((False, NOW, 8), ["Turn off"], []),
 ])

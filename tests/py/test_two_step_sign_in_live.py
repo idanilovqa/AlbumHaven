@@ -62,7 +62,7 @@ def account(auth_lock_inventory, encoded_password):
         confirmation=PostgresIdentityConfirmationService(config, **shared))
     person.sign_in = lambda **more: person.login.authenticate(
         entered_username="auth.race", password=PASSWORD, source_key="198.51.100.8", request_ref="live", **more)
-    person.finish = lambda pending, code, **more: person.two_step.complete(
+    person.finish = lambda pending, code, **more: person.two_step.finish_sign_in(
         pending, code, **{"remember": False, "known_device": lambda _username: True, "user_agent": None,
                           "request_ref": "live", **more})
     return person

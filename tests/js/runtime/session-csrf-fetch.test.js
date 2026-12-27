@@ -238,14 +238,20 @@ function refused(body) {
   return new Response(JSON.stringify(body), { status: 403 });
 }
 
-// The dialog is the shared one; here it only runs what the wrapper gave it with a typed password.
-function loadWithDialog(fetchImpl, typed) {
+// The dialog is the shared one; here it only runs what the wrapper gave it with a typed password and code.
+function loadWithDialog(fetchImpl, typed, { code } = {}) {
   const shown = [];
-  const loaded = load(undefined, fetchImpl);
+  const loaded = load(undefined, async (url, init) => (
+    url === '/account/confirm-identity' && !init?.method
+      ? new Response(JSON.stringify({ code_needed: code !== undefined })) : fetchImpl(url, init)));
   loaded.context.showAppFormDialog = async (options) => {
     shown.push({ title: options.title, writes: loaded.window.albumHavenWritesInFlight });
     if (typed === null) return null;
-    return options.onSubmit({ querySelector: () => ({ value: typed }) });
+    assert.equal(options.contentHtml.includes('name="code"'), code !== undefined);
+    return options.onSubmit({
+      querySelector: (selector) => (
+        selector === '[name="password"]' ? { value: typed } : code === undefined ? null : { value: code }),
+    });
   };
   return { ...loaded, shown };
 }
@@ -261,9 +267,20 @@ test('a change that asks for a confirmation is sent again after the password was
 
   assert.deepEqual(await response.json(), { updated: true });
   assert.deepEqual(shown, [{ title: 'Confirm it\u2019s you', writes: 0 }], 'live changes do not wait for the person');
-  assert.deepEqual(calls.map(([url]) => url), ['/admin/accounts/41', '/account/confirm-identity', '/admin/accounts/41']);
-  assert.equal(calls[1][1].body, '{"password":"typed password"}');
-  assert.equal(calls[2][1].body, '{"is_active":true}');
+  assert.deepEqual(calls.map(([url]) => url), ['/admin/accounts/41', '/account/confirm-identity', '/account/confirm-identity', '/admin/accounts/41']);
+  assert.equal(calls[2][1].body, '{"password":"typed password"}');
+  assert.equal(calls[3][1].body, '{"is_active":true}');
+});
+
+test('with two-step sign-in on, the confirmation also asks for a code', async () => {
+  const answer = async (url, init) => (url === '/account/confirm-identity'
+    ? new Response('{"confirmed":true}') : refused({ confirm_identity: true }));
+  const { window, calls } = loadWithDialog(answer, 'typed password', { code: ' 481 920 ' });
+  await window.fetch('/account/recovery-codes', { method: 'POST' });
+  assert.equal(calls[2][1].body, '{"password":"typed password","code":"481 920"}');
+
+  const without = loadWithDialog(answer, 'typed password', { code: '' });
+  await assert.rejects(without.window.fetch('/account/recovery-codes', { method: 'POST' }), /Type the 6-digit code/);
 });
 
 test('a cancelled confirmation leaves the refused answer and sends nothing more', async () => {
@@ -273,7 +290,7 @@ test('a cancelled confirmation leaves the refused answer and sends nothing more'
 
   assert.equal(response.status, 403);
   assert.equal((await response.json()).detail, "Confirm it's you to continue.");
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(([url]) => url), ['/library-settings', '/account/confirm-identity']);
 });
 
 test('a wrong password is said in the dialog and the change is not sent again', async () => {
@@ -282,7 +299,7 @@ test('a wrong password is said in the dialog and the change is not sent again', 
   ), 'wrong');
 
   await assert.rejects(window.fetch('/library-settings', { method: 'POST', body: '{}' }), /The password was not accepted/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter(([url]) => url === '/library-settings').length, 1);
 });
 
 test('any other refusal opens no dialog', async () => {

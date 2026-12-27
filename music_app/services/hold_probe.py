@@ -10,7 +10,7 @@ from ctypes import wintypes
 
 _LOGGER = logging.getLogger(__name__)
 _TICK_SECONDS = 0.025
-_LATE_SECONDS = 0.1
+_LATE_SECONDS = 0.05
 _DEPTH = 9
 
 

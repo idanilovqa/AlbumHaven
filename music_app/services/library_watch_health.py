@@ -88,6 +88,13 @@ join bootstrap_library on bootstrap_library.id = library.libraries.id;
 """
 
 
+# A health warning's upsert or clear waits for this lock. A new row that only names the library (a cover reference, a
+# playback claim) does not: `for update` made every such request wait until the whole publication committed.
+_LOCK_LIBRARY_WATCH_HEALTH_SQL = (
+    _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";") + " for no key update of libraries;"
+)
+
+
 class LibraryRootUnhealthyError(RuntimeError):
     """A destructive publication cannot establish healthy affected roots."""
 
@@ -105,8 +112,7 @@ def guard_destructive_library_publication(connection, root_ids):
     # lock. Health upserts/clears update this same row, serializing the decision
     # with other processes until inventory publication commits.
     row = connection.execute(
-        _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";")
-        + " for update of libraries;"
+        _LOCK_LIBRARY_WATCH_HEALTH_SQL
     ).fetchone()
     payload = _row_value(row, "library_watch_health")
     if not isinstance(payload, Mapping) or any(str(root_id) in payload for root_id in root_ids):
@@ -124,8 +130,7 @@ def guard_recovery_library_publication(
     """Allow recovery over known warnings while rejecting newer failures."""
 
     row = connection.execute(
-        _LOAD_LIBRARY_WATCH_HEALTH_SQL.rstrip().rstrip(";")
-        + " for update of libraries;"
+        _LOCK_LIBRARY_WATCH_HEALTH_SQL
     ).fetchone()
     payload = _row_value(row, "library_watch_health")
     if not isinstance(payload, Mapping):

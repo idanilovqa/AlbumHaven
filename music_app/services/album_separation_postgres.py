@@ -91,6 +91,39 @@ def matching_parameters(config: Mapping[str, object] | None) -> dict[str, object
     return {"waiting_job_kinds": kinds, "musicbrainz_answers": musicbrainz}
 
 
+def separable_albums_ctes(album_ids: str, files: str) -> str:
+    """Common table expressions ending in ``separable``: the ids of the SQL array `album_ids` whose separation may
+    write anything. Those are albums with songs in two folders or more, part albums and albums with part albums,
+    and albums with stored parts or a separation join; every other album is one album with nothing stored, and
+    stays so whatever its tags or its release say. `files` names rows (album_id, library_root_id, folder_key,
+    live) with the files of the albums; an album without any there is looked at whole. Each other condition is one
+    read by key for all the albums together."""
+    keys = "array(select album_key from batch_albums)"
+    return f"""batch_albums as materialized (
+      select albums.id, albums.album_key from library.local_albums albums
+      where albums.id = any({album_ids}) and albums.library_id + 0 = %(library_id)s
+    ), batch_folders as materialized (
+      select files.album_id, count(distinct (files.library_root_id, files.folder_key)) filter (where files.live) as folders
+      from {files} files group by files.album_id
+    ), separable_keys as materialized (
+      select album_key from batch_albums where position('::part::' in album_key) > 0
+      union
+      select parts.album_key from library.album_separation_parts parts
+      where parts.library_id = %(library_id)s and parts.album_key = any({keys})
+      union
+      select joins.album_key from library.album_separation_joins joins
+      where joins.library_id = %(library_id)s and joins.album_key = any({keys})
+      union
+      select split_part(members.album_key, '::part::', 1) from library.local_albums members
+      where members.library_id = %(library_id)s and split_part(members.album_key, '::part::', 1) = any({keys})
+        and position('::part::' in members.album_key) > 0
+    ), separable as materialized (
+      select id from batch_albums where album_key = any(array(select album_key from separable_keys))
+      union
+      select id from batch_albums where id <> all(array(select album_id from batch_folders where folders <= 1))
+    )"""
+
+
 def separation_tracks_sql(album_ids: str) -> str:
     """The family of every album of the SQL array `album_ids` (its base key's album and that album's part
     albums, read through local_albums_part_family_idx), each family album once with its active tracks (none for

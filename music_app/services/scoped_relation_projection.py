@@ -887,17 +887,20 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
+    from music_app.services.album_separation_postgres import (
+        matching_parameters, separable_albums_ctes, store_album_separation_parts)
     from music_app.services.copy_folder_links import COPY_LINK_CTES
 
     # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
     # albums they relink are read with the rest, and named in the last row, whose facts are null. That row also
-    # carries the batch's tracks for its separation parts (0422), decided from the tracks alone. A replay of the
+    # carries the tracks of the batch's albums that can separate (0422), decided from the tracks alone; an album in
+    # one folder with nothing stored cannot, and most are, so the families of the others are read only. A replay of the
     # whole journal (a library-wide marker, changed evidence) may name every album: it leaves separation to the
     # one-time regroup backfill, so no read aggregates the library's tracks.
     batch_ids = "array(select unnest(%(album_ids)s::bigint[]) union select id from copy_linked)"
-    separation_tracks = separation_tracks_select(batch_ids, whole_journal=whole_journal)
-    rows = connection.execute(f"""with {COPY_LINK_CTES}
+    separable = "" if whole_journal else ", " + separable_albums_ctes(batch_ids, "mine_files")
+    separation_tracks = separation_tracks_select("array(select id from separable)", whole_journal=whole_journal)
+    rows = connection.execute(f"""with {COPY_LINK_CTES}{separable}
         select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
         from library.local_relation_album_facts facts
         where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])

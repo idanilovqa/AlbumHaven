@@ -151,8 +151,8 @@
       { state: 'on', value: options.onValue ?? 'on', text: onLabel },
       { state: 'off', value: options.offValue ?? 'off', text: offLabel },
     ];
-    return `<div class="ui-text-switch ui-text-switch--full" role="group" aria-label="${escape(label)}">${choices.map(choice => (
-      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="false">${escape(choice.text)}</button>`
+    return `<div class="ui-text-switch ui-text-switch--full${options.choice ? ' ui-text-switch--choice' : ''}" role="group" aria-label="${escape(label)}">${choices.map(choice => (
+      `<button type="button" class="ui-text-switch__option ui-text-switch__option--${choice.state}" ${attribute}="${escape(choice.value)}" aria-pressed="${String(options.on !== undefined && (choice.state === 'on') === Boolean(options.on))}">${escape(choice.text)}</button>`
     )).join('')}</div>`;
   }
 

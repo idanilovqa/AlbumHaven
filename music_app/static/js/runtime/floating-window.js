@@ -46,8 +46,9 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
   element.setAttribute('role', 'dialog');
   element.setAttribute('aria-label', String(title || ''));
   element.tabIndex = -1;
-  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title">${escapeHtml(title || '')}</span>`
-    + `<span class="floating-window__end">${trailingHtml}${ButtonComponent.renderActionButton({
+  // trailingHtml sits right after the title text; the close button ends the bar.
+  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title" data-hover-label>${escapeHtml(title || '')}</span>`
+    + `<span class="floating-window__after-title">${trailingHtml}</span><span class="floating-window__end">${ButtonComponent.renderActionButton({
       presentation: 'bare', ariaLabel: 'Close', title: 'Close', icon: 'close', attributes: { 'data-close-floating-window': '1' },
     })}</span></header><div class="floating-window__body">${bodyHtml}</div>`;
   let backdrop = null;
@@ -102,7 +103,10 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
   });
   element.addEventListener('keydown', handleChoiceSelectKeyDown);
   (element.querySelector('[autofocus]') || element).focus({ preventScroll: true });
-  return { element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow };
+  return {
+    element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow,
+    setTitleTrailing: (html) => { element.querySelector('.floating-window__after-title').innerHTML = html; },
+  };
 }
 
 function bindFloatingWindowDrag(element) {
@@ -126,87 +130,104 @@ function bindFloatingWindowDrag(element) {
   });
 }
 
-/* ChoiceSelect: the shared dropdown control with a list of choices. Choosing one fires a bubbling
-   `choice-select-change` event on the field, with detail { name, value }. */
+/* ChoiceSelect: the shared dropdown control with the shared anchored menu as its list of choices. Choosing one
+   fires a bubbling `choice-select-change` event on the field, with detail { name, value }. */
+const choiceSelectState = { open: null };
+
 function buildChoiceSelectHtml({ name, label, options = [], value = '', className = '' } = {}) {
-  const chosen = options.find((option) => String(option.value) === String(value)) || options[0] || { value: '', label: '' };
-  const choices = options.map((option) => `<button type="button" class="choice-select__option" role="option" data-choice-value="${escapeHtml(option.value)}"`
-    + ` aria-selected="${String(option.value) === String(chosen.value)}">${escapeHtml(option.label)}</button>`).join('');
+  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label) }));
+  const chosen = choices.find((option) => option.value === String(value)) || choices[0] || { value: '', label: '' };
   return `<div class="ui-dropdown-control ui-dropdown-control--small choice-select${className ? ` ${escapeHtml(className)}` : ''}">`
     + `<input type="text" readonly role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" aria-label="${escapeHtml(label)}"`
-    + ` data-choice-select="${escapeHtml(name)}" data-choice-value="${escapeHtml(chosen.value)}" value="${escapeHtml(chosen.label)}">`
-    + `<div class="choice-select__menu" role="listbox" aria-label="${escapeHtml(label)}" hidden>${choices}</div></div>`;
+    + ` data-choice-select="${escapeHtml(name)}" data-choice-value="${escapeHtml(chosen.value)}" data-choice-options="${escapeHtml(JSON.stringify(choices))}"`
+    + ` value="${escapeHtml(chosen.label)}"></div>`;
 }
 
 function closeChoiceSelectMenu(returnFocus = false) {
-  const menu = document.querySelector('.choice-select__menu:not([hidden])');
-  if (!menu) return false;
-  menu.hidden = true;
-  const field = menu.parentElement.querySelector('[data-choice-select]');
-  field.setAttribute('aria-expanded', 'false');
-  if (returnFocus) field.focus({ preventScroll: true });
+  const open = choiceSelectState.open;
+  if (!open) return false;
+  choiceSelectState.open = null;
+  clearTriggerAnchor(open.menu);
+  open.menu.remove();
+  open.field.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', open.onOutside, true);
+  window.removeEventListener('resize', open.position);
+  if (returnFocus) open.field.focus({ preventScroll: true });
   return true;
 }
 
-function openChoiceSelectMenu(field) {
-  closeChoiceSelectMenu();
-  const menu = field.parentElement.querySelector('.choice-select__menu');
-  const box = field.getBoundingClientRect();
-  menu.hidden = false;
-  field.setAttribute('aria-expanded', 'true');
-  // Fixed to the viewport, so a scrolling or clipped parent cannot cut it; above the field when there is no room below.
-  const height = Math.min(menu.scrollHeight, 260);
-  const below = box.bottom + 4 + height <= window.innerHeight - FLOATING_WINDOW_EDGE;
-  menu.style.left = `${Math.round(box.left)}px`;
-  menu.style.width = `${Math.round(box.width)}px`;
-  menu.style.top = `${Math.round(below ? box.bottom + 4 : Math.max(FLOATING_WINDOW_EDGE, box.top - 4 - height))}px`;
-  (menu.querySelector('[aria-selected="true"]') || menu.querySelector('[role="option"]'))?.focus({ preventScroll: true });
-}
-
-function chooseChoiceSelectOption(option) {
-  const menu = option.closest('.choice-select__menu');
-  const field = menu.parentElement.querySelector('[data-choice-select]');
-  menu.querySelectorAll('[role="option"]').forEach((other) => other.setAttribute('aria-selected', String(other === option)));
-  const value = option.getAttribute('data-choice-value') || '';
+function chooseChoiceSelectOption(field, value, label) {
   const changed = field.getAttribute('data-choice-value') !== value;
   field.setAttribute('data-choice-value', value);
-  field.value = option.textContent;
+  field.value = label;
   closeChoiceSelectMenu(true);
   if (changed) field.dispatchEvent(new CustomEvent('choice-select-change', { bubbles: true, detail: { name: field.getAttribute('data-choice-select'), value } }));
 }
 
-// Returns true when the click belonged to a ChoiceSelect.
-function handleChoiceSelectClick(event) {
-  const option = event.target.closest?.('.choice-select__option');
-  if (option) { chooseChoiceSelectOption(option); return true; }
-  const field = event.target.closest?.('[data-choice-select]');
-  if (field) {
-    if (field.getAttribute('aria-expanded') === 'true') closeChoiceSelectMenu();
-    else openChoiceSelectMenu(field);
-    return true;
-  }
+function openChoiceSelectMenu(field) {
   closeChoiceSelectMenu();
-  return false;
+  const choices = JSON.parse(field.getAttribute('data-choice-options') || '[]');
+  const selected = field.getAttribute('data-choice-value') || '';
+  const menu = document.createElement('div');
+  menu.className = 'gallery-anchored-menu choice-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', field.getAttribute('aria-label') || '');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map((choice, index) => ButtonComponent.renderButton({
+    label: choice.label, className: 'gallery-menu-action',
+    attributes: { role: 'option', 'aria-selected': String(choice.value === selected), 'data-choice-index': String(index) },
+  })).join('')}</div>`;
+  document.body.append(menu);
+  const position = () => {
+    if (!field.isConnected) { closeChoiceSelectMenu(); return; }
+    const box = field.getBoundingClientRect();
+    const width = Math.min(Math.max(box.width, 160), window.innerWidth - 16);
+    menu.style.width = `${width}px`;
+    menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
+    const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());
+    menu.style.top = `${vertical.top}px`;
+    menu.style.maxHeight = `${Math.min(vertical.maxHeight, 320)}px`;
+    syncTriggerAnchor(menu, field);
+  };
+  const onOutside = (event) => { if (!menu.contains(event.target) && event.target !== field) closeChoiceSelectMenu(); };
+  choiceSelectState.open = { field, menu, position, onOutside };
+  field.setAttribute('aria-expanded', 'true');
+  position();
+  document.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('resize', position);
+  menu.addEventListener('click', (event) => {
+    const choice = choices[Number(event.target.closest('[data-choice-index]')?.getAttribute('data-choice-index'))];
+    if (choice) chooseChoiceSelectOption(field, choice.value, choice.label);
+  });
+  menu.addEventListener('keydown', (event) => {
+    const buttons = [...menu.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+      closeChoiceSelectMenu(true);
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+        : Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus({ preventScroll: true });
+    }
+  });
+  (menu.querySelector('[aria-selected="true"]') || menu.querySelector('button'))?.focus({ preventScroll: true });
 }
 
-// Returns true when the key belonged to a ChoiceSelect.
+// Returns true when the click belonged to a ChoiceSelect field.
+function handleChoiceSelectClick(event) {
+  const field = event.target.closest?.('[data-choice-select]');
+  if (!field) return false;
+  if (field.getAttribute('aria-expanded') === 'true') closeChoiceSelectMenu();
+  else openChoiceSelectMenu(field);
+  return true;
+}
+
+// Returns true when the key opened a ChoiceSelect.
 function handleChoiceSelectKeyDown(event) {
   const field = event.target.closest?.('[data-choice-select]');
-  if (field && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
-    event.preventDefault();
-    openChoiceSelectMenu(field);
-    return true;
-  }
-  const option = event.target.closest?.('.choice-select__option');
-  if (!option) return false;
-  if (event.key === 'Tab') {
-    closeChoiceSelectMenu(true);
-    return true;
-  }
-  const options = [...option.parentElement.querySelectorAll('[role="option"]')];
-  const next = { ArrowDown: options[options.indexOf(option) + 1], ArrowUp: options[options.indexOf(option) - 1], Home: options[0], End: options.at(-1) }[event.key];
-  if (!next && !['ArrowDown', 'ArrowUp'].includes(event.key)) return false;
+  if (!field || !['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) return false;
   event.preventDefault();
-  next?.focus({ preventScroll: true });
+  openChoiceSelectMenu(field);
   return true;
 }

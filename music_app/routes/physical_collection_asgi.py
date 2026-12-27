@@ -116,7 +116,11 @@ async def physical_collection_album_editions(request: Request) -> JSONResponse:
         return _error("invalid_request", 400)
     try:
         found = await run_in_threadpool(lambda: _discogs(request).album_editions(artist, title, **_filters(request)))
-        return await _with_marks(request, found["editions"], found["choices"])
+        # The editions of this album the user already has lead the list, whatever the filters and Discogs' page hold.
+        owned = await run_in_threadpool(
+            _repository(request).owned_editions, account_id=request.state.current_actor.account_id, match_key=album_match_key(artist, title))
+        first = {row["release_id"] for row in owned}
+        return await _with_marks(request, owned + [row for row in found["editions"] if row["release_id"] not in first], found["choices"])
     except DiscogsUnavailable as error:
         return _error(f"discogs_{error}", 503)
     except Exception:

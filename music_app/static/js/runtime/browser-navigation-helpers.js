@@ -26,6 +26,8 @@ function pushBrowserViewState(view) {
     window.history.pushState({}, '', buildUrl(view));
   }
   keepOpenLibraryPageInHistory();
+  // A gallery view replaces the Physical Collection page, which covers the gallery.
+  if (typeof hidePhysicalCollectionPage === 'function') hidePhysicalCollectionPage();
 }
 
 // A view kept under an open Loose Tracks or collection page (a search cleared there, owner COLL-SEARCH-CLEAR-01)

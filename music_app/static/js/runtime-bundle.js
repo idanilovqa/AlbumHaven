@@ -2894,6 +2894,8 @@ function pushBrowserViewState(view) {
     window.history.pushState({}, '', buildUrl(view));
   }
   keepOpenLibraryPageInHistory();
+  // A gallery view replaces the Physical Collection page, which covers the gallery.
+  if (typeof hidePhysicalCollectionPage === 'function') hidePhysicalCollectionPage();
 }
 
 // A view kept under an open Loose Tracks or collection page (a search cleared there, owner COLL-SEARCH-CLEAR-01)
@@ -5624,6 +5626,62 @@ if (typeof document !== 'undefined' && document.addEventListener) {
 }
 
 // END js/runtime/alert-components.js
+
+// BEGIN js/runtime/hover-label.js
+
+// HoverLabel: the app's own label for text its box cuts off, in place of the browser's native
+// title tooltip. An element with data-hover-label shows the one shared label under it while a mouse rests on it or
+// it holds keyboard focus, and only while its text is clipped. The attribute's value, or else the element's text,
+// is the label. Each event reads one element's box; nothing walks the page.
+let hoverLabelElement = null;
+let hoverLabelAnchor = null;
+
+function hoverLabelClipped(anchor) {
+  return anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
+}
+
+function hideHoverLabel() {
+  if (hoverLabelElement) hoverLabelElement.hidden = true;
+  hoverLabelAnchor = null;
+}
+
+function showHoverLabel(event) {
+  if (event.type === 'pointerover' && event.pointerType !== 'mouse') return;
+  const anchor = event.target?.closest?.('[data-hover-label]') || null;
+  if (anchor === hoverLabelAnchor) return;
+  hideHoverLabel();
+  if (!anchor || !hoverLabelClipped(anchor)) return;
+  const text = (anchor.getAttribute('data-hover-label') || anchor.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!text) return;
+  if (!hoverLabelElement) {
+    hoverLabelElement = document.createElement('div');
+    hoverLabelElement.className = 'hover-label';
+    hoverLabelElement.setAttribute('role', 'tooltip');
+    document.body.appendChild(hoverLabelElement);
+  }
+  hoverLabelElement.textContent = text;
+  hoverLabelElement.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  const room = document.documentElement.clientWidth - hoverLabelElement.offsetWidth - 8;
+  hoverLabelElement.style.left = `${Math.max(8, Math.min(Math.round(box.left), room))}px`;
+  hoverLabelElement.style.top = `${Math.round(box.bottom + 4)}px`;
+  hoverLabelAnchor = anchor;
+}
+
+function leaveHoverLabel(event) {
+  if (hoverLabelAnchor && !hoverLabelAnchor.contains(event.relatedTarget)) hideHoverLabel();
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('pointerover', showHoverLabel);
+  document.addEventListener('focusin', showHoverLabel);
+  document.addEventListener('pointerout', leaveHoverLabel);
+  document.addEventListener('focusout', leaveHoverLabel);
+  document.addEventListener('pointerdown', hideHoverLabel);
+  document.addEventListener('scroll', hideHoverLabel, { capture: true, passive: true });
+}
+
+// END js/runtime/hover-label.js
 
 // BEGIN js/runtime/offline-notice.js
 
@@ -76997,8 +77055,9 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
   element.setAttribute('role', 'dialog');
   element.setAttribute('aria-label', String(title || ''));
   element.tabIndex = -1;
-  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title">${escapeHtml(title || '')}</span>`
-    + `<span class="floating-window__end">${trailingHtml}${ButtonComponent.renderActionButton({
+  // trailingHtml sits right after the title text; the close button ends the bar.
+  element.innerHTML = `<header class="floating-window__bar"><span class="floating-window__title" data-hover-label>${escapeHtml(title || '')}</span>`
+    + `<span class="floating-window__after-title">${trailingHtml}</span><span class="floating-window__end">${ButtonComponent.renderActionButton({
       presentation: 'bare', ariaLabel: 'Close', title: 'Close', icon: 'close', attributes: { 'data-close-floating-window': '1' },
     })}</span></header><div class="floating-window__body">${bodyHtml}</div>`;
   let backdrop = null;
@@ -77053,7 +77112,10 @@ function openFloatingWindow({ title, bodyHtml = '', trailingHtml = '', anchor = 
   });
   element.addEventListener('keydown', handleChoiceSelectKeyDown);
   (element.querySelector('[autofocus]') || element).focus({ preventScroll: true });
-  return { element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow };
+  return {
+    element, body: element.querySelector('.floating-window__body'), close: closeFloatingWindow,
+    setTitleTrailing: (html) => { element.querySelector('.floating-window__after-title').innerHTML = html; },
+  };
 }
 
 function bindFloatingWindowDrag(element) {
@@ -77077,88 +77139,105 @@ function bindFloatingWindowDrag(element) {
   });
 }
 
-/* ChoiceSelect: the shared dropdown control with a list of choices. Choosing one fires a bubbling
-   `choice-select-change` event on the field, with detail { name, value }. */
+/* ChoiceSelect: the shared dropdown control with the shared anchored menu as its list of choices. Choosing one
+   fires a bubbling `choice-select-change` event on the field, with detail { name, value }. */
+const choiceSelectState = { open: null };
+
 function buildChoiceSelectHtml({ name, label, options = [], value = '', className = '' } = {}) {
-  const chosen = options.find((option) => String(option.value) === String(value)) || options[0] || { value: '', label: '' };
-  const choices = options.map((option) => `<button type="button" class="choice-select__option" role="option" data-choice-value="${escapeHtml(option.value)}"`
-    + ` aria-selected="${String(option.value) === String(chosen.value)}">${escapeHtml(option.label)}</button>`).join('');
+  const choices = options.map((option) => ({ value: String(option.value), label: String(option.label) }));
+  const chosen = choices.find((option) => option.value === String(value)) || choices[0] || { value: '', label: '' };
   return `<div class="ui-dropdown-control ui-dropdown-control--small choice-select${className ? ` ${escapeHtml(className)}` : ''}">`
     + `<input type="text" readonly role="combobox" aria-haspopup="listbox" aria-expanded="false" autocomplete="off" aria-label="${escapeHtml(label)}"`
-    + ` data-choice-select="${escapeHtml(name)}" data-choice-value="${escapeHtml(chosen.value)}" value="${escapeHtml(chosen.label)}">`
-    + `<div class="choice-select__menu" role="listbox" aria-label="${escapeHtml(label)}" hidden>${choices}</div></div>`;
+    + ` data-choice-select="${escapeHtml(name)}" data-choice-value="${escapeHtml(chosen.value)}" data-choice-options="${escapeHtml(JSON.stringify(choices))}"`
+    + ` value="${escapeHtml(chosen.label)}"></div>`;
 }
 
 function closeChoiceSelectMenu(returnFocus = false) {
-  const menu = document.querySelector('.choice-select__menu:not([hidden])');
-  if (!menu) return false;
-  menu.hidden = true;
-  const field = menu.parentElement.querySelector('[data-choice-select]');
-  field.setAttribute('aria-expanded', 'false');
-  if (returnFocus) field.focus({ preventScroll: true });
+  const open = choiceSelectState.open;
+  if (!open) return false;
+  choiceSelectState.open = null;
+  clearTriggerAnchor(open.menu);
+  open.menu.remove();
+  open.field.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', open.onOutside, true);
+  window.removeEventListener('resize', open.position);
+  if (returnFocus) open.field.focus({ preventScroll: true });
   return true;
 }
 
-function openChoiceSelectMenu(field) {
-  closeChoiceSelectMenu();
-  const menu = field.parentElement.querySelector('.choice-select__menu');
-  const box = field.getBoundingClientRect();
-  menu.hidden = false;
-  field.setAttribute('aria-expanded', 'true');
-  // Fixed to the viewport, so a scrolling or clipped parent cannot cut it; above the field when there is no room below.
-  const height = Math.min(menu.scrollHeight, 260);
-  const below = box.bottom + 4 + height <= window.innerHeight - FLOATING_WINDOW_EDGE;
-  menu.style.left = `${Math.round(box.left)}px`;
-  menu.style.width = `${Math.round(box.width)}px`;
-  menu.style.top = `${Math.round(below ? box.bottom + 4 : Math.max(FLOATING_WINDOW_EDGE, box.top - 4 - height))}px`;
-  (menu.querySelector('[aria-selected="true"]') || menu.querySelector('[role="option"]'))?.focus({ preventScroll: true });
-}
-
-function chooseChoiceSelectOption(option) {
-  const menu = option.closest('.choice-select__menu');
-  const field = menu.parentElement.querySelector('[data-choice-select]');
-  menu.querySelectorAll('[role="option"]').forEach((other) => other.setAttribute('aria-selected', String(other === option)));
-  const value = option.getAttribute('data-choice-value') || '';
+function chooseChoiceSelectOption(field, value, label) {
   const changed = field.getAttribute('data-choice-value') !== value;
   field.setAttribute('data-choice-value', value);
-  field.value = option.textContent;
+  field.value = label;
   closeChoiceSelectMenu(true);
   if (changed) field.dispatchEvent(new CustomEvent('choice-select-change', { bubbles: true, detail: { name: field.getAttribute('data-choice-select'), value } }));
 }
 
-// Returns true when the click belonged to a ChoiceSelect.
-function handleChoiceSelectClick(event) {
-  const option = event.target.closest?.('.choice-select__option');
-  if (option) { chooseChoiceSelectOption(option); return true; }
-  const field = event.target.closest?.('[data-choice-select]');
-  if (field) {
-    if (field.getAttribute('aria-expanded') === 'true') closeChoiceSelectMenu();
-    else openChoiceSelectMenu(field);
-    return true;
-  }
+function openChoiceSelectMenu(field) {
   closeChoiceSelectMenu();
-  return false;
+  const choices = JSON.parse(field.getAttribute('data-choice-options') || '[]');
+  const selected = field.getAttribute('data-choice-value') || '';
+  const menu = document.createElement('div');
+  menu.className = 'gallery-anchored-menu choice-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.setAttribute('aria-label', field.getAttribute('aria-label') || '');
+  // The list scrolls inside the menu, so the menu's anchored side line is not clipped by its own scrollbox.
+  menu.innerHTML = `<div class="trigger-anchor-scroll">${choices.map((choice, index) => ButtonComponent.renderButton({
+    label: choice.label, className: 'gallery-menu-action',
+    attributes: { role: 'option', 'aria-selected': String(choice.value === selected), 'data-choice-index': String(index) },
+  })).join('')}</div>`;
+  document.body.append(menu);
+  const position = () => {
+    if (!field.isConnected) { closeChoiceSelectMenu(); return; }
+    const box = field.getBoundingClientRect();
+    const width = Math.min(Math.max(box.width, 160), window.innerWidth - 16);
+    menu.style.width = `${width}px`;
+    menu.style.left = `${Math.max(8, Math.min(box.left, window.innerWidth - width - 8))}px`;
+    const vertical = resolveUtilityChoiceDropdownVerticalPlacement(box, menu.scrollHeight, floatingWindowFloor());
+    menu.style.top = `${vertical.top}px`;
+    menu.style.maxHeight = `${Math.min(vertical.maxHeight, 320)}px`;
+    syncTriggerAnchor(menu, field);
+  };
+  const onOutside = (event) => { if (!menu.contains(event.target) && event.target !== field) closeChoiceSelectMenu(); };
+  choiceSelectState.open = { field, menu, position, onOutside };
+  field.setAttribute('aria-expanded', 'true');
+  position();
+  document.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('resize', position);
+  menu.addEventListener('click', (event) => {
+    const choice = choices[Number(event.target.closest('[data-choice-index]')?.getAttribute('data-choice-index'))];
+    if (choice) chooseChoiceSelectOption(field, choice.value, choice.label);
+  });
+  menu.addEventListener('keydown', (event) => {
+    const buttons = [...menu.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+      closeChoiceSelectMenu(true);
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+        : Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus({ preventScroll: true });
+    }
+  });
+  (menu.querySelector('[aria-selected="true"]') || menu.querySelector('button'))?.focus({ preventScroll: true });
 }
 
-// Returns true when the key belonged to a ChoiceSelect.
+// Returns true when the click belonged to a ChoiceSelect field.
+function handleChoiceSelectClick(event) {
+  const field = event.target.closest?.('[data-choice-select]');
+  if (!field) return false;
+  if (field.getAttribute('aria-expanded') === 'true') closeChoiceSelectMenu();
+  else openChoiceSelectMenu(field);
+  return true;
+}
+
+// Returns true when the key opened a ChoiceSelect.
 function handleChoiceSelectKeyDown(event) {
   const field = event.target.closest?.('[data-choice-select]');
-  if (field && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) {
-    event.preventDefault();
-    openChoiceSelectMenu(field);
-    return true;
-  }
-  const option = event.target.closest?.('.choice-select__option');
-  if (!option) return false;
-  if (event.key === 'Tab') {
-    closeChoiceSelectMenu(true);
-    return true;
-  }
-  const options = [...option.parentElement.querySelectorAll('[role="option"]')];
-  const next = { ArrowDown: options[options.indexOf(option) + 1], ArrowUp: options[options.indexOf(option) - 1], Home: options[0], End: options.at(-1) }[event.key];
-  if (!next && !['ArrowDown', 'ArrowUp'].includes(event.key)) return false;
+  if (!field || !['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) return false;
   event.preventDefault();
-  next?.focus({ preventScroll: true });
+  openChoiceSelectMenu(field);
   return true;
 }
 
@@ -77204,8 +77283,11 @@ function physicalCollectionErrorText(error) {
   }[error?.code] || 'That did not work. Try again.';
 }
 
-function physicalDiscogsCreditHtml() {
-  return '<a class="physical-discogs-mark" href="https://www.discogs.com/" target="_blank" rel="noopener noreferrer" title="Data provided by Discogs" aria-label="Data provided by Discogs"></a>';
+// The Discogs mark opens the exact Discogs page (an edition, or an album's list of editions); with no page it is not drawn.
+function physicalDiscogsLinkHtml(kind, id, subject = '') {
+  if (!Number.isInteger(id) || id < 1) return '';
+  const label = `Open ${subject || 'this'} on Discogs`;
+  return `<a class="physical-discogs-mark" href="https://www.discogs.com/${kind}/${id}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(label)}"></a>`;
 }
 
 function physicalEditionLine(edition) {
@@ -77282,7 +77364,7 @@ function renderPhysicalCollectionChrome() {
   // The search field is kept, with its text and focus; the rest of the row is redrawn.
   const search = controls.querySelector('[data-physical-page-search]');
   const searching = search && document.activeElement === search;
-  controls.innerHTML = `${members}${ButtonComponent.renderTextSwitch({ attribute: 'data-physical-list', label: 'List', onLabel: 'Collection', offLabel: 'Want list' })}`
+  controls.innerHTML = `${members}${ButtonComponent.renderTextSwitch({ attribute: 'data-physical-list', label: 'List', onLabel: 'Collection', offLabel: 'Want list', choice: true })}`
     + '<input class="utility-search-input physical-collection-search" type="search" data-physical-page-search placeholder="Search this list" aria-label="Search this list" autocomplete="off">'
     + ButtonComponent.renderActionButton({ ariaLabel: 'Add record', title: 'Add record', iconClass: 'physical-add-icon', attributes: { 'data-physical-add': '1' } });
   if (search) controls.querySelector('[data-physical-page-search]').replaceWith(search);
@@ -77304,11 +77386,12 @@ function buildPhysicalCardHtml(item, index, own) {
     coverHtml: picture ? `<img src="${escapeHtml(picture)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : '',
   });
   const display = usesMobilePageLayout() ? 'list' : 'cards';
-  const cover = own
+  // A record whose album is in the library opens that album; one without files opens its own window (the owner's only).
+  const cover = item.album || own
     ? `<button class="album-card__artbox-trigger cover" type="button" data-physical-record="${index}" aria-label="Open ${escapeHtml(item.title)}">${artbox}</button>`
     : `<div class="album-card__artbox-trigger cover">${artbox}</div>`;
   const status = [physicalGradeLabel(item), item.album ? '' : 'No files'].filter(Boolean).join(' · ');
-  return `<section class="album-card physical-card" data-gallery-display="${display}">${cover}`
+  return `<section class="album-card physical-card" data-gallery-display="${display}" data-physical-card="${index}">${cover}`
     + `<div class="album-body gallery-card-info"><h3 class="album-title">${escapeHtml(item.title)}</h3>`
     + `<div class="album-meta-row"><div class="album-subtitle gallery-card__metadata"><span class="gallery-card__artist">${escapeHtml(item.artist)}</span></div></div>`
     + `<p class="physical-card__edition">${escapeHtml(physicalEditionLine(item))}<br>${escapeHtml([item.label, item.catalog_number].filter(Boolean).join(' '))}</p>`
@@ -77427,8 +77510,9 @@ function buildPhysicalEditionRowHtml(edition, mode) {
     attributes: { [`data-physical-${kind}`]: String(edition.release_id), 'aria-pressed': String(on) },
   });
   return `<div class="navigation-tree-item physical-edition-row" role="listitem"><span class="navigation-tree-artwork physical-edition-row__art">${art}</span>`
-    + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title">${escapeHtml(title)}</span>`
-    + `<span class="utility-list-item-meta">${escapeHtml(detail)}</span></span>`
+    + `<span class="navigation-tree-label physical-edition-row__text"><span class="utility-list-item-title" data-hover-label>${escapeHtml(title)}</span>`
+    + `<span class="utility-list-item-meta" data-hover-label>${escapeHtml(detail)}</span></span>`
+    + physicalDiscogsLinkHtml('release', edition.release_id, 'this edition')
     + mark('own', edition.owned, edition.owned ? 'In your collection. Add another copy' : 'Add to collection')
     + mark('want', edition.wanted, edition.wanted ? 'In your want list. Remove' : 'Add to want list') + '</div>';
 }
@@ -77468,8 +77552,15 @@ async function loadPhysicalWindowEditions(path) {
   return null;
 }
 
+function physicalFilterSelectsHtml(choices = {}, chosen = {}) {
+  return [['format', 'Any format'], ['country', 'Any country'], ['year', 'Any year']].map(([name, any]) => buildChoiceSelectHtml({
+    name: `physical-${name}`, label: any.replace('Any ', ''), value: chosen[name] || '',
+    options: [{ value: '', label: any }, ...(choices[name] || []).map((value) => ({ value, label: value }))],
+  })).join('');
+}
+
 function openPhysicalWindow({ title, bodyHtml, anchor, mode }) {
-  const opened = openFloatingWindow({ title, bodyHtml, anchor, trailingHtml: physicalDiscogsCreditHtml(), onClose: () => { physicalCollection.window = null; } });
+  const opened = openFloatingWindow({ title, bodyHtml, anchor, onClose: () => { physicalCollection.window = null; } });
   physicalCollection.window = { mode, editions: [], narrow: '', request: 0, body: opened.body, list: opened.body.querySelector('[data-physical-editions]') };
   return opened;
 }
@@ -77478,16 +77569,35 @@ function openPhysicalAddWindow(anchor) {
   const opened = openPhysicalWindow({
     title: 'Add record', anchor, mode: 'search',
     bodyHtml: '<form class="physical-window-fields" data-physical-search-form><input class="utility-search-input physical-window-input" type="search" name="q" autofocus'
-      + ' placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off"></form>'
+      + ` placeholder="Barcode, catalogue number, artist or title" aria-label="Search Discogs" autocomplete="off"><div class="physical-window-filters" data-physical-filters>${physicalFilterSelectsHtml()}</div></form>`
       + '<div class="physical-edition-list" data-physical-editions role="list"></div>',
   });
-  const field = opened.body.querySelector('input');
+  const field = opened.body.querySelector('input[name="q"]');
+  const chosen = { format: '', country: '', year: '' };
   let timer = null;
-  const search = () => {
+  let searched = '';
+  const search = async () => {
     clearTimeout(timer);
     const text = field.value.trim();
-    if (text) loadPhysicalWindowEditions(`/api/physical-collection/editions/search?${new URLSearchParams({ q: text })}`);
+    if (!text) return;
+    if (text !== searched) Object.assign(chosen, { format: '', country: '', year: '' });
+    const unfiltered = !chosen.format && !chosen.country && !chosen.year;
+    const payload = await loadPhysicalWindowEditions(`/api/physical-collection/editions/search?${new URLSearchParams({ q: text, ...chosen })}`);
+    // The filters offer what the unfiltered answer holds; a filtered answer keeps those lists.
+    if (payload && unfiltered) {
+      searched = text;
+      const values = (name, pick) => [...new Set(payload.editions.flatMap(pick).map((value) => String(value || '').trim()).filter(Boolean))].sort();
+      opened.body.querySelector('[data-physical-filters]').innerHTML = physicalFilterSelectsHtml({
+        format: values('format', (edition) => String(edition.format || '').split(',')),
+        country: values('country', (edition) => [edition.country]),
+        year: values('year', (edition) => [edition.year]),
+      }, chosen);
+    }
   };
+  opened.body.addEventListener('choice-select-change', (event) => {
+    chosen[event.detail.name.replace('physical-', '')] = event.detail.value;
+    search();
+  });
   opened.body.querySelector('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
   field.addEventListener('input', () => {
     clearTimeout(timer);
@@ -77498,10 +77608,7 @@ function openPhysicalAddWindow(anchor) {
 function openPhysicalAlbumWindow(album, anchor) {
   const artist = String(album.album_artist || album.artist || '');
   const title = String(album.name || '');
-  const filterHtml = (choices = {}, chosen = {}) => [['format', 'Any format'], ['country', 'Any country'], ['year', 'Any year']].map(([name, any]) => buildChoiceSelectHtml({
-    name: `physical-${name}`, label: any.replace('Any ', ''), value: chosen[name] || '',
-    options: [{ value: '', label: any }, ...(choices[name] || []).map((value) => ({ value, label: value }))],
-  })).join('');
+  const filterHtml = physicalFilterSelectsHtml;
   const opened = openPhysicalWindow({
     title: 'Find edition', anchor, mode: 'album',
     bodyHtml: '<div class="physical-window-fields"><input class="utility-search-input physical-window-input" type="search" data-physical-narrow'
@@ -77515,6 +77622,9 @@ function openPhysicalAlbumWindow(album, anchor) {
     if (payload?.choices && !opened.body.dataset.physicalChoices) {
       opened.body.dataset.physicalChoices = '1';
       opened.body.querySelector('[data-physical-filters]').innerHTML = filterHtml(payload.choices, chosen);
+      // The mark beside the title opens this album's list of editions on Discogs.
+      const master = payload.editions.find((edition) => edition.master_id)?.master_id;
+      opened.setTitleTrailing(physicalDiscogsLinkHtml('master', master, 'the editions of this album'));
     }
   };
   opened.body.addEventListener('choice-select-change', (event) => {
@@ -77565,11 +77675,11 @@ async function togglePhysicalWant(releaseId) {
 
 /* ---- One record of the page ---- */
 
-function openPhysicalRecordWindow(item, anchor) {
+function openPhysicalRecordWindow(item, anchor, wants = physicalCollection.wants) {
   const title = [physicalEditionLine(item), item.catalog_number].filter(Boolean).join(' · ') || item.title;
-  if (physicalCollection.wants) {
+  if (wants) {
     const opened = openFloatingWindow({
-      title, anchor, trailingHtml: physicalDiscogsCreditHtml(),
+      title, anchor, trailingHtml: physicalDiscogsLinkHtml('release', item.release_id, 'this edition'),
       bodyHtml: `<div class="physical-window-actions">${ButtonComponent.renderButton({ label: 'Remove', attributes: { 'data-physical-unwant': String(item.release_id) } })}`
         + `${ButtonComponent.renderButton({ label: 'Add to collection', variant: 'primary', attributes: { 'data-physical-move': String(item.release_id) } })}</div>`,
     });
@@ -77580,7 +77690,7 @@ function openPhysicalRecordWindow(item, anchor) {
     name, label, value, options: options.map(([grade, text]) => ({ value: grade, label: `${label}: ${text}` })),
   });
   openFloatingWindow({
-    title, anchor, trailingHtml: physicalDiscogsCreditHtml(),
+    title, anchor, trailingHtml: physicalDiscogsLinkHtml('release', item.release_id, 'this edition'),
     bodyHtml: `<form class="physical-window-fields" data-physical-copy-form="${item.copy_id}"><div class="physical-window-filters physical-window-filters--two">`
       + `${grades('physical-media', 'Media', PHYSICAL_GRADES, item.media)}${grades('physical-sleeve', 'Sleeve', PHYSICAL_SLEEVE_GRADES, item.sleeve)}</div>`
       + `<input class="utility-search-input physical-window-input" type="text" name="notes" maxlength="2000" value="${escapeHtml(item.notes)}" placeholder="Notes" aria-label="Notes" autocomplete="off">`
@@ -77616,6 +77726,49 @@ async function removePhysicalCopy(copyId) {
   physicalCollectionChanged();
 }
 
+async function removePhysicalWant(releaseId) {
+  try {
+    await physicalCollectionFetch(`/api/physical-collection/wants/${releaseId}`, { method: 'DELETE' });
+  } catch (error) {
+    showToast(physicalCollectionErrorText(error), 'error');
+    return;
+  }
+  closeFloatingWindow();
+  loadPhysicalCollectionPage(true);
+}
+
+// The want list gets the edition first, so a failure half way leaves the record in the collection.
+async function movePhysicalCopyToWants(item) {
+  try {
+    await physicalCollectionFetch(`/api/physical-collection/wants/${item.release_id}`, { method: 'PUT' });
+    await physicalCollectionFetch(`/api/physical-collection/copies/${item.copy_id}`, { method: 'DELETE' });
+  } catch (error) {
+    showToast(physicalCollectionErrorText(error), 'error');
+  }
+  physicalCollectionChanged();
+}
+
+// Right-click on a record of one's own lists: the shared card menu, with this record's actions.
+function showPhysicalCardMenu(event) {
+  const card = event.target.closest?.('.physical-card');
+  if (!card) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const item = physicalCollection.items[Number(card.getAttribute('data-physical-card'))];
+  if (!item || !physicalCollectionViewsOwn() || usesMobilePageLayout()) return;
+  const menu = ensureAlbumCardContextMenu();
+  menu.dataset.menuKind = 'physical';
+  menu.physicalItem = item;
+  menu.physicalCard = card;
+  const row = (action, label) => `<button type="button" class="album-card-context-menu-item" data-physical-menu="${action}">${label}</button>`;
+  menu.innerHTML = physicalCollection.wants
+    ? row('to-collection', 'Move to Collection') + row('unwant', 'Remove from Want list')
+    : row('edit', 'Grades and notes') + row('to-wants', 'Move to Want list') + row('remove', 'Remove from Physical Collection');
+  menu.hidden = false;
+  placePointerMenu(menu, event.clientX, event.clientY);
+  recordPointerMenuScrollOrigin(menu, event.clientX, event.clientY);
+}
+
 /* ---- Clicks ---- */
 
 // Returns true when the click belonged to the physical collection.
@@ -77642,22 +77795,39 @@ function handlePhysicalCollectionClick(event) {
   } else if ((element = pick('data-physical-add'))) openPhysicalAddWindow(element);
   else if ((element = pick('data-physical-record'))) {
     const item = physicalCollection.items[number(element, 'data-physical-record')];
-    if (item) openPhysicalRecordWindow(item, element);
+    if (item?.album) // Only the identity is known here: preview_only has Album Details load the album itself.
+      openTrackModal({ preview_only: true, key: item.album.album_key, name: item.album.title, album_artist: item.album.artist, artist: item.album.artist });
+    else if (item) openPhysicalRecordWindow(item, element);
+  } else if ((element = pick('data-physical-menu'))) {
+    const menu = element.closest('.album-card-context-menu');
+    const item = menu.physicalItem;
+    const action = element.getAttribute('data-physical-menu');
+    hideAlbumCardContextMenu();
+    if (action === 'edit') openPhysicalRecordWindow(item, menu.physicalCard, false);
+    else if (action === 'remove') removePhysicalCopy(item.copy_id);
+    else if (action === 'to-wants') movePhysicalCopyToWants(item);
+    else if (action === 'to-collection') addPhysicalCopy(item.release_id);
+    else if (action === 'unwant') removePhysicalWant(item.release_id);
+  } else if (physicalCollectionViewsOwn() && (element = target.closest?.('.physical-card .album-body'))) {
+    // The text of one's own record opens its window (grades, notes, remove); its cover opens the album.
+    const card = element.closest('.physical-card');
+    const item = physicalCollection.items[number(card, 'data-physical-card')];
+    if (item) openPhysicalRecordWindow(item, card);
   } else if ((element = pick('data-physical-own'))) addPhysicalCopy(number(element, 'data-physical-own'));
   else if ((element = pick('data-physical-want'))) togglePhysicalWant(number(element, 'data-physical-want'));
   else if ((element = pick('data-physical-remove'))) removePhysicalCopy(number(element, 'data-physical-remove'));
   else if ((element = pick('data-physical-move'))) {
     addPhysicalCopy(number(element, 'data-physical-move')).then((added) => { if (added) closeFloatingWindow(); });
   } else if ((element = pick('data-physical-unwant'))) {
-    physicalCollectionFetch(`/api/physical-collection/wants/${number(element, 'data-physical-unwant')}`, { method: 'DELETE' })
-      .then(() => { closeFloatingWindow(); loadPhysicalCollectionPage(true); })
-      .catch((error) => showToast(physicalCollectionErrorText(error), 'error'));
+    removePhysicalWant(number(element, 'data-physical-unwant'));
   } else if (physicalCollection.open && target.closest?.('#physical-collection-page')) return handleChoiceSelectClick(event);
   else return false;
   event.preventDefault();
   return true;
 }
 
+// On the window, ahead of the gallery's own card menu.
+window.addEventListener('contextmenu', showPhysicalCardMenu, true);
 window.addEventListener('popstate', syncPhysicalCollectionPageWithAddress);
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', syncPhysicalCollectionPageWithAddress, { once: true });
 else syncPhysicalCollectionPageWithAddress();

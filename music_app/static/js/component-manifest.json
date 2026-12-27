@@ -23,6 +23,7 @@
       "js/runtime/notification-ui-helpers.js",
       "js/runtime/render-markup-helpers.js",
       "js/runtime/alert-components.js",
+      "js/runtime/hover-label.js",
       "js/runtime/offline-notice.js",
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
@@ -234,6 +235,19 @@
       ],
       "reads": []
     },
+    "HoverLabel": {
+      "templates": [],
+      "modules": [
+        "js/runtime/hover-label.js"
+      ],
+      "selectors": [
+        "hover-label"
+      ],
+      "css": [
+        "css/runtime/hover-label.css"
+      ],
+      "reads": []
+    },
     "SearchInput": {
       "templates": [
         "partials/search-input.html"
@@ -433,6 +447,7 @@
         "css/appearance-backgrounds.css",
         "css/gallery-main.css",
         "css/mobile-layout.css",
+        "css/physical-collection.css",
         "css/runtime/non-album-and-player.css",
         "css/runtime/track-modal-and-lightbox.css"
       ],
@@ -674,6 +689,7 @@
     "js/runtime/browser-navigation-helpers.js": {
       "requires": [
         "js/runtime/mobile-navigation.js",
+        "js/runtime/physical-collection.js",
         "js/runtime/view-state-helpers.js"
       ],
       "hostReads": []
@@ -771,6 +787,10 @@
         "js/button-component.js",
         "js/runtime/markup-format-helpers.js"
       ],
+      "hostReads": []
+    },
+    "js/runtime/hover-label.js": {
+      "requires": [],
       "hostReads": []
     },
     "js/runtime/offline-notice.js": {
@@ -1878,7 +1898,9 @@
     "js/runtime/floating-window.js": {
       "requires": [
         "js/button-component.js",
-        "js/runtime/markup-format-helpers.js"
+        "js/runtime/library-settings.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/trigger-anchor.js"
       ],
       "hostReads": []
     },
@@ -1891,6 +1913,7 @@
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/physical-collection-marks.js",
         "js/runtime/session-csrf-fetch.js",

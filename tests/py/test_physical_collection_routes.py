@@ -18,6 +18,10 @@ class Repository:
         self.calls.append(("load_page", kwargs))
         return {"total": 1, "items": [], "next_cursor": None}
 
+    def owned_editions(self, **kwargs):
+        self.calls.append(("owned_editions", kwargs))
+        return []
+
     def marks(self, **kwargs):
         return {"owned": [21], "wanted": []}
 

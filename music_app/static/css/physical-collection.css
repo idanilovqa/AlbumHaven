@@ -60,9 +60,19 @@
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.72) url('/static/images/icons/physical-record-badge.svg') center / 16px no-repeat;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease;
 }
+/* As the other cover badges: shown while the card is hovered or holds focus; always on touch screens. */
+.album-card:is(:hover, :focus-within) .physical-badge { opacity: 1; }
+@media (hover: none) { .physical-badge { opacity: 1; } }
 
-.physical-discogs-mark { display: block; width: 18px; height: 18px; border-radius: 4px; background: url('/static/images/icons/service-discogs.png') center / contain no-repeat; }
+/* The Discogs mark, as the shared external link draws it: dark on light themes, white on dark ones. */
+.physical-discogs-mark { display: block; flex: 0 0 auto; width: 16px; height: 16px; background: url('/static/images/icons/discogs-favicon-32.png') center / 16px 16px no-repeat; opacity: 0.8; }
+.physical-discogs-mark:is(:hover, :focus-visible) { opacity: 1; }
+:root:not([data-appearance-mode='light']) .physical-discogs-mark { filter: invert(1); }
+.physical-edition-row .physical-discogs-mark { margin: 0 4px; }
+.physical-card .album-body { cursor: pointer; }
 .physical-window-fields { display: flex; flex: 0 0 auto; flex-direction: column; gap: 10px; margin: 0; }
 .floating-window .physical-window-input { flex: 0 0 auto; width: 100%; max-width: none; box-sizing: border-box; }
 .physical-window-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -84,5 +94,5 @@
   .physical-collection-search { flex-basis: 100%; max-width: none; margin-left: 0; order: 5; }
 }
 /* On a phone the header is not shown, so the album action joins the cover's buttons; elsewhere it stays out of them. */
-.action-button.physical-album-action--phone { display: none; }
-@media (max-width: 900px) { .action-button.physical-album-action--phone { display: inline-flex; } }
+:root .physical-album-action--phone { display: none; }
+@media (max-width: 900px) { :root .physical-album-action--phone { display: inline-flex; } }

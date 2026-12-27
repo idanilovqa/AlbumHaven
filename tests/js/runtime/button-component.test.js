@@ -286,3 +286,10 @@ test('the indicator dot is one solid fill with no ring and leaves an open trigge
   const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
   assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
 });
+
+test('only a choice text switch is marked as a pair of peer options', () => {
+  const button = require(componentPath);
+  assert.match(button.renderTextSwitch({ label: 'View', attribute: 'data-view', choice: true }),
+    /class="ui-text-switch ui-text-switch--full ui-text-switch--choice"/);
+  assert.doesNotMatch(button.renderTextSwitch({ label: 'View', attribute: 'data-view' }), /--choice/);
+});

@@ -134,6 +134,19 @@ class PostgresPhysicalCollection:
             ).fetchall()
         return {row["album_match_key"] for row in owned}
 
+    def owned_editions(self, *, account_id: int, match_key: str) -> list[dict[str, object]]:
+        """The editions of one album (by match key) the account owns, newest first. One keyed read."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""select {_EDITION_COLUMNS}, max(c.added_at) as added_at
+                    from app.physical_copies c join app.physical_editions e on e.discogs_release_id = c.discogs_release_id
+                    where c.account_id = %s and e.album_match_key = %s
+                    group by e.discogs_release_id order by added_at desc limit 50""",
+                (_id(account_id), str(match_key)),
+            ).fetchall()
+        return [{name: row[name] for name in ("release_id", "artist", "title", "year", "country", "format", "label",
+                                              "catalog_number", "thumbnail_url")} for row in rows]
+
     def marks(self, *, account_id: int, release_ids: list[int]) -> dict[str, list[int]]:
         """Which of these editions the account owns and wants."""
         owner, ids = _id(account_id), [int(value) for value in release_ids][:500]

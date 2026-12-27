@@ -6,15 +6,18 @@ a query is compared by the stored text's trigram index alone and finds what ``se
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable
+import re
+from typing import Callable, Iterable, NamedTuple
 
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
 
 QUERY_MAX_LENGTH = 200
 QUERY_MAX_WORDS = 8
-# A search needs one word this long: a trigram index answers nothing shorter, so shorter words alone would read every
-# change. Beside a longer word they narrow what it found.
+# A search for parts of names needs one word this long: a trigram index answers nothing shorter, so shorter words alone
+# would read every change. Beside a longer word they narrow what it found; alone, they are one whole name together.
 QUERY_WORD_MIN = 3
+# The shortest whole name a search finds ("k9"), its letters and digits counted.
+QUERY_NAME_MIN = 2
 # The changes a search reads at most, of the queue and of the finished file changes each; with more, the page says
 # the search found more than it shows. A search lists everything it read at once.
 SEARCH_ROW_LIMIT = 200
@@ -70,10 +73,17 @@ def row_search_text(album: dict, row: dict) -> str:
                         row.get("proposed_value")))
 
 
-def search_patterns(query: object) -> list[str]:
-    """The LIKE patterns of a typed query, one per word, every one of which a change's text must hold; none for an
-    empty query. Raises ValueError for a query longer than the box allows, or with no word of QUERY_WORD_MIN
-    characters."""
+class SearchPatterns(NamedTuple):
+    """What a change's text must match, every one, by ``operator``."""
+
+    patterns: list[str]
+    operator: str = "like"
+
+
+def search_patterns(query: object) -> SearchPatterns:
+    """The patterns of a typed query, none for an empty one: one per word, held anywhere in the text. With no word of
+    QUERY_WORD_MIN characters, the query is one whole name: a line of the text, which the same trigram index answers.
+    Raises ValueError for a query longer than the box allows, or for a name shorter than QUERY_NAME_MIN."""
     text = str(query or "")
     if len(text) > QUERY_MAX_LENGTH:
         raise ValueError("The search is too long.")
@@ -85,8 +95,12 @@ def search_patterns(query: object) -> list[str]:
     if len(words) > QUERY_MAX_WORDS:
         raise ValueError("The search has too many words.")
     if words and max(map(len, words)) < QUERY_WORD_MIN:
-        raise ValueError("The search needs a longer word.")
-    return ["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for key in words]
+        name = _key(text)
+        if len(name) < QUERY_NAME_MIN:
+            raise ValueError("The search needs a longer word.")
+        return SearchPatterns([rf"(^|\n){re.escape(_indexed(name))}(\n|$)"], "~")
+    return SearchPatterns(["%" + _indexed(key).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                           for key in words])
 
 
 # The one-time fill of the changes stored before they kept a search text (0774). It reads only what is stored: a

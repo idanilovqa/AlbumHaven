@@ -1432,11 +1432,11 @@ def _kind_albums(album: Mapping[str, object]) -> list[dict[str, object]]:
 
 # A search (0774): the albums of the changes whose stored text holds every typed word, by the text's trigram index, at
 # most %(limit)s changes of each table. Their rows are then listed by key (_KIND_PAGE_SQL), whatever the queue holds.
-def _search_albums_sql(words: int) -> str:
+def _search_albums_sql(words: int, operator: str = "like") -> str:
     """The statement for ``words`` typed words (%(word0)s …): one condition a word, which the index answers; it does
     not answer ``like all(array)``."""
     def holds(table: str) -> str:
-        return " and ".join(f"{table}.search_text like %(word{number})s" for number in range(words))
+        return " and ".join(f"{table}.search_text {operator} %(word{number})s" for number in range(words))
 
     return _active_library_cte() + f"""
     (select 'rows' as origin, correction.album_key
@@ -2309,17 +2309,18 @@ class MusicBrainzCorrectionsPostgresRepository:
             listed = [_row_mapping(row) for row in connection.execute(_KIND_PAGE_ALBUMS_SQL, params).fetchall()]
             return self._pages_of(connection, listed, section=section, kinds=kinds, limit=limit, now=params["now"])
 
-    def search(self, *, sections: Iterable[str], patterns: list[str],
-               limit: int) -> tuple[list[dict[str, object]], bool]:
-        """The changes of the active library that hold every pattern, as albums by ``section`` and ``kind`` with only
-        those rows (each with the ``sort_title`` its page sorts by); and whether more than ``limit`` changes hold
-        them, so that this is only a part. Two statements, each by index."""
+    def search(self, *, sections: Iterable[str], patterns: list[str], limit: int,
+               operator: str = "like") -> tuple[list[dict[str, object]], bool]:
+        """The changes of the active library that match every pattern by ``operator`` (search_patterns), as albums by
+        ``section`` and ``kind`` with only those rows (each with the ``sort_title`` its page sorts by); and whether
+        more than ``limit`` changes match, so that this is only a part. Two statements, each by index."""
+        page_sql = _KIND_PAGE_SQL.replace("search_text like all(", f"search_text {operator} all(")
         with self._connect(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
             found = [_row_mapping(row) for row in connection.execute(
-                _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}).fetchall()]
+                _search_albums_sql(len(patterns), operator), {**words, "limit": int(limit) + 1}).fetchall()]
             keys = sorted({str(row["album_key"]) for row in found})
-            albums = [_page_album(album, None) for row in (connection.execute(_KIND_PAGE_SQL, {
+            albums = [_page_album(album, None) for row in (connection.execute(page_sql, {
                 "sections": list(sections), "kinds": None, "now": _utc_now(), "patterns": list(patterns),
                 "album_keys": keys}).fetchall() if keys else ()) for album in _kind_albums(_row_mapping(row))]
         partial = any(sum(1 for row in found if row["origin"] == origin) > int(limit) for origin in ("rows", "files"))

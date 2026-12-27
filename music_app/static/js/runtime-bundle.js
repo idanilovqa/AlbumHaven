@@ -60819,7 +60819,9 @@ const EDITS_QUEUE_SEARCH_MAX_LENGTH = 200;
 const EDITS_QUEUE_SEARCH_MAX_WORDS = 8;
 
 
+
 const EDITS_QUEUE_SEARCH_WORD_MIN = 3;
+const EDITS_QUEUE_SEARCH_NAME_MIN = 2;
 
 function editsQueueSearchBox() {
   if (editsQueue.searchBox) return editsQueue.searchBox;
@@ -60862,20 +60864,44 @@ function mountEditsQueueSearch(detail, typing) {
 const editsQueueSearchKey = (value) => String(value ?? '').trim().toLowerCase().normalize('NFD')
   .replace(/([a-z])[\u0300-\u036f]+/g, '$1').normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
 
+const isEditsQueueWholeName = (words) => words.length > 0
+  && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
+
 
 
 function editsQueueSearchFinds(names) {
   const words = editsQueue.query.split(/\s+/).map(editsQueueSearchKey).filter(Boolean);
   if (!words.length) return true;
   const keys = names.map(editsQueueSearchKey).filter(Boolean);
+  if (isEditsQueueWholeName(words)) return keys.includes(editsQueueSearchKey(editsQueue.query));
   return words.every((word) => keys.some((key) => key.includes(word)));
 }
 
 function searchEditsQueue(value) {
   const words = String(value || '').slice(0, EDITS_QUEUE_SEARCH_MAX_LENGTH).split(/\s+/).filter((word) => editsQueueSearchKey(word))
     .slice(0, EDITS_QUEUE_SEARCH_MAX_WORDS);
-  const short = words.length > 0 && !words.some((word) => editsQueueSearchKey(word).length >= EDITS_QUEUE_SEARCH_WORD_MIN);
-  const query = short ? '' : words.join(' ');
+  const query = words.join(' ');
+  editsQueue.askedName = '';
+  if (isEditsQueueWholeName(words)) {
+    return editsQueueSearchKey(query).length < EDITS_QUEUE_SEARCH_NAME_MIN ? showEditsQueueSearch('') : searchEditsQueueName(query);
+  }
+  return showEditsQueueSearch(query);
+}
+
+
+
+async function searchEditsQueueName(name) {
+  if (name === editsQueue.query) return null;
+  editsQueue.askedName = name;
+  const answer = await readEditsQueueJson(editsQueueSectionUrl([], name)).catch(() => null);
+  if (editsQueue.askedName !== name) return null;
+  editsQueue.askedName = '';
+  const found = EDITS_QUEUE_SECTIONS.some((section) => answer?.sections?.[section]?.kinds?.length);
+  return found ? showEditsQueueSearch(name, answer) : showEditsQueueSearch('');
+}
+
+
+function showEditsQueueSearch(query, answer = null) {
   if (query === editsQueue.query) return null;
   editsQueue.query = query;
 
@@ -60889,7 +60915,7 @@ function searchEditsQueue(value) {
     return editsQueue.loading;
   }
 
-  return loadUtilityEditsQueue(true, { render: false });
+  return loadUtilityEditsQueue(true, { render: false, answer });
 }
 
 
@@ -61244,13 +61270,14 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
 
 
 
-function editsQueueSectionUrl(collapsedKinds) {
-  const collapsed = collapsedKinds.length && !editsQueue.query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
-  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam()}`;
+function editsQueueSectionUrl(collapsedKinds, query = editsQueue.query) {
+  const collapsed = collapsedKinds.length && !query ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
+  return `/api/musicbrainz/corrections/edits?section=all${collapsed}${editsQueueQueryParam(query)}`;
 }
 
 
-const editsQueueQueryParam = () => (editsQueue.query ? `&query=${encodeURIComponent(editsQueue.query)}` : '');
+const editsQueueQueryParam = (query = editsQueue.query) => (query ? `&query=${encodeURIComponent(query)}` : '');
+
 
 
 
@@ -61266,7 +61293,8 @@ async function loadUtilityEditsQueue(force = false, options = {}) {
   const asked = editsQueue.query;
 
   const closed = editsQueueReadsFlat() ? Object.keys(MUSICBRAINZ_CORRECTION_KINDS) : [...editsQueueClosedKinds()];
-  const corrections = readEditsQueueJson(editsQueueSectionUrl(closed)).then((payload) => {
+  const read = options.answer ? Promise.resolve(options.answer) : readEditsQueueJson(editsQueueSectionUrl(closed));
+  const corrections = read.then((payload) => {
 
     if (asked !== editsQueue.query) return;
     editsQueue.failed = false;
@@ -62155,6 +62183,7 @@ function openEditsQueueRow(key) {
   const kinds = [...new Set([key.kind, EDITS_QUEUE_WHOLE_ALBUMS])];
   kinds.forEach((kind) => editsQueue.collapsed.delete(kind));
 
+  editsQueue.askedName = '';
   if (editsQueue.query) {
     editsQueue.kinds = null;
     editsQueue.query = '';

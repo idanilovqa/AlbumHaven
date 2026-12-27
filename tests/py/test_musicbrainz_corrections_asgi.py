@@ -468,7 +468,7 @@ def test_the_search_box_query_reaches_the_queues_reads_and_an_empty_box_asks_for
     f"/api/musicbrainz/corrections/edits?section=all&query={'%20'.join(f'word{number}' for number in range(9))}",
     "/api/musicbrainz/corrections/edits?section=all&query=a%00b",
     # No word long enough for the index: such a search would read every change.
-    "/api/musicbrainz/corrections/edits?section=all&query=k9%20a",
+    "/api/musicbrainz/corrections/edits?section=all&query=k",
     f"/api/musicbrainz/corrections/edits?section=review&query={'x' * 201}",
 ])
 def test_a_query_the_search_box_cannot_send_is_refused_and_nothing_is_read(path):

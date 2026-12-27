@@ -7,6 +7,7 @@ import uuid
 
 from music_app.services import replaced_files_postgres
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+from music_app.services.musicbrainz_corrections_search import search_patterns
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
@@ -72,6 +73,31 @@ def test_a_search_lists_and_counts_only_the_changes_it_finds(monkeypatch):
     assert (nothing, no_counts) == (set(), {}) and queue["sections"]["review"]["pages"] == {}
     # Write to files writes the whole queue: its count is the same, searched or not.
     assert queue["write_count"] == service.edits_queue_sections()["write_count"]
+
+
+def test_a_short_name_alone_finds_the_changes_with_that_whole_name_by_the_search_indexes(monkeypatch):
+    setup_url, service = _searched(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        for album_key, artist in (("rel-cedar", "k9"), ("rel-harbor", "k9unit")):
+            connection.execute("update library.local_album_musicbrainz_correction_rows"
+                               " set search_text = %s || E'\\n' || search_text where album_key = %s", (artist, album_key))
+    whole = _queue(service)[0]
+    cedar = {row for row in whole if row[2] == "rel-cedar" and row in _queue(service, "cedar")[0]}
+
+    for typed in ("k9", "K 9"):
+        assert cedar and _queue(service, typed)[0] == cedar, "the whole name, not a longer one that holds it"
+    assert _queue(service, "ce")[0] == set(), "a part this short finds nothing"
+
+    patterns, operator = search_patterns("k9")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("set local enable_seqscan = off")
+        connection.execute("set local enable_indexscan = off")
+        for table, index in (
+                ("library.local_album_musicbrainz_correction_rows", "local_album_musicbrainz_correction_rows_search_idx"),
+                ("library.replaced_file_changes", "replaced_file_changes_search_idx")):
+            sql = f"explain select 1 from {table} where search_text {operator} %s"
+            plan = "\n".join(str(list(dict(row).values())[0]) for row in connection.execute(sql, patterns).fetchall())
+            assert index in plan, plan
 
 
 def test_a_search_brings_everything_it_found_whatever_is_closed_and_says_when_it_read_only_a_part(monkeypatch):

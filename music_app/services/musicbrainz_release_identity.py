@@ -1502,6 +1502,27 @@ def backfill_release_group_tags(repository, client, *, observed_at: datetime,
         completed=len(done) == len(batch["groups"]) < limit, observed_at=observed_at)
 
 
+def refresh_release_groups(repository, client, *, observed_at: datetime,
+                           limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
+    """The release groups last looked up more than 30 days ago (0938), the oldest first, up to ``limit``: each that an
+    album is matched to is looked up again and stored under its own id, so its genres and tags follow MusicBrainz. One
+    no album uses, or MusicBrainz no longer has, only takes the new time. An unanswered lookup stops the batch, to be
+    asked again by the next. The groups passed and those stored; None when none was."""
+    asked, groups = [], []
+    for row in repository.stale_release_groups(limit=limit, now=observed_at):
+        if row["decided"]:
+            found = client.lookup_release_group(row["mbid"])
+            if found.get("classification") == "complete":
+                groups.append({**found["release_group"], "id": row["mbid"]})
+            elif found.get("classification") != "not_found":
+                break
+        asked.append(row["mbid"])
+    if not asked:
+        return None
+    repository.store_refreshed_groups(groups=groups, asked=asked, observed_at=observed_at)
+    return {"checked": len(asked), "stored": len(groups)}
+
+
 def read_due_editions(repository, client, *, limit: int = GROUP_EDITIONS_BATCH) -> dict[str, object] | None:
     """Where the own songs of the releases of up to ``limit`` groups stand, for the albums that show an edition and wait
     for it (0765): from the group's stored releases where they settle it (``settled_placement``), else from one browse of

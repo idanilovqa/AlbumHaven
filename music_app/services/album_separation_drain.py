@@ -198,18 +198,28 @@ class _LeftForThePass(Exception):
 
 
 # The albums this transaction queued and then deleted (album_separation_due has no foreign key: a statement's
-# triggers queue an album that a later statement of the same write retires).
-_DROP_GONE_OWN_SQL = """
+# triggers queue an album that a later statement of the same write retires), with every mark they have: an earlier
+# write's mark is a row of its own (0945).
+_DROP_GONE_SQL = """
     delete from library.album_separation_due due
-    where due.marked_xid = pg_current_xact_id()
+    where (due.library_id, due.album_id) in (
+      select own.library_id, own.album_id from library.album_separation_due own
+      where own.marked_xid = pg_current_xact_id()
+        and not exists (select 1 from library.local_albums albums where albums.id = own.album_id))
+"""
+# The waiting marks of albums a scan has removed since: no job's end wakes a family that is gone.
+_DROP_GONE_WAITING_SQL = """
+    delete from library.album_separation_due due
+    where due.library_id = %(library_id)s and due.waiting
       and not exists (select 1 from library.local_albums albums where albums.id = due.album_id)
 """
 
 
-def drop_own_marks_of_gone_albums(connection: Any) -> None:
-    """A write that removes albums leaves nothing of them in the separation queue: one statement, by the
-    queue's own-marks index."""
-    connection.execute(_DROP_GONE_OWN_SQL)
+def drop_marks_of_gone_albums(connection: Any) -> None:
+    """A write that removes albums leaves nothing of them in the separation queue: one statement, by the queue's
+    own-marks index and then by album. The caller holds the publication locks, as the pass does when it deletes
+    another write's marks."""
+    connection.execute(_DROP_GONE_SQL)
 
 
 def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tuple[str, ...]:
@@ -307,8 +317,8 @@ from own left join ({families}) families on true
 
 def wake_for_switched_off_sources(connection: Any, config: Mapping[str, object]) -> None:
     """Record the sources the pass waits for; when one was switched off since, the albums waiting on it are
-    due again. One keyed upsert, and the update only when a source went away. Committed on its own, before
-    any batch, so no batch clears what it woke."""
+    due again. One keyed upsert, and the update only when a source went away. The waiting marks of albums that
+    are gone are dropped. Committed on its own, before any batch, so no batch clears what it woke."""
     from music_app.services.album_separation_postgres import matching_parameters
     from music_app.services.scoped_relation_projection import _CONTEXT, _first_row
 
@@ -318,6 +328,7 @@ def wake_for_switched_off_sources(connection: Any, config: Mapping[str, object])
         return
     matching = matching_parameters(config)
     sources = sorted(matching["waiting_job_kinds"]) + (["musicbrainz_answers"] if matching["musicbrainz_answers"] else [])
+    connection.execute(_DROP_GONE_WAITING_SQL, {"library_id": int(context["library_id"])})
     connection.execute(_SOURCES_SQL, {"library_id": int(context["library_id"]), "sources": sources})
     connection.commit()
 
